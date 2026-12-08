@@ -19,19 +19,12 @@ _mina4mac_rc_value() {  # _mina4mac_rc_value <key>: its value from .mina4macrc, 
     line=${line/#\~/"$HOME"}
     printf '%s' "$line"
 }
-_itself="${BASH_SOURCE[0]}"
-# Resolve to absolute path before navigating
-case "$_itself" in
-/*) ;;
-*) _itself="$(pwd)/$_itself" ;;
-esac
-_mina4mac_root=$(cd "$(dirname "$_itself")/.." && pwd)
+# Assume the caller has cd'd to the repo root (as tools/*.sh do)
+_mina4mac_root="$(pwd)"
 MINA4MAC_GAME_DIR=${MINA4MAC_GAME_DIR:-${NOITA_DIR:-$(_mina4mac_rc_value MINA4MAC_GAME_DIR)}}
 [ -n "$MINA4MAC_GAME_DIR" ] || MINA4MAC_GAME_DIR="$HOME/Games/Noita"  # the default install
 case "$MINA4MAC_GAME_DIR" in /*) ;; *) MINA4MAC_GAME_DIR="$_mina4mac_root/$MINA4MAC_GAME_DIR" ;; esac  # a relative value is repo-root-relative
 MINA4MAC_SAVE=${MINA4MAC_SAVE:-$HOME/Library/Application Support/mina4mac/AppData/LocalLow/Nolla_Games_Noita}
 case "$MINA4MAC_SAVE" in /*) ;; *) MINA4MAC_SAVE="$_mina4mac_root/$MINA4MAC_SAVE" ;; esac
-export MINA4MAC_GAME_DIR MINA4MAC_SAVE
-# MINA4MAC_ROOT assumes the caller has cd'd to the repo root (as tools/*.sh do)
-export MINA4MAC_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export MINA4MAC_GAME_DIR MINA4MAC_SAVE MINA4MAC_ROOT="$_mina4mac_root"
 unset -f _mina4mac_rc_value
