@@ -38,9 +38,16 @@ static uint32_t call(CPU *c, const char *name, int n, const uint32_t *args) {
 #define SDL(name, ...) call(&c, name, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__})
 #define SDL0(name) call(&c, name, 0, NULL)
 
-// lua51.c's (not linked here: it needs LuaJIT); sdl2.c's fps line asks it for the playtest telemetry.
+// lua51.c's (not linked here: it needs LuaJIT); sdl2.c's fps line asks it for the playtest telemetry, and its
+// SDL_PollEvent hostcall asks it whether a mod raised an exit request.
+static int exit_requested;
 void lua_telemetry(char *out, size_t n) {
     if (n) out[0] = 0;
+}
+int mina4mac_take_exit(void) {
+    int was = exit_requested;
+    exit_requested = 0;
+    return was;
 }
 
 static uint32_t gs(const char *s) { return guest_strdup(s); }
@@ -149,6 +156,18 @@ int main(void) {
     CHECK("  windowID", rd32(ev + G_SDL_KeyboardEvent_windowID), 3);
     CHECK("  keysym.sym", rd32(ev + G_SDL_KeyboardEvent_keysym + 4), SDLK_a);
     CHECK("PollEvent(NULL): empty", SDL("SDL_PollEvent", 0), 0);
+
+    // A mod's exit request (mina4mac_exit, whose flag lives in lua51.c and is stubbed here) is delivered as
+    // SDL_QUIT on the next poll, ahead of events already in the queue, and consumed: the poll after it returns
+    // the queue's next event.
+    e = (SDL_Event){.key = {.type = SDL_KEYDOWN, .windowID = 4, .keysym = {.scancode = SDL_SCANCODE_B, .sym = SDLK_b}}};
+    SDL_PushEvent(&e);
+    exit_requested = 1;
+    CHECK("PollEvent: exit request", SDL("SDL_PollEvent", ev), 1);
+    CHECK("  type", rd32(ev), SDL_QUIT);
+    CHECK("  request consumed", exit_requested, 0);
+    CHECK("PollEvent: queue resumes", SDL("SDL_PollEvent", ev), 1);
+    CHECK("  type", rd32(ev), SDL_KEYDOWN);
 
     // Display modes (SDL_DisplayMode differs: driverdata is a pointer). Needs the video subsystem.
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) == 0) {

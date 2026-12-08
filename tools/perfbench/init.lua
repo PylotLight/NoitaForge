@@ -24,6 +24,14 @@ local sf = io and io.open("mods/perfbench/scene.txt", "r")
 if sf then scene = sf:read("*l") or scene ; sf:close() end
 out("init " .. (file and "file" or "no io") .. " scene " .. scene)
 
+-- End the run when the measurement is over: mina4mac_exit (a global of the mina4mac build's Lua bridge, runtime/
+-- lua51.c) raises the exit request the SDL bridge delivers as SDL_QUIT, so the game quits the way it does on the
+-- window's close button -- outputs flushed, config written. Other builds (Windows, Wine) don't have the function;
+-- there the run ends when the harness's watchdog reaps it.
+local function finished()
+	if mina4mac_exit then mina4mac_exit(0) end
+end
+
 local function mark(s)
 	local f = io and io.open("perfbench_frames.txt", "a")
 	if f then f:write("mark ", s, "\n") ; f:close() end
@@ -90,6 +98,7 @@ local function report()
 	for i = 1, #times - 300, 300 do b[#b + 1] = string.format("%.1f", 300 / (times[i + 300] - times[i])) end
 	out("fps_per_300_frames " .. table.concat(b, " "))
 	out("done")
+	finished()
 end
 
 function OnWorldPostUpdate()
@@ -128,7 +137,7 @@ function OnWorldPostUpdate()
 			local biome = x and BiomeMapGetName(x, y)
 			if not x or biome ~= "$biome_rainforest" then
 				out(string.format("fail open spot %s biome %s", tostring(x), tostring(biome)))
-				out("done") ; spawn_frame = nil ; return
+				out("done") ; finished() ; spawn_frame = nil ; return
 			end
 			px, py = x, y
 			EntitySetTransform(player, px, py)

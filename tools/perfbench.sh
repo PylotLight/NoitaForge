@@ -24,6 +24,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/mina4mac_env.sh
+. tools/mina4mac_profile.sh
 
 APP="$HOME/Applications/Noita_mina4mac.app"
 WINE_PREFIX="$APP/Contents/SharedSupport/prefix"
@@ -72,16 +73,26 @@ run)
     echo "${SCENE:-flood}" >"$GAME/mods/perfbench/scene.txt"
     log=build/perfbench_$2.log
     CFG="$SAVE/save_shared/config.xml"
+    
+    # Apply the test profile if set
+    if [ -n "${PROFILE:-}" ]; then
+        . "$MINA4MAC_PROFILES_DIR/$PROFILE"
+        apply_test_profile "$CFG"
+    fi
+    
     # the mod needs the sandbox off (the game strips io), but the flag does not survive between runs: the game
     # writes config.xml on exit, so an ordinary play session can put it back. Snapshot it, force it off for the
     # run and restore it once the game has stopped (the traps call stop first, or a late config write would
     # stomp the restore)
     sb=$(grep -oE 'mods_sandbox_enabled="[01]"' "$CFG" || true)
     sed -i '' -E 's/mods_sandbox_enabled="[01]"/mods_sandbox_enabled="0"/' "$CFG"
-    if [ -n "${UNCAPPED:-}" ]; then  # no vsync, no frame limit: frame times show CPU headroom above 60 fps
+    
+    # Backwards compatibility: UNCAPPED=1 overrides the profile's vsync/framerate settings
+    if [ -n "${UNCAPPED:-}" ]; then
         v=$(grep -oE ' vsync="[0-9]+"' "$CFG") f=$(grep -oE ' framerate="[0-9]+"' "$CFG")
         sed -i '' -E 's/ vsync="[0-9]+"/ vsync="0"/; s/ framerate="[0-9]+"/ framerate="1000"/' "$CFG"
     fi
+    
     cleanup() {
         if [ -n "${UNCAPPED:-}" ]; then
             sed -i '' -E "s/ vsync=\"[0-9]+\"/$v/; s/ framerate=\"[0-9]+\"/$f/" "$CFG"
@@ -92,10 +103,31 @@ run)
     set_mod 1
     trap 'stop; cleanup; set_mod 0' EXIT
     if [ "$2" = mina4mac ]; then
+        # The game is caffeinate's child, and killing the wrapper orphans it: the game's loop never sees the
+        # signal and it keeps rendering into the shared outputs (an occluded window stalls it the same way).
+        # Take the game's own pid and stop it first, wrapper last. A mod that is done measuring ends the run
+        # itself (mina4mac_exit); stop() is only the backstop for a hung one.
         # shellcheck disable=SC2086
         MINA4MAC_FRAMELOG="$GAME/perfbench_frames.txt" caffeinate -d -u "${MINA4MAC_BIN:-build/mina4mac}" "${ARGS[@]}" ${MINA4MAC_ARGS:-} >"$log" 2>&1 &
-        pid=$!
-        stop() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
+        WRAP_PID=$!
+        RUN_PID=""
+        # the game is the wrapper's one direct child, and it appears within milliseconds of the launch
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            RUN_PID=$(pgrep -P "$WRAP_PID" | head -1 || true)
+            [ -n "$RUN_PID" ] && break
+            sleep 0.2
+        done
+        stop() {
+            if [ -n "$RUN_PID" ]; then
+                # the game turns SIGTERM into a quit event its loop reads only while it is running, so a stalled
+                # loop survives the TERM: give it a moment, then make sure it is gone (-k's escalation, by hand)
+                kill -TERM "$RUN_PID" 2>/dev/null
+                for _ in 1 2 3 4 5; do kill -0 "$RUN_PID" 2>/dev/null || break; sleep 0.2; done
+                kill -9 "$RUN_PID" 2>/dev/null
+            fi
+            if [ -n "$WRAP_PID" ]; then kill -TERM "$WRAP_PID" 2>/dev/null || true; wait "$WRAP_PID" 2>/dev/null || true; fi
+            RUN_PID=""
+        }
     else
         # Direct `wine noita.exe` fails here (wineboot won't start), so launch through the wrapper with its
         # "Program Flags" set for this run only (restored on exit), and stop it with wineserver -k.
@@ -103,19 +135,28 @@ run)
         plutil -replace "Program Flags" -string "${ARGS[*]}" "$APP/Contents/Info.plist"
         trap 'stop; plutil -replace "Program Flags" -string "" "$APP/Contents/Info.plist"; cleanup; set_mod 0' EXIT
         open "$APP"
-        pid=
+        RUN_PID=""
         # the game process itself ("C:\GOG Games\Noita\noita.exe ..."), not wine's short-lived helper processes
-        for _ in $(seq 1 60); do pid=$(pgrep -f '^C:.*noita\.exe' | head -1 || true); [ -n "$pid" ] && break; sleep 1; done
-        [ -n "$pid" ] || { echo "the wrapper didn't start noita.exe"; exit 1; }
-        caffeinate -d -u -w "$pid" &
+        for _ in $(seq 1 60); do
+            RUN_PID=$(pgrep -f '^C:.*noita\.exe' | head -1 || true)
+            [ -n "$RUN_PID" ] && break
+            sleep 1
+        done
+        [ -n "$RUN_PID" ] || { echo "the wrapper didn't start noita.exe"; exit 1; }
+        caffeinate -d -u -w "$RUN_PID" &
+        WRAP_PID=$!
         stop() {
             WINEPREFIX="$WINE_PREFIX" DYLD_FALLBACK_LIBRARY_PATH="$W/lib:$APP/Contents/Frameworks:/usr/lib" "$W/bin/wineserver" -k || true
             sleep 2; pkill -f "$APP/Contents/MacOS/Sikarugir" || true
+            RUN_PID=""
         }
     fi
-    for _ in $(seq 1 $((${TIMEOUT:-300} * 2))); do  # TIMEOUT seconds (slow counting builds need more)
+    # A healthy run takes ~35 s of game time (flood) to ~40 s (jungle, whose warmup is 360 frames); the watchdog
+    # only caps a run that hung, so the default is 3x the longest healthy run, and callers may set TIMEOUT higher
+    # for their own slower builds.
+    for _ in $(seq 1 $((${TIMEOUT:-120} * 2))); do
         grep -q "PERFBENCH done" "$GAME/perfbench.txt" 2>/dev/null && break
-        kill -0 "$pid" 2>/dev/null || break
+        kill -0 "${RUN_PID:-}" 2>/dev/null || break
         sleep 0.5
     done
     stop

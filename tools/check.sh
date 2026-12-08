@@ -147,8 +147,10 @@ fi
 
 # The launcher opens a window; with the display asleep (or on an unattended launch) it can block in SDL_GL_SwapWindow,
 # hence the timeout. SDL turns SIGTERM into a quit event that a stalled main loop never reads, so -k follows with SIGKILL.
-# The scripted clicks pick New Game, then the first game mode (window points of the default 1280x720 window).
-MINA4MAC_CLICKS="40:639,352;45:445,250" timeout -k 10 300 build/mina4mac >"$LOG/launcher.log" 2>&1
+# The scripted clicks pick New Game, then the first game mode (window points of the default 1280x720 window): the
+# leads are past the ~15 s the game takes to settle (tools/determinism.sh waits the same), and the scheduled quit
+# action ends the run on its own, so the timeout is a backstop for a launch that hung, not the usual way out.
+MINA4MAC_CLICKS="20:639,352;25:445,250;50:quit" timeout -k 5 75 build/mina4mac >"$LOG/launcher.log" 2>&1
 rc=$?
 stop=$(grep -m1 -E '^(unimplemented|unimpl|no function|guest)' "$LOG/launcher.log" || tail -1 "$LOG/launcher.log")
 echo "launcher: exit $rc, $stop"

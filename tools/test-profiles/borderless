@@ -1,0 +1,10 @@
+# Borderless windowed: native resolution, vsync on, 60 fps cap
+# Recommended for bench recordings: looks nicer, no fullscreen switch delay
+
+export MINA4MAC_TEST_MODE=borderless
+export MINA4MAC_TEST_WIDTH=0
+export MINA4MAC_TEST_HEIGHT=0
+export MINA4MAC_TEST_INTERNAL_W=0
+export MINA4MAC_TEST_INTERNAL_H=0
+export MINA4MAC_TEST_FRAMERATE=60
+export MINA4MAC_TEST_VSYNC=1

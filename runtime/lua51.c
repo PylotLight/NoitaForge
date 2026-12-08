@@ -208,9 +208,32 @@ void lua_telemetry(char *out, size_t n) {
     snprintf(out, n, "%s", TELEMETRY);
     os_unfair_lock_unlock(&TELEMETRY_LOCK);
 }
+// The exit request, raised by the mina4mac_exit Lua global below and consumed by the SDL bridge on the next
+// guest SDL_PollEvent. Raise happens on the thread that called the Lua function, take on whichever thread
+// polls events (the game's main), and each side touches the flag once per request, so a plain atomic int
+// (the house style, as for PACE.on in sdl2.c) is enough.
+static _Atomic int EXIT_REQUESTED;
+void mina4mac_raise_exit(void) { EXIT_REQUESTED = 1; }
+int mina4mac_take_exit(void) {
+    int was = EXIT_REQUESTED;
+    if (was) EXIT_REQUESTED = 0;
+    return was;
+}
+// A mod that is done measuring ends the run itself: mina4mac_exit([code]), a global in every state (opened with
+// the base library), raises the exit request the SDL bridge delivers as SDL_QUIT on the next poll, so the game
+// quits the way it does on the window's close button -- outputs flushed, config written. In other builds
+// (Windows, Wine) the function does not exist and a mod guards with `if mina4mac_exit then`.
+static int host_exit(lua_State *L) {
+    int code = 0;
+    if (lua_gettop(L) > 0 && lua_isnumber(L, 1)) code = (int)lua_tointeger(L, 1);
+    mina4mac_raise_exit();
+    return lua_pushinteger(L, code), 0;
+}
 static void add_telemetry(lua_State *L) {
     lua_pushcfunction(L, telemetry);
     lua_setfield(L, LUA_GLOBALSINDEX, "mina4mac_telemetry");
+    lua_pushcfunction(L, host_exit);
+    lua_setfield(L, LUA_GLOBALSINDEX, "mina4mac_exit");
 }
 static int open_base(lua_State *L) {
     int r = luaopen_base(L);

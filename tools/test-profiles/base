@@ -1,0 +1,10 @@
+# Standard benchmark profile: 60 fps cap, vsync on, fullscreen
+# Default for most performance measurements
+
+export MINA4MAC_TEST_MODE=fullscreen
+export MINA4MAC_TEST_WIDTH=0  # 0 = use display native
+export MINA4MAC_TEST_HEIGHT=0
+export MINA4MAC_TEST_INTERNAL_W=0  # 0 = match output
+export MINA4MAC_TEST_INTERNAL_H=0
+export MINA4MAC_TEST_FRAMERATE=60
+export MINA4MAC_TEST_VSYNC=1

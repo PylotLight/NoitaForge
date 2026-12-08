@@ -1,0 +1,11 @@
+# Uncapped: vsync off, framerate limit 1000
+# Reveals true frame-production capacity; essential for measuring >120 fps
+# Note: work_ms in the frame log is vsync-independent and shows actual CPU cost
+
+export MINA4MAC_TEST_MODE=fullscreen
+export MINA4MAC_TEST_WIDTH=0
+export MINA4MAC_TEST_HEIGHT=0
+export MINA4MAC_TEST_INTERNAL_W=0
+export MINA4MAC_TEST_INTERNAL_H=0
+export MINA4MAC_TEST_FRAMERATE=1000
+export MINA4MAC_TEST_VSYNC=0

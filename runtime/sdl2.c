@@ -320,8 +320,10 @@ static void event_to_guest(SDL_Event *e, uint32_t g) {
 }
 
 // Scripted input for driving the game without a person (the game reads the mouse only through events):
-// MINA4MAC_CLICKS="t:x,y[;t:x,y...]" left-clicks at window point (x, y), t seconds after the first
-// SDL_PollEvent: the pointer moves there, the button goes down 100 ms later and comes up 100 ms after that.
+// MINA4MAC_CLICKS="t:action[;t:action...]" acts t seconds after the first SDL_PollEvent. An action is
+// "x,y" (left-click at window point (x, y): the pointer moves there, the button goes down 100 ms later and
+// comes up 100 ms after that) or "quit" (push SDL_QUIT, so the game exits through its own event loop instead
+// of waiting for a watchdog to kill it). A quit ends the script; later entries never fire.
 static void scripted_input(void) {
     static const char *next;
     static uint32_t t0, up;  // up: when a pending click's release is due
@@ -351,8 +353,18 @@ static void scripted_input(void) {
         return;
     }
     double t;
-    if (!next || !*next || sscanf(next, "%lf:%d,%d", &t, &x, &y) != 3 || SDL_GetTicks() - t0 < t * 1000) return;
+    char action[16];
+    if (!next || !*next || sscanf(next, "%lf:%15[A-Za-z_,]%*[A-Za-z_,]", &t, action) < 1) return;
+    if (SDL_GetTicks() - t0 < t * 1000) return;
+    // consume the entry: the action ran, or it was malformed (a stray character, a bad coordinate) and the
+    // rest of the script still gets its chance
     next = strchr(next, ';') ? strchr(next, ';') + 1 : "";
+    if (strcmp(action, "quit") == 0) {
+        e.type = SDL_QUIT;
+        SDL_PushEvent(&e);
+        return;
+    }
+    if (sscanf(action, "%d,%d", &x, &y) != 2) return;  // not "x,y": nothing to click
     e.type = SDL_MOUSEMOTION, e.motion.x = x, e.motion.y = y;
     SDL_PushEvent(&e);
     down = SDL_GetTicks() + 100;  // some widgets (dialog buttons) only take a press they were hovered before
@@ -373,6 +385,13 @@ HOST_CDECL(SDL2, SDL_PollEvent) {  // int SDL_PollEvent(SDL_Event *event)
     SDL_Event e;
     static int trace = -1;
     if (trace < 0) trace = rt_traced("SDL2", "SDL_WINDOWEVENT");
+    if (mina4mac_take_exit()) {  // a mod raised mina4mac_exit: SDL_QUIT, the event the close button sends
+        memset(&e, 0, sizeof e);  // SDL_QUIT carries no other members; the guest sees a well-formed event
+        e.type = SDL_QUIT;
+        if (ARG(0)) event_to_guest(&e, ARG(0));
+        ret_i32(c, 1);
+        return;
+    }
     int r = SDL_PollEvent(ARG(0) ? &e : NULL);
     if (r && e.type == SDL_WINDOWEVENT && ARG(0) && trace) trace_window_event(&e);
     if (r && ARG(0)) event_to_guest(&e, ARG(0));
