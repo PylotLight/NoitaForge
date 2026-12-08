@@ -134,6 +134,7 @@ cat >"$C/Info.plist" <<EOF
     <key>CFBundleExecutable</key><string>Noita</string>
     <key>CFBundleIdentifier</key><string>local.mina4mac.Noita</string>
     <key>CFBundleName</key><string>Noita</string>
+    <key>CFBundleDisplayName</key><string>Noita</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>Noita</string>
     <key>CFBundleShortVersionString</key><string>$(git rev-parse --short HEAD)</string>
