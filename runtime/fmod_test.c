@@ -2,7 +2,7 @@
 // tools/setup_fmod.sh has installed it in build/fmod_api). fmod.c is compiled with FMOD_REAL_HEADERS, so the
 // build also checks the bridge's API table against the SDK's prototypes. Drives the imports through their
 // thunks the way the game does (its init sequence, with no-sound output), loads every bank of the game in
-// build/game/data/audio/Desktop, and plays events with "recompiled" guest callbacks below, which run on
+// its data/audio/Desktop, and plays events with "recompiled" guest callbacks below, which run on
 // FMOD's Studio thread with their own guest thread, get marker/beat parameters in guest memory, and release
 // their instance from STOPPED as the game's callback 0x47d0e0 does.
 #include <dirent.h>
@@ -122,16 +122,28 @@ int main(void) {
     FC(c, "?getMasterChannelGroup@System@FMOD@@QAG?AW4FMOD_RESULT@@PAPAVChannelGroup@2@@Z", core, out);
     CHECK("master channel group setVolume", FC(c, "?setVolume@ChannelControl@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", rd32(out), 0x3f000000), 0);
 
-    // Every bank of the game, and every event in them (as 0x47c177 lists them).
-    DIR *d = opendir("build/game/data/audio/Desktop");
-    CHECK("game banks present (tools/setup_game.sh)", d != NULL, 1);
+    // Every bank of the game, and every event in them (as 0x47c177 lists them). The game dir resolves as in
+    // runtime/main.c: MINA4MAC_GAME_DIR, then the deprecated NOITA_DIR, then the default install.
+    const char *gdir = getenv("MINA4MAC_GAME_DIR");
+    if (!gdir || !*gdir) gdir = getenv("NOITA_DIR");
+    char gdir_buf[4096];
+    if (!gdir || !*gdir) {
+        const char *home = getenv("HOME");
+        snprintf(gdir_buf, sizeof gdir_buf, "%s/Games/Noita", home ? home : "");
+        gdir = gdir_buf;
+    }
+    char bankdir[4096];
+    snprintf(bankdir, sizeof bankdir, "%s/data/audio/Desktop", gdir);
+    DIR *d = opendir(bankdir);
+    CHECK("game banks present ($MINA4MAC_GAME_DIR)", d != NULL, 1);
     if (!d) return 1;
     int banks = 0, banks_ok = 0, events = 0, paths_ok = 0, snapshots = 0;
     uint32_t list = heap_calloc(1024, 4), bank[64];
     for (struct dirent *e; (e = readdir(d));) {
         if (!strstr(e->d_name, ".bank")) continue;
-        char path[512];  // as the game passes them: Windows paths on Z:
-        snprintf(path, sizeof path, "Z:%s/build/game/data/audio/Desktop/%s", getcwd((char[400]){0}, 400), e->d_name);
+        char path[8192];  // as the game passes them: Windows paths on Z:
+        snprintf(path, sizeof path, "Z:%s", bankdir);
+        snprintf(path + strlen(path), sizeof(path) - strlen(path), "/%s", e->d_name);
         for (char *s = path; *s; s++) if (*s == '/') *s = '\\';
         if (banks++ == 64) break;
         if (FS(c, STU("loadBankFile@System") "QAG?AW4FMOD_RESULT@@PBDIPAPAVBank@23@@Z", sys, gstr(path), 0, out)) continue;

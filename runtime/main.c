@@ -1,7 +1,8 @@
 // The mina4mac launcher: map noita.exe and the recompiled DLLs (msvcp120.dll) from the game directory, set
 // up the guest process and main thread, bind imports (to recompiled DLLs' exports, otherwise to host
 // thunks), run the DLLs' entry points (DllMain) and then the exe's recompiled entry point.
-//   mina4mac [args]     (game files from $NOITA_DIR, default build/game; args go to the game)
+//   mina4mac [args]     (game files from $MINA4MAC_GAME_DIR, then the deprecated $NOITA_DIR, then
+//                       $HOME/Games/Noita; args go to the game)
 //   MINA4MAC_TRACE=1    log every host import call to stderr
 //   MINA4MAC_TRACE=a,b  only the imports whose dll!name contains a or b (e.g. SDL_SetWindow,glViewport)
 //   MINA4MAC_COUNT_IMPORTS=<file>   write per-import call counts to <file> at exit
@@ -51,8 +52,14 @@ int main(int argc, char **argv) {
 #ifdef MINA4MAC_PGO_GEN
     signal(SIGTERM, pgo_term);
 #endif
-    const char *dir = getenv("NOITA_DIR");
-    if (!dir || !*dir) dir = "build/game";
+    const char *dir = getenv("MINA4MAC_GAME_DIR");  // the same resolution as pe.py and tools/mina4mac_env.sh
+    if (!dir || !*dir) dir = getenv("NOITA_DIR");   // the deprecated alias
+    char dir_buf[4096];
+    if (!dir || !*dir) {
+        const char *home = getenv("HOME");  // the default install
+        snprintf(dir_buf, sizeof dir_buf, "%s/Games/Noita", home ? home : "");
+        dir = dir_buf;
+    }
     char path[4096];
     snprintf(path, sizeof path, "%s/noita.exe", dir);
     const char *trace = getenv("MINA4MAC_TRACE");

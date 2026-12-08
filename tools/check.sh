@@ -6,6 +6,7 @@
 # Usage: tools/check.sh [seed]   (default: random; printed so a run can be repeated)
 set -uo pipefail
 cd "$(dirname "$0")/.."
+. tools/mina4mac_env.sh
 
 SEED=${1:-$RANDOM}
 LOG=build/check
@@ -86,7 +87,7 @@ fi
 HLE=$(sed -nE 's/^LAUNCHER = \((.*)\).*/\1/p' tools/build_all.py | tr -d '",' | tr ' ' '\n' | grep -v '^main.c$' | sed 's|^|runtime/|')
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime runtime/env_test.c runtime/rt.c -framework OpenGL \
         $HLE build/gen_all/gl_gen.c -o build/envtest >"$LOG/envtest.log" 2>&1 \
-        && build/envtest build/noita/image.bin "${NOITA_DIR:-build/game}/msvcp120.dll" >>"$LOG/envtest.log" 2>&1; then
+        && build/envtest build/noita/image.bin "$MINA4MAC_GAME_DIR/msvcp120.dll" >>"$LOG/envtest.log" 2>&1; then
     echo "envtest: ok $(grep -c ' ok ' "$LOG/envtest.log") checks"
 else
     echo "envtest: FAIL, see $LOG/envtest.log"; status=1
@@ -133,7 +134,7 @@ else
 fi
 
 # fmodtest needs the macOS FMOD Engine in build/fmod_api (tools/setup_fmod.sh; the user's own download, so it's
-# skipped without it) and the game's banks (tools/setup_game.sh). FMOD_REAL_HEADERS checks fmod.h against the SDK.
+# skipped without it) and the game's banks in the game dir. FMOD_REAL_HEADERS checks fmod.h against the SDK.
 if [ ! -f build/fmod_api/lib/libfmodstudio.dylib ]; then
     echo "fmodtest: skipped (no build/fmod_api: run tools/setup_fmod.sh)"
 elif clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -DFMOD_REAL_HEADERS -I build/fmod_api/inc -I runtime \

@@ -8,11 +8,32 @@ from pathlib import Path
 
 import pefile
 
-# Gitignored copy of the game binaries from the user's own install (see docs/PLAN.md).
-DEFAULT_GAME_DIR = Path(__file__).parent.parent / "build/game"
-
-
 ROOT = Path(__file__).parent.parent
+
+
+def _rc_value(key: str) -> str | None:
+    """The key's value from the gitignored .mina4macrc in the repo root, if the file defines it."""
+    try:
+        lines = (ROOT / ".mina4macrc").read_text().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        k, sep, v = line.partition("=")
+        if sep and k.strip() == key:
+            v = v.strip()
+            if len(v) > 1 and v[0] == v[-1] and v[0] in "'\"":
+                v = v[1:-1]
+            return os.path.expanduser(v) if v else None
+    return None
+
+
+def game_dir() -> Path:
+    """The game install the tools read: env MINA4MAC_GAME_DIR (or the deprecated NOITA_DIR), then
+    .mina4macrc, then the default install. A relative value resolves against the repo root, as in the shell
+    library. tools/mina4mac_env.sh applies the same rules for shell tools."""
+    v = os.environ.get("MINA4MAC_GAME_DIR") or os.environ.get("NOITA_DIR") or _rc_value("MINA4MAC_GAME_DIR")
+    p = Path(v) if v else Path.home() / "Games" / "Noita"
+    return p if p.is_absolute() else ROOT / p
 
 # The module list: short name -> (file in the game dir, guest load base). This is the one place load
 # bases are chosen. They must not overlap each other, the guest heap (0x20000000-0xE0000000), host
@@ -28,10 +49,6 @@ MODULES = {
     "Galaxy": ("Galaxy.dll", 0x18700000),      # size 0x9c7000
     "SDL2": ("SDL2.dll", 0x19100000),          # size 0xfd000
 }
-
-
-def game_dir() -> Path:
-    return Path(os.environ.get("NOITA_DIR", DEFAULT_GAME_DIR))
 
 
 # Supported game builds, by noita.exe SHA-256. Data observed at run time (indirect call targets, inline cache

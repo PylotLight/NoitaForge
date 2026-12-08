@@ -10,10 +10,11 @@
 #   uv run tools/perfprof.py build/perfprof/<time>/sample.txt     (re-summarize)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. tools/mina4mac_env.sh
 DELAY=${DELAY:-5} SECS=${SECS:-20} INTERVAL=${INTERVAL:-5}
 OUT=build/perfprof/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$OUT"
-FRAMES=build/game/perfbench_frames.txt
+FRAMES="$MINA4MAC_GAME_DIR/perfbench_frames.txt"
 rm -f "$FRAMES"
 tools/perfbench.sh run mina4mac "$OUT/bench.txt" >"$OUT/perfbench.out" 2>&1 &
 bench=$!

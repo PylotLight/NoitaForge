@@ -9,6 +9,7 @@ import random
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import unicorn as uc
@@ -181,7 +182,11 @@ def run_native(exe, func, regs, xmm, regions, data_region, tmp):
         for a, d in all_regions:
             f.write(struct.pack("<II", a, len(d)))
             f.write(d)
-    p = subprocess.run([str(exe), str(snap), str(res), str(MOD / "image.bin"), "400000"], capture_output=True, timeout=10)
+    t0 = time.monotonic()
+    try:
+        p = subprocess.run([str(exe), str(snap), str(res), str(MOD / "image.bin"), "400000"], capture_output=True, timeout=10)
+    except subprocess.TimeoutExpired:  # a >10 s run is a measured outcome, not a broken harness
+        return None, f"timeout after {time.monotonic() - t0:.0f} s"
     if p.returncode != 0:
         return None, p.stderr.decode().strip() or f"exit {p.returncode}"
     b = res.read_bytes()

@@ -25,10 +25,10 @@ the HLE CRT's errno at `+0xFF0`.
 
 ## Guest view of the host
 
-The launcher's working directory is the game directory. The host file system is drive `Z:` (as in Wine), so
-`GetCurrentDirectoryW` returns e.g. `Z:\Users\me\mina4mac\build\game`; `host_path` (hle.c) maps relative and `Z:`
+The launcher's working directory is the game directory (`$MINA4MAC_GAME_DIR`, see the repo README). The host file system is drive `Z:` (as in Wine), so
+`GetCurrentDirectoryW` returns e.g. `Z:\Users\me\Games\Noita`; `host_path` (hle.c) maps relative and `Z:`
 paths back (`MINA4MAC_TRACE_FILES=1` logs every path the guest passes to the file APIs). Game data (`data/`, `mods/`,
-`config.xml`) is copied into the game directory by `tools/setup_game.sh`. stdio does no text-mode CR/LF translation. Only the "C" locale exists. Known folders
+`config.xml`) is read in place from the install; nothing is copied. stdio does no text-mode CR/LF translation. Only the "C" locale exists. Known folders
 (`SHGetKnownFolderPath`, e.g. `LocalLow`, where the game keeps its saves) live under
 `~/Library/Application Support/mina4mac/AppData/`.
 

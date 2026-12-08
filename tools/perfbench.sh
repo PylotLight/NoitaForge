@@ -9,8 +9,10 @@
 # workers), cpu_ms its thread CPU time, swap_ms the time in the swap; median and p95 over the measured frames.
 # The game is started with `-no_logo_splashes -gamemode 0`, which skips the menu; each run first deletes the run in
 # progress in save00, so every run starts from a fresh world. Like tools/determinism.sh, install turns the mod
-# sandbox off (the mod writes a file) and remove turns it back on. The mod is enabled only while a run goes on (the
-# packaged app shares the save and, for Wine's install, the mods), so playing the game doesn't start a benchmark.
+# sandbox off (the mod writes a file) and remove turns it back on; run forces it off again too (the game rewrites
+# config.xml on exit, so a play session can switch it back) and restores it afterwards. The mod is enabled only
+# while a run goes on (the packaged app shares the save and, for Wine's install, the mods), so playing the game
+# doesn't start a benchmark.
 #   tools/perfbench.sh install mina4mac|wine     copy the mod in, sandbox off (game not running)
 #   tools/perfbench.sh run mina4mac|wine [out]   run the benchmark once, print the summary (and copy it to out);
 #                                                with UNCAPPED=1, vsync is off and the frame limit 1000 for the run
@@ -21,13 +23,14 @@
 # frame for many seconds, and results vary by about ±7% between runs, so compare medians of interleaved runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. tools/mina4mac_env.sh
 
-APP="$HOME/Applications/Noita Sikarugir.app"
+APP="$HOME/Applications/Noita_mina4mac.app"
 WINE_PREFIX="$APP/Contents/SharedSupport/prefix"
 ARGS=(-no_logo_splashes -gamemode 0)
 dirs() {
     case "$1" in
-    mina4mac) GAME=build/game SAVE="$HOME/Library/Application Support/mina4mac/AppData/LocalLow/Nolla_Games_Noita" ;;
+    mina4mac) GAME="$MINA4MAC_GAME_DIR" SAVE="$MINA4MAC_SAVE" ;;
     wine) GAME="$WINE_PREFIX/drive_c/GOG Games/Noita"
           SAVE="$WINE_PREFIX/drive_c/users/Sikarugir/AppData/LocalLow/Nolla_Games_Noita" ;;
     *) echo "mina4mac or wine"; exit 2 ;;
@@ -69,20 +72,28 @@ run)
     echo "${SCENE:-flood}" >"$GAME/mods/perfbench/scene.txt"
     log=build/perfbench_$2.log
     CFG="$SAVE/save_shared/config.xml"
-    cleanup() { :; }
-    stop() { :; }
+    # the mod needs the sandbox off (the game strips io), but the flag does not survive between runs: the game
+    # writes config.xml on exit, so an ordinary play session can put it back. Snapshot it, force it off for the
+    # run and restore it once the game has stopped (the traps call stop first, or a late config write would
+    # stomp the restore)
+    sb=$(grep -oE 'mods_sandbox_enabled="[01]"' "$CFG" || true)
+    sed -i '' -E 's/mods_sandbox_enabled="[01]"/mods_sandbox_enabled="0"/' "$CFG"
     if [ -n "${UNCAPPED:-}" ]; then  # no vsync, no frame limit: frame times show CPU headroom above 60 fps
         v=$(grep -oE ' vsync="[0-9]+"' "$CFG") f=$(grep -oE ' framerate="[0-9]+"' "$CFG")
         sed -i '' -E 's/ vsync="[0-9]+"/ vsync="0"/; s/ framerate="[0-9]+"/ framerate="1000"/' "$CFG"
-        # the game writes its config on exit, so this runs after it has stopped (the EXIT traps call stop first,
-        # or an interrupted run would restore the config and then have the still-running game overwrite it)
-        cleanup() { sed -i '' -E "s/ vsync=\"[0-9]+\"/$v/; s/ framerate=\"[0-9]+\"/$f/" "$CFG"; }
     fi
+    cleanup() {
+        if [ -n "${UNCAPPED:-}" ]; then
+            sed -i '' -E "s/ vsync=\"[0-9]+\"/$v/; s/ framerate=\"[0-9]+\"/$f/" "$CFG"
+        fi
+        sed -i '' -E "s/mods_sandbox_enabled=\"[01]\"/$sb/" "$CFG"
+    }
+    stop() { :; }
     set_mod 1
     trap 'stop; cleanup; set_mod 0' EXIT
     if [ "$2" = mina4mac ]; then
         # shellcheck disable=SC2086
-        MINA4MAC_FRAMELOG="$PWD/$GAME/perfbench_frames.txt" caffeinate -d -u "${MINA4MAC_BIN:-build/mina4mac}" "${ARGS[@]}" ${MINA4MAC_ARGS:-} >"$log" 2>&1 &
+        MINA4MAC_FRAMELOG="$GAME/perfbench_frames.txt" caffeinate -d -u "${MINA4MAC_BIN:-build/mina4mac}" "${ARGS[@]}" ${MINA4MAC_ARGS:-} >"$log" 2>&1 &
         pid=$!
         stop() { kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; }
     else

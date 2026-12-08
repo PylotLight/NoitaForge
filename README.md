@@ -176,8 +176,9 @@ in bug reports.
 
 ## Development
 
-`docs/PLAN.md` and `docs/PLAN2.md` describe the design and record the history. The tools work on a copy of the game in
-`build/game`: copy the binaries there, then `tools/setup_game.sh` adds `data/` and `mods/`.
+`docs/PLAN.md` and `docs/PLAN2.md` describe the design and record the history. The tools read the game install in
+place, from `$MINA4MAC_GAME_DIR` (resolved the same way everywhere: the env or the deprecated `NOITA_DIR`, then
+`.mina4macrc`, then `$HOME/Games/Noita`).
 `uv run tools/build_all.py` builds `build/mina4mac` with ThinLTO (about 3 minutes; `--lto off` skips it), and
 `tools/check.sh` runs the verification sequence. `tools/determinism.sh run` checks world generation against the Wine
 build without clicks. The build first runs `tools/regsum.py`, which proves per function which callee-saved registers

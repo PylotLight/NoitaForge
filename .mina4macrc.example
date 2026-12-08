@@ -1,0 +1,5 @@
+# Copy to .mina4macrc (gitignored) and set the paths below: the single source every mina4mac tool
+# (tools/*.sh, tools/*.py, the launcher and the test harnesses) resolves the game from. An exported
+# MINA4MAC_GAME_DIR (or the deprecated NOITA_DIR) wins over this file; when neither is set, tools
+# fall back to the default install below.
+MINA4MAC_GAME_DIR=~/Games/Noita

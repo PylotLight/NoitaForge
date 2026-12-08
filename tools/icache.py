@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("profiles", nargs="+")
-    ap.add_argument("-o", "--out", help="default: tools/icache_sites.txt for the build in NOITA_DIR")
+    ap.add_argument("-o", "--out", help="default: tools/icache_sites.txt for the build in MINA4MAC_GAME_DIR")
     ap.add_argument("--coverage", type=float, default=0.99, help="fraction of all indirect calls the sites cover")
     ap.add_argument("--min-share", type=float, default=0.05, help="a target's minimum share of its site's calls")
     ap.add_argument("--max-targets", type=int, default=2)

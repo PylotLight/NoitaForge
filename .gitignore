@@ -1,4 +1,5 @@
 build/
+.mina4macrc
 .venv/
 __pycache__/
 *.pkl
