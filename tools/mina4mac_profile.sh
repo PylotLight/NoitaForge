@@ -1,11 +1,17 @@
 #mina4mac-test-profiles-loader
-# Source this to load a test profile: . tools/mina4mac_profile.sh [profile-name]
+# Source this to load a test profile: . tools/mina4mac_profile.sh
+# Uses the PROFILE environment variable to select which profile to load.
 # Profiles live in tools/test-profiles/ and define the test parameters (resolution, vsync, framerate, etc.)
 
-_mina4mac_profiles_dir="${_mina4mac_root}/tools/test-profiles"
+# Use MINA4MAC_ROOT from the environment script (must be sourced first)
+if [ -z "${MINA4MAC_ROOT:-}" ]; then
+    echo "mina4mac_profile: MINA4MAC_ROOT not set; source tools/mina4mac_env.sh first" >&2
+    exit 2
+fi
+_mina4mac_profiles_dir="${MINA4MAC_ROOT}/tools/test-profiles"
 
-# Load the named profile, or default to base
-profile_name="${1:-base}"
+# Load the named profile from environment, or default to base
+profile_name="${PROFILE:-base}"
 profile_file="${_mina4mac_profiles_dir}/${profile_name}"
 
 if [ ! -f "$profile_file" ]; then
