@@ -106,7 +106,8 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 - TTY-less dialog paths verified (2026-12-09): osascript Yes/No dialogs and the folder picker
   render without a TTY and were answered/dismissed through the accessibility tree; the cancel
   path exits 1 with a clear message.
-- GUI self-test `tools/gui_smoke.sh` passes 5/5; mod-cli install/enable/disable/remove leaves
+- GUI self-test `tools/gui_smoke.sh` passes 5/5 on an unlocked session (2026-12-10: it cannot run at
+  the login window -- locked sessions neither realize app windows nor accept synthetic input); mod-cli install/enable/disable/remove leaves
   no ghosts in save configs; doctor and the CI lint replica are green.
 - **Still untested:** the wrapper's wizard path on a genuinely clean machine (needs a machine
   without the install) and a real Steam-client depot download (needs a logged-in Steam; this

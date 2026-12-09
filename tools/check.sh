@@ -162,11 +162,19 @@ else
 fi
 
 # The launcher opens a window; with the display asleep (or on an unattended launch) it can block in SDL_GL_SwapWindow,
-# hence the timeout. SDL turns SIGTERM into a quit event that a stalled main loop never reads, so -k follows with SIGKILL.
+# hence the cap. SDL turns SIGTERM into a quit event that a stalled main loop never reads, so SIGKILL must follow.
+# macOS's /usr/bin/timeout did not escalate to its -k against exactly that stall (observed 2026-12-10: a 32-minute
+# hang with the display asleep), so the escalation is by hand: cap, TERM, a moment, KILL, reap.
 # The scripted clicks pick New Game, then the first game mode (window points of the default 1280x720 window): the
 # leads are past the ~15 s the game takes to settle (tools/determinism.sh waits the same), and the scheduled quit
-# action ends the run on its own, so the timeout is a backstop for a launch that hung, not the usual way out.
-NOITAFORGE_CLICKS="20:639,352;25:445,250;50:quit" timeout -k 5 75 build/noitaforge >"$LOG/launcher.log" 2>&1
+# action ends the run on its own, so the cap is a backstop for a launch that hung, not the usual way out.
+NOITAFORGE_CLICKS="20:639,352;25:445,250;50:quit" build/noitaforge >"$LOG/launcher.log" 2>&1 &
+LPID=$!
+for _ in $(seq 1 160); do kill -0 "$LPID" 2>/dev/null || break; sleep 0.5; done
+kill -TERM "$LPID" 2>/dev/null || true
+for _ in 1 2 3 4 5; do kill -0 "$LPID" 2>/dev/null || break; sleep 0.2; done
+kill -KILL "$LPID" 2>/dev/null || true
+wait "$LPID"
 rc=$?
 stop=$(grep -m1 -E '^(unimplemented|unimpl|no function|guest)' "$LOG/launcher.log" || tail -1 "$LOG/launcher.log")
 echo "launcher: exit $rc, $stop"
