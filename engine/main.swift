@@ -143,6 +143,9 @@ func computeRegsum(_ mod: String, _ dis: Dis) -> [String: RegsumSummary] {
     let extern = externSummaries(mod, dis, cache: [:])
     let prog = Program(mod, dis)
     prog.syncOverride = "full"
+    // Warm the memory-ordering cache on the calling thread first: the lifts below run across all
+    // cores and isOrdered would otherwise lazily fill it from several at once.
+    prog.isOrdered(prog.tLo)
     let starts = startsOf(prog)
     var facts = [UInt32: RegsumFacts](minimumCapacity: starts.count)
     // Each lift reads only its own body and writes only its own facts, so the pass runs across
