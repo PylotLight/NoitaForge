@@ -33,7 +33,7 @@ let pts: [NSPoint] = [
     P(328, 514),
 ]
 // Scale the mark up: at 16 px the silhouette still has to read.
-let grown = pts.map { P(512 + ($0.x - 512) * 1.25, 452 + ($0.y - 452) * 1.25) }
+let grown = pts.map { P(512 + ($0.x - 512) * 1.45, 460 + ($0.y - 460) * 1.45) }
 anvil.move(to: grown[0])
 for q in grown.dropFirst() { anvil.line(to: q) }
 anvil.close()
