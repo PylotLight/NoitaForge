@@ -37,7 +37,7 @@ Culture constraints that shape every choice below:
 On a clean Mac (no repo, no game install, no build tools beyond what the wizard installs):
 
 1. Install the app: drag from the DMG (or `brew install --cask` later).
-2. First launch: the wizard (`tools/first_run.sh`, bundled via
+2. First launch: the wizard (`tools/wizard.swift`, bundled as a native binary via
    `package_app.sh --bundle-pipeline`) walks deps → licensed Windows files (Steam console copy
    or GOG offline installer, sha-checked) → optional FMOD → build the runtime from the user's
    exe → record the game dir in `~/Library/Application Support/noitaforge/noita`.
