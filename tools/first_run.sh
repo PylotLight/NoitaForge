@@ -4,6 +4,8 @@
 # failure picks up where it stopped. Steps: deps, game files, sound (optional), build, handoff.
 #
 #   tools/first_run.sh            interactive: prompts on a TTY, macOS dialogs without one
+#   tools/first_run.sh --game-dir DIR --fmod sound.dmg --yes
+#                                 fully automated: no prompts at all (scriptable, CI-friendly)
 #   MINA4MAC_NONINTERACTIVE=1     print the exact commands for anything unsatisfied and exit 1
 #
 # The game dir, once found, is written to ~/.mina4macrc (tools/mina4mac_env.sh reads it), so neither the
@@ -19,6 +21,16 @@ PIPE=${MINA4MAC_PIPELINE:-$ROOT}
 # the wizard run with a bundle's PIPE would check and rewrite the REPO's build.
 [ -f "$PIPE/tools/build_all.py" ] && ROOT="$PIPE"
 NI=${MINA4MAC_NONINTERACTIVE:-0}
+GAME_ARG="" FMOD_ARG="" YES=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+    --game-dir) GAME_ARG=${2:?--game-dir needs a path}; shift ;;
+    --fmod)     FMOD_ARG=${2:?--fmod needs a path}; shift ;;
+    -y|--yes)   YES=1 ;;
+    *)          echo "first-run: unknown argument: $1" >&2; exit 2 ;;
+    esac
+    shift
+done
 
 say()  { echo "first-run: $*"; }
 die()  { echo "first-run: $*" >&2; exit 1; }
@@ -59,7 +71,7 @@ say "deps ok (clang; runner: ${PY[*]})"
 
 # --- 2. game files: the user's own licensed install, pinned-build checked ----------------------------
 . "$PIPE/tools/mina4mac_env.sh" 2>/dev/null || true
-GAME=${MINA4MAC_GAME_DIR:-}
+GAME=${GAME_ARG:-${MINA4MAC_GAME_DIR:-}}
 if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
     say "no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed."
     if [ "$NI" = 1 ]; then die "set MINA4MAC_GAME_DIR (see README: Steam console copy or GOG offline installer)"; fi
@@ -81,7 +93,12 @@ say "game dir recorded in ~/.mina4macrc"
 # --- 3. sound (optional): FMOD dylibs from a user-owned installer -----------------------------------
 if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
     say "sound is optional (silent stub without it). FMOD needs your own Mac installer from fmood.com."
-    if [ "$NI" != 1 ] && confirm "set up FMOD sound now?"; then
+    if [ -n "$FMOD_ARG" ]; then
+        [ -f "$FMOD_ARG" ] || die "no file at $FMOD_ARG"
+        "$PIPE/tools/setup_fmod.sh" "$FMOD_ARG" || die "setup_fmod failed"
+    elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
+        say "sound: skipped (silent stub; run tools/setup_fmod.sh <dmg> later for audio)"
+    elif confirm "set up FMOD sound now?"; then
         dmg=$(pick_file "fmodstudioapi201XXmac-installer.dmg")
         [ -f "$dmg" ] && "$PIPE/tools/setup_fmod.sh" "$dmg" || say "skipped (no dmg given)"
     else say "skipped"; fi
@@ -98,6 +115,16 @@ if [ -x "$ROOT/build/mina4mac" ]; then
 else
     [ "$NI" = 1 ] && die "run: tools/mina4mac.sh build"
     say "building the runtime from your files (a few minutes; the window stays responsive)."
+    # The same prerequisites package_app.sh applies: cached analysis (discover.pkl, ...) is per
+    # noita.exe, so drop it when the exe changes, and discover what is missing.
+    EXE_SHA=$(shasum -a 256 "$GAME/noita.exe" | cut -d' ' -f1)
+    if [ "$(cat "$ROOT/build/noita/exe.sha256" 2>/dev/null)" != "$EXE_SHA" ]; then
+        rm -rf "$ROOT/build/noita"
+        mkdir -p "$ROOT/build/noita" && echo "$EXE_SHA" >"$ROOT/build/noita/exe.sha256"
+    fi
+    for m in noita msvcp120; do
+        [ -f "$ROOT/build/$m/discover.pkl" ] || "${PY[@]}" "$PIPE/tools/discover.py" "$m" || die "discover $m failed"
+    done
     MINA4MAC_GAME_DIR="$GAME" "${PY[@]}" "$PIPE/tools/build_all.py" || die "build failed"
 fi
 # Inside an app bundle: repoint the built binary's SDL paths at the bundle's Frameworks and ad-hoc
