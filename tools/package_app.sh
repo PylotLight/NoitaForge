@@ -11,7 +11,7 @@
 #   $MINA4MAC_BUILD_ARGS: extra tools/build_all.py arguments, e.g. "--sync check"
 #   output: $MINA4MAC_APP, default build/Noita.app (gitignored; copy it anywhere, e.g. ~/Applications)
 #   --no-build: reuse the existing build/mina4mac (it must have been built from the same exe)
-#   --bundle-pipeline: ship tools/, runtime/, third_party/luajit and the manifests inside the app
+#   --bundle-pipeline: ship tools/, runtime/, third_party/ (luajit, Khronos gl.xml) and the manifests inside the app
 #     (Resources/pipeline), so a clean machine needs no repo clone: the wrapper runs
 #     tools/first_run.sh (guided deps/game/sound/build) when the install or the build is missing.
 #     Derived artifacts (build/) are never bundled; first_run builds them from the user's own exe.
@@ -181,8 +181,7 @@ if [ $BUNDLE = 1 ]; then
     # (build/, caches) are excluded: first_run builds them from the user's own licensed exe.
     mkdir -p "$C/Resources/pipeline/third_party"
     rsync -a --exclude build --exclude __pycache__ --exclude .git --exclude '*.pkl' --exclude '*.profraw' \
-        tools runtime docs pyproject.toml uv.lock "$C/Resources/pipeline/"
-    rsync -a --exclude .git third_party/luajit "$C/Resources/pipeline/third_party/"
+        tools runtime docs pyproject.toml uv.lock third_party "$C/Resources/pipeline/"
 fi
 if [ $SETUP = 1 ]; then
     # A CPython 3.13 venv with the pipeline's three deps (capstone, pefile, unicorn), so a clean machine
