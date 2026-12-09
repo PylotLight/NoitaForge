@@ -312,106 +312,110 @@ struct ContentView: View {
     @StateObject var s = Setup()
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("NoitaForge setup").font(.system(size: 17, weight: .semibold))
-                Divider().padding(.vertical, 5)
-                // The flow scrolls inside the card so a tall state (Advanced expanded, a long
-                // question, the Steam card) never clips the window; the actions stay pinned.
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
-                        ForEach(kSteps) { step in
-                            StepRow(step: step, status: s.statuses[step.id] ?? "")
+            card
+            logPane
+        }
+        .padding(16)
+        // The content's minimum tracks what is on screen: snug around the card with the log
+        // hidden, room for both panes with it shown. fitWindow() animates the actual resize.
+        .frame(minWidth: s.showLog ? 640 : 380, minHeight: 540)
+        .onAppear {
+            // A raw binary launched from a shell is not a registered foreground app; claim it so the
+            // window is actually visible and activatable (bundled launches get this from Info.plist).
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            makeWindowGlass()
+            // the window may not exist yet at onAppear; the guard makes repeats safe
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { makeWindowGlass() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { makeWindowGlass() }
+        }
+    }
+
+    // The setup card: the flow scrolls inside it (tall states never clip the window) and the
+    // action buttons stay pinned at the bottom. Advanced expands into a taller window.
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("NoitaForge setup").font(.system(size: 17, weight: .semibold))
+            Divider().padding(.vertical, 5)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(kSteps) { step in
+                        StepRow(step: step, status: s.statuses[step.id] ?? "")
+                    }
+                    if s.running {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("working…").font(.system(size: 11))
+                            Spacer()
+                            Text(s.elapsedString()).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
                         }
-                        if s.running {
+                    }
+                    if let bp = s.buildProg {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ProgressView(value: bp)
+                            Text(s.buildStage)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    // Questions and the Steam card sit with the flow they answer; the action
+                    // buttons below are pinned. The wizard's osascript dialogs only exist for
+                    // terminal and headless runs.
+                    if let cmd = s.steamCmd {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Download Noita through Steam").font(.system(size: 13, weight: .semibold))
+                            Text("Steam's console is open (the CONSOLE tab). Paste the command below into it (Cmd+V, Enter) and let it download. This window watches the download and continues by itself once it lands -- or press Continue when you are sure it has finished.")
+                                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text("working…").font(.system(size: 11))
-                                Spacer()
-                                Text(s.elapsedString()).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                                Text(cmd).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+                                    .padding(6).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(cmd, forType: .string)
+                                } label: {
+                                    Label("Copy", systemImage: "doc.on.doc").font(.system(size: 11))
+                                }
+                                .buttonStyle(.plain).foregroundStyle(.secondary)
                             }
+                            Text(s.steamStat).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            GlassButton(title: "I'm done — continue", system: "checkmark.circle", action: { s.answer("done") })
                         }
-                        if let bp = s.buildProg {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ProgressView(value: bp)
-                                Text(s.buildStage)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        // Questions and the Steam card sit with the flow they answer; the
-                        // action buttons below are pinned to the card's bottom.
-        if let cmd = s.steamCmd {
-            // The Steam download, entirely app-managed: Steam is open and ready, the
-            // paste command is here with a copy button, the download status updates
-            // live, and Continue lets the user say they are done. The wizard also
-            // continues by itself the moment the depot lands.
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Download Noita through Steam")
-                    .font(.system(size: 13, weight: .semibold))
-                Text("Steam's console is open (the CONSOLE tab). Paste the command below into it (Cmd+V, Enter) and let it download. This window watches the download and continues by itself once it lands -- or press Continue when you are sure it has finished.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    Text(cmd)
-                        .font(.system(size: 11, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(6)
+                        .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(cmd, forType: .string)
-                    } label: {
-                        Label("Copy", systemImage: "doc.on.doc").font(.system(size: 11))
+                    } else if let q = s.question {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(q.prompt).font(.system(size: 13, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+                            switch q {
+                            case .choice(_, let opts):
+                                ForEach(opts, id: \.self) { o in
+                                    GlassButton(title: o, system: "arrow.right.circle", action: { s.answer(o) })
+                                }
+                            case .confirm:
+                                HStack(spacing: 6) {
+                                    GlassButton(title: "Yes", system: "checkmark", action: { s.answer("y") })
+                                    GlassButton(title: "No", system: "xmark", action: { s.answer("n") })
+                                }
+                            case .text(let prompt):
+                                TextAsk(prompt: prompt, onSubmit: { s.answer($0) })
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
                 }
-                Text(s.steamStat)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                GlassButton(title: "I'm done — continue", system: "checkmark.circle", action: { s.answer("done") })
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-                } else if let q = s.question {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(q.prompt)
-                    .font(.system(size: 13, weight: .semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                switch q {
-                case .choice(_, let opts):
-                    ForEach(opts, id: \.self) { o in
-                        GlassButton(title: o, system: "arrow.right.circle", action: { s.answer(o) })
-                    }
-                case .confirm:
-                    HStack(spacing: 6) {
-                        GlassButton(title: "Yes", system: "checkmark", action: { s.answer("y") })
-                        GlassButton(title: "No", system: "xmark", action: { s.answer("n") })
-                    }
-                case .text(let prompt):
-                    TextAsk(prompt: prompt, onSubmit: { s.answer($0) })
-                }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(maxHeight: .infinity)
-                if !s.running {
+            .frame(maxHeight: .infinity)
+            if !s.running {
                 VStack(spacing: 6) {
                     GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run([]) }, primary: true)
                     if s.statuses["game"] == "done" && s.statuses["build"] == "done" {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
                             Text("Setup complete — close this window and open Noita again to play")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.vertical, 2)
                     }
@@ -425,30 +429,36 @@ struct ContentView: View {
                             GlassButton(title: "Open Steam console", system: "terminal", action: { s.open("steam://open/console") })
                         }
                         .padding(.top, 4)
+                    } label: {
+                        Text("Advanced")
                     }
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                     .tint(.secondary)
                     .padding(.top, 2)
                 }
-                }
-                HStack {
-                    Spacer()
-                    Button(action: { s.showLog.toggle() }) {
-                        Label(s.showLog ? "Hide logs" : "Logs", systemImage: s.showLog ? "chevron.down.square" : "chevron.up.square")
-                            .font(.system(size: 11))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .help("Debug view: the wizard's raw output")
-                }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 30)   // clear the traffic lights, which float over the glass
-            .padding(.bottom, 14)
-            .frame(width: 340)
-            .glassEffect(in: .rect(cornerRadius: 22))
+            HStack {
+                Spacer()
+                Button(action: { s.showLog.toggle() }) {
+                    Label(s.showLog ? "Hide logs" : "Logs", systemImage: s.showLog ? "chevron.down.square" : "chevron.up.square")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Debug view: the wizard's raw output")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 30)   // clear the traffic lights, which float over the glass
+        .padding(.bottom, 14)
+        .frame(width: 340)
+        .glassEffect(in: .rect(cornerRadius: 22))
+    }
 
+    // The debug log: big enough to read, scrolls, and follows the newest line.
+    private var logPane: some View {
+        Group {
             if s.showLog {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -481,20 +491,6 @@ struct ContentView: View {
                 .frame(minWidth: 240, idealWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
                 .glassEffect(in: .rect(cornerRadius: 22))
             }
-        }
-        .padding(16)
-        // The content's minimum tracks what is on screen: snug around the card with the log
-        // hidden, room for both panes with it shown. fitWindow() animates the actual resize.
-        .frame(minWidth: s.showLog ? 640 : 380, minHeight: 540)
-        .onAppear {
-            // A raw binary launched from a shell is not a registered foreground app; claim it so the
-            // window is actually visible and activatable (bundled launches get this from Info.plist).
-            NSApp.setActivationPolicy(.regular)
-            NSApp.activate(ignoringOtherApps: true)
-            makeWindowGlass()
-            // the window may not exist yet at onAppear; the guard makes repeats safe
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { makeWindowGlass() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { makeWindowGlass() }
         }
     }
 }
