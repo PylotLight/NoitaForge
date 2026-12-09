@@ -65,13 +65,17 @@ python when present and guide when not).
    solved by shipping the interpreter, not by rewriting the analysis.
 5. **Long-term architecture note**: a runtime x86 emulator/JIT would let a shipped binary
    simply *load* user assets with no local build at all. Multi-year project; parked, not planned.
-6. **GUI layer: GPUIX** (github.com/remorses/gpuix, Apache-2.0): React/Solid over Zed's GPUI,
-   painted by Metal/DirectX/Vulkan, no Electron, runs on Bun or Node. The setup wizard and the
-   companion GUI are React/Solid trees over GPUIX that call the *same* scripts the CLI runs, so
-   CLI-first culture survives a GUI. First increment after the MVP PoC, with two caveats on
-   record: GPUIX is pre-1.0 (API churn) and bundling a Bun runtime adds app weight. An earlier
-   note in this project's history called GPUIX fabricated; that note was wrong and is corrected
-   here (repo: remorses/gpuix, ~3.1k stars at time of writing).
+6. **GUI layer: native SwiftUI glass app** (supersedes the GPUIX candidate, 2026-12-09). The
+   shipped face is `tools/setup_gui/SetupApp.swift`, compiled by `tools/build_setup_gui.sh`:
+   SwiftUI over the system glass material (macOS 26+ `.glassEffect`, transparent window with a
+   behind-window vibrancy view), no runtime dependency, ~280 KB. It shells out to the *same*
+   wizard the CLI runs and tails its machine-readable progress (`build/wizard_progress.tsv`),
+   so CLI-first culture survives the GUI. GPUIX (github.com/remorses/gpuix, Apache-2.0, React/Solid
+   over Zed's GPUI) remains the cross-platform candidate if a non-macOS face is ever wanted; it
+   was set aside because this app is macOS-only, the system glass is free, and a pre-1.0
+   dependency plus a Bun runtime is app weight for nothing. An earlier note in this project's
+   history called GPUIX fabricated; that note was wrong and is corrected here (repo:
+   remorses/gpuix, ~3.1k stars).
 
 ## Feature inventory (exists today)
 
@@ -103,3 +107,6 @@ python when present and guide when not).
   the slimming phases, and the feature inventory from the ongoing sessions.
 - 2026-12-09: corrected — GPUIX is real (remorses/gpuix); the earlier "fabricated framework"
   note was wrong. GPUIX named as the GUI layer for the wizard/companion, after the MVP PoC.
+- 2026-12-09: GUI layer decided — native SwiftUI glass app (`tools/setup_gui`), GPUIX kept on
+  record as the cross-platform candidate only. First build verified on screen: glass panels, live
+  wizard status, bundled into Noita.app and launched via LaunchServices from a fresh bundle.

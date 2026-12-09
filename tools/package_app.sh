@@ -153,6 +153,12 @@ BIN="\$C/MacOS/mina4mac"
 D="\${MINA4MAC_GAME_DIR:-\$HOME/Games/Noita}"
 if [ ! -f "\$D/noita.exe" ] || [ ! -x "\$BIN" ]; then
     PIPE="\$C/Resources/pipeline"
+    if [ -x "\$C/MacOS/Setup" ]; then
+        # Glass setup UI: the same wizard with a visible face. Once the runtime build exists the
+        # next launch falls through to the game; nothing here blocks on the GUI being present.
+        export MINA4MAC_PIPELINE="\$PIPE"
+        exec "\$C/MacOS/Setup"
+    fi
     if [ -x "\$PIPE/tools/first_run.sh" ]; then
         # Guided first-run setup, the published-app path: deps, game files, sound, build. It records the
         # game dir in ~/.mina4macrc; re-resolve it here because this launch exported the stale one.
@@ -196,6 +202,16 @@ if [ $SETUP = 1 ]; then
     cp -R "$pyroot" "$C/Resources/pipeline/tools/python"
     "$C/Resources/pipeline/tools/python/bin/python3" -m venv "$C/Resources/pipeline/venv"
     "$C/Resources/pipeline/venv/bin/pip" install -q capstone pefile unicorn
+    # The glass setup UI (SwiftUI over the system glass material): the visible face of first_run.sh.
+    # A packing machine without swiftc simply ships without it; the wrapper then falls back to the
+    # headless wizard, which does everything this window does.
+    if xcrun --find swiftc >/dev/null 2>&1; then
+        if tools/build_setup_gui.sh >/dev/null 2>&1; then
+            cp build/gui/Setup "$C/MacOS/Setup"
+        else
+            echo "warning: GUI compile failed; the bundle ships the headless wizard"
+        fi
+    fi
 fi
 
 cat >"$C/Info.plist" <<EOF

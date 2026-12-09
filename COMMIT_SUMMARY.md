@@ -20,6 +20,11 @@ removed, and why, so release docs never advertise something that isn't there.
 - **Guided first-run setup** — `tools/first_run.sh`: deps / game files / sound / build steps,
   TTY prompts or macOS dialogs, records the game dir in `~/.mina4macrc`; the packaged wrapper
   runs it when the install or the build is missing. See docs/RELEASE.md for the release plan.
+- **Glass setup window** — `tools/setup_gui/SetupApp.swift` + `tools/build_setup_gui.sh`: SwiftUI
+  over the system glass material (macOS 26+), ~280 KB, no runtime dependency; shells out to the
+  same wizard and tails `build/wizard_progress.tsv`. Shipped as `Contents/MacOS/Setup` in
+  `--setup-app` bundles; the wrapper execs it on first run. See docs/APP-MAP.md for the lay of
+  the land.
 - **Benchmarking** — `tools/perfbench.sh` (flood/heavy/jungle scenes, Wine comparison, fresh-world
   runs), `tools/perfab.sh` (interleaved ABBA A/B of two binaries), `tools/ab_vsync.sh` (same for
   MINA4MAC_VSYNC via per-side wrappers), `tools/perfprof.sh`/`perfprof.py`, `tools/playprof.sh`.

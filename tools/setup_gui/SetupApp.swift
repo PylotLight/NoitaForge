@@ -1,0 +1,254 @@
+// The glass setup app: the face of tools/first_run.sh, not a replacement for it.
+// Every button shells out to the wizard with its documented flags; progress is read back from
+// build/wizard_progress.tsv (the machine-readable twin the wizard writes), so a human watching
+// here sees exactly what the script reports. Kept deliberately small: if the GUI dies, the CLI
+// path still does everything.
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+struct Step: Identifiable { let id, title: String }
+
+let kSteps: [Step] = [
+    Step(id: "game", title: "Game files (your licensed copy)"),
+    Step(id: "sound", title: "Sound (optional FMOD)"),
+    Step(id: "steam", title: "Steam features (optional dylib)"),
+    Step(id: "build", title: "Build the runtime from your files"),
+]
+
+@MainActor
+final class Setup: ObservableObject {
+    @Published var statuses: [String: String] = [:]
+    @Published var log = ""
+    @Published var running = false
+    @Published var steamSheet = false
+    @Published var su = ""; @Published var sp = ""; @Published var sg = ""
+    let pipeline: String
+    private var proc: Process?
+    private var timer: Timer?
+
+    init() {
+        let env = ProcessInfo.processInfo.environment
+        pipeline = env["MINA4MAC_PIPELINE"] ??
+            ((env["HOME"] ?? "") + "/repos/Personal/mina4mac")
+        poll()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.poll() }
+        }
+    }
+
+    func poll() {  // tail of the wizard's machine-readable progress
+        let tsv = pipeline + "/build/wizard_progress.tsv"
+        guard let text = try? String(contentsOfFile: tsv, encoding: .utf8) else { return }
+        var s: [String: String] = [:]
+        for line in text.split(separator: "\n") {
+            let f = line.split(separator: "\t")
+            if f.count >= 3 { s[f[1].description] = f[2].description }
+        }
+        statuses = s
+    }
+
+    func run(_ args: [String], env: [String: String] = [:]) {
+        guard !running else { return }
+        let script = pipeline + "/tools/first_run.sh"
+        guard FileManager.default.isExecutableFile(atPath: script) else {
+            log += "no wizard at \(script)\n"; return
+        }
+        running = true
+        log += "\n$ first_run.sh \(args.joined(separator: " "))\n"
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: script)
+        p.arguments = args
+        var e = ProcessInfo.processInfo.environment
+        e["MINA4MAC_PIPELINE"] = pipeline
+        for (k, v) in env { e[k] = v }
+        p.environment = e
+        let pipe = Pipe()
+        p.standardOutput = pipe; p.standardError = pipe
+        pipe.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            if !d.isEmpty, let s = String(data: d, encoding: .utf8) {
+                Task { @MainActor in self.log += s; if self.log.count > 200_000 { self.log = String(self.log.suffix(100_000)) } }
+            }
+        }
+        p.terminationHandler = { [weak self] t in
+            Task { @MainActor in
+                self?.running = false
+                self?.log += "\n(exit \(t.terminationStatus))\n"
+                self?.poll()
+            }
+        }
+        proc = p
+        do { try p.run() } catch { log += "spawn failed: \(error)\n"; running = false }
+    }
+
+    func open(_ url: String) {
+        if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+    }
+
+    func pickDirectories(_ done: @escaping (String) -> Void) {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false
+        if p.runModal() == .OK, let u = p.url { done(u.path) }
+    }
+    func pickFiles(_ exts: [String], _ done: @escaping (String) -> Void) {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = false; p.canChooseFiles = true; p.allowsMultipleSelection = false
+        if !exts.isEmpty { p.allowedContentTypes = exts.compactMap { UTType(filenameExtension: $0) } }
+        if p.runModal() == .OK, let u = p.url { done(u.path) }
+    }
+}
+
+struct StepRow: View {
+    let step: Step
+    let status: String
+    var body: some View {
+        HStack(spacing: 10) {
+            icon
+            Text(step.title).font(.system(size: 13, weight: .medium))
+            Spacer()
+        }
+        .padding(.vertical, 4)
+    }
+    @ViewBuilder var icon: some View {
+        switch status {
+        case "running": ProgressView().controlSize(.small)
+        case "done": Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case "failed": Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+        default: Image(systemName: "circle").foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct GlassButton: View {
+    let title: String
+    let system: String
+    let action: () -> Void
+    var primary = false
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: system)
+                Text(title)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+        }
+        .buttonStyle(.glassProminent)
+        .tint(primary ? .accentColor : .clear)
+    }
+}
+
+struct ContentView: View {
+    @StateObject var s = Setup()
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("mina4mac setup").font(.system(size: 17, weight: .semibold))
+                Text("Runs tools/first_run.sh — the CLI path does everything this window does.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                Divider().padding(.vertical, 5)
+                ForEach(kSteps) { step in
+                    StepRow(step: step, status: s.statuses[step.id] ?? "")
+                }
+                if s.running { HStack { ProgressView().controlSize(.small); Text("working…").font(.system(size: 11)) } }
+                Spacer()
+                VStack(spacing: 6) {
+                    GlassButton(title: "Run full setup", system: "sparkles", action: { s.run(["--yes"]) }, primary: true)
+                    GlassButton(title: "Game folder…", system: "folder", action: { s.pickDirectories { s.run(["--game-dir", $0]) } })
+                    GlassButton(title: "GOG installer…", system: "shippingbox", action: { s.pickFiles(["exe", "zip"]) { s.run(["--gog", $0]) } })
+                    GlassButton(title: "FMOD dmg…", system: "speaker.wave.2", action: { s.pickFiles(["dmg"]) { s.run(["--fmod", $0]) } })
+                    GlassButton(title: "Steam dylib…", system: "gamecontroller", action: { s.pickFiles(["dylib"]) { s.run(["--steam-dylib", $0]) } })
+                    GlassButton(title: "Steam login…", system: "person.crop.circle", action: { s.steamSheet = true })
+                    GlassButton(title: "Open Steam console", system: "terminal", action: { s.open("steam://open/console") })
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 30)   // clear the traffic lights, which float over the glass
+            .padding(.bottom, 14)
+            .frame(width: 340)
+            .glassEffect(in: .rect(cornerRadius: 22))
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("output").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                ScrollView {
+                    Text(s.log)
+                        .font(.system(size: 10, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .padding(14)
+            .glassEffect(in: .rect(cornerRadius: 22))
+        }
+        .padding(16)
+        .frame(minWidth: 860, minHeight: 540)
+        .sheet(isPresented: $s.steamSheet) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Steam credentials stay in the child process and steamcmd's saved login — this app never writes them to disk.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                TextField("steam user", text: $s.su)
+                SecureField("steam pass", text: $s.sp)
+                TextField("steam guard code (first login only)", text: $s.sg)
+                HStack {
+                    Button("Cancel") { s.steamSheet = false }
+                    Button("Download depot") {
+                        s.steamSheet = false
+                        s.run(["--steam-login"], env: ["MINA4MAC_STEAM_USER": s.su,
+                                                      "MINA4MAC_STEAM_PASS": s.sp,
+                                                      "MINA4MAC_STEAM_GUARD": s.sg])
+                    }.buttonStyle(.glassProminent)
+                }
+            }
+            .padding(20).frame(width: 380)
+        }
+        .onAppear {
+            // A raw binary launched from a shell is not a registered foreground app; claim it so the
+            // window is actually visible and activatable (bundled launches get this from Info.plist).
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            makeWindowGlass()
+            // the window may not exist yet at onAppear; the guard makes repeats safe
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { makeWindowGlass() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { makeWindowGlass() }
+        }
+    }
+}
+
+// Real desktop glass: the window's content view becomes a plain container holding a behind-window
+// vibrancy view, with the SwiftUI hosting view re-parented on top of it. Adding the effect view
+// inside the hosting view instead would paint the material over the content (observed: grey box).
+func makeWindowGlass() {
+    DispatchQueue.main.async {
+        guard let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) else { return }
+        guard let host = w.contentView else { return }
+        guard !host.subviews.contains(where: { $0 is NSVisualEffectView }) else { return }  // already reparented
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.titleVisibility = .hidden
+        w.titlebarAppearsTransparent = true
+        let container = NSView(frame: host.bounds)
+        container.autoresizingMask = [.width, .height]
+        w.contentView = container
+        let effect = NSVisualEffectView(frame: container.bounds)
+        effect.autoresizingMask = [.width, .height]
+        effect.material = .hudWindow
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        container.addSubview(effect)
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+    }
+}
+
+@main
+struct SetupApp: App {
+    var body: some Scene {
+        WindowGroup("Noita setup") {
+            ContentView()
+                .containerBackground(for: .window) { Color.clear }  // let the desktop blur through
+        }
+        .windowResizability(.contentSize)
+    }
+}
