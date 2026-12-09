@@ -40,9 +40,12 @@ Readings, with the caveats that come with N=2:
    irrelevant), then `tools/ab_vsync.sh heavy:3 jungle:3`.
 2. **N.** Two pairs per side gives clean ranges but a thin median. Four pairs (the original plan)
    costs ~25 min of idle machine.
-3. **Whether `late` should stay the default.** It is >= sdl on fps and cpu-p95 everywhere measured,
-   by a margin too small to carry the headline claim on its own. Keeping it is defensible on the
-   measured numbers; the +33-43% figure should not be quoted anywhere until it reproduces.
+3. **Whether `late` should stay the default.** Decided: it stays. It is >= sdl on fps and
+   cpu-p95 everywhere measured (2026-12-09 quick pass, disjoint ranges on heavy and jungle), and
+   the hang analysis (PLAN5 Phase 18b) shows SDL's own interval-1 wait can freeze the process
+   with no tick, which our paced swap cannot. The +33-43% figure stays unquotable until a
+   120 Hz / uncapped run reproduces it (items 1-2 above, still open: they need the display
+   changed and an idle machine).
 
 ## Recipe and data
 

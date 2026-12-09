@@ -611,6 +611,10 @@ struct ContentView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.pinnedH = $0 }
             }
             HStack {
+                // A small version tag, so a bug report can say which build it came from.
+                if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
+                    Text("v\(v)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                }
                 Spacer()
                 Button(action: { s.showLog.toggle() }) {
                     Label(s.showLog ? "Hide logs" : "Logs", systemImage: s.showLog ? "chevron.down.square" : "chevron.up.square")

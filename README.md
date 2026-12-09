@@ -128,7 +128,8 @@ them; when it isn't, the Python side is the ground truth.
 (msvcp120 first; noita's externs read its cache) → chunked lift (128 round-robin chunks) →
 `decls.h`/`table.c`/bridge generators → parallel clang (`-O2`, ThinLTO) → luajit → three links
 (harness, bench, launcher). Lift chunks cache on (starts, params, `LIFT_VERSION`); objects cache on
-source content **and** compile flags; a warm build is link-only. `@@build <pct> <stage> <detail>`
+source content **and** compile flags; register-preservation summaries cache per engine build and
+lift across all cores (cold ~18 s, was 68 s); a warm build is link-only. `@@build <pct> <stage> <detail>`
 lines on stdout drive the glass app's progress bar.
 
 ### Environment & state
