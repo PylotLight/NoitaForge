@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Build Noita.app from the user's own Noita install. The recompiled code is derived from the game, so it is
 # never shipped: this runs the discover/lift/build pipeline locally against the install's noita.exe and
-# msvcp120.dll, then wraps build/coven in an app bundle that runs the game from that install (it copies
+# msvcp120.dll, then wraps build/noitaforge in an app bundle that runs the game from that install (it copies
 # no game files; binaries and data/ are read in place, and logger.txt is written there, as on Windows).
-# Saves live under ~/Library/Application Support/coven/. The launcher log goes to ~/Library/Logs/coven.log
-# (the previous launches' in coven.log.1 to .5, newest first).
+# Saves live under ~/Library/Application Support/noitaforge/. The launcher log goes to ~/Library/Logs/noitaforge.log
+# (the previous launches' in noitaforge.log.1 to .5, newest first).
 # Usage: tools/package_app.sh [--no-build] [--fps] [--telemetry] [--bundle-pipeline] [install dir]
-#   install: $1, defaulting to the configured game dir (tools/coven_env.sh: env COVEN_GAME_DIR or the
-#     NOITA_DIR alias, then .covenrc, then $HOME/Games/Noita)
-#   $COVEN_BUILD_ARGS: extra engine build arguments, e.g. "--sync check"
-#   output: $COVEN_APP, default build/Coven.app (gitignored; copy it anywhere, e.g. ~/Applications)
-#   --no-build: reuse the existing build/coven (it must have been built from the same exe)
+#   install: $1, defaulting to the configured game dir (tools/noitaforge_env.sh: env NOITAFORGE_GAME_DIR or the
+#     NOITA_DIR alias, then .noitaforgerc, then $HOME/Games/Noita)
+#   $NOITAFORGE_BUILD_ARGS: extra engine build arguments, e.g. "--sync check"
+#   output: $NOITAFORGE_APP, default build/NoitaForge.app (gitignored; copy it anywhere, e.g. ~/Applications)
+#   --no-build: reuse the existing build/noitaforge (it must have been built from the same exe)
 #   --bundle-pipeline: ship tools/, runtime/, third_party/ (luajit, Khronos gl.xml), the native engine
 #     (Resources/pipeline/build/engine) and the manifests inside the app, so a clean machine needs no
 #     repo clone: the wrapper runs
@@ -20,7 +20,7 @@
 #     packaging machine, no derived binary inside (it cannot ship), SDL headers+dylibs and the native
 #     engine bundled so the wizard can build on a clean machine with only Command Line Tools. This is
 #     the artifact tools/make_dmg.sh turns into the release DMG.
-#   --fps: the app shows fps and the worst frame time in the window title (COVEN_FPS=1; not in fullscreen)
+#   --fps: the app shows fps and the worst frame time in the window title (NOITAFORGE_FPS=1; not in fullscreen)
 #   --telemetry: --fps, plus the playtest mod tools/telemetry, installed into the install's mods/ and enabled in
 #     the app's save, so each [fps] line in the log also names the frame, biome, position and nearby entities
 #     (the game drops mods it can't find from the save's list, so run this again after benchmark runs in the game dir)
@@ -28,21 +28,21 @@
 # For the Steam build, also libsteam_api.dylib if tools/setup_steam.sh ran (else the game runs offline).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. tools/coven_env.sh
+. tools/noitaforge_env.sh
 BUILD=1 FPS= TELEMETRY=0 BUNDLE=0 SETUP=0
 while [ $# -gt 0 ]; do
     case "$1" in
     --no-build) BUILD=0 ;;
     --bundle-pipeline) BUNDLE=1 ;;
     --setup-app) SETUP=1; BUNDLE=1 ;;
-    --fps) FPS='export COVEN_FPS="${COVEN_FPS:-1}"' ;;
-    --telemetry) FPS='export COVEN_FPS="${COVEN_FPS:-1}"' TELEMETRY=1 ;;
+    --fps) FPS='export NOITAFORGE_FPS="${NOITAFORGE_FPS:-1}"' ;;
+    --telemetry) FPS='export NOITAFORGE_FPS="${NOITAFORGE_FPS:-1}"' TELEMETRY=1 ;;
     *) break ;;
     esac
     shift
 done
-SRC=${1:-$COVEN_GAME_DIR}
-APP=${COVEN_APP:-build/Coven.app}
+SRC=${1:-$NOITAFORGE_GAME_DIR}
+APP=${NOITAFORGE_APP:-build/NoitaForge.app}
 GAME_BUILD=""
 
 # The runtime is written against the Jan 25 2025 build of the game, from GOG or Steam (tools/pe.py BUILDS):
@@ -62,7 +62,7 @@ esac
 SRC=$(cd "$SRC" && pwd)
 fi
 made_here() {  # made by this script (NoitamacGameDir: before the project was renamed)
-    local k; for k in CovenGameDir NoitamacGameDir; do
+    local k; for k in NoitaForgeGameDir NoitamacGameDir; do
         /usr/libexec/PlistBuddy -c "Print :$k" "$APP/Contents/Info.plist" >/dev/null 2>&1 && return 0
     done; return 1
 }
@@ -71,15 +71,15 @@ if [ -e "$APP" ] && ! made_here; then
 fi
 
 if [ $BUILD = 1 ] && [ $SETUP = 0 ]; then
-    export COVEN_GAME_DIR="$SRC"  # the engine reads the modules from here
+    export NOITAFORGE_GAME_DIR="$SRC"  # the engine reads the modules from here
     # The engine's analysis caches are for one noita.exe: drop them when the exe changes.
     [ "$(cat build/noita/exe.sha256 2>/dev/null)" = "$EXE_SHA" ] || rm -rf build/noita
     mkdir -p build/noita && echo "$EXE_SHA" >build/noita/exe.sha256
     bash tools/build_engine.sh
-    ./build/engine build ${COVEN_BUILD_ARGS:-}
+    ./build/engine build ${NOITAFORGE_BUILD_ARGS:-}
 fi
 if [ $SETUP = 0 ]; then
-[ -x build/coven ] || { echo "build/coven is missing (run without --no-build)"; exit 1; }
+[ -x build/noitaforge ] || { echo "build/noitaforge is missing (run without --no-build)"; exit 1; }
 fi
 
 TMP="$APP.tmp"
@@ -87,12 +87,12 @@ rm -rf "$TMP"
 mkdir -p "$TMP/Contents/MacOS" "$TMP/Contents/Frameworks" "$TMP/Contents/Resources"
 C="$TMP/Contents"
 if [ $SETUP = 0 ]; then
-cp build/coven "$C/MacOS/coven"
-sdl=$(otool -L build/coven | awk '/libSDL2/ {print $1}')
+cp build/noitaforge "$C/MacOS/noitaforge"
+sdl=$(otool -L build/noitaforge | awk '/libSDL2/ {print $1}')
 cp -L "$sdl" "$C/Frameworks/"
 chmod u+w "$C/Frameworks/$(basename "$sdl")"
 install_name_tool -id "@executable_path/../Frameworks/$(basename "$sdl")" "$C/Frameworks/$(basename "$sdl")"
-install_name_tool -change "$sdl" "@executable_path/../Frameworks/$(basename "$sdl")" "$C/MacOS/coven"
+install_name_tool -change "$sdl" "@executable_path/../Frameworks/$(basename "$sdl")" "$C/MacOS/noitaforge"
 fi
 # A setup app bundles SDL itself (dylibs for the runtime, headers+lib for the wizard's build): the
 # binary it builds on the user's machine gets its SDL paths rewritten to Frameworks by first_run.sh.
@@ -139,55 +139,55 @@ for icon in "$SRC"/goggame-*.ico "$SRC"/app/goggame-*.ico "$SRC"/data/icon.bmp "
 fi
 
 # The bundle's executable: point the launcher at the install, keep the display awake (with it asleep,
-# SDL_GL_SwapWindow blocks on vsync) and log to ~/Library/Logs. COVEN_GAME_DIR/COVEN_* from the environment win.
+# SDL_GL_SwapWindow blocks on vsync) and log to ~/Library/Logs. NOITAFORGE_GAME_DIR/NOITAFORGE_* from the environment win.
 if [ $SETUP = 0 ]; then q=$(printf %q "$SRC"); else q=""; fi
-cat >"$C/MacOS/Coven" <<EOF
+cat >"$C/MacOS/NoitaForge" <<EOF
 #!/bin/bash
-# Generated by coven's tools/package_app.sh.
+# Generated by noitaforge's tools/package_app.sh.
 C="\$(cd "\$(dirname "\$0")/.." && pwd)"
 GAME=$q  # the install this app was built from (empty in a --setup-app bundle)
-[ -n "\$GAME" ] && export COVEN_GAME_DIR="\${COVEN_GAME_DIR:-\$GAME}"
-BIN="\$C/MacOS/coven"
-[ -x "\$BIN" ] || BIN="\$C/Resources/pipeline/build/coven"  # setup app: the wizard builds it
-D="\${COVEN_GAME_DIR:-\$HOME/Games/Noita}"
+[ -n "\$GAME" ] && export NOITAFORGE_GAME_DIR="\${NOITAFORGE_GAME_DIR:-\$GAME}"
+BIN="\$C/MacOS/noitaforge"
+[ -x "\$BIN" ] || BIN="\$C/Resources/pipeline/build/noitaforge"  # setup app: the wizard builds it
+D="\${NOITAFORGE_GAME_DIR:-\$HOME/Games/Noita}"
 if [ ! -f "\$D/noita.exe" ] || [ ! -x "\$BIN" ]; then
     PIPE="\$C/Resources/pipeline"
     if [ -x "\$C/MacOS/Setup" ]; then
         # Glass setup UI: the same wizard with a visible face. Once the runtime build exists the
         # next launch falls through to the game; nothing here blocks on the GUI being present.
-        export COVEN_PIPELINE="\$PIPE"
+        export NOITAFORGE_PIPELINE="\$PIPE"
         exec "\$C/MacOS/Setup"
     fi
     if [ -x "\$PIPE/tools/first_run.sh" ]; then
         # Guided first-run setup, the published-app path: deps, game files, sound, build. It records the
-        # game dir in ~/.covenrc; re-resolve it here because this launch exported the stale one.
+        # game dir in ~/.noitaforgerc; re-resolve it here because this launch exported the stale one.
         # The wizard's words go to the user-folder log too: launched from Finder, stdout goes nowhere.
-        mkdir -p "\$HOME/Library/Logs/coven"
-        COVEN_PIPELINE="\$PIPE" /bin/bash "\$PIPE/tools/first_run.sh" 2>&1 |
-            tee -a "\$HOME/Library/Logs/coven/setup.log"
+        mkdir -p "\$HOME/Library/Logs/noitaforge"
+        NOITAFORGE_PIPELINE="\$PIPE" /bin/bash "\$PIPE/tools/first_run.sh" 2>&1 |
+            tee -a "\$HOME/Library/Logs/noitaforge/setup.log"
         rc=\${PIPESTATUS[0]}
         [ "\$rc" = 0 ] || {
             /usr/bin/osascript -e "display alert \"Setup incomplete\" message \"Finish the steps the wizard printed, then open Noita again.\"" >/dev/null
             exit 1; }
-        g=\$(sed -nE 's/^COVEN_GAME_DIR=//p' "\$HOME/.covenrc" | tail -1)
-        [ -n "\$g" ] && export COVEN_GAME_DIR="\$g"
+        g=\$(sed -nE 's/^NOITAFORGE_GAME_DIR=//p' "\$HOME/.noitaforgerc" | tail -1)
+        [ -n "\$g" ] && export NOITAFORGE_GAME_DIR="\$g"
     else
         /usr/bin/osascript -e "display alert \"Noita install not found\" message \"No noita.exe in \$D. Rebuild the app with tools/package_app.sh.\"" >/dev/null
         exit 1
     fi
 fi
-[ -f "\$C/Frameworks/libfmodstudio.dylib" ] && export COVEN_FMOD="\${COVEN_FMOD:-\$C/Frameworks}"
-[ -f "\$C/Frameworks/libsteam_api.dylib" ] && export COVEN_STEAM="\${COVEN_STEAM:-\$C/Frameworks}"
+[ -f "\$C/Frameworks/libfmodstudio.dylib" ] && export NOITAFORGE_FMOD="\${NOITAFORGE_FMOD:-\$C/Frameworks}"
+[ -f "\$C/Frameworks/libsteam_api.dylib" ] && export NOITAFORGE_STEAM="\${NOITAFORGE_STEAM:-\$C/Frameworks}"
 $FPS
-LOG="\$HOME/Library/Logs/coven.log"
+LOG="\$HOME/Library/Logs/noitaforge.log"
 mkdir -p "\$HOME/Library/Logs"
-for i in 4 3 2 1; do  # keep the last 5 launches' logs (a crash, a playtest): coven.log.1 (newest) to .5
+for i in 4 3 2 1; do  # keep the last 5 launches' logs (a crash, a playtest): noitaforge.log.1 (newest) to .5
     [ -f "\$LOG.\$i" ] && mv -f "\$LOG.\$i" "\$LOG.\$((i + 1))"
 done
 [ -f "\$LOG" ] && mv -f "\$LOG" "\$LOG.1"
 exec /usr/bin/caffeinate -d -u "\$BIN" "\$@" >"\$LOG" 2>&1
 EOF
-chmod +x "$C/MacOS/Coven"
+chmod +x "$C/MacOS/NoitaForge"
 
 if [ $BUNDLE = 1 ]; then
     # The pipeline ships inside the app so a clean machine needs no repo clone. Derived artifacts
@@ -219,9 +219,9 @@ cat >"$C/Info.plist" <<EOF
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key><string>Coven</string>
-    <key>CFBundleIdentifier</key><string>local.coven.Coven</string>
-    <key>CFBundleName</key><string>Coven</string>
+    <key>CFBundleExecutable</key><string>NoitaForge</string>
+    <key>CFBundleIdentifier</key><string>local.noitaforge.NoitaForge</string>
+    <key>CFBundleName</key><string>NoitaForge</string>
     <key>CFBundleDisplayName</key><string>Noita</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>Noita</string>
@@ -230,33 +230,33 @@ cat >"$C/Info.plist" <<EOF
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>CovenGameDir</key><string>$(if [ $SETUP = 0 ]; then sed 's/&/\&amp;/g; s/</\&lt;/g' <<<"$SRC"; fi)</string>
+    <key>NoitaForgeGameDir</key><string>$(if [ $SETUP = 0 ]; then sed 's/&/\&amp;/g; s/</\&lt;/g' <<<"$SRC"; fi)</string>
 </dict>
 </plist>
 EOF
 
 # install_name_tool invalidated the linker's ad-hoc signatures; Apple silicon won't run unsigned code.
 codesign -s - -f "$C/Frameworks/"*.dylib
-if [ $SETUP = 0 ]; then codesign -s - -f "$C/MacOS/coven"; fi
+if [ $SETUP = 0 ]; then codesign -s - -f "$C/MacOS/noitaforge"; fi
 codesign -s - -f "$TMP"
 rm -rf "$APP"
 mv "$TMP" "$APP"
 echo "$APP: game $SRC ($GAME_BUILD), FMOD $fmod, Steam $steam ($(du -sh "$APP" | cut -f1))"
 
-# The app's save (AppData under ~/Library/Application Support/coven, as runtime/shell32.c maps it).
-SAVE="$HOME/Library/Application Support/coven/AppData/LocalLow/Nolla_Games_Noita/save00/mod_config.xml"
+# The app's save (AppData under ~/Library/Application Support/noitaforge, as runtime/shell32.c maps it).
+SAVE="$HOME/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita/save00/mod_config.xml"
 if [ $TELEMETRY = 1 ]; then
-    rsync -a --delete tools/telemetry/ "$SRC/mods/coven_telemetry/"
+    rsync -a --delete tools/telemetry/ "$SRC/mods/noitaforge_telemetry/"
     if [ ! -f "$SAVE" ]; then
         echo "telemetry: installed, but there is no $SAVE yet: start the app once, quit, and run this again"
-    elif grep -q 'name="coven_telemetry"' "$SAVE"; then
-        sed -i '' -E 's/<Mod enabled="[01]" name="coven_telemetry"/<Mod enabled="1" name="coven_telemetry"/' "$SAVE"
+    elif grep -q 'name="noitaforge_telemetry"' "$SAVE"; then
+        sed -i '' -E 's/<Mod enabled="[01]" name="noitaforge_telemetry"/<Mod enabled="1" name="noitaforge_telemetry"/' "$SAVE"
     else
-        sed -i '' 's#</Mods>#  <Mod enabled="1" name="coven_telemetry" settings_fold_open="0" workshop_item_id="0" >\
+        sed -i '' 's#</Mods>#  <Mod enabled="1" name="noitaforge_telemetry" settings_fold_open="0" workshop_item_id="0" >\
   </Mod>\
 </Mods>#' "$SAVE"
     fi
-    echo "telemetry: mods/coven_telemetry in $SRC, enabled in the app's save"
+    echo "telemetry: mods/noitaforge_telemetry in $SRC, enabled in the app's save"
 fi
 # The benchmark mods pin the seed (perfbench also floods the world): tools/perfbench.sh enables its mod only
 # while it runs, but a killed run can leave it on; seedprint stays on until tools/determinism.sh remove.

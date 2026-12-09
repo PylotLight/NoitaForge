@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# coven: the single entry point over the toolchain below. Every verb is a thin wrapper
+# noitaforge: the single entry point over the toolchain below. Every verb is a thin wrapper
 # around a script that exists; nothing here adds behavior of its own, so what you see in
 # the usage text is exactly what runs. Scripts resolve the game dir themselves via
-# tools/coven_env.sh (env COVEN_GAME_DIR or the NOITA_DIR alias, then .covenrc,
-# then the app-managed default under ~/Library/Application Support/coven/game).
+# tools/noitaforge_env.sh (env NOITAFORGE_GAME_DIR or the NOITA_DIR alias, then .noitaforgerc,
+# then the app-managed default under ~/Library/Application Support/noitaforge/game).
 set -euo pipefail
 
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,20 +11,20 @@ ROOT="$(dirname "$TOOLS")"
 
 usage() {
     cat <<'EOF'
-tools/coven.sh <command> [args]
+tools/noitaforge.sh <command> [args]
 
 BUILD
   build [module ...]      compile the lift pipeline (build/engine build; default: noita + msvcp120,
                          the modules the launcher needs)
 RUN
   run [game args]         run the game with the given arguments; through ~/Applications/Noita.app when it
-                         exists (menu-bar handle "Noita"), else build/coven; COVEN_RAW=1 forces the
+                         exists (menu-bar handle "Noita"), else build/noitaforge; NOITAFORGE_RAW=1 forces the
                          raw binary
 VERIFY
   test [seed]             full verification gate: tools/check.sh (default: random seed, printed)
   doctor                  tools/doctor.sh: deps, game install + pinned sha, saves, app, build freshness
 BENCH
-  bench <install|run|remove> <coven|wine> [out]
+  bench <install|run|remove> <noitaforge|wine> [out]
                          tools/perfbench.sh: install/undo the benchmark mod or run one benchmark
                          against a target (SCENE= and UNCAPPED= pass through as environment)
   ab <a.bin> <b.bin> [n]  tools/perfab.sh: interleaved A/B performance comparison of two bins
@@ -38,7 +38,7 @@ STATE
   shot [out.png] [delay]  tools/screenshot.sh: grab the game window (default build/window.png)
   determinism <command>   tools/determinism.sh (install|remove|diff|run)
 PACKAGE
-  app [args]             tools/package_app.sh: wrap build/coven in a Noita.app
+  app [args]             tools/package_app.sh: wrap build/noitaforge in a Noita.app
 DEPENDENCIES
   fmod [installer.dmg]   tools/setup_fmod.sh: extract the FMOD dylibs from a user-owned download
   steam <dylib path>     tools/setup_steam.sh: copy your own libsteam_api.dylib (from the
@@ -48,7 +48,7 @@ INFO
 EOF
 }
 
-die() { echo "coven: $*" >&2; exit 1; }
+die() { echo "noitaforge: $*" >&2; exit 1; }
 
 cmd=${1:-}
 [ $# -gt 0 ] || { usage; exit 2; }
@@ -60,17 +60,17 @@ build)
     (cd "$ROOT" && ./build/engine build "$@")
     ;;
 run)
-    [ -x "$ROOT/build/coven" ] || die "nothing built yet: run 'tools/coven.sh build' first"
+    [ -x "$ROOT/build/noitaforge" ] || die "nothing built yet: run 'tools/noitaforge.sh build' first"
     # Launch through the packaged bundle when it is there: LaunchServices registers it as "Noita", so the
     # menu-bar handle (and the Dock name) read Noita while you play. The raw binary is a child of this
-    # shell, and macOS then keeps the launching app's handle, or the executable's own name ("coven").
-    # COVEN_RAW=1 forces the raw binary (dev runs, COVEN_* knobs the wrapper does not set).
+    # shell, and macOS then keeps the launching app's handle, or the executable's own name ("noitaforge").
+    # NOITAFORGE_RAW=1 forces the raw binary (dev runs, NOITAFORGE_* knobs the wrapper does not set).
     app="$HOME/Applications/Noita.app"
-    if [ -d "$app" ] && [ -z "${COVEN_RAW:-}" ]; then
-        echo "coven: launching $app (menu-bar handle \"Noita\"); COVEN_RAW=1 runs build/coven directly" >&2
+    if [ -d "$app" ] && [ -z "${NOITAFORGE_RAW:-}" ]; then
+        echo "noitaforge: launching $app (menu-bar handle \"Noita\"); NOITAFORGE_RAW=1 runs build/noitaforge directly" >&2
         exec open "$app" --args "$@"
     fi
-    "$ROOT/build/coven" "$@"
+    "$ROOT/build/noitaforge" "$@"
     ;;
 test)
     "$TOOLS/check.sh" "$@"
@@ -112,15 +112,15 @@ steam)
     "$TOOLS/setup_steam.sh" "$@"
     ;;
 env)
-    . "$TOOLS/coven_env.sh"
-    printf 'game dir       = %s\n' "$COVEN_GAME_DIR"
-    printf 'save dir       = %s\n' "$COVEN_SAVE"
-    printf 'repo root      = %s\n' "$COVEN_ROOT"
+    . "$TOOLS/noitaforge_env.sh"
+    printf 'game dir       = %s\n' "$NOITAFORGE_GAME_DIR"
+    printf 'save dir       = %s\n' "$NOITAFORGE_SAVE"
+    printf 'repo root      = %s\n' "$NOITAFORGE_ROOT"
     printf 'test profiles  = %s (PROFILE= selects; see tools/test-profiles/)\n' "$ROOT/tools/test-profiles"
-    printf 'mod presets    = %s (override with COVEN_PRESET_DIR)\n' "${COVEN_PRESET_DIR:-$HOME/Library/Application Support/coven/mod-presets}"
-    printf 'snapshots      = %s\n' "$HOME/Library/Application Support/coven/snapshots"
+    printf 'mod presets    = %s (override with NOITAFORGE_PRESET_DIR)\n' "${NOITAFORGE_PRESET_DIR:-$HOME/Library/Application Support/noitaforge/mod-presets}"
+    printf 'snapshots      = %s\n' "$HOME/Library/Application Support/noitaforge/snapshots"
     ;;
 *)
-    die "unknown command: '$cmd' (try 'tools/coven.sh' with no arguments)"
+    die "unknown command: '$cmd' (try 'tools/noitaforge.sh' with no arguments)"
     ;;
 esac

@@ -1,5 +1,5 @@
 <Mod
-	name="coven_telemetry"
-	description="coven playtest telemetry: once a second, reports the biome, position and entity counts at the player to coven's fps log (does nothing in other builds)"
+	name="noitaforge_telemetry"
+	description="noitaforge playtest telemetry: once a second, reports the biome, position and entity counts at the player to noitaforge's fps log (does nothing in other builds)"
 >
 </Mod>

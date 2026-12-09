@@ -17,9 +17,9 @@ jobs:
           submodules: recursive # third_party/luajit ships inside the bundle
       - run: brew install sdl2 sdl3
       - run: tools/package_app.sh --setup-app
-      - run: tools/make_dmg.sh build/Coven.app build/Coven-setup.dmg
+      - run: tools/make_dmg.sh build/NoitaForge.app build/NoitaForge-setup.dmg
       - name: attach DMG to the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: build/Coven-setup.dmg
+          files: build/NoitaForge-setup.dmg

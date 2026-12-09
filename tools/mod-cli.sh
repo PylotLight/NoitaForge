@@ -8,7 +8,7 @@
 # never touches the sandbox flag there.
 #
 # Presets are plain "<mod name>: <0|1>" lines under
-# ~/Library/Application Support/coven/mod-presets (override with $COVEN_PRESET_DIR).
+# ~/Library/Application Support/noitaforge/mod-presets (override with $NOITAFORGE_PRESET_DIR).
 #
 #   tools/mod-cli.sh <command> [args]
 #
@@ -23,9 +23,9 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-. "$SCRIPT_DIR/coven_env.sh"
+. "$SCRIPT_DIR/noitaforge_env.sh"
 
-PRESET_DIR="${COVEN_PRESET_DIR:-$HOME/Library/Application Support/coven/mod-presets}"
+PRESET_DIR="${NOITAFORGE_PRESET_DIR:-$HOME/Library/Application Support/noitaforge/mod-presets}"
 
 usage() {
     sed -n '2,22p' "$0" | sed 's/^#[[:space:]]\{0,1\}//'
@@ -36,7 +36,7 @@ usage() {
 
 slot_configs() { # one existing per-slot mod_config.xml path per line
     local f
-    for f in "$COVEN_SAVE"/save*/mod_config.xml; do
+    for f in "$NOITAFORGE_SAVE"/save*/mod_config.xml; do
         [ -f "$f" ] && printf '%s\n' "$f"
     done
     return 0
@@ -44,7 +44,7 @@ slot_configs() { # one existing per-slot mod_config.xml path per line
 
 require_configs() {
     [ -n "$(slot_configs)" ] || {
-        echo "mod-cli: no save with a mod_config.xml found (launch the game once, or set \$COVEN_SAVE)" >&2
+        echo "mod-cli: no save with a mod_config.xml found (launch the game once, or set \$NOITAFORGE_SAVE)" >&2
         exit 1
     }
 }
@@ -66,7 +66,7 @@ set_flag() {
     esac
     local found=0
     SET_FLAG_CHANGES=0
-    for cfg in "$COVEN_SAVE"/save*/mod_config.xml; do
+    for cfg in "$NOITAFORGE_SAVE"/save*/mod_config.xml; do
         [ -f "$cfg" ] || continue
         found=1
         if grep -q "name=\"$name\"" "$cfg"; then
@@ -96,7 +96,7 @@ report_flag() { # report_flag <verb> <name>: an honest one-liner about what set_
 # --- commands ---
 
 cmd_list() {
-    local dir="$COVEN_GAME_DIR/mods" name cfg states slot flag found=0
+    local dir="$NOITAFORGE_GAME_DIR/mods" name cfg states slot flag found=0
     # the union of installed mod directories and mods named in the configs, so a flag
     # state survives even if its directory was removed meanwhile
     local names=""
@@ -105,7 +105,7 @@ cmd_list() {
         name="$(basename "${cfg%/}")"
         case " $names " in *" $name "*) ;; *) names="$names $name" ;; esac
     done
-    for cfg in "$COVEN_SAVE"/save*/mod_config.xml; do
+    for cfg in "$NOITAFORGE_SAVE"/save*/mod_config.xml; do
         [ -f "$cfg" ] || continue
         while IFS= read -r name; do
             [ -n "$name" ] || continue
@@ -116,7 +116,7 @@ cmd_list() {
     for name in $names; do
         found=1
         states=""
-        for slot in "$COVEN_SAVE"/save*; do
+        for slot in "$NOITAFORGE_SAVE"/save*; do
             [ -d "$slot" ] || continue
             [ -f "$slot/mod_config.xml" ] || continue
             flag="$(get_flag "$slot/mod_config.xml" "$name")"
@@ -146,7 +146,7 @@ cmd_install() {
     case $name in
     *[!A-Za-z0-9._-]*) echo "mod-cli: invalid module name: '$name'" >&2; exit 1 ;;
     esac
-    local dst="$COVEN_GAME_DIR/mods/$name"
+    local dst="$NOITAFORGE_GAME_DIR/mods/$name"
     [ ! -e "$dst" ] || {
         echo "mod-cli: destination already exists: $dst (remove it first)" >&2
         exit 1
@@ -171,7 +171,7 @@ cmd_remove() {
     # Drop the entry itself (opening <Mod> line and its </Mod> line), not just the flag: a
     # disabled ghost would linger in every save config and keep showing up in list.
     local cfg tmp
-    for cfg in "$COVEN_SAVE"/save*/mod_config.xml; do
+    for cfg in "$NOITAFORGE_SAVE"/save*/mod_config.xml; do
         [ -f "$cfg" ] || continue
         tmp="$cfg.tmp.$$"
         awk -v name="$name" '
@@ -181,7 +181,7 @@ cmd_remove() {
         ' "$cfg" >"$tmp" && mv "$tmp" "$cfg"
     done
     local removed=0
-    local dst="$COVEN_GAME_DIR/mods/$name"
+    local dst="$NOITAFORGE_GAME_DIR/mods/$name"
     if [ -e "$dst" ]; then
         rm -rf "$dst"
         removed=1
@@ -231,12 +231,12 @@ cmd_save_preset() {
     # the preset covers the union of installed mod directories and mods named in the
     # configs, so a flag state survives even if its directory was removed meanwhile
     local mods="" mod cfg name
-    for cfg in "$COVEN_GAME_DIR/mods"/*/; do
+    for cfg in "$NOITAFORGE_GAME_DIR/mods"/*/; do
         [ -d "$cfg" ] || continue
         mod="$(basename "${cfg%/}")"
         case " $mods " in *" $mod "*) ;; *) mods="$mods $mod" ;; esac
     done
-    for cfg in "$COVEN_SAVE"/save*/mod_config.xml; do
+    for cfg in "$NOITAFORGE_SAVE"/save*/mod_config.xml; do
         [ -f "$cfg" ] || continue
         while IFS= read -r name; do
             [ -n "$name" ] || continue
@@ -250,7 +250,7 @@ cmd_save_preset() {
     {
         for mod in $mods; do
             local flag="" c
-            for c in "$COVEN_SAVE"/save*/mod_config.xml; do
+            for c in "$NOITAFORGE_SAVE"/save*/mod_config.xml; do
                 [ -f "$c" ] || continue
                 flag="$(get_flag "$c" "$mod")"
                 [ -n "$flag" ] && break

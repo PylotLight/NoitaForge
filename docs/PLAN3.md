@@ -1,4 +1,4 @@
-# coven, part 3: performance
+# noitaforge, part 3: performance
 
 This continues `PLAN2.md`, which is complete: the game is playable from the packaged `build/Noita.app`, and a
 2026-09-27 user playtest (audio, rebinding, focus pause, Continue) found nothing wrong. **Read the Context sections of
@@ -18,8 +18,8 @@ already faster than the Sikarugir Wine build. This plan aims to make heavy scene
 - `sample` profile: `guest_call` takes ~15% of guest CPU. The main thread spends ~21% in a `Sleep(0)`-style wait
   for 8 job workers, which are only ~39% busy.
 - Inlining `guest_call` at call sites was ~5% **slower** (+4 MB of code) and was reverted.
-- TSO ordering (`COVEN_TSO=auto`) costs nothing measurable: no hot function is ordered.
-- `COVEN_FPS=1` logs fps and average/worst frame time once a second.
+- TSO ordering (`NOITAFORGE_TSO=auto`) costs nothing measurable: no hot function is ordered.
+- `NOITAFORGE_FPS=1` logs fps and average/worst frame time once a second.
 - The user has never seen the SwapWindow stalls (minutes inside `_CGSWindowIsOrderedIn`) in normal play. They seem
   specific to unattended launches, like an occluded or never-focused window. Treat a stalled benchmark run as
   invalid, not as a finding.
@@ -60,7 +60,7 @@ already faster than the Sikarugir Wine build. This plan aims to make heavy scene
 ### Phase 8: a trustworthy benchmark
 
 - [x] Make perfbench measure CPU work, not just fps.
-  - `COVEN_FRAMELOG` (sdl2.c) + mod marks → work_ms/cpu_ms/swap_ms in perfbench output; `SCENE=heavy`; `tools/perfab.sh A B [n]`. The old ±7% noise was mostly runs continuing the previous run's world; `run` now deletes save00's world/player/world_state.
+  - `NOITAFORGE_FRAMELOG` (sdl2.c) + mod marks → work_ms/cpu_ms/swap_ms in perfbench output; `SCENE=heavy`; `tools/perfab.sh A B [n]`. The old ±7% noise was mostly runs continuing the previous run's world; `run` now deletes save00's world/player/world_state.
   - Same binary, 6 runs: flood work 14.82–15.00 ms (51 fps, swap ~5 ms, so frames miss vsync), heavy 22.94–23.56 ms (35 fps). Results in build/perfab/.
   - At 60 Hz capped, fps saturates, and uncapped still includes GL and swap time. Add a per-frame CPU-time metric
     (main-thread time from frame start to before `SDL_GL_SwapWindow`, via the hand-written SwapWindow in
@@ -84,13 +84,13 @@ already faster than the Sikarugir Wine build. This plan aims to make heavy scene
 ### Phase 9: scheduling (no codegen changes)
 
 - [x] Why does the main thread wait?
-  - `COVEN_JOBLOG=<file>` (runtime/joblog.c, `rt_hook` wraps every std::function target) + `tools/joblog.py log --framelog frames`; results in PROFILE.md "Job system", logs in build/joblog/. Pool = 9 workers (10 CPUs − 1) + an idle second pool of 9.
+  - `NOITAFORGE_JOBLOG=<file>` (runtime/joblog.c, `rt_hook` wraps every std::function target) + `tools/joblog.py log --framelog frames`; results in PROFILE.md "Job system", logs in build/joblog/. Pool = 9 workers (10 CPUs − 1) + an idle second pool of 9.
   - Main waits on the 4 chunk-update passes (0x726a5e, 8–13 ms/frame), bound by the pass's longest chunk job / total work, not wake latency (~5 µs). Main's `Sleep(0)` is a spin, holding a core, so ~13% of job time lands on E-cores (0–1), where jobs are several times slower.
   - Log the job system: how many workers the game creates, the job sizes, and how long each worker is idle vs
     busy per frame. Hook at the job wait loop (0x726a51) and the worker loop.
   - Check which cores the workers run on (`powermetrics` or per-thread CPU time vs wall time).
 - [x] Try the scheduling fixes. A/B each on its own:
-  - `runtime/sched.c`: `COVEN_CPUS=all|pcores|<n>`, `COVEN_QOS=default|interactive|initiated`, `COVEN_YIELD=nap<us>|usleep|sched|spin`; results table in PROFILE.md "Scheduling", logs in build/sched/.
+  - `runtime/sched.c`: `NOITAFORGE_CPUS=all|pcores|<n>`, `NOITAFORGE_QOS=default|interactive|initiated`, `NOITAFORGE_YIELD=nap<us>|usleep|sched|spin`; results table in PROFILE.md "Scheduling", logs in build/sched/.
   - Kept: the job wait's `Sleep(0)` naps 20 µs (new default) instead of spinning: heavy work_ms −4.9% (p95 −6.9%), fps +3.7%, main CPU −57%; flood unchanged (−1.2%, swap-bound). E-core job time 13% → 10.4%.
   - Reverted (knobs stay, off): QoS (user-initiated adds −0.4% on top of nap20), P-cores only (−2%, noise), 7 CPUs (+3.9% worse), `sched_yield` and spin-then-yield (−3.3%, −1.8%). sync.c wake latency is 5 µs median: nothing to fix.
   - Set `QOS_CLASS_USER_INTERACTIVE` (or `USER_INITIATED`) on the main and guest worker threads, so they stay on
@@ -110,7 +110,7 @@ already faster than the Sikarugir Wine build. This plan aims to make heavy scene
   because profiles are derived from the user's own game and must not be committed.
   - `tools/pgo.sh [gen|train|merge|order|use]`, `tools/build_all.py --pgo gen|use`. IR PGO (`-fprofile-generate`), trained on perfbench flood + heavy only (the menu needs clicks).
     The instrumented game is ~12× slower (flood 190 ms/frame, counter contention across 9 workers), so heavy stops at perfbench's
-    5-minute cap (~990 frames); main.c writes the profile on SIGTERM (`COVEN_PGO_GEN`). Training ≈ 10 min, build 2.5 min.
+    5-minute cap (~990 frames); main.c writes the profile on SIGTERM (`NOITAFORGE_PGO_GEN`). Training ≈ 10 min, build 2.5 min.
     No profile mismatch warnings; binary 51.4 → 45.7 MB.
   - Heavy A/B (build/perfab/20260927-152744, 3 pairs): fps +1.4%, work_ms −1.7% (ranges overlap), cpu_ms −1.4%. Noise-level.
   - Why so little: the profile's top 10 functions are 53% of executed blocks, led by `guest_call` (3.8e9 calls), which is already a
@@ -145,7 +145,7 @@ already faster than the Sikarugir Wine build. This plan aims to make heavy scene
     Two runs of the same `-O2` binary differ in ~50 lines at f60 and f600 (physics bodies, vines, a few liquid cells): only
     seed/RNG/libm are exact, so `diff` now reports those exactly and the snapshot sections as counts. ThinLTO vs `-O2`: seed, RNG
     and libm identical; f60 37–61 and f600 34–46 differing lines, the same band as `-O2` vs `-O2` (build/det/). PLAN2's
-    "identical at +60/+600" doesn't reproduce even for `-O2` now; the saved 2026-09-26 coven file differs from Wine's in 335 lines
+    "identical at +60/+600" doesn't reproduce even for `-O2` now; the saved 2026-09-26 noitaforge file differs from Wine's in 335 lines
     there, so the files kept from that check don't support it either.
 - [x] Check whether `-fno-strict-aliasing` and `-ffp-contract=off` can be narrowed. Keep `fp-contract=off` for x87
   and SSE code (determinism), but check the ones that only guard integer code.
@@ -216,7 +216,7 @@ sessions. Making `tools/determinism.sh` run unattended (like perfbench with `-ga
   - For the remaining hot sites, try a per-site inline cache (`if (t == last) F_last(c); else guest_call(...)`),
     measured against the failed full-inline attempt. Only the profile's top sites, not all of them.
   - **Kept: per-site inline caches, from a profile** (2026-09-28). `build_all.py --icprof` builds a counting binary: the lifter calls
-    `guest_call_site(c, t, site)`, and `COVEN_ICPROF=<file>` writes "site target calls" at exit or SIGTERM (the counting build
+    `guest_call_site(c, t, site)`, and `NOITAFORGE_ICPROF=<file>` writes "site target calls" at exit or SIGTERM (the counting build
     runs heavy at 9 fps, flood at 14). `tools/icache.py <profiles>` merges scenes (equal weight) and writes `tools/icache_sites.txt`:
     the hottest sites up to 99% of calls, up to 2 targets per site with ≥5% of its calls. The default build reads it (`--ic none`
     turns it off) and emits `if (t_ == T) F_T(c); else guest_call(c, t_);`. The file holds only exe addresses, so it's committed.
@@ -241,7 +241,7 @@ sessions. Making `tools/determinism.sh` run unattended (like perfbench with `-ga
     return;`), and the runtime reads return addresses only for diagnostics (import trace, "unimplemented import" message,
     joblog wait sites, `_setjmp3`'s Eip, `longjmp`'s message). Guest code that reads the slot as data (`__SEH_prolog4`/`__EH_prolog3`
     copying it for their own `ret`, `_chkstk`) would only need the store if the copy were used as data.
-  - Upper bound first: a throwaway `COVEN_RETADDR=none` build kept `esp -= 4` and dropped every `wr32(esp, ret)`. That's
+  - Upper bound first: a throwaway `NOITAFORGE_RETADDR=none` build kept `esp -= 4` and dropped every `wr32(esp, ret)`. That's
     unsafe in general, but both scenes ran through. Binary 61.3 → 56.4 MB.
     Heavy, 4 pairs (build/perfab/20260928-174455): work_ms −2.0% (ranges overlap; B faster in 3 of 4 pairs), fps +1.7%,
     work_p95 −1.1%, cpu_ms −4.7%. Flood, 4 pairs (build/perfab/20260928-175155): work_ms −0.4%, fps 0.0%, cpu_ms +0.8%, all noise.
@@ -276,7 +276,7 @@ rendering.
   - That is the lifted cell-simulation code itself. Its ARM64 (lldb on `F_00709960`, `F_0070a520`) has no leftover
     flag work; the costs are structural: guest stack and arguments in guest memory, the return-address store,
     register syncs at the calls that remain, and an `add` + `ldr [MEM, w, uxtw]` pair for every `[reg+disp]` access.
-  - **Tried: wide addressing (not kept).** A throwaway `COVEN_ADDR=wide` lifter mode emitted `[reg+disp]` as
+  - **Tried: wide addressing (not kept).** A throwaway `NOITAFORGE_ADDR=wide` lifter mode emitted `[reg+disp]` as
     `MEM + (uint64)reg + (int64)disp` (unsafe: it drops 32-bit wraparound; a safe version would map aliases of guest
     memory below and above the 4 GB region), so clang could fold displacements into loads and share `MEM+reg` across
     the fields of one object. It folded where it could, but pushes and `esp` math stay 32-bit, and `F_0070a520` went
@@ -291,7 +291,7 @@ rendering.
 - [x] Final numbers: native vs Wine, capped and uncapped, both scenes, plus CPU time per frame. Compare to the PLAN2
   baseline and record which changes contributed and by how much.
   - 2026-09-28, 3 rotated rounds per cell (base → now → Wine, now → Wine → base, Wine → base → now), medians (min–max).
-    **base** = `build/coven.A`, the PLAN2 code with the Phase 8 benchmark hooks (5fc2dc3, before any Phase 9
+    **base** = `build/noitaforge.A`, the PLAN2 code with the Phase 8 benchmark hooks (5fc2dc3, before any Phase 9
     change); **now** = HEAD (5291766); **Wine** = the Sikarugir wrapper. Wine has no frame log, so only fps and frame
     time. Runs, logs and `summary.py`: build/final/.
 
@@ -319,8 +319,8 @@ rendering.
     Wine has started noita.exe), leaving the game running unwatched; fixed with `|| true`.
 - [x] Rebuild `build/Noita.app` (PGO profile included in the local build if Phase 10 kept it) and do a user
   playtest in a heavy scene.
-  - 2026-09-28: `tools/package_app.sh --no-build --fps` (new `--fps`: COVEN_FPS=1 in the launcher, so fps is in the
-    window title and ~/Library/Logs/coven.log). The user played a ~22-minute run: "really fantastic perf until jungle,
+  - 2026-09-28: `tools/package_app.sh --no-build --fps` (new `--fps`: NOITAFORGE_FPS=1 in the launcher, so fps is in the
+    window title and ~/Library/Logs/noitaforge.log). The user played a ~22-minute run: "really fantastic perf until jungle,
     where it just tanked (~40fps)". The log: median 60 fps in every minute of the run; the first 20 minutes have only
     isolated slow seconds (worst 23 fps once, at minute 4). The jungle shows up as two ~15-second dips, at 20:24 (42–57 fps) and
     21:40 (38–52 fps), each recovering to 60. No log line names the biome, so what's heavy there (cell sim, creatures,

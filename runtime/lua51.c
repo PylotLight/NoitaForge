@@ -192,7 +192,7 @@ static int open_lib(lua_State *L, int lib, lua_CFunction open) {
     sandbox_wrap_extras(L, lib);
     return n;
 }
-// coven_telemetry(s), a global in every state (opened with the base library): keeps s for lua_telemetry.
+// noitaforge_telemetry(s), a global in every state (opened with the base library): keeps s for lua_telemetry.
 // The playtest mod (tools/telemetry) calls it once a second with the biome and entity counts at the player.
 static os_unfair_lock TELEMETRY_LOCK = OS_UNFAIR_LOCK_INIT;
 static char TELEMETRY[256];
@@ -208,32 +208,32 @@ void lua_telemetry(char *out, size_t n) {
     snprintf(out, n, "%s", TELEMETRY);
     os_unfair_lock_unlock(&TELEMETRY_LOCK);
 }
-// The exit request, raised by the coven_exit Lua global below and consumed by the SDL bridge on the next
+// The exit request, raised by the noitaforge_exit Lua global below and consumed by the SDL bridge on the next
 // guest SDL_PollEvent. Raise happens on the thread that called the Lua function, take on whichever thread
 // polls events (the game's main), and each side touches the flag once per request, so a plain atomic int
 // (the house style, as for PACE.on in sdl2.c) is enough.
 static _Atomic int EXIT_REQUESTED;
-void coven_raise_exit(void) { EXIT_REQUESTED = 1; }
-int coven_take_exit(void) {
+void noitaforge_raise_exit(void) { EXIT_REQUESTED = 1; }
+int noitaforge_take_exit(void) {
     int was = EXIT_REQUESTED;
     if (was) EXIT_REQUESTED = 0;
     return was;
 }
-// A mod that is done measuring ends the run itself: coven_exit([code]), a global in every state (opened with
+// A mod that is done measuring ends the run itself: noitaforge_exit([code]), a global in every state (opened with
 // the base library), raises the exit request the SDL bridge delivers as SDL_QUIT on the next poll, so the game
 // quits the way it does on the window's close button -- outputs flushed, config written. In other builds
-// (Windows, Wine) the function does not exist and a mod guards with `if coven_exit then`.
+// (Windows, Wine) the function does not exist and a mod guards with `if noitaforge_exit then`.
 static int host_exit(lua_State *L) {
     int code = 0;
     if (lua_gettop(L) > 0 && lua_isnumber(L, 1)) code = (int)lua_tointeger(L, 1);
-    coven_raise_exit();
+    noitaforge_raise_exit();
     return lua_pushinteger(L, code), 0;
 }
 static void add_telemetry(lua_State *L) {
     lua_pushcfunction(L, telemetry);
-    lua_setfield(L, LUA_GLOBALSINDEX, "coven_telemetry");
+    lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_telemetry");
     lua_pushcfunction(L, host_exit);
-    lua_setfield(L, LUA_GLOBALSINDEX, "coven_exit");
+    lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_exit");
 }
 static int open_base(lua_State *L) {
     int r = luaopen_base(L);
@@ -329,10 +329,10 @@ HOST_CDECL(lua51, lua_pushcclosure) {
     lua_insert(L, -n - 1);
     lua_pushcclosure(L, trampoline, n + 1);
 }
-// COVEN_TRACE_LUA=1 logs every chunk the guest loads and every error lua_pcall returns.
+// NOITAFORGE_TRACE_LUA=1 logs every chunk the guest loads and every error lua_pcall returns.
 static int trace_lua(void) {
     static int t = -1;
-    if (t < 0) t = getenv("COVEN_TRACE_LUA") && *getenv("COVEN_TRACE_LUA") != '0';
+    if (t < 0) t = getenv("NOITAFORGE_TRACE_LUA") && *getenv("NOITAFORGE_TRACE_LUA") != '0';
     return t;
 }
 static int traced_load(lua_State *L, int r, const char *name, size_t size) {

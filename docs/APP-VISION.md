@@ -7,7 +7,7 @@
 
 ## The idea, as stated
 
-One packaged Mac app that runs all of coven for the user — licensed-file setup, runtime
+One packaged Mac app that runs all of noitaforge for the user — licensed-file setup, runtime
 build, mod management, save snapshots, the in-game fps counter, benchmarks — **without a repo
 clone and without a Terminal for normal play**. Audience: technical and non-technical alike.
 
@@ -40,7 +40,7 @@ On a clean Mac (no repo, no game install, no build tools beyond what the wizard 
 2. First launch: the wizard (`tools/first_run.sh`, bundled via
    `package_app.sh --bundle-pipeline`) walks deps → licensed Windows files (Steam console copy
    or GOG offline installer, sha-checked) → optional FMOD → build the runtime from the user's
-   exe → record the game dir in `~/.covenrc`.
+   exe → record the game dir in `~/.noitaforgerc`.
 3. Play: the game launches; the menu-bar handle reads **Noita**; log rotation works.
 4. The other features are reachable without a clone: mod presets (`mod-cli`), save snapshots,
    `doctor`, benchmarks (`perfbench`, `perfab`, `ab_vsync`), `shot`.
@@ -56,7 +56,7 @@ python when present and guide when not).
 1. **Bundle the interpreter**: CPython 3.13 (arm64) + capstone/pefile/unicorn inside
    `Resources/pipeline`; the wizard already prefers it when present. Removes the
    uv/system-python question entirely.
-2. **Bundle SDL headers+libs** and teach `tools/build_all.py` a `COVEN_SDL_PREFIX`
+2. **Bundle SDL headers+libs** and teach `tools/build_all.py` a `NOITAFORGE_SDL_PREFIX`
    fallback → Homebrew sdl2 leaves the build path → **CLT is the only external dependency**.
 3. **Slim the per-user build** if phase 1-2 prove fragile: prebuilt runtime objects (our code,
    shippable), frozen tooling, or both — measured against bundle size and build time.
@@ -85,9 +85,9 @@ python when present and guide when not).
 | Runtime build | `build_all.py`, wizard step 4, staleness self-heal | done |
 | Mod management | `mod-cli.sh` (install/remove/enable/disable/presets) | done |
 | Save snapshots | `save-snapshot.sh` | done |
-| On-screen fps counter | `tools/fps_counter` (verified on screen); `COVEN_FPS` built-in | done |
+| On-screen fps counter | `tools/fps_counter` (verified on screen); `NOITAFORGE_FPS` built-in | done |
 | Benchmarks / A-B | `perfbench.sh`, `perfab.sh`, `ab_vsync.sh`, `perfprof`, `playprof` | done |
-| Diagnostics | `doctor.sh` (`coven.sh doctor`) | done |
+| Diagnostics | `doctor.sh` (`noitaforge.sh doctor`) | done |
 | Packaging | `package_app.sh --bundle-pipeline`, wizard wrapper hook | done |
 | DMG / cask / signing | `make_dmg.sh`, cask formula, notarization | **pending** |
 | Docs | `MOD-API`, `TESTING`, `RELEASE`, `VSYNC-AB`, this doc | done |

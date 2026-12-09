@@ -7,9 +7,9 @@
 uint32_t guest_strdup(const char *s);
 
 // Windows paths. The host file system appears as drive Z: (as in Wine), so the guest's working directory
-// (the game directory) is e.g. "Z:\Users\me\coven\build\game". host_path translates a Windows
+// (the game directory) is e.g. "Z:\Users\me\noitaforge\build\game". host_path translates a Windows
 // path (relative, or on Z:) to a host path: the drive is dropped and backslashes become slashes. Returns 0
-// if it doesn't fit in n bytes; COVEN_TRACE_FILES=1 logs each path to stderr. win_path does the reverse for an absolute host path.
+// if it doesn't fit in n bytes; NOITAFORGE_TRACE_FILES=1 logs each path to stderr. win_path does the reverse for an absolute host path.
 int host_path(const char *win, char *out, size_t n);
 int win_path(const char *host, char *out, size_t n);
 
@@ -24,13 +24,13 @@ int utf16_to_utf8(uint32_t ws, char *out, size_t n);
 // length in units without the NUL, or if it doesn't fit (nothing written) the needed size including it.
 uint32_t utf8_to_utf16(const char *s, uint32_t out, uint32_t cap);
 
-// The last line a mod passed to the host Lua function coven_telemetry(s) (lua51.c; the playtest mod,
-// tools/telemetry), copied into out ("" if none). COVEN_FPS appends it to each [fps] line.
+// The last line a mod passed to the host Lua function noitaforge_telemetry(s) (lua51.c; the playtest mod,
+// tools/telemetry), copied into out ("" if none). NOITAFORGE_FPS appends it to each [fps] line.
 void lua_telemetry(char *out, size_t n);
 
-// The exit request a mod raised with the host Lua function coven_exit([code]) (lua51.c). raise sets the
+// The exit request a mod raised with the host Lua function noitaforge_exit([code]) (lua51.c). raise sets the
 // flag; take consumes it (returns 1 once per raise). The SDL bridge (sdl2.c) checks it on every guest
 // SDL_PollEvent and delivers SDL_QUIT, so the game quits through its own event loop -- outputs flushed,
 // config written -- the same way the close button ends it.
-void coven_raise_exit(void);
-int coven_take_exit(void);
+void noitaforge_raise_exit(void);
+int noitaforge_take_exit(void);

@@ -1,4 +1,4 @@
-# Coven Testing Guide
+# NoitaForge Testing Guide
 
 Quick reference for setting up benchmarks, configuring the game, and measuring performance.
 
@@ -10,28 +10,28 @@ Profiles declare the game settings for a benchmark run (window mode, resolution,
 
 **`base`** — standard 60 fps benchmark
 ```bash
-PROFILE=base tools/perfbench.sh run coven
+PROFILE=base tools/perfbench.sh run noitaforge
 ```
 
 **`borderless`** *(recommended for recordings)* — native resolution, vsync on, 60 fps cap
 ```bash
-PROFILE=borderless tools/perfbench.sh run coven
+PROFILE=borderless tools/perfbench.sh run noitaforge
 ```
 Looks nicer in screen recordings and avoids fullscreen-switch delays.
 
 **`windowed`** — windowed mode at native resolution
 ```bash
-PROFILE=windowed tools/perfbench.sh run coven
+PROFILE=windowed tools/perfbench.sh run noitaforge
 ```
 
 **`lowres`** — 640×360 internal resolution, upscaled
 ```bash
-PROFILE=lowres tools/perfbench.sh run coven
+PROFILE=lowres tools/perfbench.sh run noitaforge
 ```
 
 **`uncapped`** — vsync off, framerate limit 1000 (measures CPU headroom)
 ```bash
-PROFILE=uncapped tools/perfbench.sh run coven
+PROFILE=uncapped tools/perfbench.sh run noitaforge
 ```
 
 ### Creating custom profiles
@@ -39,18 +39,18 @@ PROFILE=uncapped tools/perfbench.sh run coven
 Create a new file in `tools/test-profiles/yourprofile`:
 
 ```bash
-export COVEN_TEST_MODE=windowed        # windowed, fullscreen, or borderless
-export COVEN_TEST_WIDTH=0            # 0 = use native
-export COVEN_TEST_HEIGHT=0
-export COVEN_TEST_INTERNAL_W=0     # 0 = match output resolution
-export COVEN_TEST_INTERNAL_H=0
-export COVEN_TEST_FRAMERATE=60     # frame rate limit (0 or omit for unlimited)
-export COVEN_TEST_VSYNC=1          # 0=off, 1=on
+export NOITAFORGE_TEST_MODE=windowed        # windowed, fullscreen, or borderless
+export NOITAFORGE_TEST_WIDTH=0            # 0 = use native
+export NOITAFORGE_TEST_HEIGHT=0
+export NOITAFORGE_TEST_INTERNAL_W=0     # 0 = match output resolution
+export NOITAFORGE_TEST_INTERNAL_H=0
+export NOITAFORGE_TEST_FRAMERATE=60     # frame rate limit (0 or omit for unlimited)
+export NOITAFORGE_TEST_VSYNC=1          # 0=off, 1=on
 ```
 
 Then run:
 ```bash
-PROFILE=yourprofile tools/perfbench.sh run coven
+PROFILE=yourprofile tools/perfbench.sh run noitaforge
 ```
 
 ## Measuring Above 120 Hz
@@ -61,7 +61,7 @@ When your optimizations push past the panel's refresh rate (typically 120 Hz on 
 
 1. Disable vsync and raise the framerate limit:
    ```bash
-   PROFILE=uncapped tools/perfbench.sh run coven
+   PROFILE=uncapped tools/perfbench.sh run noitaforge
    ```
 
 2. The frame log now shows the true CPU-side cost:
@@ -72,10 +72,10 @@ When your optimizations push past the panel's refresh rate (typically 120 Hz on 
 3. Compare against the capped baseline:
    ```bash
    # Baseline at 120 Hz
-   PROFILE=base tools/perfbench.sh run coven
+   PROFILE=base tools/perfbench.sh run noitaforge
    
    # Uncapped: shows how much headroom you have
-   PROFILE=uncapped tools/perfbench.sh run coven
+   PROFILE=uncapped tools/perfbench.sh run noitaforge
    ```
 
 ### Interpreting the results
@@ -93,7 +93,7 @@ If an uncapped run produces **similar or fewer frames**, you're still hardware-l
 
 Once-per-second frame statistics:
 ```bash
-COVEN_FPS=1 tools/perfbench.sh run coven
+NOITAFORGE_FPS=1 tools/perfbench.sh run noitaforge
 ```
 
 Output format:
@@ -103,7 +103,7 @@ Output format:
 
 Per-frame log (machine-readable):
 ```bash
-COVEN_FRAMELOG=/tmp/frames.txt tools/perfbench.sh run coven
+NOITAFORGE_FRAMELOG=/tmp/frames.txt tools/perfbench.sh run noitaforge
 ```
 
 Format:
@@ -120,14 +120,14 @@ A Lua mod that draws frame timing on-screen during testing. Status: under consid
 
 Before experimenting with profiles, back up your current config:
 ```bash
-cp ~/Library/Application\ Support/coven/AppData/LocalLow/Nolla_Games_Noita/save_shared/config.xml \
-   ~/.coven.config.backup
+cp ~/Library/Application\ Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita/save_shared/config.xml \
+   ~/.noitaforge.config.backup
 ```
 
 Restore if needed:
 ```bash
-cp ~/.coven.config.backup \
-   ~/Library/Application\ Support/coven/AppData/LocalLow/Nolla_Games_Noita/save_shared/config.xml
+cp ~/.noitaforge.config.backup \
+   ~/Library/Application\ Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita/save_shared/config.xml
 ```
 ## Why CI only lints
 
@@ -135,9 +135,9 @@ The verification gate (`tools/check.sh`) lifts from the user's licensed `noita.e
 serious test maps the game image, and the assets cannot be redistributed, so no public CI can
 run it. The lint workflow (`.github/workflows/lint.yml`) checks what does not need the game:
 `bash -n` over `tools/*.sh`, `py_compile` over `tools/*.py`, and that every script
-`tools/coven.sh` names actually exists. The full gate runs locally:
+`tools/noitaforge.sh` names actually exists. The full gate runs locally:
 
 ```bash
-tools/coven.sh test        # tools/check.sh with a printed, repeatable seed
-tools/coven.sh doctor      # deps, game install + pinned sha, saves, app, build freshness
+tools/noitaforge.sh test        # tools/check.sh with a printed, repeatable seed
+tools/noitaforge.sh doctor      # deps, game install + pinned sha, saves, app, build freshness
 ```

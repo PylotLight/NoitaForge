@@ -1,10 +1,10 @@
 # Standard benchmark profile: 60 fps cap, vsync on, fullscreen
 # Default for most performance measurements
 
-export COVEN_TEST_MODE=fullscreen
-export COVEN_TEST_WIDTH=0  # 0 = use display native
-export COVEN_TEST_HEIGHT=0
-export COVEN_TEST_INTERNAL_W=0  # 0 = match output
-export COVEN_TEST_INTERNAL_H=0
-export COVEN_TEST_FRAMERATE=60
-export COVEN_TEST_VSYNC=1
+export NOITAFORGE_TEST_MODE=fullscreen
+export NOITAFORGE_TEST_WIDTH=0  # 0 = use display native
+export NOITAFORGE_TEST_HEIGHT=0
+export NOITAFORGE_TEST_INTERNAL_W=0  # 0 = match output
+export NOITAFORGE_TEST_INTERNAL_H=0
+export NOITAFORGE_TEST_FRAMERATE=60
+export NOITAFORGE_TEST_VSYNC=1

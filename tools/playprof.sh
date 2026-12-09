@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Profile the running game while it's slow, without stopping it: `sample` the newest coven process (the
-# packaged Noita.app's, or build/coven) for SECS seconds (default 20) every INTERVAL ms (default 5, as
+# Profile the running game while it's slow, without stopping it: `sample` the newest noitaforge process (the
+# packaged Noita.app's, or build/noitaforge) for SECS seconds (default 20) every INTERVAL ms (default 5, as
 # tools/perfprof.sh), then summarize it with tools/perfprof.py. Also keeps the [fps] lines logged meanwhile (fps,
 # main work/cpu, telemetry). Everything goes to build/playprof/<time>/ (sample.txt, report.txt, fps.txt).
 # perfprof.py maps symbols with nm over build/gen_all/*.o, so the app must come from the current build (as
@@ -9,8 +9,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 SECS=${SECS:-20} INTERVAL=${INTERVAL:-5}
-LOG="$HOME/Library/Logs/coven.log"
-pid=$(pgrep -n -x coven) || { echo "coven isn't running"; exit 1; }
+LOG="$HOME/Library/Logs/noitaforge.log"
+pid=$(pgrep -n -x noitaforge) || { echo "noitaforge isn't running"; exit 1; }
 OUT=build/playprof/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$OUT"
 before=$(wc -l <"$LOG" 2>/dev/null || echo 0)

@@ -1,6 +1,6 @@
 <Mod
 	name="seedprint"
-	description="coven determinism check: fixed WORLD_SEED, logs a world fingerprint (SEEDPRINT lines) to seedprint.txt"
+	description="noitaforge determinism check: fixed WORLD_SEED, logs a world fingerprint (SEEDPRINT lines) to seedprint.txt"
 	request_no_api_restrictions="1"
 >
 </Mod>

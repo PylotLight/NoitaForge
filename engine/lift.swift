@@ -83,12 +83,12 @@ final class Program {
             noreturnOps.insert("dword ptr [\(hex(UInt64(slot)))]")
         }
         let env = ProcessInfo.processInfo.environment
-        tsoMode = env["COVEN_TSO"] ?? "auto"
-        syncModeEnv = env["COVEN_SYNC"] ?? "live"
-        slotMode = env["COVEN_SLOTS"] ?? "off"
-        precondition(["auto", "all", "off"].contains(tsoMode), "COVEN_TSO=\(tsoMode)")
-        precondition(["full", "dirty", "live", "check"].contains(syncModeEnv), "COVEN_SYNC=\(syncModeEnv)")
-        precondition(["on", "off", "check"].contains(slotMode), "COVEN_SLOTS=\(slotMode)")
+        tsoMode = env["NOITAFORGE_TSO"] ?? "auto"
+        syncModeEnv = env["NOITAFORGE_SYNC"] ?? "live"
+        slotMode = env["NOITAFORGE_SLOTS"] ?? "off"
+        precondition(["auto", "all", "off"].contains(tsoMode), "NOITAFORGE_TSO=\(tsoMode)")
+        precondition(["full", "dirty", "live", "check"].contains(syncModeEnv), "NOITAFORGE_SYNC=\(syncModeEnv)")
+        precondition(["on", "off", "check"].contains(slotMode), "NOITAFORGE_SLOTS=\(slotMode)")
     }
 
     func isOrdered(_ a: UInt32) -> Bool {

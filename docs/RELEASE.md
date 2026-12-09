@@ -8,14 +8,14 @@ Developer ID exists), **dependencies self-installed** where possible.
 
 ## What the app is
 
-`tools/package_app.sh --bundle-pipeline` wraps `build/coven` in `Noita.app` **and** ships the
+`tools/package_app.sh --bundle-pipeline` wraps `build/noitaforge` in `Noita.app` **and** ships the
 build pipeline inside it (`Contents/Resources/pipeline`: tools, runtime sources, luajit,
 manifests — no derived artifacts). A clean machine then needs no repo clone:
 
 1. First launch finds no game install or no build → the wrapper runs `tools/first_run.sh`.
 2. The wizard guides: deps → your licensed Windows files (sha-checked against `tools/pe.py`
    BUILDS) → optional FMOD → build the runtime from your files → game dir recorded in
-   `~/.covenrc` (no hand-edited config, ever).
+   `~/.noitaforgerc` (no hand-edited config, ever).
 3. Later launches exec the game as usual; the wizard skips every step whose precondition holds.
 
 ## The dependency line
@@ -58,9 +58,9 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
   rejected it -- Steam has moved past the pinned Jan 25 2025 build. The pin working as intended.
 - The two account-bound downloads stay human by design (Steam's authenticated session, a gog.com
   login); everything on either side of them is scripted.
-- **Logs:** the setup app tees everything the wizard prints to `~/Library/Logs/coven/setup.log`
+- **Logs:** the setup app tees everything the wizard prints to `~/Library/Logs/noitaforge/setup.log`
   (bounded, user folder like any Mac app); the bundled wrapper tees the headless wizard there too;
-  game launches keep logging to `~/Library/Logs/coven.log(.1-.5)`.
+  game launches keep logging to `~/Library/Logs/noitaforge.log(.1-.5)`.
 
 ## Remaining release steps (not done yet)
 
@@ -68,7 +68,7 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
    (Swift, vendored capstone) replaces `tools/build_all.py` and the venv entirely; the bundle ships
    `Resources/pipeline/build/engine`, and Command Line Tools are the only external dep. The Python
    tools stay in-tree as the parity reference (`tools/engine_parity.sh`).
-2. **Bundle SDL headers+libs** — done for the setup app (`COVEN_SDL_PREFIX`, which the engine's
+2. **Bundle SDL headers+libs** — done for the setup app (`NOITAFORGE_SDL_PREFIX`, which the engine's
    `sdlConfig` honours), dropping Homebrew sdl2 from the build path.
 3. **`tools/make_dmg.sh`:** stage app + a first-run README, `hdiutil create`.
 4. **Cask formula** for the tap repo, url/sha256 pointing at the DMG release.
@@ -87,12 +87,12 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 - Post-build repointing verified: the bundle-built binary loads SDL via `@loader_path` with the
   dylibs beside it, ad-hoc signed, and launches to a window.
 - Wizard noninteractive paths verified (empty dir guides and exits 1; configured machine
-  completes; `COVEN_NONINTERACTIVE=1` with no build refuses and prints the exact command,
+  completes; `NOITAFORGE_NONINTERACTIVE=1` with no build refuses and prints the exact command,
   by design).
 - **First-run path verified end to end** (2026-12-09): a freshly packed bundle (no runtime
   inside) opened via LaunchServices showed the glass window; a synthetic click on *Run full
   setup* ran the cold build inside `Resources/pipeline` (100,216 functions, 9 stubbed, ~4 min);
-  `wizard exit 0` and the wizard's words landed in `~/Library/Logs/coven/setup.log`;
+  `wizard exit 0` and the wizard's words landed in `~/Library/Logs/noitaforge/setup.log`;
   relaunching the app went straight to the game title screen from the bundle-built binary.
 - TTY-less dialog paths verified (2026-12-09): osascript Yes/No dialogs and the folder picker
   render without a TTY and were answered/dismissed through the accessibility tree; the cancel

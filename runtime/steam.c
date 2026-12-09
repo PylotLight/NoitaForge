@@ -1,6 +1,6 @@
 // Steamworks (steam_api.dll, built against SDK 1.45/1.46) bridged to the native macOS libsteam_api.dylib.
 //
-// Loading. SteamAPI_Init dlopens libsteam_api.dylib from $COVEN_STEAM (a directory; "off" disables the bridge)
+// Loading. SteamAPI_Init dlopens libsteam_api.dylib from $NOITAFORGE_STEAM (a directory; "off" disables the bridge)
 // or <launcher dir>/steam_api/ (tools/setup_steam.sh installs it there; it must include arm64, so SDK 1.52 or
 // later: 1.57 is tested), sets SteamAppId=881100 and calls the native SteamAPI_Init. If the library is missing or
 // Steam isn't running, Init fails and the game runs offline, as it does with no Steam at all.
@@ -58,8 +58,8 @@ static int NCBS;
 static const char *load(void) {
     static char err[PATH_MAX + 64];
     char dir[PATH_MAX], exe[PATH_MAX], path[PATH_MAX];
-    const char *env = getenv("COVEN_STEAM");
-    if (env && !strcmp(env, "off")) return "disabled (COVEN_STEAM=off)";
+    const char *env = getenv("NOITAFORGE_STEAM");
+    if (env && !strcmp(env, "off")) return "disabled (NOITAFORGE_STEAM=off)";
     if (env) snprintf(dir, sizeof dir, "%s", env);
     else {
         uint32_t n = sizeof exe;

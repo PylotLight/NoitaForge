@@ -1,10 +1,10 @@
 # Low-resolution test: 640×360 internal, upscaled
 # Tests performance at lower render resolutions
 
-export COVEN_TEST_MODE=fullscreen
-export COVEN_TEST_WIDTH=0
-export COVEN_TEST_HEIGHT=0
-export COVEN_TEST_INTERNAL_W=640
-export COVEN_TEST_INTERNAL_H=360
-export COVEN_TEST_FRAMERATE=60
-export COVEN_TEST_VSYNC=1
+export NOITAFORGE_TEST_MODE=fullscreen
+export NOITAFORGE_TEST_WIDTH=0
+export NOITAFORGE_TEST_HEIGHT=0
+export NOITAFORGE_TEST_INTERNAL_W=640
+export NOITAFORGE_TEST_INTERNAL_H=360
+export NOITAFORGE_TEST_FRAMERATE=60
+export NOITAFORGE_TEST_VSYNC=1

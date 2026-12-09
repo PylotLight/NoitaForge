@@ -13,12 +13,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 APP=${1:?usage: tools/make_dmg.sh <path-to-.app> [out.dmg]}
-OUT=${2:-build/Coven-setup.dmg}
+OUT=${2:-build/NoitaForge-setup.dmg}
 [ -d "$APP" ] || { echo "no app bundle at $APP"; exit 1; }
 STAGE=$(mktemp -d)
 cp -R "$APP" "$STAGE/"
 cat >"$STAGE/READ ME FIRST.txt" <<'EOF'
-Noita via coven -- first run
+Noita via noitaforge -- first run
 ===============================
 
 This app is NOT signed with an Apple Developer ID. The first time you open it:
@@ -40,8 +40,8 @@ A setup wizard walks you through four steps, each skippable once done:
 
 After that it is just a game: launch it normally. Mod presets, save snapshots
 and the fps counter live in the bundled CLI (Contents/Resources/pipeline/tools/
-coven.sh); everything the wizard runs is a readable script.
+noitaforge.sh); everything the wizard runs is a readable script.
 EOF
-hdiutil create -volname "Noita (coven)" -srcfolder "$STAGE" -ov -format UDZO "$OUT" >/dev/null
+hdiutil create -volname "Noita (noitaforge)" -srcfolder "$STAGE" -ov -format UDZO "$OUT" >/dev/null
 rm -rf "$STAGE"
 echo "$OUT ($(du -h "$OUT" | cut -f1))"

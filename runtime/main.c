@@ -1,14 +1,14 @@
-// The coven launcher: map noita.exe and the recompiled DLLs (msvcp120.dll) from the game directory, set
+// The noitaforge launcher: map noita.exe and the recompiled DLLs (msvcp120.dll) from the game directory, set
 // up the guest process and main thread, bind imports (to recompiled DLLs' exports, otherwise to host
 // thunks), run the DLLs' entry points (DllMain) and then the exe's recompiled entry point.
-//   coven [args]     (game files from $COVEN_GAME_DIR, then the deprecated $NOITA_DIR, then
+//   noitaforge [args]     (game files from $NOITAFORGE_GAME_DIR, then the deprecated $NOITA_DIR, then
 //                       $HOME/Games/Noita; args go to the game)
-//   COVEN_TRACE=1    log every host import call to stderr
-//   COVEN_TRACE=a,b  only the imports whose dll!name contains a or b (e.g. SDL_SetWindow,glViewport)
-//   COVEN_COUNT_IMPORTS=<file>   write per-import call counts to <file> at exit
-//   COVEN_ICPROF=<file>          write indirect-call (site, target) counts at exit or SIGTERM (--icprof builds)
-//   COVEN_JOBLOG=<file>          log the job system (worker jobs, main-thread waits), see joblog.c
-//   COVEN_CPUS, COVEN_QOS, COVEN_YIELD   scheduling knobs, see sched.h
+//   NOITAFORGE_TRACE=1    log every host import call to stderr
+//   NOITAFORGE_TRACE=a,b  only the imports whose dll!name contains a or b (e.g. SDL_SetWindow,glViewport)
+//   NOITAFORGE_COUNT_IMPORTS=<file>   write per-import call counts to <file> at exit
+//   NOITAFORGE_ICPROF=<file>          write indirect-call (site, target) counts at exit or SIGTERM (--icprof builds)
+//   NOITAFORGE_JOBLOG=<file>          log the job system (worker jobs, main-thread waits), see joblog.c
+//   NOITAFORGE_CPUS, NOITAFORGE_QOS, NOITAFORGE_YIELD   scheduling knobs, see sched.h
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +31,7 @@ static const struct { const char *file; uint32_t base, entry; } DLLS[] = {
 };
 enum { NDLLS = sizeof DLLS / sizeof *DLLS, DLL_PROCESS_ATTACH = 1 };
 
-#ifdef COVEN_PGO_GEN
+#ifdef NOITAFORGE_PGO_GEN
 // The instrumented build (tools/build_all.py --pgo gen) writes its profile at exit, but perfbench stops the game
 // with SIGTERM: write it from the handler too. Guest threads keep counting meanwhile; the profile is a sample.
 int __llvm_profile_write_file(void);
@@ -49,10 +49,10 @@ static void icprof_term(int sig) {  // perfbench stops the game with SIGTERM
 }
 
 int main(int argc, char **argv) {
-#ifdef COVEN_PGO_GEN
+#ifdef NOITAFORGE_PGO_GEN
     signal(SIGTERM, pgo_term);
 #endif
-    const char *dir = getenv("COVEN_GAME_DIR");  // the same resolution as pe.py and tools/coven_env.sh
+    const char *dir = getenv("NOITAFORGE_GAME_DIR");  // the same resolution as pe.py and tools/noitaforge_env.sh
     if (!dir || !*dir) dir = getenv("NOITA_DIR");   // the deprecated alias
     char dir_buf[4096];
     if (!dir || !*dir) {
@@ -62,12 +62,12 @@ int main(int argc, char **argv) {
     }
     char path[4096];
     snprintf(path, sizeof path, "%s/noita.exe", dir);
-    const char *trace = getenv("COVEN_TRACE");
+    const char *trace = getenv("NOITAFORGE_TRACE");
     rt_trace = trace && *trace && strcmp(trace, "0");
     if (rt_trace && strcmp(trace, "1")) rt_trace_filter = trace;
-    const char *counts = getenv("COVEN_COUNT_IMPORTS");
+    const char *counts = getenv("NOITAFORGE_COUNT_IMPORTS");
     if (counts && *counts) rt_count_imports(counts);
-    const char *icprof = getenv("COVEN_ICPROF");
+    const char *icprof = getenv("NOITAFORGE_ICPROF");
     if (icprof && *icprof) {
         rt_icprof(icprof);
         signal(SIGTERM, icprof_term);
@@ -97,11 +97,11 @@ int main(int argc, char **argv) {
     joblog_init(EXE_BASE);
     crt_init(argc, argv);
     if (chdir(dir)) { perror(dir); return 2; }  // the game finds data/ etc. relative to its own directory
-    if (rt_trace) fprintf(stderr, "[coven] mapped %s, bound %d import slots, entry %#x\n", path, slots, entry);
+    if (rt_trace) fprintf(stderr, "[noitaforge] mapped %s, bound %d import slots, entry %#x\n", path, slots, entry);
 
     for (int i = 0; i < NDLLS; i++) {  // DllMain(hinstDLL, DLL_PROCESS_ATTACH, lpReserved)
         uint32_t args[] = {DLLS[i].base, DLL_PROCESS_ATTACH, 1};  // non-NULL: a static load
-        if (rt_trace) fprintf(stderr, "[coven] %s DllMain\n", DLLS[i].file);
+        if (rt_trace) fprintf(stderr, "[noitaforge] %s DllMain\n", DLLS[i].file);
         if (!call_guest(&c, DLLS[i].entry, 3, args)) {
             fprintf(stderr, "%s: DllMain failed\n", DLLS[i].file);
             return 2;
@@ -112,6 +112,6 @@ int main(int argc, char **argv) {
     c.esp -= 4;
     wr32(c.esp, EXIT_RET);
     guest_call(&c, entry);
-    fprintf(stderr, "[coven] entry point returned %#x\n", c.eax);
+    fprintf(stderr, "[noitaforge] entry point returned %#x\n", c.eax);
     return (int)c.eax;
 }

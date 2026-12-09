@@ -44,7 +44,7 @@ static int exit_requested;
 void lua_telemetry(char *out, size_t n) {
     if (n) out[0] = 0;
 }
-int coven_take_exit(void) {
+int noitaforge_take_exit(void) {
     int was = exit_requested;
     exit_requested = 0;
     return was;
@@ -114,7 +114,7 @@ int main(void) {
     SDL_Surface *h = SDL_CreateRGBSurface(0, 5, 3, 24, 0xff0000, 0xff00, 0xff, 0);
     ((uint8_t *)h->pixels)[h->pitch * 2 + 3 * 4] = 0x5a;
     char dir[4096];
-    snprintf(dir, sizeof dir, "/tmp/coven_sdltest_%d", getpid());
+    snprintf(dir, sizeof dir, "/tmp/noitaforge_sdltest_%d", getpid());
     mkdir(dir, 0755);
     char bmp[4200];
     snprintf(bmp, sizeof bmp, "%s/icon.bmp", dir);
@@ -157,7 +157,7 @@ int main(void) {
     CHECK("  keysym.sym", rd32(ev + G_SDL_KeyboardEvent_keysym + 4), SDLK_a);
     CHECK("PollEvent(NULL): empty", SDL("SDL_PollEvent", 0), 0);
 
-    // A mod's exit request (coven_exit, whose flag lives in lua51.c and is stubbed here) is delivered as
+    // A mod's exit request (noitaforge_exit, whose flag lives in lua51.c and is stubbed here) is delivered as
     // SDL_QUIT on the next poll, ahead of events already in the queue, and consumed: the poll after it returns
     // the queue's next event.
     e = (SDL_Event){.key = {.type = SDL_KEYDOWN, .windowID = 4, .keysym = {.scancode = SDL_SCANCODE_B, .sym = SDLK_b}}};

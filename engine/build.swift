@@ -1,6 +1,6 @@
 // build.swift: the build orchestration — port of tools/build_all.py's main(). Lifts every function
 // of the given modules into chunked C files, compiles them in parallel with clang, and links the test
-// harness (build/harness_all), the microbenchmark (build/bench) and the launcher (build/coven,
+// harness (build/harness_all), the microbenchmark (build/bench) and the launcher (build/noitaforge,
 // which also links the SDL2 and OpenGL bridges and LuaJIT). Per-module chunks go in build/<module>/gen/;
 // the combined decls.h, FN_TABLE and runtime objects go in build/gen_all/. Functions the lifter can't
 // handle become stubs that report guest_unimpl.
@@ -42,9 +42,9 @@ func comma(_ n: Int) -> String {
     return out
 }
 
-/// COVEN_SDL_PREFIX: a bundled SDL (include/ + lib/) so a clean machine needs no Homebrew.
+/// NOITAFORGE_SDL_PREFIX: a bundled SDL (include/ + lib/) so a clean machine needs no Homebrew.
 func sdlConfig(_ flag: String) -> [String] {
-    if let prefix = ProcessInfo.processInfo.environment["COVEN_SDL_PREFIX"] {
+    if let prefix = ProcessInfo.processInfo.environment["NOITAFORGE_SDL_PREFIX"] {
         if flag == "--cflags" { return ["-I", prefix + "/include", "-D_THREAD_SAFE"] }
         return ["-L", prefix + "/lib", "-lSDL2"]
     }
@@ -132,7 +132,7 @@ func engineBuild(_ args: [String]) {
     var icprof = false
     var icArg: String? = nil
     var chunking = "roundrobin"
-    var slots = ProcessInfo.processInfo.environment["COVEN_SLOTS"] ?? "off"
+    var slots = ProcessInfo.processInfo.environment["NOITAFORGE_SLOTS"] ?? "off"
     var pgo: String? = nil
     var order = false
     var i = 0
@@ -174,11 +174,11 @@ func engineBuild(_ args: [String]) {
     let root = engRoot
     let genDir = root + "/build/gen_all"
     let pgoRaw = root + "/build/pgo/raw"
-    let pData = root + "/build/pgo/coven.profdata"
-    let pOrder = root + "/build/pgo/coven.order"
+    let pData = root + "/build/pgo/noitaforge.profdata"
+    let pOrder = root + "/build/pgo/noitaforge.order"
     let ltoCache = root + "/build/lto_cache"
     var pgoFlags: [String] = []
-    if pgo == "gen" { pgoFlags = ["-fprofile-generate=\(pgoRaw)", "-DCOVEN_PGO_GEN"] }
+    if pgo == "gen" { pgoFlags = ["-fprofile-generate=\(pgoRaw)", "-DNOITAFORGE_PGO_GEN"] }
     if pgo == "use" {
         guard FileManager.default.fileExists(atPath: pData) else { fail("no \(pData): make one with tools/pgo.sh") }
         pgoFlags = ["-fprofile-use=\(pData)"]
@@ -317,12 +317,20 @@ func engineBuild(_ args: [String]) {
     srcs += LUA_FILES.map { root + "/runtime/" + $0 }
 
     func stemOf(_ p: String) -> String { ((p as NSString).lastPathComponent as NSString).deletingPathExtension }
-    func objOf(_ src: String) -> String {
+    func objOf(_ src: String, flagsKey: String) -> String {
         let name = (src as NSString).lastPathComponent
         let dir = (src as NSString).deletingLastPathComponent
         let base = name.hasPrefix("chunk") ? dir : genDir
-        // object cache keyed on the source content: unchanged input -> reuse the .o
-        return base + "/" + stemOf(src) + "." + (fileSha8(src) ?? "x") + ".o"
+        // object cache keyed on source content AND the compile flags: same input under different
+        // flags is a different object, and reusing the wrong one links a broken binary
+        return base + "/" + stemOf(src) + "." + (fileSha8(src) ?? "x") + "." + flagsKey + ".o"
+    }
+    func flagsKeyFor(_ s: String) -> String {
+        let stem = stemOf(s)
+        let sdl = stem.hasPrefix("sdl2") && stem != "sdl2_stdlib" ? sdlConfig("--cflags") : []
+        let lua = LUA_FILES.contains((s as NSString).lastPathComponent) ? luaCFlags : []
+        return sha8("-\(opt) " + ltoFlags.joined(separator: " ") + " " + pgoFlags.joined(separator: " ") +
+                    " " + sdl.joined(separator: " ") + " " + lua.joined(separator: " "))
     }
     var jobs: [[String]] = []
     var cachedObjs = 0
@@ -333,7 +341,7 @@ func engineBuild(_ args: [String]) {
         let stem = stemOf(s)
         let sdl = stem.hasPrefix("sdl2") && stem != "sdl2_stdlib" ? sdlConfig("--cflags") : []
         let lua = LUA_FILES.contains((s as NSString).lastPathComponent) ? luaCFlags : []
-        let obj = objOf(s)
+        let obj = objOf(s, flagsKey: flagsKeyFor(s))
         if FileManager.default.fileExists(atPath: obj) { cachedObjs += 1; continue }
         jobs.append(["clang", "-c", "-\(opt)", "-ffp-contract=off", "-fno-strict-aliasing", "-w"]
             + sdl + lua + extra + ["-I", root + "/runtime", "-I", genDir, s, "-o", obj])
@@ -342,7 +350,7 @@ func engineBuild(_ args: [String]) {
     runPool(jobs, width: ProcessInfo.processInfo.activeProcessorCount) { done, total in
         bprog(60 + 30 * done / max(total, 1), "compile", "\(done)/\(total)")
     }
-    let objs = srcs.map(objOf)
+    let objs = srcs.map { objOf($0, flagsKey: flagsKeyFor($0)) }
     let t2 = Date()
 
     // ---- link ----
@@ -359,8 +367,8 @@ func engineBuild(_ args: [String]) {
     if order { link += ["-Wl,-order_file,\(pOrder)"] }
     let exe = root + "/build/harness_all"
     let bench = root + "/build/bench"
-    let launcher = root + "/build/coven"
-    let objByStem = Dictionary(srcs.map { (stemOf($0), objOf($0)) }, uniquingKeysWith: { $1 })
+    let launcher = root + "/build/noitaforge"
+    let objByStem = Dictionary(srcs.map { (stemOf($0), objOf($0, flagsKey: flagsKeyFor($0))) }, uniquingKeysWith: { $1 })
     bprog(92, "link", "harness_all")
     let r1 = runProc(link + common + [objByStem["harness"]!, "-o", exe])
     guard r1.code == 0 else { fail("link harness_all failed:\n" + String(r1.err.suffix(2000))) }
@@ -371,7 +379,7 @@ func engineBuild(_ args: [String]) {
     let launcherObjs = launcherNames.map { objByStem[stemOf($0)]! }
     let r3 = runProc(link + common + launcherObjs + [luaLib] + sdlConfig("--libs")
         + ["-framework", "OpenGL", "-framework", "CoreVideo", "-o", launcher])
-    guard r3.code == 0 else { fail("link coven failed:\n" + String(r3.err.suffix(2000))) }
+    guard r3.code == 0 else { fail("link noitaforge failed:\n" + String(r3.err.suffix(2000))) }
     let t3 = Date()
 
     // ---- the summary line (same shape as build_all.py's) ----
@@ -381,8 +389,8 @@ func engineBuild(_ args: [String]) {
     let icDesc = icprof ? "icprof" : "inline caches \(ic.count) sites"
     let storesPer = Double(syncStats[1]) / Double(max(syncStats[0], 1))
     let reloadsPer = Double(syncStats[3]) / Double(max(syncStats[2], 1))
-    print("functions \(comma(starts.count)) (stubbed \(comma(failed))); COVEN_TSO=\(tso); pgo \(pgo ?? "off")\(order ? ", order file" : ""); -\(opt)\(lto != "off" ? ", lto " + lto : ""); \(chunking) chunks; "
-        + "\(icDesc); sync \(sync) (COVEN_VCALL=\(VCALL_MODE)): "
+    print("functions \(comma(starts.count)) (stubbed \(comma(failed))); NOITAFORGE_TSO=\(tso); pgo \(pgo ?? "off")\(order ? ", order file" : ""); -\(opt)\(lto != "off" ? ", lto " + lto : ""); \(chunking) chunks; "
+        + "\(icDesc); sync \(sync) (NOITAFORGE_VCALL=\(VCALL_MODE)): "
         + String(format: "%.2f", storesPer) + " stores/call site, "
         + String(format: "%.2f", reloadsPer) + " reloads/return (of 8); slots \(slots) (0 accesses)")
     print(String(format: "regsum %.0fs, lift %.0fs, compile %.0fs, link %.0fs; C source %.0f MB; binary %.1f MB",

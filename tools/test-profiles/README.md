@@ -8,35 +8,35 @@ Named presets for benchmark and testing scenarios. Each profile defines window m
 Standard benchmark configuration. 60fps cap, vsync on, fullscreen.
 
 ```bash
-PROFILE=base tools/perfbench.sh run coven
+PROFILE=base tools/perfbench.sh run noitaforge
 ```
 
 ### `windowed`
 Windowed mode at native resolution, 60fps cap. Useful for debugging.
 
 ```bash
-PROFILE=windowed tools/perfbench.sh run coven
+PROFILE=windowed tools/perfbench.sh run noitaforge
 ```
 
 ### `borderless` *(recommended for bench recordings)*
 Borderless windowed mode: native resolution, vsync on, 60fps cap. Looks nicer in recordings and avoids fullscreen switching delays.
 
 ```bash
-PROFILE=borderless tools/perfbench.sh run coven
+PROFILE=borderless tools/perfbench.sh run noitaforge
 ```
 
 ### `lowres`
 Internal resolution 640×360, upscaled. Tests lower-resolution performance.
 
 ```bash
-PROFILE=lowres tools/perfbench.sh run coven
+PROFILE=lowres tools/perfbench.sh run noitaforge
 ```
 
 ### `uncapped`
 Disables vsync, raises framerate limit to 1000. Reveals true frame-production capacity above the panel ceiling. Essential for measuring optimizations that push past 120 Hz.
 
 ```bash
-PROFILE=uncapped tools/perfbench.sh run coven
+PROFILE=uncapped tools/perfbench.sh run noitaforge
 ```
 
 **Important**: When testing uncapped, the `work_ms` column in the frame log is vsync-independent and shows the actual CPU-side frame cost. The `fps` output (frames ÷ span) will reflect the presented rate, which saturates at the panel refresh when vsync is on.
@@ -69,7 +69,7 @@ EXTRA_ARGS=""
 
 Then run:
 ```bash
-PROFILE=myprofile tools/perfbench.sh run coven
+PROFILE=myprofile tools/perfbench.sh run noitaforge
 ```
 
 ## Migration from Magic Numbers
@@ -83,7 +83,7 @@ sed -i '' 's/window_h=.*/window_h="1117"/' config.xml
 
 New (declarative):
 ```bash
-PROFILE=base tools/perfbench.sh run coven
+PROFILE=base tools/perfbench.sh run noitaforge
 ```
 
-All profile-aware scripts now load from `.covenrc` or the profile file, eliminating duplication and magic numbers.
+All profile-aware scripts now load from `.noitaforgerc` or the profile file, eliminating duplication and magic numbers.

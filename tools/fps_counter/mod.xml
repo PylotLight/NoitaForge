@@ -1,5 +1,5 @@
 <Mod
-	name="coven_fps"
-	description="On-screen fps and frame-time counter; on coven it also reports the rate to the fps log"
+	name="noitaforge_fps"
+	description="On-screen fps and frame-time counter; on noitaforge it also reports the rate to the fps log"
 >
 </Mod>

@@ -49,7 +49,7 @@ def lift_run(prog, name, first, last, tso):
         lf.lines.append(f"L_{i.address:08x}: ;  // {i.mnemonic} {i.op_str}")
         lf.lift_insn(i)
     lf.finish_syncs(mode="full")
-    out = [f"// {name}: {first:#x}..{last:#x}, COVEN_TSO={tso}", f"void T_{name}(CPU *restrict c) {{"] + lf.prologue()
+    out = [f"// {name}: {first:#x}..{last:#x}, NOITAFORGE_TSO={tso}", f"void T_{name}(CPU *restrict c) {{"] + lf.prologue()
     out.extend(lf.lines)
     out.append("}")
     return out

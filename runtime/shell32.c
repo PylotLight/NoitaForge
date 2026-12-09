@@ -33,7 +33,7 @@ static uint32_t mkdirs(const char *host) {
     return mkdir(p, 0755) && errno != EEXIST ? ERROR_PATH_NOT_FOUND : ERROR_SUCCESS;
 }
 
-// Known folders live under ~/Library/Application Support/coven/, laid out like a Windows profile. Noita
+// Known folders live under ~/Library/Application Support/noitaforge/, laid out like a Windows profile. Noita
 // only asks for LocalLow (its saves go in LocalLow\Nolla_Games_Noita).
 static const struct { uint8_t guid[16]; const char *dir; } KNOWN[] = {
     // FOLDERID_LocalAppDataLow {A520A1A4-1780-4FF6-BD18-167343C5AF16}
@@ -49,7 +49,7 @@ HOST_STDCALL(shell32, SHGetKnownFolderPath, 16) {
         const char *home = getenv("HOME");
         char host[4096], win[4096];
         char base[4096], old[4096];
-        snprintf(base, sizeof base, "%s/Library/Application Support/coven", home ? home : "");
+        snprintf(base, sizeof base, "%s/Library/Application Support/noitaforge", home ? home : "");
         snprintf(old, sizeof old, "%s/Library/Application Support/noitamac", home ? home : "");
         if (access(base, F_OK) && !access(old, F_OK)) rename(old, base);  // the project's old name: keep its saves
         snprintf(host, sizeof host, "%s/%s", base, KNOWN[i].dir);

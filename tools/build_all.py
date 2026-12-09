@@ -1,6 +1,6 @@
 """Lift every function of the given modules (default: noita and msvcp120, which the launcher needs) into chunked C files, compile them in
 parallel, link the test harness (build/harness_all), the microbenchmark (build/bench <image.bin>) and the
-launcher (build/coven, which also links the SDL2 bridge from tools/gen_sdl.py and the host's SDL2, the OpenGL
+launcher (build/noitaforge, which also links the SDL2 bridge from tools/gen_sdl.py and the host's SDL2, the OpenGL
 bridge from tools/gen_gl.py, and the LuaJIT bridge with LuaJIT built from third_party/luajit into build/luajit/).
 
 Per-module chunks go in build/<module>/gen/; the combined decls.h, FN_TABLE and runtime objects go in
@@ -8,18 +8,18 @@ build/gen_all/. Functions the lifter can't handle yet become stubs that report g
 
   uv run tools/build_all.py [module ...]
   uv run tools/build_all.py --pgo gen    instrumented build (IR PGO): runs add to build/pgo/raw/*.profraw
-  uv run tools/build_all.py --pgo use    optimize with build/pgo/coven.profdata (tools/pgo.sh makes both)
-  uv run tools/build_all.py --order      link with the order file build/pgo/coven.order (hot functions first)
+  uv run tools/build_all.py --pgo use    optimize with build/pgo/noitaforge.profdata (tools/pgo.sh makes both)
+  uv run tools/build_all.py --order      link with the order file build/pgo/noitaforge.order (hot functions first)
   uv run tools/build_all.py --opt O3     optimization level (default O2)
   uv run tools/build_all.py --lto off    no ThinLTO (default thin: cross-chunk inlining, cache in build/lto_cache/)
   uv run tools/build_all.py --chunking contiguous   chunks of adjacent functions (default round-robin)
-  uv run tools/build_all.py --icprof     count indirect calls per site (COVEN_ICPROF=<file>; tools/icache.py)
+  uv run tools/build_all.py --icprof     count indirect calls per site (NOITAFORGE_ICPROF=<file>; tools/icache.py)
                                          and register syncs (<file>.sync)
   uv run tools/build_all.py --ic none    no inline caches (default: the sites in tools/icache_sites.txt)
   uv run tools/build_all.py --sync full|dirty|check   register sync around calls (default live: tools/regsum.py summaries)
   uv run tools/build_all.py --slots on|check   stack slots in C locals (tools/slots.py; default off: no measured gain);
                                          check verifies each slot access's address and value at run time (exit 13)
-  COVEN_VCALL=unknown uv run tools/build_all.py    indirect calls preserve no registers (default abi: ebx/esi/edi/ebp)
+  NOITAFORGE_VCALL=unknown uv run tools/build_all.py    indirect calls preserve no registers (default abi: ebx/esi/edi/ebp)
 
 Profiles come from the user's own game and stay in build/ (never commit them).
 """
@@ -51,8 +51,8 @@ LUA_CFLAGS = ["-I", str(LUAJIT_SRC / "src"), "-fexceptions"]
 CHUNKS = 128
 PGO_DIR = ROOT / "build/pgo"
 PGO_RAW = PGO_DIR / "raw"  # the instrumented binary writes default_<signature>.profraw here, merging runs
-PGO_DATA = PGO_DIR / "coven.profdata"
-PGO_ORDER = PGO_DIR / "coven.order"
+PGO_DATA = PGO_DIR / "noitaforge.profdata"
+PGO_ORDER = PGO_DIR / "noitaforge.order"
 LTO_CACHE = ROOT / "build/lto_cache"
 _prog = None
 
@@ -146,9 +146,9 @@ def build_luajit():
 
 
 def _sdl_config(flag):
-    # COVEN_SDL_PREFIX: a bundled SDL (include/ + lib/) so a clean machine needs no Homebrew;
+    # NOITAFORGE_SDL_PREFIX: a bundled SDL (include/ + lib/) so a clean machine needs no Homebrew;
     # the packaged setup app carries one (tools/package_app.sh --setup-app).
-    prefix = os.environ.get("COVEN_SDL_PREFIX")
+    prefix = os.environ.get("NOITAFORGE_SDL_PREFIX")
     if prefix:
         if flag == "--cflags":
             return ["-I", os.path.join(prefix, "include"), "-D_THREAD_SAFE"]
@@ -158,8 +158,8 @@ def _sdl_config(flag):
 
 def _pgo_flags(mode):
     """Compile and link flags for --pgo gen|use (none without --pgo)."""
-    if mode == "gen":  # COVEN_PGO_GEN: main.c writes the profile when perfbench stops the game with SIGTERM
-        return [f"-fprofile-generate={PGO_RAW}", "-DCOVEN_PGO_GEN"]
+    if mode == "gen":  # NOITAFORGE_PGO_GEN: main.c writes the profile when perfbench stops the game with SIGTERM
+        return [f"-fprofile-generate={PGO_RAW}", "-DNOITAFORGE_PGO_GEN"]
     if mode == "use":
         if not PGO_DATA.exists():
             sys.exit(f"no {PGO_DATA}: make one with tools/pgo.sh")
@@ -187,12 +187,12 @@ def main():
     ap.add_argument("--lto", choices=("thin", "off"), default="thin",
                     help="ThinLTO (default; LuaJIT stays a plain archive): heavy work_ms -3.5%%, build +40 s")
     ap.add_argument("--icprof", action="store_true",
-                    help="count indirect calls per (site, target): run with COVEN_ICPROF=<file>, then tools/icache.py")
+                    help="count indirect calls per (site, target): run with NOITAFORGE_ICPROF=<file>, then tools/icache.py")
     ap.add_argument("--ic", default=None,
                     help="inline-cache sites from tools/icache.py ('none' for plain guest_call everywhere)")
     ap.add_argument("--chunking", choices=("roundrobin", "contiguous"), default="roundrobin",
                     help="contiguous keeps neighbours (MSVC links a source file's functions together) in one chunk, so direct calls can inline")
-    ap.add_argument("--slots", choices=("on", "off", "check"), default=os.environ.get("COVEN_SLOTS", "off"),
+    ap.add_argument("--slots", choices=("on", "off", "check"), default=os.environ.get("NOITAFORGE_SLOTS", "off"),
                     help="stack slots in C locals (tools/slots.py; needs --sync live or check): check verifies them at run "
                          "time (exit 13 on a wrong plan)")
     ap.add_argument("--sync", choices=("live", "dirty", "full", "check"), default="live",
@@ -269,11 +269,11 @@ def main():
     subprocess.run([*link, *common, str(GEN / "harness.o"), "-o", str(exe)], check=True)
     subprocess.run([*link, *common, str(GEN / "bench.o"), "-o", str(ROOT / "build/bench")], check=True)
     subprocess.run([*link, *common, *(str(GEN / (Path(n).stem + ".o")) for n in launcher),
-                    str(LUAJIT_LIB), *_sdl_config("--libs"), "-framework", "OpenGL", "-framework", "CoreVideo", "-o", str(ROOT / "build/coven")], check=True)
+                    str(LUAJIT_LIB), *_sdl_config("--libs"), "-framework", "OpenGL", "-framework", "CoreVideo", "-o", str(ROOT / "build/noitaforge")], check=True)
     t3 = time.time()
     src_mb = sum(s.stat().st_size for s in chunk_srcs) / 1e6
-    print(f"functions {len(starts):,} (stubbed {failed:,}); COVEN_TSO={prog.tso_mode}; pgo {args.pgo or 'off'}{', order file' if args.order else ''}; -{args.opt}{', lto ' + args.lto if lto else ''}; {args.chunking} chunks; "
-          f"{'icprof' if args.icprof else f'inline caches {len(ic)} sites'}; sync {args.sync} (COVEN_VCALL={regsum.VCALL_MODE}): "
+    print(f"functions {len(starts):,} (stubbed {failed:,}); NOITAFORGE_TSO={prog.tso_mode}; pgo {args.pgo or 'off'}{', order file' if args.order else ''}; -{args.opt}{', lto ' + args.lto if lto else ''}; {args.chunking} chunks; "
+          f"{'icprof' if args.icprof else f'inline caches {len(ic)} sites'}; sync {args.sync} (NOITAFORGE_VCALL={regsum.VCALL_MODE}): "
           f"{sync[1] / max(sync[0], 1):.2f} stores/call site, {sync[3] / max(sync[2], 1):.2f} reloads/return (of 8); "
           f"slots {args.slots} ({sum(sum(isinstance(k, int) for k in p) for _, plans in sums.values() for p in plans.values()):,} accesses)")
     print(f"regsum {tsum - t0:.0f}s, lift {t1 - tsum:.0f}s, compile {t2 - t1:.0f}s, link {t3 - t2:.0f}s; C source {src_mb:.0f} MB; "

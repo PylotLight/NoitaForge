@@ -12,9 +12,9 @@ ROOT = Path(__file__).parent.parent
 
 
 def _rc_value(key: str) -> str | None:
-    """The key's value from the gitignored .covenrc in the repo root, if the file defines it."""
+    """The key's value from the gitignored .noitaforgerc in the repo root, if the file defines it."""
     try:
-        lines = (ROOT / ".covenrc").read_text().splitlines()
+        lines = (ROOT / ".noitaforgerc").read_text().splitlines()
     except OSError:
         return None
     for line in reversed(lines):
@@ -28,10 +28,10 @@ def _rc_value(key: str) -> str | None:
 
 
 def game_dir() -> Path:
-    """The game install the tools read: env COVEN_GAME_DIR (or the deprecated NOITA_DIR), then
-    .covenrc, then the default install. A relative value resolves against the repo root, as in the shell
-    library. tools/coven_env.sh applies the same rules for shell tools."""
-    v = os.environ.get("COVEN_GAME_DIR") or os.environ.get("NOITA_DIR") or _rc_value("COVEN_GAME_DIR")
+    """The game install the tools read: env NOITAFORGE_GAME_DIR (or the deprecated NOITA_DIR), then
+    .noitaforgerc, then the default install. A relative value resolves against the repo root, as in the shell
+    library. tools/noitaforge_env.sh applies the same rules for shell tools."""
+    v = os.environ.get("NOITAFORGE_GAME_DIR") or os.environ.get("NOITA_DIR") or _rc_value("NOITAFORGE_GAME_DIR")
     p = Path(v) if v else Path.home() / "Games" / "Noita"
     return p if p.is_absolute() else ROOT / p
 

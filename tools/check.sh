@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Full verification sequence: survey, engine build, difftest (default, --x87 and --sse), x87regtest, atomictest, importtest,
-# hosttest, envtest, loadtest, undnametest, sdltest, luatest, gltest, fmodtest (if FMOD is set up), then a launcher run (informational: prints where build/coven stops).
+# hosttest, envtest, loadtest, undnametest, sdltest, luatest, gltest, fmodtest (if FMOD is set up), then a launcher run (informational: prints where build/noitaforge stops).
 # Exits non-zero if the lifted count drops below tools/lifted_baseline.txt or any
 # difftest step reports fail/native_err, or x87regtest/atomictest/importtest/hosttest/envtest/loadtest/undnametest/sdltest/luatest/gltest/fmodtest fails. A higher lifted count raises the baseline.
 # Usage: tools/check.sh [seed]   (default: random; printed so a run can be repeated)
 set -uo pipefail
 cd "$(dirname "$0")/.."
-. tools/coven_env.sh
+. tools/noitaforge_env.sh
 
 SEED=${1:-$RANDOM}
 LOG=build/check
@@ -91,7 +91,7 @@ fi
 HLE=$(./build/engine runtime-list | grep -v '^main.c$' | sed 's|^|runtime/|')
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime runtime/env_test.c runtime/rt.c -framework OpenGL \
         $HLE build/gen_all/gl_gen.c -o build/envtest >"$LOG/envtest.log" 2>&1 \
-        && build/envtest build/noita/image.bin "$COVEN_GAME_DIR/msvcp120.dll" >>"$LOG/envtest.log" 2>&1; then
+        && build/envtest build/noita/image.bin "$NOITAFORGE_GAME_DIR/msvcp120.dll" >>"$LOG/envtest.log" 2>&1; then
     echo "envtest: ok $(grep -c ' ok ' "$LOG/envtest.log") checks"
 else
     echo "envtest: FAIL, see $LOG/envtest.log"; status=1
@@ -154,7 +154,7 @@ fi
 # The scripted clicks pick New Game, then the first game mode (window points of the default 1280x720 window): the
 # leads are past the ~15 s the game takes to settle (tools/determinism.sh waits the same), and the scheduled quit
 # action ends the run on its own, so the timeout is a backstop for a launch that hung, not the usual way out.
-COVEN_CLICKS="20:639,352;25:445,250;50:quit" timeout -k 5 75 build/coven >"$LOG/launcher.log" 2>&1
+NOITAFORGE_CLICKS="20:639,352;25:445,250;50:quit" timeout -k 5 75 build/noitaforge >"$LOG/launcher.log" 2>&1
 rc=$?
 stop=$(grep -m1 -E '^(unimplemented|unimpl|no function|guest)' "$LOG/launcher.log" || tail -1 "$LOG/launcher.log")
 echo "launcher: exit $rc, $stop"

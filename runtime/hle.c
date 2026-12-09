@@ -16,8 +16,8 @@ uint32_t guest_strdup(const char *s) {
 }
 
 int host_path(const char *win, char *out, size_t n) {
-    static int trace = -1;  // COVEN_TRACE_FILES=1 logs every path the guest hands to the file APIs
-    if (trace < 0) trace = getenv("COVEN_TRACE_FILES") && *getenv("COVEN_TRACE_FILES") != '0';
+    static int trace = -1;  // NOITAFORGE_TRACE_FILES=1 logs every path the guest hands to the file APIs
+    if (trace < 0) trace = getenv("NOITAFORGE_TRACE_FILES") && *getenv("NOITAFORGE_TRACE_FILES") != '0';
     if (trace) fprintf(stderr, "[file] %s\n", win);
     if ((win[0] == 'Z' || win[0] == 'z') && win[1] == ':') win += 2;
     size_t len = strlen(win);

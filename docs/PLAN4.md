@@ -1,4 +1,4 @@
-# coven, part 4: busy scenes (mobs and chaos)
+# noitaforge, part 4: busy scenes (mobs and chaos)
 
 This continues `PLAN3.md`, which is complete. Its benchmarks (flood and heavy liquid scenes) now run at 60 fps and 48 fps,
 and a ~22-minute user playtest of `build/Noita.app` held 60 fps until the Underground Jungle, where it dipped to ~40.
@@ -25,7 +25,7 @@ The goal: find out what makes the jungle (and busy, mob-heavy scenes in general)
 
 ### The playtest (2026-09-28, PLAN3 Phase 13)
 
-- `tools/package_app.sh --no-build --fps` build; the fps log is `~/Library/Logs/coven.log` (one `[fps]` line a second:
+- `tools/package_app.sh --no-build --fps` build; the fps log is `~/Library/Logs/noitaforge.log` (one `[fps]` line a second:
   fps, average and worst frame time).
 - The user: "really fantastic perf until jungle, where it just tanked (~40fps)", with "a fair amount of mobs and
   general chaos" at the time.
@@ -97,7 +97,7 @@ The goal: find out what makes the jungle (and busy, mob-heavy scenes in general)
 - [x] Wine comparison: 3 rotated runs each of the current build and the Sikarugir Wine build, capped (as in PLAN3
   Phase 13). This answers "is it us or the game". If Wine is as slow or slower, the target is still 60, but the
   work is ordinary optimization, not a recompiler-specific gap.
-  - 2026-09-28, SCENE=jungle, capped, rounds now → Wine, Wine → now, now → Wine. **now** = build/coven at 158493f
+  - 2026-09-28, SCENE=jungle, capped, rounds now → Wine, Wine → now, now → Wine. **now** = build/noitaforge at 158493f
     (copied to build/jungle_wine/now); **Wine** = the Sikarugir wrapper (perfbench now installed there too). Both
     reached `$biome_rainforest` in every run. Runs, logs and `run.sh`: build/jungle_wine/.
 
@@ -121,13 +121,13 @@ The goal: find out what makes the jungle (and busy, mob-heavy scenes in general)
   packaging option. Keep it off the hot path (once a second).
   - 2026-09-29 (with Phase 17): `tools/package_app.sh --telemetry` (implies `--fps`) installs the mod
     `tools/telemetry` into the install's `mods/` and enables it in the app's save. Once a second of game time it
-    calls `coven_telemetry(s)`, a host global that `runtime/lua51.c` adds to every Lua state (all three ways
+    calls `noitaforge_telemetry(s)`, a host global that `runtime/lua51.c` adds to every Lua state (all three ways
     the base library gets opened), and the `[fps]` line ends with the latest one:
     `[fps] 60.0 fps, frame avg 16.67 ms, worst 25.05 ms, f 3720, _EMPTY_ at 227,-86, entities 327, enemies 30`
     (frame, `BiomeMapGetName` at the player, position, entities and `enemy`-tagged ones within 1024 px, as the
     perfbench scenes count them). No file I/O, so it works with the mod sandbox on; under Wine the global doesn't
     exist and the mod does nothing.
-  - Found on the way: perfbench stayed enabled in the coven save after `perfbench.sh install`, and the packaged
+  - Found on the way: perfbench stayed enabled in the noitaforge save after `perfbench.sh install`, and the packaged
     app shares that save and runs from the Wine install, which has `mods/perfbench`, so playing the app would have
     started a benchmark (pinned seed, flood). `perfbench.sh run` now enables the mod only for the run (restored on
     exit, like the Program Flags); `install` no longer enables it. The packager warns if perfbench or seedprint is
@@ -148,11 +148,11 @@ The goal: find out what makes the jungle (and busy, mob-heavy scenes in general)
     frame); main waits ~4 ms a frame for it. Box2D is double-precision scalar SSE, and the lifter keeps XMM in
     `c->xmm[]`, which clang loads and stores around every SSE op (build/asm_9b2ec0.txt). XMM-dense functions (≥20%)
     are 85% of Box2D's self time and ~31% of main's.
-  - `COVEN_QOS=interactive`: jungle work_ms −8.2% (18.1 → 16.6, fps 44.0 → 46.0, disjoint ranges), heavy +0.4%
+  - `NOITAFORGE_QOS=interactive`: jungle work_ms −8.2% (18.1 → 16.6, fps 44.0 → 46.0, disjoint ranges), heavy +0.4%
     (noise; 48.2 vs 48.1 fps). build/perfab_{jungle,heavy}_qos.log.
   - Lua is 0.4% of busy samples and dispatch 1.7%, so the next two tasks have little to find (see Phase 16).
 - [x] Count what the benchmarks didn't: Lua bridge calls and guest callbacks per frame (a counter build or a
-  `COVEN_*` knob in `runtime/lua51.c`), and the cost per call. Entities alive per frame, from the mod.
+  `NOITAFORGE_*` knob in `runtime/lua51.c`), and the cost per call. Entities alive per frame, from the mod.
   - Dropped 2026-09-29: Lua is 0.3–0.4% of busy samples in both jungle profiles, so there's no cost to count.
     Entity counts near the player are in the perfbench progress lines (Phase 14) and the playtest telemetry.
 - [x] Indirect calls in the jungle: run the `--icprof` counting build on the jungle scene and compare with the
@@ -177,8 +177,8 @@ bridge are unlikely to pay (dispatch 1.7%, Lua 0.4%); keep them only as a cheap 
     +15%, ranges disjoint; build/perfab_flood_qos.log). Uncapped flood shows no real loss: fps −1.2%, work_ms +1.4%,
     ranges overlapping (build/perfab_flood_unc_qos.log). So the capped rise is idle headroom under the 60 Hz cap
     (clocks or placement at light load), not lost throughput; heavy (+0.4%) and jungle (−8.2%) are the loaded cases.
-  - Now the default. `COVEN_QOS=interactive|initiated|none` (`none` = the old unspecified default) stays as the
-    knob; the build/sched/base wrapper now needs `COVEN_QOS=none` to reproduce the old behaviour.
+  - Now the default. `NOITAFORGE_QOS=interactive|initiated|none` (`none` = the old unspecified default) stays as the
+    knob; the build/sched/base wrapper now needs `NOITAFORGE_QOS=none` to reproduce the old behaviour.
   - check.sh: all steps ok except one difftest trial (seed 16051): `0x87ae40` (a noise function, float args in
     xmm0–2, keeps values in xmm5–7 across its calls, so an LTCG convention) mismatches on xmm5/6/7 and one stack byte
     in ~25% of trials (`difftest.py --all --only 0x87ae40 --trials 20`: 6/20 and 5/20 fails on two seeds). Not this
@@ -203,7 +203,7 @@ bridge are unlikely to pay (dispatch 1.7%, Lua 0.4%); keep them only as a cheap 
   - New `difftest.py --sse` (functions whose own body names an XMM register), now a check.sh step. 695 such
     functions: 505 + 1026 trials pass (seeds 11, 23), 0 fail; default difftest 2231 pass, 0 fail.
   - Box2D's `F_009b2ec0`: 351 → 281 lines of asm, loads/stores 207 → 108, no 128-bit q loads/stores left.
-  - A/B, 3 interleaved pairs each, both sides `COVEN_QOS=interactive` (build/xmm/, build/perfab/20260929-*):
+  - A/B, 3 interleaved pairs each, both sides `NOITAFORGE_QOS=interactive` (build/xmm/, build/perfab/20260929-*):
 
     | scene | fps A → B | work_ms A → B | work_p95 | main cpu_ms |
     |---|---|---|---|---|
@@ -251,7 +251,7 @@ bridge are unlikely to pay (dispatch 1.7%, Lua 0.4%); keep them only as a cheap 
     `regsum.INDIRECT`, used for non-IAT indirect calls in regsum and in the lifter's reload. MSVC only gives a
     function a custom (LTCG) convention when it sees all its call sites, so an address-taken function preserves
     ebx/esi/edi/ebp; host thunks and msvcp120 exports do too, and the EH runtime (funclets with a borrowed ebp) is
-    host code. `COVEN_VCALL=unknown` at build time restores the old behaviour.
+    host code. `NOITAFORGE_VCALL=unknown` at build time restores the old behaviour.
   - `build_all.py --sync check` build (checks at 85k of the 100k `guest_call` sites): jungle, heavy and flood all ran
     to the end without a sync failure (build/vcall/check_*.txt).
   - Summaries: preserving 4/4 64,648 → 68,136 functions, pops known 68,285 → 72,737. Reloads per call return 5.74 →
@@ -271,7 +271,7 @@ bridge are unlikely to pay (dispatch 1.7%, Lua 0.4%); keep them only as a cheap 
   game has work it could hand to its job system that the recompiled build serializes (a scheduling or HLE effect,
   as in PLAN3 Phase 9), not changes to the game's own design.
   - 2026-09-29, **nothing to hand off: main's work is serial by the game's design, not by us.** A joblog run of the
-    jungle at c7895d0 (`COVEN_JOBLOG`, build/joblog/jungle{.txt,_frames.txt,.report.txt,_bench.txt}; 50.9 fps with
+    jungle at c7895d0 (`NOITAFORGE_JOBLOG`, build/joblog/jungle{.txt,_frames.txt,.report.txt,_bench.txt}; 50.9 fps with
     the logger on) and PROFILE.md "Jungle: job system":
     - Main waits in job barriers for only 1.58 ms a frame (8% of its wall time, 11.7 barriers). The jobs total
       10.5 ms a frame over both pools (0.53 cores; heavy: 125 ms, 4.3 cores). Main's frame work is 15.7 ms, of which

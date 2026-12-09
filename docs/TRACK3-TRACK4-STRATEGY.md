@@ -1,7 +1,7 @@
 # Mod-Support DX and Combined Setup/Config App
 
 > **Historical planning document.** Some of the tools named here were never built, or were
-> removed later as broken. The toolset that actually exists is the one `tools/coven.sh`
+> removed later as broken. The toolset that actually exists is the one `tools/noitaforge.sh`
 > lists when run with no arguments; each script's header describes its real interface.
 
 This document outlines the strategy for improving mod developer experience (Track 3) and creating a unified setup/config app (Track 4).
@@ -15,13 +15,13 @@ Enable rapid iteration on mods without restarting the game, and expose the host 
 ### Current Infrastructure
 
 **Host Lua Bridge** (`runtime/lua51.c`, 474 lines):
-- Injects globals into every Lua state (established pattern: `coven_telemetry` via `add_telemetry()`)
+- Injects globals into every Lua state (established pattern: `noitaforge_telemetry` via `add_telemetry()`)
 - Mod sandbox enforces security (disables io/os/package/debug/ffi libraries)
 - All guest `lua_*` calls cross into host LuaJIT 2.1 (ARM64, JIT on)
 
 **Existing Hooks**:
-- `COVEN_FPS=1` → per-second stderr `[fps]` output with work/cpu metrics
-- `COVEN_FRAMELOG=<file>` → per-frame CSV log with work_ms, cpu_ms, swap_ms
+- `NOITAFORGE_FPS=1` → per-second stderr `[fps]` output with work/cpu metrics
+- `NOITAFORGE_FRAMELOG=<file>` → per-frame CSV log with work_ms, cpu_ms, swap_ms
 - `tools/telemetry/init.lua` → once-per-second Lua mod reporting biome, position, entity counts
 
 ### Proposed Solutions
@@ -73,13 +73,13 @@ dofile('/path/to/mod/config.lua')
 Expose host functions as Lua globals that mods can call:
 
 ```lua
-coven_telemetry("my mod: " .. message)  -- Send to [fps] log
-coven_log("debug message")              -- Print to stderr
-coven_screenshot()                      -- Trigger a screenshot
+noitaforge_telemetry("my mod: " .. message)  -- Send to [fps] log
+noitaforge_log("debug message")              -- Print to stderr
+noitaforge_screenshot()                      -- Trigger a screenshot
 ```
 
 **Already Available**:
-- `coven_telemetry(message)` → appends to `[fps]` lines in `~/Library/Logs/coven.log`
+- `noitaforge_telemetry(message)` → appends to `[fps]` lines in `~/Library/Logs/noitaforge.log`
 
 **Missing**:
 - No way to trigger screenshots programmatically
@@ -93,7 +93,7 @@ coven_screenshot()                      -- Trigger a screenshot
 - What host globals exist
 - How to use the telemetry pattern to emit data
 
-**Priority 2**: Add a minimal REPL for debugging. Not a full socket, but a simple `COVEN_REPL=1` mode that:
+**Priority 2**: Add a minimal REPL for debugging. Not a full socket, but a simple `NOITAFORGE_REPL=1` mode that:
 - Pauses the game
 - Enters a Lua REPL
 - Lets you type commands
@@ -105,7 +105,7 @@ coven_screenshot()                      -- Trigger a screenshot
 
 ### Goal
 
-One entry point for all coven operations, replacing scattered tools with a unified experience.
+One entry point for all noitaforge operations, replacing scattered tools with a unified experience.
 
 ### Current State
 
@@ -119,8 +119,8 @@ One entry point for all coven operations, replacing scattered tools with a unifi
 - `tools/package_app.sh` — build the app
 
 **Fragmented Config**:
-- Game directory: `$COVEN_GAME_DIR` from env or `.covenrc`
-- Save directory: `$COVEN_SAVE` from env or default
+- Game directory: `$NOITAFORGE_GAME_DIR` from env or `.noitaforgerc`
+- Save directory: `$NOITAFORGE_SAVE` from env or default
 - Mods: enabled/disabled via direct XML editing
 - Config: edited via sed by multiple scripts
 
@@ -128,9 +128,9 @@ One entry point for all coven operations, replacing scattered tools with a unifi
 
 ```
 tools/
-├── coven.sh              # Main entry point (unified launcher)
-├── coven_env.sh          # Shared environment resolution
-├── coven_profile.sh      # Test profile loader
+├── noitaforge.sh              # Main entry point (unified launcher)
+├── noitaforge_env.sh          # Shared environment resolution
+├── noitaforge_profile.sh      # Test profile loader
 ├── mod-cli.sh               # Mod management (install/enable/disable)
 ├── save-snapshot.sh         # Save state snapshots
 ├── environment.sh            # Named config+mod presets
@@ -145,14 +145,14 @@ tools/
 
 ### Unified Launcher Design
 
-`tools/coven.sh` becomes the single entry point:
+`tools/noitaforge.sh` becomes the single entry point:
 
 ```bash
-tools/coven.sh build          # Build the project
-tools/coven.sh run            # Run the game
-tools/coven.sh test           # Run tests
-tools/coven.sh mod list      # Manage mods
-tools/coven.sh bench [scene] # Run benchmarks
+tools/noitaforge.sh build          # Build the project
+tools/noitaforge.sh run            # Run the game
+tools/noitaforge.sh test           # Run tests
+tools/noitaforge.sh mod list      # Manage mods
+tools/noitaforge.sh bench [scene] # Run benchmarks
 ```
 
 Each subcommand delegates to the underlying tool, but hides the complexity.
@@ -162,9 +162,9 @@ Each subcommand delegates to the underlying tool, but hides the complexity.
 Combine config + mods into named presets:
 
 ```bash
-tools/coven.sh env create benchmarking
-tools/coven.sh env activate benchmarking
-tools/coven.sh run
+tools/noitaforge.sh env create benchmarking
+tools/noitaforge.sh env activate benchmarking
+tools/noitaforge.sh run
 ```
 
 An environment stores:
@@ -191,13 +191,13 @@ An environment stores:
 ✅ **Config System**: Declarative test profiles in `tools/test-profiles/`  
 ✅ **Mod Management**: Basic CLI in `tools/mod-cli.sh`  
 ✅ **Save Snapshots**: Full save state backup/restore in `tools/save-snapshot.sh`  
-✅ **Unified Launcher**: Entry point in `tools/coven.sh`  
+✅ **Unified Launcher**: Entry point in `tools/noitaforge.sh`  
 
 ### Phase 2: Enhancement
 
 - [ ] **Environment Presets**: Combine config + mods into named presets
 - [ ] **Mod API Documentation**: Write `docs/MOD-API.md`
-- [ ] **Minimal REPL**: Add `COVEN_REPL=1` for debugging
+- [ ] **Minimal REPL**: Add `NOITAFORGE_REPL=1` for debugging
 - [ ] **Mod Template Generator**: `tools/new-mod.sh` scaffolding
 
 ### Phase 3: Advanced Features
@@ -222,14 +222,14 @@ To avoid breaking existing workflows:
 
 ```bash
 # Old way (fragmented):
-tools/perfbench.sh install coven
+tools/perfbench.sh install noitaforge
 sed -i '' 's/vsync="2"/vsync="0"/' ~/Library/Application\ Support/.../config.xml
-tools/perfbench.sh run coven
+tools/perfbench.sh run noitaforge
 
 # New way (unified):
-tools/coven.sh env create uncapped
-tools/coven.sh env activate uncapped
-tools/coven.sh bench flood 1800
+tools/noitaforge.sh env create uncapped
+tools/noitaforge.sh env activate uncapped
+tools/noitaforge.sh bench flood 1800
 ```
 
 ### Workflow 2: Develop a Mod
@@ -239,29 +239,29 @@ tools/coven.sh bench flood 1800
 tools/mod-cli.sh install ~/my-new-mod
 
 # Test it
-tools/coven.sh env create mymod-test
-tools/coven.sh env activate mymod-test
-tools/coven.sh run
+tools/noitaforge.sh env create mymod-test
+tools/noitaforge.sh env activate mymod-test
+tools/noitaforge.sh run
 
 # Iterate on the mod (hot reload when available)
 vim ~/my-new-mod/init.lua
-tools/coven.sh run
+tools/noitaforge.sh run
 ```
 
 ### Workflow 3: Compare Two Mods
 
 ```bash
 # Snapshot first setup
-tools/coven.sh env create mod-v1
+tools/noitaforge.sh env create mod-v1
 tools/save-snapshot.sh before-update
 
 # Try second setup
-tools/coven.sh env create mod-v2
+tools/noitaforge.sh env create mod-v2
 tools/save-snapshot.sh after-update
 
 # Compare results
-tools/perfbench.sh run coven  # First
-tools/perfbench.sh run coven  # Second
+tools/perfbench.sh run noitaforge  # First
+tools/perfbench.sh run noitaforge  # Second
 diff build/perfbench_*.txt
 ```
 
@@ -272,7 +272,7 @@ diff build/perfbench_*.txt
    - Con: Confusing if the mod expects a specific path
 
 2. **Should mod config live in the save directory or the mod directory?**
-   - Current: Save directory (`~/.config/coven/environments/`)
+   - Current: Save directory (`~/.config/noitaforge/environments/`)
    - Alternative: Mod directory (`~/games/noita/mods/my-mod/config.json`)
 
 3. **How granular should environment presets be?**

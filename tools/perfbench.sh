@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Performance benchmark, the same scene in coven and in the Wine build: tools/perfbench is a mod that pins
+# Performance benchmark, the same scene in noitaforge and in the Wine build: tools/perfbench is a mod that pins
 # WORLD_SEED, floods the start area with water, oil and lava 1 s after spawning, then logs the real time of 1800
 # frames and writes a summary (fps, frame-time percentiles, fps per 300 frames) to <game dir>/perfbench.txt.
 # SCENE=heavy picks the heavier scene (twice the flood, physics props, TNT), SCENE=jungle a busy scene (waves of
 # enemies, fire and TNT in the Underground Jungle); the default is SCENE=flood. For
-# coven the run also reports the main thread's per-frame CPU side from COVEN_FRAMELOG (runtime/sdl2.c):
+# noitaforge the run also reports the main thread's per-frame CPU side from NOITAFORGE_FRAMELOG (runtime/sdl2.c):
 # work_ms is the wall time from one swap's return to the next swap (vsync-independent, includes waits for job
 # workers), cpu_ms its thread CPU time, swap_ms the time in the swap; median and p95 over the measured frames.
 # The game is started with `-no_logo_splashes -gamemode 0`, which skips the menu; each run first deletes the run in
@@ -13,28 +13,28 @@
 # config.xml on exit, so a play session can switch it back) and restores it afterwards. The mod is enabled only
 # while a run goes on (the packaged app shares the save and, for Wine's install, the mods), so playing the game
 # doesn't start a benchmark.
-#   tools/perfbench.sh install coven|wine     copy the mod in, sandbox off (game not running)
-#   tools/perfbench.sh run coven|wine [out]   run the benchmark once, print the summary (and copy it to out);
+#   tools/perfbench.sh install noitaforge|wine     copy the mod in, sandbox off (game not running)
+#   tools/perfbench.sh run noitaforge|wine [out]   run the benchmark once, print the summary (and copy it to out);
 #                                                with UNCAPPED=1, vsync is off and the frame limit 1000 for the run
-#   tools/perfbench.sh remove coven|wine      disable + delete it again
-# coven runs build/coven (or $COVEN_BIN, e.g. a copy for A/B runs) with extra arguments in COVEN_ARGS.
+#   tools/perfbench.sh remove noitaforge|wine      disable + delete it again
+# noitaforge runs build/noitaforge (or $NOITAFORGE_BIN, e.g. a copy for A/B runs) with extra arguments in NOITAFORGE_ARGS.
 # The Wine build runs the Sikarugir wrapper (~/Applications/Noita Sikarugir.app), unchanged apart from its Program
 # Flags during the run. Keep the game window visible and the Mac otherwise idle: an occluded window can stall a
 # frame for many seconds, and results vary by about ±7% between runs, so compare medians of interleaved runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. tools/coven_env.sh
-. tools/coven_profile.sh
+. tools/noitaforge_env.sh
+. tools/noitaforge_profile.sh
 
-APP="$HOME/Applications/Noita_coven.app"
+APP="$HOME/Applications/Noita_noitaforge.app"
 WINE_PREFIX="$APP/Contents/SharedSupport/prefix"
 ARGS=(-no_logo_splashes -gamemode 0)
 dirs() {
     case "$1" in
-    coven) GAME="$COVEN_GAME_DIR" SAVE="$COVEN_SAVE" ;;
+    noitaforge) GAME="$NOITAFORGE_GAME_DIR" SAVE="$NOITAFORGE_SAVE" ;;
     wine) GAME="$WINE_PREFIX/drive_c/GOG Games/Noita"
           SAVE="$WINE_PREFIX/drive_c/users/Sikarugir/AppData/LocalLow/Nolla_Games_Noita" ;;
-    *) echo "coven or wine"; exit 2 ;;
+    *) echo "noitaforge or wine"; exit 2 ;;
     esac
 }
 
@@ -76,7 +76,7 @@ run)
     
     # Apply the test profile if set
     if [ -n "${PROFILE:-}" ]; then
-        . "$COVEN_PROFILES_DIR/$PROFILE"
+        . "$NOITAFORGE_PROFILES_DIR/$PROFILE"
         apply_test_profile "$CFG"
     fi
     
@@ -102,13 +102,13 @@ run)
     stop() { :; }
     set_mod 1
     trap 'stop; cleanup; set_mod 0' EXIT
-    if [ "$2" = coven ]; then
+    if [ "$2" = noitaforge ]; then
         # The game is caffeinate's child, and killing the wrapper orphans it: the game's loop never sees the
         # signal and it keeps rendering into the shared outputs (an occluded window stalls it the same way).
         # Take the game's own pid and stop it first, wrapper last. A mod that is done measuring ends the run
-        # itself (coven_exit); stop() is only the backstop for a hung one.
+        # itself (noitaforge_exit); stop() is only the backstop for a hung one.
         # shellcheck disable=SC2086
-        COVEN_FRAMELOG="$GAME/perfbench_frames.txt" caffeinate -d -u "${COVEN_BIN:-build/coven}" "${ARGS[@]}" ${COVEN_ARGS:-} >"$log" 2>&1 &
+        NOITAFORGE_FRAMELOG="$GAME/perfbench_frames.txt" caffeinate -d -u "${NOITAFORGE_BIN:-build/noitaforge}" "${ARGS[@]}" ${NOITAFORGE_ARGS:-} >"$log" 2>&1 &
         WRAP_PID=$!
         RUN_PID=""
         # the game is the wrapper's one direct child, and it appears within milliseconds of the launch

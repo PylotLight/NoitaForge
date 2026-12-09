@@ -1,4 +1,4 @@
-// Job system log, COVEN_JOBLOG=<file> (joblog.h). One line per event, times in µs since the log was opened:
+// Job system log, NOITAFORGE_JOBLOG=<file> (joblog.h). One line per event, times in µs since the log was opened:
 //   cpus <n>                                   header: the CPU count GetSystemInfo reports
 //   t <slot> <start>                           guest thread <slot> created, entry point <start>
 //   j <slot> <fn> <inner> <t0> <t1> <cpu> <core0> <core1>
@@ -185,7 +185,7 @@ static int hook_jobs(uint32_t base) {
 }
 
 void joblog_init(uint32_t exe_base) {
-    const char *path = getenv("COVEN_JOBLOG");
+    const char *path = getenv("NOITAFORGE_JOBLOG");
     if (!path || !*path) return;
     FD = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
     if (FD < 0) { perror(path); exit(2); }
@@ -193,5 +193,5 @@ void joblog_init(uint32_t exe_base) {
     joblog_on = 1;
     int n = hook_jobs(exe_base);
     emit(local(), "cpus %ld\n", (long)sched_ncpu());
-    fprintf(stderr, "[coven] joblog: %s, %d std::function targets hooked\n", path, n);
+    fprintf(stderr, "[noitaforge] joblog: %s, %d std::function targets hooked\n", path, n);
 }

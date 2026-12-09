@@ -29,7 +29,7 @@ esp after an indirect call: all targets of one call site pop the same number of 
 expects one esp), so a target observed at the site in an indirect-call profile (`site_targets`,
 tools/icall_targets.txt) gives it through its summary. Otherwise it's recovered backwards from a `ret` (required()),
 or forwards where the path joins one that knows it (compiled code has one esp per instruction).
-`COVEN_SLOTS=check` builds verify both the offsets and the locals at run time (lift.py).
+`NOITAFORGE_SLOTS=check` builds verify both the offsets and the locals at run time (lift.py).
 
 Opt-in (`build_all.py --slots on|check`): PLAN4 Phase 16 measured no gain at the coverage this reaches.
 

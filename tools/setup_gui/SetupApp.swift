@@ -69,7 +69,7 @@ final class Setup: ObservableObject {
 
     init() {
         let env = ProcessInfo.processInfo.environment
-        pipeline = env["COVEN_PIPELINE"] ??
+        pipeline = env["NOITAFORGE_PIPELINE"] ??
             ((env["HOME"] ?? "") + "/repos/Personal/mina4mac")
         event("setup app launched; pipeline \(pipeline)")
         poll()
@@ -79,10 +79,10 @@ final class Setup: ObservableObject {
     }
 
     // Logs live in the user folder like any Mac app: everything the wizard prints, plus app
-    // events, is appended to ~/Library/Logs/coven/setup.log so failures stay traceable
+    // events, is appended to ~/Library/Logs/noitaforge/setup.log so failures stay traceable
     // after the window is gone.
     static let logURL: URL = {
-        let dir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/coven")
+        let dir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/noitaforge")
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         return URL(fileURLWithPath: dir + "/setup.log")
     }()
@@ -192,8 +192,8 @@ final class Setup: ObservableObject {
         p.executableURL = URL(fileURLWithPath: script)
         p.arguments = args
         var e = ProcessInfo.processInfo.environment
-        e["COVEN_PIPELINE"] = pipeline
-        e["COVEN_GUI_PROTOCOL"] = "1"  // the window answers the wizard's questions natively
+        e["NOITAFORGE_PIPELINE"] = pipeline
+        e["NOITAFORGE_GUI_PROTOCOL"] = "1"  // the window answers the wizard's questions natively
         p.environment = e
         let pipe = Pipe()
         let inPipe = Pipe()
@@ -298,7 +298,7 @@ struct ContentView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Coven setup").font(.system(size: 17, weight: .semibold))
+                Text("NoitaForge setup").font(.system(size: 17, weight: .semibold))
                 Divider().padding(.vertical, 5)
                 ForEach(kSteps) { step in
                     StepRow(step: step, status: s.statuses[step.id] ?? "")

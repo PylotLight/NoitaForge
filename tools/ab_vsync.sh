@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Interleaved A/B of COVEN_VSYNC (late vs sdl) on top of tools/perfab.sh. perfab varies binaries, this
+# Interleaved A/B of NOITAFORGE_VSYNC (late vs sdl) on top of tools/perfab.sh. perfab varies binaries, this
 # comparison varies an env var, so each side is an exec wrapper pinning one mode (regenerated here when
 # missing); caffeinate's child stays the game pid either way. ABBA pairs per scene, medians and min-max
 # from perfab, B=late against A=sdl.
@@ -16,7 +16,7 @@
 # What is measured and what is still open: docs/VSYNC-AB.md.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. tools/coven_env.sh
+. tools/noitaforge_env.sh
 ROOT=$(pwd)
 SPECS=${*:-"heavy:2 jungle:2"}
 GATE=${GATE:-1}; GATE_LOAD=${GATE_LOAD:-3}; GATE_WAIT=${GATE_WAIT:-45}
@@ -31,7 +31,7 @@ notice() {  # notice <title> <body>: best-effort user alert (notification + spok
 for s in late sdl; do  # per-side wrappers: pin the mode around the real launcher
     f="build/ab_$s"
     [ -x "$f" ] && continue
-    printf '#!/bin/bash\nexec env COVEN_VSYNC=%s "%s/build/coven" "$@"\n' "$s" "$ROOT" >"$f"
+    printf '#!/bin/bash\nexec env NOITAFORGE_VSYNC=%s "%s/build/noitaforge" "$@"\n' "$s" "$ROOT" >"$f"
     chmod +x "$f"
 done
 
@@ -44,14 +44,14 @@ if [ "$GATE" = 1 ]; then
         [ "$l" -lt "$GATE_LOAD" ] && break
         [ "$tries" -ge "$max" ] && {
             echo "gate: load $l still >= $GATE_LOAD after ${GATE_WAIT} min, giving up" | tee -a "$LOG"
-            notice "coven A/B" "Machine still busy, A/B not run."
+            notice "noitaforge A/B" "Machine still busy, A/B not run."
             exit 1
         }
         tries=$((tries + 1))
         sleep 20
     done
 fi
-notice "coven A/B" "Starting; machine busy until about $(date -v+15M +%H:%M). Log $LOG"
+notice "noitaforge A/B" "Starting; machine busy until about $(date -v+15M +%H:%M). Log $LOG"
 {
     echo "== vsync A/B: A=sdl B=late, specs: $SPECS; started $(date) =="
     for spec in $SPECS; do
@@ -62,4 +62,4 @@ notice "coven A/B" "Starting; machine busy until about $(date -v+15M +%H:%M). Lo
     echo "finished $(date)"
 } >>"$LOG" 2>&1
 cat "$LOG"
-notice "coven A/B done" "Results in $LOG"
+notice "noitaforge A/B done" "Results in $LOG"
