@@ -35,29 +35,29 @@ All commands go in Terminal (Applications → Utilities → Terminal).
 
 ### 1. Install the tools
 
-Install Apple's command line developer tools (a dialog opens; click Install):
+The one thing this app needs that it cannot bundle is Apple's command line developer tools (clang, swiftc and
+their libraries). You do not have to run anything: on first run the app detects them missing, opens Apple's own
+installer dialog, and picks up where it left off once you finish it. From a terminal, the same thing:
 
 ```sh
 xcode-select --install
 ```
 
-Install [Homebrew](https://brew.sh) if you don't have it (follow the instructions on its home page), then:
-
-```sh
-brew install sdl2 uv
-```
-
-Homebrew's `sdl2` is sdl2-compat, an SDL2 layer that runs on SDL3; it installs SDL3 too, and step 5 copies both into
-the app.
+Nothing else. SDL ships inside the app bundle, the build engine ships prebuilt (and is rebuilt from source when
+you build from a clone), LuaJIT's source is vendored and compiled by the system clang at build time. No
+Homebrew, no Python, no Xcode-the-app.
 
 ### 2. Get coven
 
 ```sh
-git clone --recursive https://github.com/paulstraw/coven.git
-cd coven
+git clone --recursive https://github.com/PylotLight/mina4mac.git
+cd mina4mac
 ```
 
-The remaining commands run from this `coven` folder. If you cloned without `--recursive`, run
+(The repository is still named `mina4mac` on GitHub; the app is **Coven**. Renaming the repo is part of
+publishing the first release.)
+
+The remaining commands run from this folder. If you cloned without `--recursive`, run
 `git submodule update --init` once.
 
 ### 3. Get Noita's Windows files onto your Mac
