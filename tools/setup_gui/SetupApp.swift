@@ -4,6 +4,7 @@
 // here sees exactly what the script reports. Kept deliberately small: if the GUI dies, the CLI
 // path still does everything.
 import SwiftUI
+import Darwin
 import AppKit
 import UniformTypeIdentifiers
 
@@ -132,8 +133,18 @@ final class Setup: ObservableObject {
 
     init() {
         let env = ProcessInfo.processInfo.environment
+        // The pipeline is wherever this binary lives: Setup sits at <Contents>/MacOS/Setup and
+        // the pipeline at <Contents>/Resources/pipeline. The launcher sets the env var too, but
+        // a direct launch must work on any machine, not just the one that packaged it.
+        var size = UInt32(0)
+        _ = _NSGetExecutablePath(nil, &size)
+        var buf = [Int8](repeating: 0, count: Int(size))
+        let exe = _NSGetExecutablePath(&buf, &size) == 0
+            ? URL(fileURLWithPath: String(cString: buf)).resolvingSymlinksInPath().path
+            : CommandLine.arguments[0]
+        let exeDir = (exe as NSString).deletingLastPathComponent
         pipeline = env["NOITAFORGE_PIPELINE"] ??
-            ((env["HOME"] ?? "") + "/repos/Personal/mina4mac")
+            ((exeDir + "/../Resources/pipeline") as NSString).standardizingPath
         event("setup app launched; pipeline \(pipeline)")
         poll()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -276,7 +287,7 @@ final class Setup: ObservableObject {
 
     func run(_ args: [String]) {
         guard !running else { return }
-        let script = pipeline + "/tools/first_run.sh"
+        let script = pipeline + "/build/native/wizard"
         guard FileManager.default.isExecutableFile(atPath: script) else {
             event("run aborted: no wizard at \(script)")
             return

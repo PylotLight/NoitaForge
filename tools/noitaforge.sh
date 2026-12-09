@@ -39,9 +39,10 @@ STATE
   determinism <command>   tools/determinism.sh (install|remove|diff|run)
 PACKAGE
   app [args]             tools/package_app.sh: wrap build/noitaforge in a Noita.app
-DEPENDENCIES
-  fmod [installer.dmg]   tools/setup_fmod.sh: extract the FMOD dylibs from a user-owned download
-  steam <dylib path>     tools/setup_steam.sh: copy your own libsteam_api.dylib (from the
+DEPENDENCIES (the native wizard runs the whole idempotent sequence; these two verbs
+                 only pre-supply the file its steps ask for)
+  fmod <installer.dmg>   wizard sound step: extract the FMOD dylibs from a user-owned download
+  steam <dylib path>     wizard Steam-features step: copy your own libsteam_api.dylib (from the
                          Steamworks SDK) into build/steam_api/
 INFO
   env                   print the resolved directories (game, save, profiles, presets, snapshots)
@@ -106,10 +107,12 @@ app)
     "$TOOLS/package_app.sh" "$@"
     ;;
 fmod)
-    "$TOOLS/setup_fmod.sh" "$@"
+    [ -x "$ROOT/build/native/wizard" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
+    exec "$ROOT/build/native/wizard" --fmod "${2:?usage: noitaforge.sh fmod <installer.dmg>}"
     ;;
 steam)
-    "$TOOLS/setup_steam.sh" "$@"
+    [ -x "$ROOT/build/native/wizard" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
+    exec "$ROOT/build/native/wizard" --steam-dylib "${2:?usage: noitaforge.sh steam <dylib>}"
     ;;
 env)
     . "$TOOLS/noitaforge_env.sh"

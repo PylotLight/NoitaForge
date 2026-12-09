@@ -8,7 +8,7 @@ import Foundation
 import Darwin
 import AppKit
 
-// ---------- paths (mirror tools/first_run.sh) ----------
+// ---------- paths (mirror the shell wizard this replaces) ----------
 func absoluteExecutablePath() -> String {
     var size = UInt32(0)
     _ = _NSGetExecutablePath(nil, &size)
@@ -156,6 +156,7 @@ func choice(_ prompt: String, _ opts: [String]) -> String {
 var GAME_ARG = "", FMOD_ARG = "", GOG_ARG = "", STEAM_DYLIB = ""
 var STEAM_DEPOT = false, YES = false
 var PINNED_BUILD = ""  // gog|steam, from the engine's game-build check in stepGame
+var GAME_DIR = ""      // the resolved install, for the engine and the post-build signing block
 var args = Array(CommandLine.arguments.dropFirst())
 var i = 0
 while i < args.count {
@@ -313,6 +314,7 @@ func stepGame() {
         die("\(GAME)/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam)")
     }
     PINNED_BUILD = build
+    GAME_DIR = GAME
     say("game: \(GAME) (supported \(build) build, Jan 25 2025)")
     try? FileManager.default.createDirectory(atPath: HOME + "/Library/Application Support/noitaforge", withIntermediateDirectories: true)
     try? (GAME + "\n").write(toFile: HOME + "/Library/Application Support/noitaforge/noita", atomically: true, encoding: .utf8)
@@ -475,8 +477,181 @@ func stepSteam() {
         die("no file at \(dy)")
     }
 }
-func stepBuild() { die("port pending: build") }
-func stepInstall() { die("port pending: install") }
+// ---------- build (last): lift + compile + link the derived core from the user's exe ----------
+func stepBuild() {
+    let bin = ROOT + "/build/noitaforge"
+    if FileManager.default.isExecutableFile(atPath: bin) {
+        // stale when any runtime source is newer than the binary
+        let binDate = (try? FileManager.default.attributesOfItem(atPath: bin)[.modificationDate]) as? Date
+        var stale: String? = nil
+        if let en = FileManager.default.enumerator(atPath: ROOT + "/runtime") {
+            for case let f as String in en where f.hasSuffix(".c") {
+                let p = ROOT + "/runtime/" + f
+                if let d = (try? FileManager.default.attributesOfItem(atPath: p)[.modificationDate]) as? Date,
+                   let bd = binDate, d > bd { stale = p; break }
+            }
+        }
+        if stale == nil {
+            say("build: up to date")
+        } else {
+            say("build: stale (\(stale!)), rebuilding")
+            if NI { die("run: tools/noitaforge.sh build") }
+            progress("build", "running")
+            let r = run([ENGINE, "build", "--no-harness"], extraEnv: ["NOITAFORGE_GAME_DIR": GAME_DIR], capture: false)
+            if r.code != 0 { progress("build", "failed"); die("build failed") }
+        }
+    } else {
+        if NI { die("run: tools/noitaforge.sh build") }
+        say("building the runtime from your files (a few minutes; the window stays responsive).")
+        // The engine's analysis caches are per noita.exe: drop them when the exe changes.
+        let sha = run(["/usr/bin/shasum", "-a", "256", GAME_DIR + "/noita.exe"]).out
+            .split(separator: " ").first.map(String.init) ?? ""
+        let keyFile = ROOT + "/build/noita/exe.sha256"
+        let old = (try? String(contentsOfFile: keyFile, encoding: .utf8))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if old != sha {
+            try? FileManager.default.removeItem(atPath: ROOT + "/build/noita")
+            try? FileManager.default.createDirectory(atPath: ROOT + "/build/noita", withIntermediateDirectories: true)
+            try? (sha + "\n").write(toFile: keyFile, atomically: true, encoding: .utf8)
+        }
+        progress("build", "running")
+        let r = run([ENGINE, "build", "--no-harness"], extraEnv: ["NOITAFORGE_GAME_DIR": GAME_DIR], capture: false)
+        if r.code != 0 { progress("build", "failed"); die("build failed") }
+    }
+    progress("build", "done")
+
+    // Inside an app bundle: repoint the built binary's SDL paths at the bundle's Frameworks and
+    // ad-hoc sign it (Apple silicon refuses to run it otherwise); sdl2-compat dlopens SDL3 by
+    // @loader_path, so that dylib sits next to the binary.
+    if fileExists(PIPE + "/../../Info.plist") {
+        let C = ((PIPE + "/../..") as NSString).standardizingPath
+        var sdlLines: [String] = []
+        for raw in run(["/usr/bin/otool", "-L", bin]).out.split(separator: "\n") {
+            let first = raw.split(separator: " ").first.map(String.init) ?? ""
+            if first.contains("libSDL") { sdlLines.append(first) }
+        }
+        for l in sdlLines {
+            let b = (l as NSString).lastPathComponent
+            _ = run(["/usr/bin/install_name_tool", "-change", l, "@loader_path/" + b, bin])
+            if fileExists(C + "/Frameworks/" + b) {
+                try? FileManager.default.removeItem(atPath: ROOT + "/build/" + b)
+                try? FileManager.default.copyItem(atPath: C + "/Frameworks/" + b, toPath: ROOT + "/build/" + b)
+            }
+        }
+        if fileExists(C + "/Frameworks/libSDL3.dylib") {
+            try? FileManager.default.removeItem(atPath: ROOT + "/build/libSDL3.dylib")
+            try? FileManager.default.copyItem(atPath: C + "/Frameworks/libSDL3.dylib", toPath: ROOT + "/build/libSDL3.dylib")
+        }
+        let sg = run(["/usr/bin/codesign", "-s", "-", "-f", bin])
+        if sg.code != 0 { die("codesign \(bin) failed") }
+    }
+}
+// ---------- install: the game as its own app in ~/Applications ----------
+func firstMatch(_ dir: String, prefix: String, suffix: String) -> String? {
+    guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return nil }
+    return files.first { $0.hasPrefix(prefix) && $0.hasSuffix(suffix) }.map { dir + "/" + $0 }
+}
+
+func stepInstall() {
+    say("installing Noita.app into ~/Applications")
+    progress("install", "running")
+    let app = envAll["GAME_APP"] ?? (HOME + "/Applications/Noita.app")
+    let C = app + "/Contents"
+    let BUILD = C + "/Resources/pipeline/build"
+    let launcher = ROOT + "/build/native/Launcher"
+    guard FileManager.default.isExecutableFile(atPath: launcher) else {
+        progress("install", "failed"); die("no native launcher at \(launcher): run tools/build_setup_gui.sh")
+    }
+    let bin = PIPE + "/build/noitaforge"
+    guard FileManager.default.isExecutableFile(atPath: bin) else {
+        progress("install", "failed"); die("no built runtime at \(bin) -- run the setup wizard first")
+    }
+    try? FileManager.default.removeItem(atPath: app)
+    try? FileManager.default.createDirectory(atPath: C + "/MacOS", withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(atPath: BUILD, withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(atPath: BUILD + "/noitaforge")
+    guard (try? FileManager.default.copyItem(atPath: bin, toPath: BUILD + "/noitaforge")) != nil else {
+        progress("install", "failed"); die("copy of the runtime failed")
+    }
+    // The runtime, and the dylibs it loads at @loader_path (next to it).
+    for f in (try? FileManager.default.contentsOfDirectory(atPath: PIPE + "/build")) ?? []
+        where (f.hasPrefix("libSDL2-") && f.hasSuffix(".dylib")) || f == "libSDL3.dylib" {
+        try? FileManager.default.removeItem(atPath: BUILD + "/" + f)
+        try? FileManager.default.copyItem(atPath: PIPE + "/build/" + f, toPath: BUILD + "/" + f)
+    }
+    // FMOD and Steamworks are optional; the runtime finds them relative to the binary
+    // (<exe dir>/fmod_api/lib, <exe dir>/steam_api), so mirror that layout when present.
+    if FileManager.default.fileExists(atPath: PIPE + "/build/fmod_api/lib") {
+        try? FileManager.default.createDirectory(atPath: BUILD + "/fmod_api/lib", withIntermediateDirectories: true)
+        for f in (try? FileManager.default.contentsOfDirectory(atPath: PIPE + "/build/fmod_api/lib")) ?? []
+            where f.hasPrefix("libfmod") && f.hasSuffix(".dylib") {
+            try? FileManager.default.removeItem(atPath: BUILD + "/fmod_api/lib/" + f)
+            try? FileManager.default.copyItem(atPath: PIPE + "/build/fmod_api/lib/" + f, toPath: BUILD + "/fmod_api/lib/" + f)
+        }
+    }
+    if FileManager.default.fileExists(atPath: PIPE + "/build/steam_api/libsteam_api.dylib") {
+        try? FileManager.default.createDirectory(atPath: BUILD + "/steam_api", withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(atPath: BUILD + "/steam_api/libsteam_api.dylib")
+        try? FileManager.default.copyItem(atPath: PIPE + "/build/steam_api/libsteam_api.dylib", toPath: BUILD + "/steam_api/libsteam_api.dylib")
+    }
+    _ = run(["/usr/bin/codesign", "-s", "-", "-f", BUILD + "/noitaforge"])
+
+    // The icon: the game's own app icon, taken from the install's assets when one is there (the
+    // same sources the distributable bundle uses); with no game icon in the install, the
+    // NoitaForge mark.
+    let D = GAME_DIR.isEmpty ? resolveGameDir() : GAME_DIR
+    var iconDone = false
+    for icon in [firstMatch(D, prefix: "goggame-", suffix: ".ico"),
+                 firstMatch(D + "/app", prefix: "goggame-", suffix: ".ico"),
+                 D + "/data/icon.bmp"].compactMap({ $0 }) {
+        if run(["/usr/bin/sips", "-z", "256", "256", "-s", "format", "icns", icon,
+                "--out", C + "/Resources/Noita.icns"]).code == 0 { iconDone = true }
+        break
+    }
+    if !iconDone {
+        for tryPath in [PIPE + "/../../Resources/NoitaForge.icns", ROOT + "/assets/NoitaForge.icns"] {
+            if FileManager.default.fileExists(atPath: tryPath) {
+                try? FileManager.default.removeItem(atPath: C + "/Resources/Noita.icns")
+                try? FileManager.default.copyItem(atPath: tryPath, toPath: C + "/Resources/Noita.icns")
+                break
+            }
+        }
+    }
+
+    let ver = run(["/usr/bin/git", "rev-parse", "--short", "HEAD"], cwd: rootGuess).out
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let version = ver.isEmpty ? "dev" : ver
+    let plist = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+        <key>CFBundleExecutable</key><string>Noita</string>
+        <key>CFBundleIdentifier</key><string>local.noitaforge.Noita</string>
+        <key>CFBundleName</key><string>Noita</string>
+        <key>CFBundleIconFile</key><string>Noita</string>
+        <key>CFBundleDisplayName</key><string>Noita</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleShortVersionString</key><string>\(version)</string>
+        <key>CFBundleVersion</key><string>1</string>
+        <key>NSHighResolutionCapable</key><true/>
+    </dict>
+    </plist>
+
+    """
+    try? plist.write(toFile: C + "/Info.plist", atomically: true, encoding: .utf8)
+    // The game's executable is the same native launcher the setup bundle ships: no bash, and no
+    // name that can resolve to the launcher itself.
+    try? FileManager.default.removeItem(atPath: C + "/MacOS/Noita")
+    guard (try? FileManager.default.copyItem(atPath: launcher, toPath: C + "/MacOS/Noita")) != nil else {
+        progress("install", "failed"); die("copy of the launcher failed")
+    }
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: C + "/MacOS/Noita")
+    // Let LaunchServices see it now, so Launchpad/Spotlight list it without a login restart.
+    _ = run(["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-f", app])
+    progress("install", "done")
+    say("Noita.app installed at \(app)")
+}
 
 // ---------- 1. deps ----------
 guard which("clang") != nil else {

@@ -149,10 +149,10 @@ else
     echo "gltest: FAIL, see $LOG/gltest.log"; status=1
 fi
 
-# fmodtest needs the macOS FMOD Engine in build/fmod_api (tools/setup_fmod.sh; the user's own download, so it's
+# fmodtest needs the macOS FMOD Engine in build/fmod_api (the wizard's sound step; the user's own download, so it's
 # skipped without it) and the game's banks in the game dir. FMOD_REAL_HEADERS checks fmod.h against the SDK.
 if [ ! -f build/fmod_api/lib/libfmodstudio.dylib ]; then
-    echo "fmodtest: skipped (no build/fmod_api: run tools/setup_fmod.sh)"
+    echo "fmodtest: skipped (no build/fmod_api: run the setup wizard, sound step)"
 elif clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -DFMOD_REAL_HEADERS -I build/fmod_api/inc -I runtime \
         runtime/fmod_test.c runtime/fmod.c runtime/fmod_stub.c runtime/rt.c runtime/proc.c runtime/heap.c runtime/hle.c \
         -o build/fmodtest >"$LOG/fmodtest.log" 2>&1 && build/fmodtest >>"$LOG/fmodtest.log" 2>&1; then

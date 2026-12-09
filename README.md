@@ -103,7 +103,7 @@ Everything above works without reading this section; this is for changing the co
 | --- | --- |
 | `engine/` | the native pipeline in Swift: PE parsing, discovery, memory-ordering audit, register-preservation summaries, lifter, SDL2/OpenGL bridge generators, build orchestration. Built by `tools/build_engine.sh` against vendored capstone 5.0.7. |
 | `runtime/` | the C runtime the lifted code calls into: CPU state, filesystem HLE, SDL2 bridge, launcher |
-| `tools/` | the CLI (`noitaforge.sh`), setup wizard (`first_run.sh`), glass setup app (`setup_gui/`), packaging, DMG, tests |
+| `tools/` | the CLI (`noitaforge.sh`), native setup wizard (`wizard.swift`), glass setup app (`setup_gui/`), native launcher (`launcher.swift`), packaging, DMG, tests |
 | `third_party/` | luajit (built at build time), capstone (submodule), Khronos gl.xml |
 
 ### Build & verify
