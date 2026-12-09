@@ -62,7 +62,7 @@ esac
 SRC=$(cd "$SRC" && pwd)
 fi
 made_here() {  # made by this script (NoitamacGameDir: before the project was renamed)
-    local k; for k in NoitaArmGameDir NoitamacGameDir; do
+    local k; for k in CovenGameDir NoitamacGameDir; do
         /usr/libexec/PlistBuddy -c "Print :$k" "$APP/Contents/Info.plist" >/dev/null 2>&1 && return 0
     done; return 1
 }
@@ -230,7 +230,7 @@ cat >"$C/Info.plist" <<EOF
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NoitaArmGameDir</key><string>$(if [ $SETUP = 0 ]; then sed 's/&/\&amp;/g; s/</\&lt;/g' <<<"$SRC"; fi)</string>
+    <key>CovenGameDir</key><string>$(if [ $SETUP = 0 ]; then sed 's/&/\&amp;/g; s/</\&lt;/g' <<<"$SRC"; fi)</string>
 </dict>
 </plist>
 EOF
