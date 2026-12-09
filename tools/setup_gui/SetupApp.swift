@@ -97,9 +97,10 @@ final class Setup: ObservableObject {
             guard fixed > 0 else { return }
             let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
             let desired = min(self.flowH, max(120, tall - fixed))
-            // +32: the container's own 16pt top and bottom padding, which the card's measured
-            // height does not include but the window must.
-            let targetH = min(fixed + desired + 32, tall)
+            // +48: the container's 16pt top and bottom padding plus a matching margin under the
+            // glass card -- the measured sum kept leaking the bottom margin, so the card's edge
+            // touched the window's edge. The margin is what the user sees; make it explicit.
+            let targetH = min(fixed + desired + 48, tall)
             let targetW: CGFloat = self.showLog ? 880 : 380
             for w in NSApp.windows where w.isVisible {
                 var f = w.frame
