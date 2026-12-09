@@ -79,17 +79,26 @@ final class Setup: ObservableObject {
     // ideal -- a giant empty window with the content stranded at the top of it.
     @Published var flowH: CGFloat = 0 { didSet { fitWindow() } }
     @Published var pinnedH: CGFloat = 0 { didSet { fitWindow() } }
+    // The card's own laid-out height and the scroll region's current height: their difference IS
+    // the chrome (padding, title, pinned actions) for the content on screen right now. A guessed
+    // constant got it wrong by enough to scroll the step list inside a window that had room.
+    @Published var cardH: CGFloat = 0 { didSet { fitWindow() } }
+    @Published var regionH: CGFloat = 0 { didSet { fitWindow() } }
     var flowCap: CGFloat { (NSScreen.main?.visibleFrame.height ?? 900) - 160 }
+    private var fitWork: DispatchWorkItem?
 
     // The window is exactly the content: the two measured regions (the scrolling flow, the pinned
     // actions) plus the card's own chrome. Anything guessed by eye became dead air at some point.
     private func fitWindow() {
-        let pin = running ? 0 : pinnedH
-        let flow = min(flowH, flowCap)
-        let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
-        let targetH = min(showLog ? max(110 + flow + pin, 640) : 110 + flow + pin, tall)
-        let targetW: CGFloat = showLog ? 880 : 380
-        DispatchQueue.main.async {
+        // Coalesce the burst of measurements one layout change produces.
+        fitWork?.cancel()
+        let work = DispatchWorkItem {
+            let fixed = self.cardH - self.regionH  // chrome + pinned actions, as laid out now
+            guard fixed > 0 else { return }
+            let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
+            let desired = min(self.flowH, max(120, tall - fixed))
+            let targetH = min(fixed + desired, tall)
+            let targetW: CGFloat = self.showLog ? 880 : 380
             for w in NSApp.windows where w.isVisible {
                 var f = w.frame
                 guard abs(f.size.width - targetW) > 4 || abs(f.size.height - targetH) > 4 else { continue }
@@ -98,6 +107,8 @@ final class Setup: ObservableObject {
                 w.setFrame(f, display: true, animate: true)
             }
         }
+        fitWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
     }
 
     let pipeline: String
@@ -470,7 +481,11 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.flowH = $0 }
             }
-            .frame(idealHeight: min(s.flowH, s.flowCap), maxHeight: s.flowCap)
+            // The scroll region is exactly as tall as its content, so nothing inside it ever
+            // clips; the cap engages only when the content exceeds the screen, and then the
+            // region scrolls by design. fitWindow sums this with the measured chrome.
+            .frame(height: min(s.flowH, s.flowCap))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.regionH = $0 }
             if !s.running {
                 VStack(spacing: 6) {
                     // Once the runtime exists there is nothing to set up: the button would be a
@@ -531,6 +546,7 @@ struct ContentView: View {
         .padding(.top, 30)   // clear the traffic lights, which float over the glass
         .padding(.bottom, 14)
         .frame(width: 340)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.cardH = $0 }
         .glassEffect(in: .rect(cornerRadius: 22))
     }
 
