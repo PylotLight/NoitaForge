@@ -24,8 +24,12 @@ are never redistributed: nothing here ships a byte of Noita, which is why NoitaF
 - **Manages everything around the game.** Install/remove/enable/disable mods with per-save flags and
   named presets; snapshot and restore whole save states; tune the game folder; all with one command
   (`noitaforge mod …`, `noitaforge snapshot …`) or the same actions in the app.
-- **Optional sound.** Noita uses FMOD, whose license forbids redistributing it; drop in your own FMOD
-  2.01 installer when the app asks and audio joins the party. The game runs silently without it.
+- **Sound on your license.** Noita uses FMOD, whose license forbids redistributing it, so setup asks
+  once for your own FMOD 2.01 installer and keeps asking until it lands: audio is part of setup,
+  not an afterthought.
+- **Steam, fully connected.** With your own Steamworks library in place, the Steam build talks to
+  Steam for real: achievements, overlay, cloud saves — and the Workshop. Mods you subscribe to
+  download through Steam itself and load in the natively compiled game.
 - **Honest about what it can't do.** Nine functions in the whole game use instruction patterns the
   lifter doesn't translate; they're stubbed and counted, never guessed at.
 
@@ -65,6 +69,8 @@ The app uses **your** copy; it never downloads a pirate copy or ships game data:
   exactly where the game puts them, so the game and the tool agree.
 - **Snapshots:** `noitaforge snapshot save <name>` captures the entire save directory; `restore`
   brings it back (and backs up what it replaces first). Try a mod setup, hate it, roll back.
+- **Steam Workshop:** subscribe in Steam and the content downloads through Steam into the native
+  game — no folder juggling. Locally installed mods keep their per-save flags and presets.
 - **The app** offers the same actions as buttons, asking only when it needs something from you.
 
 ## Troubleshooting
@@ -79,8 +85,9 @@ The app uses **your** copy; it never downloads a pirate copy or ships game data:
 
 ## Project status
 
-Pre-1.0: the setup → build → play path is verified end to end on both Steam and GOG builds; the
-verification suite (below) runs on every change. Unsigned and ad-hoc signed while the project waits
+Pre-1.0: the setup → build → play path is verified end to end on both Steam and GOG builds, and
+Steam integration is verified live on a real account: achievements, overlay and Workshop content
+downloading through Steam into the native game. The verification suite (below) runs on every change. Unsigned and ad-hoc signed while the project waits
 for a developer identity. The GitHub repo is still named `mina4mac`; renaming it ships with v0.1.
 
 ---
