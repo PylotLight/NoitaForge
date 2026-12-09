@@ -6,6 +6,7 @@
 // caffeinate, ditto) are Process calls: system tools, not our scripts.
 import Foundation
 import Darwin
+import AppKit
 
 // ---------- paths (mirror tools/first_run.sh) ----------
 func absoluteExecutablePath() -> String {
@@ -41,7 +42,7 @@ try? "".write(toFile: ROOT + "/build/wizard_progress.tsv", atomically: true, enc
 
 // ---------- process helpers ----------
 struct ProcResult { let code: Int32; let out: String; let err: String }
-func run(_ args: [String], cwd: String? = nil, extraEnv: [String: String]? = nil, capture: Bool = true) -> ProcResult {
+func run(_ args: [String], cwd: String? = nil, extraEnv: [String: String]? = nil, capture: Bool = true, stdin: String? = nil) -> ProcResult {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: args[0])
     p.arguments = Array(args.dropFirst())
@@ -51,20 +52,22 @@ func run(_ args: [String], cwd: String? = nil, extraEnv: [String: String]? = nil
         for (k, v) in extraEnv { e[k] = v }
         p.environment = e
     }
-    guard capture else {
-        do { try p.run() } catch { die("spawn \(args[0]) failed: \(error.localizedDescription)") }
-        p.waitUntilExit()
-        return ProcResult(code: p.terminationStatus, out: "", err: "")
-    }
+    var inPipe: Pipe?
+    if let stdin { inPipe = Pipe(); p.standardInput = inPipe }
     let out = Pipe(), err = Pipe()
-    p.standardOutput = out; p.standardError = err
+    if capture { p.standardOutput = out; p.standardError = err }
     do { try p.run() } catch { die("spawn \(args[0]) failed: \(error.localizedDescription)") }
-    let o = out.fileHandleForReading.readDataToEndOfFile()
-    let e = err.fileHandleForReading.readDataToEndOfFile()
+    if let stdin, let inPipe {
+        inPipe.fileHandleForWriting.write(stdin.data(using: .utf8) ?? Data())
+        inPipe.fileHandleForWriting.closeFile()
+    }
+    var o = Data(), e = Data()
+    if capture {
+        o = out.fileHandleForReading.readDataToEndOfFile()
+        e = err.fileHandleForReading.readDataToEndOfFile()
+    }
     p.waitUntilExit()
-    return ProcResult(code: p.terminationStatus,
-                      out: String(data: o, encoding: .utf8) ?? "",
-                      err: String(data: e, encoding: .utf8) ?? "")
+    return ProcResult(code: p.terminationStatus, out: String(data: o, encoding: .utf8) ?? "", err: String(data: e, encoding: .utf8) ?? "")
 }
 func which(_ name: String) -> String? {
     for dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/opt/homebrew/bin"] {
@@ -76,10 +79,35 @@ func which(_ name: String) -> String? {
 func fileExists(_ p: String) -> Bool { FileManager.default.fileExists(atPath: p) }
 
 // ---------- the protocol, line by line ----------
-var stdinBuf = ""
-func readAnswer() -> String {  // one line on stdin; "" when the window closed
-    if let line = readLine(strippingNewline: true) { return line }
-    return "__closed__"
+// In GUI mode a background thread pumps stdin into a mailbox, so the steam watcher can both
+// wait on its 5-second tick and wake on the window's Continue button (the shell's read -t 5).
+final class AnswerBox {
+    private let c = NSCondition()
+    private var line: String?
+    private var closed = false
+    func feed(_ s: String) { c.lock(); line = s; c.signal(); c.unlock() }
+    func close() { c.lock(); closed = true; c.signal(); c.unlock() }
+    func next(timeout: TimeInterval? = nil) -> String? {
+        c.lock(); defer { c.unlock() }
+        let deadline = timeout.map { Date().addingTimeInterval($0) }
+        while line == nil && !closed {
+            if let d = deadline { c.wait(until: d) } else { c.wait() }
+        }
+        if let l = line { line = nil; return l }
+        if closed { return "__closed__" }
+        return nil
+    }
+}
+let answers = AnswerBox()
+if PROTOCOL {
+    Thread {
+        while let l = readLine(strippingNewline: true) { answers.feed(l) }
+        answers.close()
+    }.start()
+}
+func readAnswer() -> String {  // one line on stdin; __closed__ when the window closed
+    if PROTOCOL { return answers.next() ?? "__closed__" }
+    return readLine(strippingNewline: true) ?? ""
 }
 func protocolOut(_ kind: String, _ payload: String) {
     print("@@\(kind) \(payload)"); fflush(stdout)
@@ -142,8 +170,152 @@ while i < args.count {
     i += 1
 }
 
-// ---------- steps (ported below, in the shell's order) ----------
-func stepGame() { die("port pending: game") }
+// ---------- game acquisition (port of first_run.sh's helpers + step 2) ----------
+let HOME = NSHomeDirectory()
+let GAME_PERSIST = HOME + "/Library/Application Support/noitaforge/game"
+let STEAM_DEPOT_DIRS = [
+    HOME + "/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101",
+    HOME + "/Library/Application Support/Steam/steamapps/content/app_881100/depot_881101"]
+
+func steamInstalled() -> Bool {
+    fileExists("/Applications/Steam.app") || fileExists(HOME + "/Library/Application Support/Steam")
+}
+
+// The user's logged-in Steam client does the download through its console: no steamcmd, no
+// password anywhere in this app. Opens Steam ready, hands the paste command to the glass
+// window (copy button, live status, Continue), then only watches until noita.exe lands.
+func steamDownload() -> String? {
+    guard steamInstalled() else { say("no Steam install found on this machine"); return nil }
+    if run(["/usr/bin/pgrep", "-f", "MacOS/steam_osx"]).code != 0 {
+        say("starting Steam (a first launch takes a moment)...")
+        _ = run(["/usr/bin/open", "-a", "Steam"])
+        Thread.sleep(forTimeInterval: 12)
+    }
+    let cmd = "download_depot 881100 881101"
+    _ = run(["/usr/bin/pbcopy"], stdin: cmd)
+    if NSWorkspace.shared.open(URL(string: "steam://open/console")!) == false {
+        say("could not open steam://open/console")
+    }
+    var waited = 0
+    var last = ""
+    if PROTOCOL {
+        protocolOut("steam", cmd)
+        protocolOut("steamstat", "waiting for the download to start...")
+    } else {
+        say("Steam's console is open (the CONSOLE tab of the Steam window). The command")
+        say("'download_depot 881100 881101' is on the clipboard: paste it there (Cmd+V, Enter).")
+        say("From now on this step only watches the download -- no further input from you needed.")
+    }
+    while waited < 1800 {
+        for d in STEAM_DEPOT_DIRS where fileExists(d + "/noita.exe") {
+            say("depot downloaded: \(d)")
+            if PROTOCOL { protocolOut("steamclosed", "") }
+            return d
+        }
+        var sig = "watching the download..."
+        let du = run(["/usr/bin/du", "-sm"] + STEAM_DEPOT_DIRS)
+        var total = 0
+        for line in du.out.split(separator: "\n") {
+            if let n = line.split(separator: " ").first.flatMap({ Int($0) }) { total += n }
+        }
+        if total > 0 { sig = "download in progress: \(total) MB so far" }
+        if PROTOCOL && sig != last { protocolOut("steamstat", sig); last = sig }
+        if PROTOCOL {
+            if answers.next(timeout: 5) == "done" {
+                protocolOut("steamstat", "continue pressed: no depot on disk yet -- still watching")
+            }
+        } else {
+            Thread.sleep(forTimeInterval: 5)
+        }
+        waited += 5
+    }
+    if PROTOCOL { protocolOut("steamclosed", "") }
+    say("gave up watching after 30 min. The download may still be running in Steam: let it finish")
+    say("and re-run this app -- it finds a finished depot copy on disk and carries on.")
+    return nil
+}
+
+// The game dir, the way tools/noitaforge_env.sh resolves it: env (with alias) -> the one-line
+// pointer file -> nothing (the engine's default is the wizard's last resort, not a found install).
+func resolveGameDir() -> String {
+    for k in ["NOITAFORGE_GAME_DIR", "NOITA_DIR"] {
+        if let e = envAll[k], !e.isEmpty { return e }
+    }
+    if let p = try? String(contentsOfFile: HOME + "/Library/Application Support/noitaforge/noita", encoding: .utf8) {
+        let t = p.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return t }
+    }
+    return ""
+}
+
+func stepGame() {
+    var GAME = GAME_ARG.isEmpty ? resolveGameDir() : GAME_ARG
+    var DEPOT = false
+    progress("game", "running")
+    // A GOG offline installer given up front: unpack it (the download itself needs your
+    // gog.com account, so it stays with you) instead of asking for a folder afterwards.
+    if !GOG_ARG.isEmpty {
+        guard which("innoextract") != nil else { die("innoextract missing: brew install innoextract") }
+        guard fileExists(GOG_ARG) else { die("no file at \(GOG_ARG)") }
+        let target = GAME_ARG.isEmpty ? GAME_PERSIST : GAME_ARG
+        say("unpacking \(GOG_ARG) into \(target)")
+        if run([which("innoextract")!, "-e", target, GOG_ARG]).code != 0 { die("innoextract failed") }
+        GAME = target
+    }
+    if (GAME.isEmpty || !fileExists(GAME + "/noita.exe")) && GOG_ARG.isEmpty {
+        // Context first: how should the game arrive? Only the Steam route can make use of a
+        // download already in Steam's content cache, so the depot question lives under it.
+        var route = ""
+        if STEAM_DEPOT { route = "steam" } else {
+            say("no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed.")
+            if NI { die("set NOITAFORGE_GAME_DIR, or pass --game-dir DIR / --gog INSTALLER / --steam-depot (see README)") }
+            route = choice("How should NoitaForge get Noita for you? Steam: your logged-in client does the download (you paste one command). GOG: you hand over an offline installer from gog.com.", ["Steam", "GOG"]).lowercased()
+        }
+        switch route {
+        case "steam":
+            guard steamInstalled() else { die("Steam does not appear to be installed on this Mac: install it from steam.com, or re-run and pick another route") }
+            for d in STEAM_DEPOT_DIRS where fileExists(d + "/noita.exe") {
+                say("Steam depot copy already on disk at \(d)")
+                if NI || YES || confirm("You chose Steam, and Steam has already finished a Noita download on this Mac. The finished files are here:\n\(d)\nUse them as your game folder?\n(Copies and verifies them first. No downloads a fresh copy.)") { GAME = d; DEPOT = true }
+                break
+            }
+            if GAME.isEmpty || !fileExists(GAME + "/noita.exe") {
+                guard let d = steamDownload() else { die("Steam download did not complete; re-run with --steam-depot when ready") }
+                GAME = d; DEPOT = true
+            }
+        case "gog":
+            guard which("innoextract") != nil else { die("innoextract missing: brew install innoextract") }
+            let pick = pickFile("Choose Noita's GOG offline installer (.exe or .zip)")
+            guard fileExists(pick) else { die("no file at '\(pick)'") }
+            if run([which("innoextract")!, "-e", GAME_PERSIST, pick]).code != 0 { die("innoextract failed") }
+            GAME = GAME_PERSIST
+        default:
+            die("setup stopped: no game source chosen (re-run this app when you are ready)")
+        }
+    }
+    // Depots are download caches Steam/steamcmd may clean: move the chosen one somewhere permanent.
+    if DEPOT && !fileExists(GAME_PERSIST + "/noita.exe") {
+        say("copying the depot to \(GAME_PERSIST) (Steam may clean its download caches)")
+        if run(["/usr/bin/ditto", GAME, GAME_PERSIST]).code != 0 { die("ditto failed") }
+        GAME = GAME_PERSIST
+    }
+    progress("game", "done")
+    // Pass the game dir explicitly: the engine resolves env -> pointer -> default on its own,
+    // and with no pointer on a fresh machine it would look at the default dir and reject a
+    // perfectly good build.
+    let r = run([ENGINE, "game-build"], extraEnv: ["NOITAFORGE_GAME_DIR": GAME])
+    let build = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard build == "gog" || build == "steam" else {
+        say("this noita.exe is not one of the two verified builds (Noita, Build Jan 25 2025, GOG or Steam).")
+        say("fix: Steam -> Library -> Noita -> Properties -> Installed Files -> Verify integrity")
+        say("(and leave any beta branch); GOG -> download the current offline installer from gog.com.")
+        die("\(GAME)/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam)")
+    }
+    say("game: \(GAME) (supported \(build) build, Jan 25 2025)")
+    try? FileManager.default.createDirectory(atPath: HOME + "/Library/Application Support/noitaforge", withIntermediateDirectories: true)
+    try? (GAME + "\n").write(toFile: HOME + "/Library/Application Support/noitaforge/noita", atomically: true, encoding: .utf8)
+    say("game dir recorded in ~/Library/Application Support/noitaforge/noita")
+}
 func stepSound() { die("port pending: sound") }
 func stepSteam() { die("port pending: steam") }
 func stepBuild() { die("port pending: build") }
