@@ -58,6 +58,10 @@ func externSummaries(_ module: String, _ dis: Dis, cache: [String: [String: Regs
     let img = loadImage(module)
     let host = hostImports(root: engRoot)
     var out: [String: RegsumSummary] = [:]
+    // The sibling's summaries and image are the same for every import of that dll: load once,
+    // not once per import line.
+    var sumsByModule: [String: [String: RegsumSummary]] = [:]
+    var imgByModule: [String: Image] = [:]
     for (_, (dll, name)) in img.imports {
         let key = importKey(dll, name)
         if let other = RECOMPILED_DLLS[dll.lowercased()], other != module {
@@ -65,10 +69,15 @@ func externSummaries(_ module: String, _ dis: Dis, cache: [String: [String: Regs
             let sums: [String: RegsumSummary]
             if let c = cache[other], !c.isEmpty {
                 sums = c
+            } else if let s = sumsByModule[other] {
+                sums = s
             } else {
                 sums = regsumLoad(other, externSummaries(other, dis, cache: [:])) ?? [:]
+                sumsByModule[other] = sums
             }
-            let otherImg = loadImage(other)
+            let otherImg: Image
+            if let oi = imgByModule[other] { otherImg = oi }
+            else { let oi = loadImage(other); imgByModule[other] = oi; otherImg = oi }
             let addrs = otherImg.exports.filter { $0.value.contains(name) }.keys
             out[key] = addrs.count == 1 ? (sums[String(addrs.first ?? 0)] ?? REGSUM_UNKNOWN) : REGSUM_UNKNOWN
         } else if host[key] != nil {

@@ -283,7 +283,15 @@ final class Image {
     }
 }
 
+// PE parsing is not cheap and callers repeat it (once per Program, once per import lookup):
+// memoize per module. Image is read-only after load, so sharing is safe.
+private let imageCacheLock = NSLock()
+private var imageCache: [String: Image] = [:]
 func loadImage(_ module: String = "noita") -> Image {
+    imageCacheLock.lock(); defer { imageCacheLock.unlock() }
+    if let c = imageCache[module] { return c }
     let (file, base) = modules[module]!
-    return Image(gameDir() + "/" + file, base: base)
+    let img = Image(gameDir() + "/" + file, base: base)
+    imageCache[module] = img
+    return img
 }
