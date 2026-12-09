@@ -38,7 +38,7 @@ The response is not to fight the agent:
 - **CI is the canonical image builder.** `.github/workflows/release.yml` runs on a GitHub
   runner (no DLP agent), packages the setup app and attaches the DMG to the tagged release.
 - **Local testing never mounts an image.** The `.app` bundle in `build/` runs directly; the
-  wizard's first-run path is tested against it (bundled venv + SDL, build into the bundle).
+  wizard's first-run path is tested against it (bundled engine + SDL, build into the bundle).
 - `tools/make_dmg.sh` remains for machines without a DLP agent (and for CI's convenience);
   its header carries the warning.
 
@@ -64,10 +64,12 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 
 ## Remaining release steps (not done yet)
 
-1. **Bundle the interpreter:** a CPython 3.13 (arm64) with capstone/pefile/unicorn inside
-   `Resources/pipeline`, so even `uv`/system python is optional; the wizard already prefers it.
-2. **Bundle SDL headers+libs** and teach `tools/build_all.py` a `MINA4MAC_SDL_PREFIX` fallback,
-   dropping Homebrew sdl2 from the build path (then CLT is truly the only external dep).
+1. ~~Bundle the interpreter~~ **Done differently: the build pipeline is native now** — `engine build`
+   (Swift, vendored capstone) replaces `tools/build_all.py` and the venv entirely; the bundle ships
+   `Resources/pipeline/build/engine`, and Command Line Tools are the only external dep. The Python
+   tools stay in-tree as the parity reference (`tools/engine_parity.sh`).
+2. **Bundle SDL headers+libs** — done for the setup app (`MINA4MAC_SDL_PREFIX`, which the engine's
+   `sdlConfig` honours), dropping Homebrew sdl2 from the build path.
 3. **`tools/make_dmg.sh`:** stage app + a first-run README, `hdiutil create`.
 4. **Cask formula** for the tap repo, url/sha256 pointing at the DMG release.
 5. **Signing:** unsigned for now (Gatekeeper: right-click → Open, once). Revisit with a

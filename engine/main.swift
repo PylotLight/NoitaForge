@@ -232,6 +232,8 @@ case "build":
     engineBuild(Array(args.dropFirst(2)))
 case "game-build":
     print(gameBuild())
+case "runtime-list":
+    for f in LAUNCHER { print(f) }
 case "gen-sdl":
     genSdlMain()
 case "gen-gl":

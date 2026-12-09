@@ -192,17 +192,19 @@ in bug reports.
 `docs/PLAN.md` and `docs/PLAN2.md` describe the design and record the history. The tools read the game install in
 place, from `$MINA4MAC_GAME_DIR` (resolved the same way everywhere: the env or the deprecated `NOITA_DIR`, then
 `.mina4macrc`, then `$HOME/Games/Noita`).
-`uv run tools/build_all.py` builds `build/mina4mac` with ThinLTO (about 3 minutes; `--lto off` skips it), and
-`tools/check.sh` runs the verification sequence. `tools/determinism.sh run` checks world generation against the Wine
-build without clicks. The build first runs `tools/regsum.py`, which proves per function which callee-saved registers
-it preserves and how many argument bytes it pops, so call sites can skip reloads (cached in `build/<module>/regsum.pkl`;
-about 2 minutes when the lifter changes). `build_all.py --sync check` builds a binary that verifies every skipped
-reload at run time and exits 12 on a wrong summary; `--sync full` turns the optimization off.
+`tools/mina4mac.sh build` (the native engine, `build/engine build`) builds `build/mina4mac` with ThinLTO (about 2 and a
+half minutes cold; `--lto off` skips it), and `tools/check.sh` runs the verification sequence. `tools/determinism.sh run`
+checks world generation against the Wine build without clicks. The build first runs the engine's regsum analysis, which
+proves per function which callee-saved registers it preserves and how many argument bytes it pops, so call sites can skip
+reloads (cached in `build/<module>/regsum.json`; about a minute when the engine changes). `engine build --sync check`
+builds a binary that verifies every skipped reload at run time and exits 12 on a wrong summary; `--sync full` turns the
+optimization off. The engine is parity-checked against the Python reference pipeline (`tools/engine_parity.sh` diffs
+every stage on the real install; the `tools/*.py` tools stay in-tree as the reference).
 
 Optional profile-guided build: `tools/pgo.sh` builds an instrumented `build/mina4mac`, trains it on the perfbench
 scenes (`tools/perfbench.sh install mina4mac` first; about 10 minutes, since the instrumented game runs ~12× slower),
 merges the profile into `build/pgo/mina4mac.profdata`, writes an order file (hottest functions first) and rebuilds
-with both (`tools/build_all.py --pgo use --order`). The profile is derived from your own copy of the game, so it
+with both (`engine build --pgo use --order`). The profile is derived from your own copy of the game, so it
 stays in `build/` and is never committed. The gain is small (see `docs/PLAN3.md`, Phase 10), and the default build doesn't use it.
 
 ## License

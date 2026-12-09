@@ -42,8 +42,16 @@ removed, and why, so release docs never advertise something that isn't there.
   depot copy); game assets themselves are never redistributed (README "What you need").
 - **Test profiles** — `tools/test-profiles/*` (base/windowed/borderless/lowres/uncapped) through
   `tools/mina4mac_profile.sh`.
-- **Build pipeline** — `tools/build_all.py` (lift, compile, link), `tools/pe.py` (PE parsing;
-  pinned build shas for the GOG and Steam Jan 25 2025 builds).
+- **Build pipeline** — the native engine (`engine/`, built by `tools/build_engine.sh` against the
+  vendored capstone 5.0.7): PE parsing, discovery, the memory-ordering audit, the register-
+  preservation summaries, the lifter, the SDL2/OpenGL bridge generators and the whole build
+  orchestration (`engine build`: chunked lift, parallel clang, links) in Swift. No interpreter
+  ships with the app; a clean machine needs only Command Line Tools. `tools/engine_parity.sh`
+  diffs every stage against the Python reference (`tools/*.py`, kept in-tree) on the real install:
+  byte-identical on msvcp120 and noita — discovery (3,141,519 insns), memorder (20,077 ordered),
+  regsum (97,648 summaries), lift (10,602,197 lines, 97,174 functions, zero unsupported) and,
+  for the orchestration, all 256 chunk files + decls.h + table.c of a full build. The Python
+  tools remain the reference implementation (`tools/engine_ref.py` dumps its side).
 
 ## Removed as fabricated (commit 274a309)
 

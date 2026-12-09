@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Full verification sequence: survey, build_all, difftest (default, --x87 and --sse), x87regtest, atomictest, importtest,
+# Full verification sequence: survey, engine build, difftest (default, --x87 and --sse), x87regtest, atomictest, importtest,
 # hosttest, envtest, loadtest, undnametest, sdltest, luatest, gltest, fmodtest (if FMOD is set up), then a launcher run (informational: prints where build/mina4mac stops).
 # Exits non-zero if the lifted count drops below tools/lifted_baseline.txt or any
 # difftest step reports fail/native_err, or x87regtest/atomictest/importtest/hosttest/envtest/loadtest/undnametest/sdltest/luatest/gltest/fmodtest fails. A higher lifted count raises the baseline.
@@ -83,9 +83,9 @@ else
     echo "hosttest: FAIL, see $LOG/hosttest.log"; status=1
 fi
 
-# envtest needs build/noita/image.bin, which difftest writes, and build/gen_all/gl_gen.c (tools/gen_gl.py via build_all).
-# The launcher's runtime files (build_all.py LAUNCHER) minus main.c.
-HLE=$(sed -nE 's/^LAUNCHER = \((.*)\).*/\1/p' tools/build_all.py | tr -d '",' | tr ' ' '\n' | grep -v '^main.c$' | sed 's|^|runtime/|')
+# envtest needs build/noita/image.bin, which difftest writes, and build/gen_all/gl_gen.c (engine gen-gl via engine build).
+# The launcher's runtime files (engine runtime-list, engine/build.swift's LAUNCHER) minus main.c.
+HLE=$(./build/engine runtime-list | grep -v '^main.c$' | sed 's|^|runtime/|')
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime runtime/env_test.c runtime/rt.c -framework OpenGL \
         $HLE build/gen_all/gl_gen.c -o build/envtest >"$LOG/envtest.log" 2>&1 \
         && build/envtest build/noita/image.bin "$MINA4MAC_GAME_DIR/msvcp120.dll" >>"$LOG/envtest.log" 2>&1; then
@@ -106,7 +106,7 @@ else
     echo "undnametest: FAIL, see $LOG/undnametest.log"; status=1
 fi
 
-# sdltest needs build/gen_all/sdl2_gen.c and sdl2_layout.h, which build_all generates (tools/gen_sdl.py).
+# sdltest needs build/gen_all/sdl2_gen.c and sdl2_layout.h, which engine build generates (engine gen-sdl).
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime -I build/gen_all $(sdl2-config --cflags) \
         runtime/sdl_test.c runtime/rt.c runtime/heap.c runtime/hle.c runtime/sdl2.c runtime/sdl2_stdlib.c runtime/joblog.c runtime/sched.c runtime/proc.c \
         build/gen_all/sdl2_gen.c $(sdl2-config --libs) -framework OpenGL -framework CoreVideo -o build/sdltest >"$LOG/sdltest.log" 2>&1 \
@@ -116,7 +116,7 @@ else
     echo "sdltest: FAIL, see $LOG/sdltest.log"; status=1
 fi
 
-# luatest needs build/luajit/src/libluajit.a, which build_all builds from third_party/luajit.
+# luatest needs build/luajit/src/libluajit.a, which engine build builds from third_party/luajit.
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -fexceptions -I runtime -I third_party/luajit/src \
         runtime/lua_test.c runtime/lua51.c runtime/rt.c runtime/proc.c runtime/heap.c runtime/hle.c build/luajit/src/libluajit.a \
         -o build/luatest >"$LOG/luatest.log" 2>&1 && build/luatest >>"$LOG/luatest.log" 2>&1; then
