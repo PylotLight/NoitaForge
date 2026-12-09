@@ -137,7 +137,7 @@ lines on stdout drive the glass app's progress bar.
 | Name | Meaning |
 | --- | --- |
 | `NOITAFORGE_GAME_DIR` | the folder with `noita.exe` (env → `~/Library/Application Support/noitaforge/noita` → app-managed default under `~/Library/Application Support/noitaforge/game`) |
-| `NOITAFORGE_SAVE` | the game's save directory (defaults to the app-managed path) |
+| `NOITAFORGE_SAVE` | the game's save root -- the dir holding `save00` (last component must be `Nolla_Games_Noita`, the name the guest appends to LocalLow); the runtime honours it, so benchmark runs can stay off your playthrough |
 | `NOITAFORGE_NONINTERACTIVE=1` | print the exact commands for anything unsatisfied; never dialog |
 | `NOITAFORGE_PIPELINE` | which tree the wizard builds in (the bundle sets it) |
 | `NOITAFORGE_FMOD` | directory to dlopen the FMOD dylibs from (the bundle's Frameworks; the runtime also looks beside the binary) |

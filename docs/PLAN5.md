@@ -173,6 +173,13 @@ entity and enemy counts. Each scene is a separate `SCENE=snow_*`.
     snowcave mob paths -- the Steam build packs `data/entities` into `data.wak`, so names can't be listed
     from disk. Runs must isolate the save (`NOITAFORGE_SAVE=<scratch>`): perfbench deletes the in-progress
     save00 run, and the user's playthrough lives there now.
+  - 2026-12-10 runs (isolated save, after the runtime learned to honour NOITAFORGE_SAVE):
+    `snow_quiet` 60.01 fps (frame_ms median 16.65, p99 17.87, max 20.79; 60.0 in every 300-frame
+    window), `snow_fire` 60.01 fps (median 16.67, max 20.42). The snowcave baseline and its fires
+    do not reproduce the dip: hypotheses 1 and 5 are out at baseline, and if the next playtest stays
+    clean the 48.0 question answers itself as the old interval-1 pacing. `snow_fight`,
+    `snow_blackhole`, `snow_combo`, `snow_steve`, `snow_replay` remain: they need verified snowcave
+    mob paths (data/entities is packed in data.wak) or the playtest's seed confirmed.
 - [ ] `snow_fight`: spawn a handful of snowcave enemies (from the biome's own spawn list) near the player and kill
   them after a few seconds (damage them from the mod), then measure the aftermath with no living enemies. Covers
   ragdolls, gibs, blood, frozen bodies (hypothesis 3).

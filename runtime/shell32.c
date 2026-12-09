@@ -53,6 +53,18 @@ HOST_STDCALL(shell32, SHGetKnownFolderPath, 16) {
         snprintf(old, sizeof old, "%s/Library/Application Support/noitamac", home ? home : "");
         if (access(base, F_OK) && !access(old, F_OK)) rename(old, base);  // the project's old name: keep its saves
         snprintf(host, sizeof host, "%s/%s", base, KNOWN[i].dir);
+        // NOITAFORGE_SAVE names the save root (the dir holding save00, as the tools and the README
+        // treat it). The guest appends Nolla_Games_Noita under LocalLow, so hand back the parent
+        // when the name matches; anything else is a contract violation, said out loud, never silent.
+        const char *sav = getenv("NOITAFORGE_SAVE");
+        if (sav && *sav) {
+            const char *slash = strrchr(sav, '/');
+            if (slash && slash != sav && !strcmp(slash + 1, "Nolla_Games_Noita")) {
+                snprintf(host, sizeof host, "%.*s", (int)(slash - sav), sav);
+            } else {
+                fprintf(stderr, "NOITAFORGE_SAVE=%s ignored: its last component must be Nolla_Games_Noita\n", sav);
+            }
+        }
         if ((ARG(1) & KF_FLAG_CREATE) && mkdirs(host) > ERROR_ALREADY_EXISTS) return ret_i32(c, E_FAIL);
         if (!win_path(host, win, sizeof win)) return ret_i32(c, E_FAIL);
         uint32_t n = utf8_to_utf16(win, 0, 0), p = heap_alloc(2 * n);
