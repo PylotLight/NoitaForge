@@ -42,6 +42,23 @@ The response is not to fight the agent:
 - `tools/make_dmg.sh` remains for machines without a DLP agent (and for CI's convenience);
   its header carries the warning.
 
+## Asset setup automation (Steam/GOG): status
+
+Upstream PR #8's manual steps (Steam console `download_depot 881100 881101`, ditto to a
+permanent dir, optional Steamworks dylib, GOG installer + innoextract) are automated by
+`tools/first_run.sh` around their edges: depot detection plus a copy somewhere permanent,
+`--steam-login` (Valve's official macOS steamcmd; credentials from the environment only, and
+steamcmd remembers the account after the first authenticated run), a one-click Steam console,
+`--gog` unpacking, and `--steam-dylib` validation + install.
+
+- **Untested:** the steamcmd download itself -- it needs real Steam credentials (and a Steam
+  Guard code on first login, via `MINA4MAC_STEAM_GUARD`). Everything around it is tested.
+- **Observed 2026-12-09:** the depot scan found a real depot on a dev machine and the sha gate
+  rejected it -- Steam has moved past the pinned Jan 25 2025 build. The pin working as intended.
+- The downloads themselves stay human by design: a Steam depot pull needs an authenticated
+  session, a GOG installer needs a gog.com login. The wizard guides those two and automates
+  everything on either side of them.
+
 ## Remaining release steps (not done yet)
 
 1. **Bundle the interpreter:** a CPython 3.13 (arm64) with capstone/pefile/unicorn inside
