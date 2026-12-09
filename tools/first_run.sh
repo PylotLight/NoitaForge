@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Guided first-run setup: the difference between the published app and a repo clone.
 # Idempotent and resumable -- every step skips itself once its precondition holds, so re-running after a
-# failure picks up where it stopped. Steps: deps, game files, sound (optional), build, handoff.
+# failure picks up where it stopped. Steps, in the order they run: deps, game files, build,
+# then the optional extras (sound, Steam features) once a working build exists.
 #
 #   tools/first_run.sh            interactive: prompts on a TTY, macOS dialogs without one
 #   tools/first_run.sh --game-dir DIR --fmod sound.dmg --gog setup_noita_....exe --yes
@@ -61,6 +62,60 @@ pick_file() {  # pick_file <question> -> POSIX path
         /usr/bin/osascript -e "POSIX path of (choose file with prompt \"$1\")"; fi
 }
 
+# --- game-acquisition helpers -------------------------------------------------------------------------
+STEAM_DEPOT_DIRS=("$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101"
+                  "$HOME/Library/Application Support/Steam/steamapps/content/app_881100/depot_881101")
+steam_installed() { [ -d "/Applications/Steam.app" ] || [ -d "$HOME/Library/Application Support/Steam" ]; }
+
+steam_download() {  # The user's logged-in Steam client does the download through its console: no
+    # steamcmd, no password anywhere in this app. The command goes on the clipboard, the console
+    # opens, and we wait for the depot to land on disk. Sets GAME + DEPOT on success.
+    steam_installed || { say "no Steam install found on this machine"; return 1; }
+    printf 'download_depot 881100 881101' | pbcopy
+    open "steam://open/console" >/dev/null 2>&1 || say "could not open steam://open/console"
+    say "the command 'download_depot 881100 881101' is on the clipboard: paste it into the"
+    say "Steam console (Cmd+V, Enter) and let it download; waiting up to 10 min for the depot..."
+    local waited=0 d
+    while [ "$waited" -lt 600 ]; do
+        for d in "${STEAM_DEPOT_DIRS[@]}"; do
+            [ -f "$d/noita.exe" ] || continue
+            say "depot downloaded: $d"
+            GAME=$d; DEPOT=1; return 0
+        done
+        sleep 5; waited=$((waited + 5))
+    done
+    say "no depot after 10 min: check the Steam console (logged in? did the download start?), then re-run"
+    return 1
+}
+
+choose_game_route() {  # ONE question with ONE action -- never a folder picker while the console
+    # opens (the old flow did both, which read as contradictory). Sets ROUTE: steam|dir|gog|"".
+    local opts=() routes=() o r i list="" sel=""
+    steam_installed && { opts+=("Download via Steam"); routes+=("steam"); }
+    opts+=("I already have the game files"); routes+=("dir")
+    opts+=("GOG offline installer"); routes+=("gog")
+    ROUTE=""
+    if [ -t 0 ]; then
+        say "How do you want to get Noita?"
+        i=1
+        for o in "${opts[@]}"; do say "  [$i] $o"; i=$((i + 1)); done
+        say "  [0] Cancel"
+        read -r -p "first-run: choice [0-${#opts[@]}] " r || r=""
+        if [ -n "$r" ] && [ "$r" -ge 1 ] 2>/dev/null && [ "$r" -le "${#opts[@]}" ] 2>/dev/null; then
+            ROUTE=${routes[$((r - 1))]}
+        fi
+    else
+        for o in "${opts[@]}"; do list="$list\"$o\", "; done
+        list="[${list%, }]"
+        sel=$(/usr/bin/osascript -e "choose from list $list with prompt \"How do you want to get Noita?\" default items 1" 2>/dev/null) || sel=""
+        i=1
+        for o in "${opts[@]}"; do
+            [ "$o" = "$sel" ] && ROUTE=${routes[$((i - 1))]}
+            i=$((i + 1))
+        done
+    fi
+}
+
 # --- 1. deps: clang (the one external ask) and the native engine -----------------------------------
 if ! command -v clang >/dev/null 2>&1; then
     say "clang missing: Command Line Tools are the one thing this app cannot bundle."
@@ -101,34 +156,15 @@ fi
 # A Steam console copy may already be on disk: offer it instead of asking.
 DEPOT=0
 if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ -z "$GOG_ARG" ]; then
-    for d in "$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101" \
-             "$HOME/Library/Application Support/Steam/steamapps/content/app_881100/depot_881101"; do
+    for d in "${STEAM_DEPOT_DIRS[@]}"; do
         [ -f "$d/noita.exe" ] || continue
         say "Steam depot copy already on disk at $d"
         if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "use it as the game dir?"; then GAME=$d; DEPOT=1; fi
         break
     done
-    # Steam route without credentials: the user's Steam client is already logged in, so the depot
-    # download goes through its console -- no steamcmd, no password anywhere in this app. We put the
-    # command on the clipboard, open the console, and wait for the depot to land on disk.
+    # --steam-depot: the explicit request for the Steam route (the GUI's "Download via Steam").
     if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ "$STEAM_DEPOT" = 1 ]; then
-        [ -d "/Applications/Steam.app" ] || [ -d "$HOME/Library/Application Support/Steam" ] ||
-            die "--steam-depot: no Steam install found on this machine"
-        printf 'download_depot 881100 881101' | pbcopy
-        open "steam://open/console" >/dev/null 2>&1 || say "could not open steam://open/console"
-        say "the command 'download_depot 881100 881101' is on the clipboard: paste it into the"
-        say "Steam console (Cmd+V, Enter) and let it download; waiting up to 10 min for the depot..."
-        waited=0
-        while [ "$waited" -lt 600 ]; do
-            for d in "$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101" \
-                     "$HOME/Library/Application Support/Steam/steamapps/content/app_881100/depot_881101"; do
-                [ -f "$d/noita.exe" ] || continue
-                say "depot downloaded: $d"
-                GAME=$d; DEPOT=1; break 2
-            done
-            sleep 5; waited=$((waited + 5))
-        done
-        [ "$DEPOT" = 1 ] || die "no depot after 10 min: check the Steam console, then re-run"
+        steam_download || die "Steam download did not complete; re-run with --steam-depot when ready"
     fi
 fi
 # Depots are download caches Steam/steamcmd may clean: move the chosen one somewhere permanent.
@@ -139,12 +175,21 @@ if [ "$DEPOT" = 1 ] && [ ! -f "$HOME/Games/Noita/noita.exe" ]; then
 fi
 if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
     say "no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed."
-    if [ "$NI" = 1 ]; then die "set MINA4MAC_GAME_DIR, or pass --game-dir / --gog (see README: Steam console copy or GOG offline installer)"; fi
-    say "or pass --steam-depot (your logged-in Steam client does the download: clipboard, console, wait),"
-    say "--gog <offline installer>, or point the app at a folder holding noita.exe."
-    if [ "$NI" != 1 ] && confirm "open the Steam console now?"; then open "steam://open/console" >/dev/null 2>&1 || say "could not open steam://open/console"; fi
-    GAME=$(pick_dir "Folder holding Noita's Windows files (with noita.exe)")
-    [ -f "$GAME/noita.exe" ] || die "no noita.exe in '$GAME'"
+    if [ "$NI" = 1 ]; then die "set MINA4MAC_GAME_DIR, or pass --game-dir DIR / --gog INSTALLER / --steam-depot (see README)"; fi
+    choose_game_route
+    case ${ROUTE:-} in
+    steam) steam_download || die "Steam download did not complete; re-run this app to try again" ;;
+    dir)
+        GAME=$(pick_dir "Folder holding Noita's Windows files (with noita.exe)")
+        [ -f "$GAME/noita.exe" ] || die "no noita.exe in '$GAME'" ;;
+    gog)
+        command -v innoextract >/dev/null 2>&1 || die "innoextract missing: brew install innoextract"
+        GOG_PICK=$(pick_file "Noita's GOG offline installer (.exe or .zip)")
+        [ -f "$GOG_PICK" ] || die "no file at '$GOG_PICK'"
+        innoextract -e "$HOME/Games/Noita" "$GOG_PICK" || die "innoextract failed"
+        GAME="$HOME/Games/Noita" ;;
+    *) die "setup stopped: no game source chosen (re-run this app when you are ready)" ;;
+    esac
 fi
 progress game done
 build=$("$ENGINE" game-build 2>/dev/null) || build=""
@@ -157,42 +202,21 @@ grep -q '^MINA4MAC_GAME_DIR=' "$HOME/.mina4macrc" 2>/dev/null &&
     echo "MINA4MAC_GAME_DIR=$GAME" >>"$HOME/.mina4macrc"
 say "game dir recorded in ~/.mina4macrc"
 
-# --- 3. sound (optional): FMOD dylibs from a user-owned installer -----------------------------------
-if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
-    say "sound is optional (silent stub without it). FMOD needs your own Mac installer from fmood.com."
-    if [ -n "$FMOD_ARG" ]; then
-        [ -f "$FMOD_ARG" ] || die "no file at $FMOD_ARG"
-        "$PIPE/tools/setup_fmod.sh" "$FMOD_ARG" || die "setup_fmod failed"
-    elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
-        say "sound: skipped (silent stub; run tools/setup_fmod.sh <dmg> later for audio)"
-    elif confirm "set up FMOD sound now?"; then
-        dmg=$(pick_file "fmodstudioapi201XXmac-installer.dmg")
-        [ -f "$dmg" ] && "$PIPE/tools/setup_fmod.sh" "$dmg" || say "skipped (no dmg given)"
-    else say "skipped"; fi
-else say "sound: FMOD dylibs present"; fi
-
-# --- 3b. Steam features (optional): your own Steamworks dylib, Steam builds only ---------------
-if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ]; then
-    if [ -n "$STEAM_DYLIB" ]; then
-        "$PIPE/tools/setup_steam.sh" "$STEAM_DYLIB" || die "setup_steam failed"
-    elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
-        say "steam: offline (silent stub); pass --steam-dylib or run tools/setup_steam.sh later for Steam features"
-    elif confirm "set up Steam features with your Steamworks dylib?"; then
-        dy=$(pick_file "libsteam_api.dylib from Steamworks SDK 1.57")
-        [ -f "$dy" ] && "$PIPE/tools/setup_steam.sh" "$dy" || say "skipped (no dylib given)"
-    else say "steam: offline"; fi
-else say "steam: dylib present, or GOG build (not needed)"; fi
-
-# --- 4. build: lift + compile + link the derived core from the user's exe ---------------------------
+# --- 3. build: lift + compile + link the derived core from the user's exe ---------------------------
+# The core product step: everything optional happens after this, so a working game arrives first.
 if [ -x "$ROOT/build/mina4mac" ]; then
     newer=$(find "$PIPE/runtime" -name '*.c' -newer "$ROOT/build/mina4mac" 2>/dev/null | head -1)
-    [ -z "$newer" ] && say "build: up to date" || say "build: stale ($newer), rebuilding"
-    if [ -n "$newer" ] && [ "$NI" = 1 ]; then die "run: tools/mina4mac.sh build"; fi
-    if [ -n "$newer" ]; then
-        MINA4MAC_GAME_DIR="$GAME" "$ENGINE" build || die "build failed"
+    if [ -z "$newer" ]; then
+        say "build: up to date"
+    else
+        say "build: stale ($newer), rebuilding"
+        if [ "$NI" = 1 ]; then die "run: tools/mina4mac.sh build"; fi
+        progress build running
+        MINA4MAC_GAME_DIR="$GAME" "$ENGINE" build || { progress build failed; die "build failed"; }
     fi
+    progress build done
 else
-    [ "$NI" = 1 ] && die "run: tools/mina4mac.sh build"
+    if [ "$NI" = 1 ]; then die "run: tools/mina4mac.sh build"; fi
     say "building the runtime from your files (a few minutes; the window stays responsive)."
     # The engine's analysis caches are per noita.exe: drop them when the exe changes. Discovery
     # then happens inside the build (the engine decodes and caches what it needs).
@@ -205,6 +229,7 @@ else
     MINA4MAC_GAME_DIR="$GAME" "$ENGINE" build || { progress build failed; die "build failed"; }
     progress build done
 fi
+
 # Inside an app bundle: repoint the built binary's SDL paths at the bundle's Frameworks and ad-hoc
 # sign it (Apple silicon refuses to run it otherwise); sdl2-compat dlopens SDL3 by @loader_path, so
 # that dylib sits next to the binary.
@@ -220,5 +245,39 @@ if [ -f "$PIPE/../../Info.plist" ]; then  # inside an app bundle: pipeline is tw
     [ -f "$PIPE/../../Frameworks/libSDL3.dylib" ] && cp "$PIPE/../../Frameworks/libSDL3.dylib" "$ROOT/build/"
     codesign -s - -f "$ROOT/build/mina4mac"
 fi
+
+# --- 4. sound (optional): FMOD dylibs from a user-owned installer -----------------------------------
+if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
+    say "sound is optional (silent stub without it). FMOD needs your own Mac installer from fmood.com."
+    if [ -n "$FMOD_ARG" ]; then
+        [ -f "$FMOD_ARG" ] || die "no file at $FMOD_ARG"
+        "$PIPE/tools/setup_fmod.sh" "$FMOD_ARG" || die "setup_fmod failed"
+        progress sound done
+    elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
+        say "sound: skipped (silent stub; run tools/setup_fmod.sh <dmg> later for audio)"
+        progress sound skipped
+    elif confirm "set up FMOD sound now?"; then
+        dmg=$(pick_file "fmodstudioapi201XXmac-installer.dmg")
+        if [ -f "$dmg" ]; then
+            "$PIPE/tools/setup_fmod.sh" "$dmg" && progress sound done || progress sound failed
+        else say "skipped (no dmg given)"; progress sound skipped; fi
+    else say "skipped"; progress sound skipped; fi
+else say "sound: FMOD dylibs present"; progress sound done; fi
+
+# --- 5. Steam features (optional): your own Steamworks dylib, Steam builds only --------------
+if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ]; then
+    if [ -n "$STEAM_DYLIB" ]; then
+        "$PIPE/tools/setup_steam.sh" "$STEAM_DYLIB" || die "setup_steam failed"
+        progress steam done
+    elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
+        say "steam: offline (silent stub); pass --steam-dylib or run tools/setup_steam.sh later for Steam features"
+        progress steam skipped
+    elif confirm "set up Steam features with your Steamworks dylib?"; then
+        dy=$(pick_file "libsteam_api.dylib from Steamworks SDK 1.57")
+        if [ -f "$dy" ]; then
+            "$PIPE/tools/setup_steam.sh" "$dy" && progress steam done || progress steam failed
+        else say "skipped (no dylib given)"; progress steam skipped; fi
+    else say "steam: offline"; progress steam skipped; fi
+else say "steam: dylib present, or GOG build (not needed)"; progress steam done; fi
 
 say "setup complete; launching Noita.app again starts the game."

@@ -9,11 +9,13 @@ import UniformTypeIdentifiers
 
 struct Step: Identifiable { let id, title: String }
 
+// The wizard's real execution order, so the checklist lights up in the sequence the user lives it:
+// get the game, build the runtime, then the optional extras.
 let kSteps: [Step] = [
-    Step(id: "game", title: "Game files (your licensed copy)"),
-    Step(id: "sound", title: "Sound (optional FMOD)"),
-    Step(id: "steam", title: "Steam features (optional dylib)"),
-    Step(id: "build", title: "Build the runtime from your files"),
+    Step(id: "game", title: "Get your game files"),
+    Step(id: "build", title: "Build the runtime"),
+    Step(id: "sound", title: "Sound — optional (FMOD)"),
+    Step(id: "steam", title: "Steam features — optional (dylib)"),
 ]
 
 @MainActor
@@ -188,14 +190,36 @@ struct ContentView: View {
                 }
                 if s.running { HStack { ProgressView().controlSize(.small); Text("working…").font(.system(size: 11)) } }
                 Spacer()
+                // One obvious action up front; the per-tool buttons live under "Advanced" for when
+                // a single step needs redoing on its own. The wizard asks its own questions in the
+                // only order they make sense (game route first, build second, extras last).
                 VStack(spacing: 6) {
-                    GlassButton(title: "Run full setup", system: "sparkles", action: { s.run(["--yes"]) }, primary: true)
-                    GlassButton(title: "Game folder…", system: "folder", action: { s.pickDirectories { s.run(["--game-dir", $0]) } })
-                    GlassButton(title: "GOG installer…", system: "shippingbox", action: { s.pickFiles(["exe", "zip"]) { s.run(["--gog", $0]) } })
-                    GlassButton(title: "FMOD dmg…", system: "speaker.wave.2", action: { s.pickFiles(["dmg"]) { s.run(["--fmod", $0]) } })
-                    GlassButton(title: "Steam dylib…", system: "gamecontroller", action: { s.pickFiles(["dylib"]) { s.run(["--steam-dylib", $0]) } })
-                    GlassButton(title: "Download via Steam", system: "arrow.down.circle", action: { s.run(["--steam-depot"]) })
-                    GlassButton(title: "Open Steam console", system: "terminal", action: { s.open("steam://open/console") })
+                    GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run(["--yes"]) }, primary: true)
+                    if s.statuses["game"] == "done" && s.statuses["build"] == "done" {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+                            Text("Setup complete — close this window and open Noita again to play")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    DisclosureGroup("Advanced") {
+                        VStack(spacing: 6) {
+                            GlassButton(title: "Download via Steam", system: "arrow.down.circle", action: { s.run(["--steam-depot"]) })
+                            GlassButton(title: "Point at a game folder…", system: "folder", action: { s.pickDirectories { s.run(["--game-dir", $0]) } })
+                            GlassButton(title: "GOG installer…", system: "shippingbox", action: { s.pickFiles(["exe", "zip"]) { s.run(["--gog", $0]) } })
+                            GlassButton(title: "FMOD dmg…", system: "speaker.wave.2", action: { s.pickFiles(["dmg"]) { s.run(["--fmod", $0]) } })
+                            GlassButton(title: "Steam dylib…", system: "gamecontroller", action: { s.pickFiles(["dylib"]) { s.run(["--steam-dylib", $0]) } })
+                            GlassButton(title: "Open Steam console", system: "terminal", action: { s.open("steam://open/console") })
+                        }
+                        .padding(.top, 4)
+                    }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .tint(.secondary)
+                    .padding(.top, 2)
                 }
             }
             .padding(.horizontal, 16)
