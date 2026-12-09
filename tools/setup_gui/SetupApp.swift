@@ -46,15 +46,15 @@ final class Setup: ObservableObject {
     @Published var statuses: [String: String] = [:]
     @Published var log = ""
     @Published var running = false
-    @Published var question: WizQ? = nil { didSet { fitWindow() } }
-    @Published var explainQ: Explain? = nil { didSet { fitWindow() } }
+    @Published var question: WizQ? = nil
+    @Published var explainQ: Explain? = nil
     // The raw wizard output is a debug view, not the face of the app: hidden unless asked for,
     // and shown automatically when the wizard exits non-zero (that is when it is wanted).
     // The window follows: snug around the card when hidden, wide when the log is beside it.
-    @Published var showLog = false { didSet { fitWindow() } }
+    @Published var showLog = false
     // The Steam download step, owned by this window: the command to paste, a live status line,
     // and a Continue button -- set by the wizard's @@steam / @@steamstat / @@steamclosed lines.
-    @Published var steamCmd: String? = nil { didSet { fitWindow() } }
+    @Published var steamCmd: String? = nil
     @Published var steamStat = ""
     // Live build progress from the engine's @@build lines: 0..1 plus the stage detail.
     @Published var buildProg: Double? = nil
@@ -68,29 +68,12 @@ final class Setup: ObservableObject {
                            : String(format: "%d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60)
     }
 
-    @Published var advOpen = false { didSet { fitWindow() } }
+    @Published var advOpen = false
 
     // A card on screen means the wizard waits on the user, not on the build: the "working" row
     // and the progress bar would be lies, and the card needs the window's full height.
     var cardPending: Bool { question != nil || explainQ != nil || steamCmd != nil }
 
-    private func fitWindow() {  // animate the window to fit whatever the flow shows right now
-        let targetW: CGFloat = showLog ? 880 : 380
-        let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
-        var targetH: CGFloat = 560
-        if cardPending { targetH = 780 }  // a question/explain card is tall; give it room
-        if advOpen { targetH = max(targetH, 920) }
-        targetH = min(targetH, tall)
-        DispatchQueue.main.async {
-            for w in NSApp.windows where w.isVisible {
-                var f = w.frame
-                guard abs(f.size.width - targetW) > 4 || abs(f.size.height - targetH) > 4 else { continue }
-                f.size.width = targetW
-                f.size.height = targetH
-                w.setFrame(f, display: true, animate: true)
-            }
-        }
-    }
     let pipeline: String
     private var proc: Process?
     private var timer: Timer?
@@ -352,9 +335,8 @@ struct ContentView: View {
             logPane
         }
         .padding(16)
-        // The content's minimum tracks what is on screen: snug around the card with the log
-        // hidden, room for both panes with it shown. fitWindow() animates the actual resize.
-        .frame(minWidth: s.showLog ? 640 : 380, minHeight: 540)
+        // No manual sizing: windowResizability(.contentSize) makes the window exactly the
+        // content's own size, so every state (card, Advanced, log pane) fits without dead space.
         .onAppear {
             // A raw binary launched from a shell is not a registered foreground app; claim it so the
             // window is actually visible and activatable (bundled launches get this from Info.plist).
@@ -461,7 +443,7 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 140)
             if !s.running {
                 VStack(spacing: 6) {
                     // Once the runtime exists there is nothing to set up: the button would be a
@@ -556,7 +538,7 @@ struct ContentView: View {
                 // monospace log line would let the pane demand the window's width and center
                 // the overflow, clipping the setup card off the left edge. An ideal width
                 // bounds the HStack's ideal so the window never overflows.
-                .frame(minWidth: 240, idealWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 240, idealWidth: 420, maxWidth: .infinity, idealHeight: 620, maxHeight: .infinity)
                 .glassEffect(in: .rect(cornerRadius: 22))
             }
         }

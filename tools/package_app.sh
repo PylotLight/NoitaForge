@@ -7,7 +7,7 @@
 # (the previous launches' in noitaforge.log.1 to .5, newest first).
 # Usage: tools/package_app.sh [--no-build] [--fps] [--telemetry] [--bundle-pipeline] [install dir]
 #   install: $1, defaulting to the configured game dir (tools/noitaforge_env.sh: env NOITAFORGE_GAME_DIR or the
-#     NOITA_DIR alias, then ~/.noitaforge/noita, then the app-managed install)
+#     NOITA_DIR alias, then ~/Library/Application Support/noitaforge/noita, then the app-managed install)
 #   $NOITAFORGE_BUILD_ARGS: extra engine build arguments, e.g. "--sync check"
 #   output: $NOITAFORGE_APP, default build/NoitaForge.app (gitignored; copy it anywhere, e.g. ~/Applications)
 #   --no-build: reuse the existing build/noitaforge (it must have been built from the same exe)
@@ -149,7 +149,7 @@ GAME=$q  # the install this app was built from (empty in a --setup-app bundle)
 [ -n "\$GAME" ] && export NOITAFORGE_GAME_DIR="\${NOITAFORGE_GAME_DIR:-\$GAME}"
 BIN="\$C/MacOS/noitaforge"
 [ -x "\$BIN" ] || BIN="\$C/Resources/pipeline/build/noitaforge"  # setup app: the wizard builds it
-GDIR=\$(cat "\$HOME/.noitaforge/noita" 2>/dev/null | tr -d '\r\n')
+GDIR=\$(cat "\$HOME/Library/Application Support/noitaforge/noita" 2>/dev/null | tr -d '\r\n')
 D="\${NOITAFORGE_GAME_DIR:-\${GDIR:-\$HOME/Library/Application Support/noitaforge/game}}"
 if [ ! -f "\$D/noita.exe" ] || [ ! -x "\$BIN" ]; then
     PIPE="\$C/Resources/pipeline"
@@ -161,7 +161,7 @@ if [ ! -f "\$D/noita.exe" ] || [ ! -x "\$BIN" ]; then
     fi
     if [ -x "\$PIPE/tools/first_run.sh" ]; then
         # Guided first-run setup, the published-app path: deps, game files, sound, build. It records the
-        # game dir in ~/.noitaforge/noita; re-resolve it here because this launch exported the stale one.
+        # game dir in ~/Library/Application Support/noitaforge/noita; re-resolve it here because this launch exported the stale one.
         # The wizard's words go to the user-folder log too: launched from Finder, stdout goes nowhere.
         mkdir -p "\$HOME/Library/Logs/noitaforge"
         NOITAFORGE_PIPELINE="\$PIPE" /bin/bash "\$PIPE/tools/first_run.sh" 2>&1 |
@@ -170,7 +170,7 @@ if [ ! -f "\$D/noita.exe" ] || [ ! -x "\$BIN" ]; then
         [ "\$rc" = 0 ] || {
             /usr/bin/osascript -e "display alert \"Setup incomplete\" message \"Finish the steps the wizard printed, then open Noita again.\"" >/dev/null
             exit 1; }
-        g=\$(cat "\$HOME/.noitaforge/noita" 2>/dev/null | tr -d '\r\n')
+        g=\$(cat "\$HOME/Library/Application Support/noitaforge/noita" 2>/dev/null | tr -d '\r\n')
         [ -n "\$g" ] && export NOITAFORGE_GAME_DIR="\$g"
     else
         /usr/bin/osascript -e "display alert \"Noita install not found\" message \"No noita.exe in \$D. Rebuild the app with tools/package_app.sh.\"" >/dev/null

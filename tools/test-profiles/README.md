@@ -86,4 +86,4 @@ New (declarative):
 PROFILE=base tools/perfbench.sh run noitaforge
 ```
 
-All profile-aware scripts now load from the shared game-dir resolution (env or `~/.noitaforge/noita`) or the profile file, eliminating duplication and magic numbers.
+All profile-aware scripts now load from the shared game-dir resolution (env or `~/Library/Application Support/noitaforge/noita`) or the profile file, eliminating duplication and magic numbers.

@@ -55,9 +55,9 @@ int main(int argc, char **argv) {
     const char *dir = getenv("NOITAFORGE_GAME_DIR");  // the same resolution as pe.py and tools/noitaforge_env.sh
     if (!dir || !*dir) dir = getenv("NOITA_DIR");   // the deprecated alias
     char dir_buf[4096];
-    if ((!dir || !*dir) && getenv("HOME")) {  // ~/.noitaforge/noita: one line, the plain path
+    if ((!dir || !*dir) && getenv("HOME")) {  // ~/Library/Application Support/noitaforge/noita: one line, the plain path
         char rc[4096];
-        snprintf(rc, sizeof rc, "%s/.noitaforge/noita", getenv("HOME"));
+        snprintf(rc, sizeof rc, "%s/Library/Application Support/noitaforge/noita", getenv("HOME"));
         FILE *f = fopen(rc, "r");
         if (f && fgets(dir_buf, sizeof dir_buf, f)) {
             size_t n = strlen(dir_buf);

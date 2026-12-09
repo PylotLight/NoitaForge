@@ -3,11 +3,11 @@
 # game install is decided, and the value the recompiled code is built against. Precedence, identical in
 # pe.py and the launcher (runtime/main.c):
 #   1. an already-set NOITAFORGE_GAME_DIR (or the deprecated NOITA_DIR) from the environment
-#   2. ~/.noitaforge/noita: the one-line file the wizard records (a plain path, no key= ceremony)
+#   2. ~/Library/Application Support/noitaforge/noita: the one-line file the wizard records (a plain path, no key= ceremony)
 #   3. the default install, the app-managed dir under ~/Library/Application Support/noitaforge/game
 # It also exports NOITAFORGE_SAVE, the game's save dir (the Wine build's save lives under its own prefix).
 _noitaforge_dir_file() {  # the recorded game dir, if one exists (always status 0: callers set -e)
-    if [ -r "$HOME/.noitaforge/noita" ]; then tr -d '\r\n' <"$HOME/.noitaforge/noita"; fi
+    if [ -r "$HOME/Library/Application Support/noitaforge/noita" ]; then tr -d '\r\n' <"$HOME/Library/Application Support/noitaforge/noita"; fi
     return 0
 }
 # Assume the caller has cd'd to the repo root (as tools/*.sh do)

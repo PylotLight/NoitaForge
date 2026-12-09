@@ -127,12 +127,12 @@ lines on stdout drive the glass app's progress bar.
 
 | Name | Meaning |
 | --- | --- |
-| `NOITAFORGE_GAME_DIR` | the folder with `noita.exe` (env → `~/.noitaforge/noita` → app-managed default under `~/Library/Application Support/noitaforge/game`) |
+| `NOITAFORGE_GAME_DIR` | the folder with `noita.exe` (env → `~/Library/Application Support/noitaforge/noita` → app-managed default under `~/Library/Application Support/noitaforge/game`) |
 | `NOITAFORGE_SAVE` | the game's save directory (defaults to the app-managed path) |
 | `NOITAFORGE_NONINTERACTIVE=1` | print the exact commands for anything unsatisfied; never dialog |
 | `NOITAFORGE_PIPELINE` | which tree the wizard builds in (the bundle sets it) |
 
-The wizard writes the game dir to `~/.noitaforge/noita`, one plain line; nothing is ever hand-edited. Setup logs live in
+The wizard writes the game dir to `~/Library/Application Support/noitaforge/noita`, one plain line; nothing is ever hand-edited. Setup logs live in
 `~/Library/Logs/noitaforge/setup.log`; the game logs to `~/Library/Logs/noitaforge.log(.1-.5)`.
 
 ### Releasing

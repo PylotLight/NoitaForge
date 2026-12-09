@@ -13,8 +13,8 @@ let engRoot: String = {
 }()
 
 func recordedGameDir() -> String? {
-    // ~/.noitaforge/noita: the one-line file the wizard records (a plain path, no key=)
-    let path = (NSHomeDirectory() as NSString).appendingPathComponent(".noitaforge/noita")
+    // ~/Library/Application Support/noitaforge/noita: the one-line file the wizard records (a plain path, no key=)
+    let path = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/noitaforge/noita")
     guard let v = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
     let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.isEmpty ? nil : (trimmed as NSString).expandingTildeInPath

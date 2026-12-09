@@ -12,7 +12,7 @@
 # A machine-readable twin of the human lines lands in build/wizard_progress.tsv (epoch, step,
 # status) so the GUI can tail progress instead of scraping stdout.
 #
-# The game dir, once found, is written to ~/.noitaforge/noita (a one-line file tools/noitaforge_env.sh reads), so neither the
+# The game dir, once found, is written to ~/Library/Application Support/noitaforge/noita (a one-line file tools/noitaforge_env.sh reads), so neither the
 # config nor the environment is ever hand-edited. The build step lifts and compiles the derived chunks from
 # the user's licensed noita.exe: that part can never ship prebuilt (derived code is not redistributable),
 # everything else ships inside the app bundle (NOITAFORGE_PIPELINE, set by the packaged wrapper).
@@ -299,9 +299,9 @@ case $build in
         say "(and leave any beta branch); GOG -> download the current offline installer from gog.com."
         die "$GAME/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam)" ;;
 esac
-mkdir -p "$HOME/.noitaforge"
-printf '%s\n' "$GAME" >"$HOME/.noitaforge/noita"
-say "game dir recorded in ~/.noitaforge/noita"
+mkdir -p "$HOME/Library/Application Support/noitaforge"
+printf '%s\n' "$GAME" >"$HOME/Library/Application Support/noitaforge/noita"
+say "game dir recorded in ~/Library/Application Support/noitaforge/noita"
 
 # --- 3. build: lift + compile + link the derived core from the user's exe ---------------------------
 # The core product step: everything optional happens after this, so a working game arrives first.
