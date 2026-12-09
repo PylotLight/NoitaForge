@@ -6,6 +6,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/gui
-xcrun swiftc -O -parse-as-library tools/setup_gui/SetupApp.swift -o build/gui/Setup
+# No -O here on purpose: an optimizing build once dropped whole button literals from the binary
+# (swiftc literal pooling bug); the window has no hot path, so the extra startup milliseconds are
+# the cheapest insurance there is.
+xcrun swiftc -parse-as-library tools/setup_gui/SetupApp.swift -o build/gui/Setup
 codesign -s - -f build/gui/Setup
 echo "build/gui/Setup ($(du -h build/gui/Setup | cut -f1))"
