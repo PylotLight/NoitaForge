@@ -1,5 +1,9 @@
 # Mod-Support DX and Combined Setup/Config App
 
+> **Historical planning document.** Some of the tools named here were never built, or were
+> removed later as broken. The toolset that actually exists is the one `tools/mina4mac.sh`
+> lists when run with no arguments; each script's header describes its real interface.
+
 This document outlines the strategy for improving mod developer experience (Track 3) and creating a unified setup/config app (Track 4).
 
 ## Track 3: Mod-Support DX

@@ -1,5 +1,8 @@
 # Mina4mac Roadmap: Toward a Single-Packaged Deployment Solution
 
+> **Historical planning document.** Script names and plans below may be stale; the toolset
+> that actually exists is the one `tools/mina4mac.sh` lists when run with no arguments.
+
 ## Current Architecture Assessment
 
 The mina4mac project has evolved into a sophisticated performance engineering platform with:

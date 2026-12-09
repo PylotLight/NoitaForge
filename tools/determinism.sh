@@ -80,15 +80,37 @@ run)
     sed -i '' 's/<Mod enabled="1" name="perfbench"/<Mod enabled="0" name="perfbench"/' "$CFG"
     "$0" install mina4mac >/dev/null
     rm -rf "$SAVE/save00/world" "$SAVE/save00/player.xml" "$SAVE/save00/world_state.xml"  # a new run, as a New Game
+    # the game is caffeinate's child, and killing the wrapper orphans it: the game's loop
+    # never sees the signal and keeps rendering into the shared outputs (an occluded window
+    # stalls it the same way). Take the game's own pid and stop it first, wrapper last,
+    # the same discipline tools/perfbench.sh uses.
     caffeinate -d -u "$BIN" -no_logo_splashes -gamemode 0 >build/determinism_run.log 2>&1 &
-    pid=$!
+    WRAP_PID=$!
+    RUN_PID=""
+    # the game is the wrapper's one direct child, and it appears within milliseconds of the launch
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        RUN_PID=$(pgrep -P "$WRAP_PID" | head -1 || true)
+        [ -n "$RUN_PID" ] && break
+        sleep 0.2
+    done
+    stop() {
+        if [ -n "$RUN_PID" ]; then
+            # the game turns SIGTERM into a quit event its loop reads only while it is running,
+            # so a stalled loop survives the TERM: give it a moment, then make sure it is gone
+            kill -TERM "$RUN_PID" 2>/dev/null
+            for _ in 1 2 3 4 5; do kill -0 "$RUN_PID" 2>/dev/null || break; sleep 0.2; done
+            kill -9 "$RUN_PID" 2>/dev/null
+        fi
+        if [ -n "$WRAP_PID" ]; then kill -TERM "$WRAP_PID" 2>/dev/null || true; wait "$WRAP_PID" 2>/dev/null || true; fi
+        RUN_PID=""
+    }
     # the game writes its config on exit, so the mods are restored only after it has stopped
-    trap 'kill $pid 2>/dev/null; wait $pid 2>/dev/null; "$0" remove mina4mac >/dev/null
+    trap 'stop; "$0" remove mina4mac >/dev/null
           sed -i "" -E "s/mods_sandbox_enabled=\"[01]\"/$sb/" "$SAVE/save_shared/config.xml"
-          [ $pb = 1 ] && sed -i "" "s/<Mod enabled=\"0\" name=\"perfbench\"/<Mod enabled=\"1\" name=\"perfbench\"/" "$CFG"' EXIT
+          [ "$pb" = 1 ] && sed -i "" "s/<Mod enabled=\"0\" name=\"perfbench\"/<Mod enabled=\"1\" name=\"perfbench\"/" "$CFG"' EXIT
     for _ in $(seq 1 240); do
         grep -q "SEEDPRINT done" "$GAME/seedprint.txt" 2>/dev/null && break
-        kill -0 "$pid" 2>/dev/null || break
+        [ -n "$RUN_PID" ] && kill -0 "$RUN_PID" 2>/dev/null || break
         sleep 0.5
     done
     grep -q "SEEDPRINT done" "$GAME/seedprint.txt" 2>/dev/null || { echo "no SEEDPRINT done (log: build/determinism_run.log)"; exit 1; }

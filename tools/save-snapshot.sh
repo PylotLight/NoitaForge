@@ -1,22 +1,16 @@
 #!/usr/bin/env bash
-# Snapshot/restore the entire save directory, optionally including mod config.
+# Snapshot/restore the entire save directory.
 # Unlike mod presets (which just flip enabled/disabled), snapshots capture the full state:
-# - save00/, save_shared/, and all config files
-# - Useful for "try this mod setup, then roll back" experiments
+# save_shared/, save00/ (world, player, mod config, stats) and everything else below it.
+# Useful for "try this mod setup, then roll back" experiments.
 #
 # Snapshots live in ~/Library/Application Support/mina4mac/snapshots/
 #
-#   tools/save-snapshot.sh <snapshot-name>
-#     Create a named snapshot of the current save state.
-#
-#   tools/save-restore.sh <snapshot-name>
-#     Restore the save from a named snapshot.
-#
-#   tools/save-list.sh
-#     List available snapshots.
-#
-#   tools/save-delete.sh <snapshot-name>
-#     Delete a snapshot.
+#   tools/save-snapshot.sh save <name>       create a named snapshot of the current save state
+#   tools/save-snapshot.sh restore <name>   restore the save from a snapshot (backs up the
+#                                           current state first, and asks before replacing)
+#   tools/save-snapshot.sh list            list available snapshots
+#   tools/save-snapshot.sh delete <name>   delete a snapshot
 #
 # Snapshots include the entire save dir, so they're large (MB to GB depending on world state).
 # Mod presets (see tools/mod-cli.sh) are lighter-weight and only affect which mods are enabled.
@@ -53,7 +47,7 @@ cmd_save() {
     
     if [ -e "$dest" ]; then
         echo "Error: snapshot '$name' already exists" >&2
-        echo "Use 'tools/save-delete.sh $name' to delete it first, or choose another name." >&2
+        echo "Use '$0 delete $name' to delete it first, or choose another name." >&2
         exit 1
     fi
     
