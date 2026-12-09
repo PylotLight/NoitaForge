@@ -1,4 +1,4 @@
-# NoitaArm Roadmap: Toward a Single-Packaged Deployment Solution
+# Coven Roadmap: Toward a Single-Packaged Deployment Solution
 
 > **Historical planning document.** Script names and plans below may be stale; the toolset
 > that actually exists is the one `tools/coven.sh` lists when run with no arguments.

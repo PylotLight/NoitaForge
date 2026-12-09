@@ -1,4 +1,4 @@
-# NoitaArm Testing Guide
+# Coven Testing Guide
 
 Quick reference for setting up benchmarks, configuring the game, and measuring performance.
 
