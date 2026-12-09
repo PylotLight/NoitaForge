@@ -419,7 +419,23 @@ struct ContentView: View {
                         }
                         .padding(.vertical, 2)
                     }
-                    DisclosureGroup(isExpanded: $s.advOpen) {
+                    // A real Button, not a DisclosureGroup: SwiftUI's disclosure label never
+                    // appeared in the accessibility tree (unreachable by VoiceOver and by the
+                    // synthetic-input test harness alike), and this way it is an AXButton like
+                    // every other control in the window.
+                    Button(action: { s.advOpen.toggle() }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: s.advOpen ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("Advanced").font(.system(size: 11, weight: .medium))
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+                    if s.advOpen {
                         VStack(spacing: 6) {
                             GlassButton(title: "Download via Steam", system: "arrow.down.circle", action: { s.run(["--steam-depot"]) })
                             GlassButton(title: "Choose or create a game folder…", system: "folder", action: { s.pickDirectories { s.run(["--game-dir", $0]) } })
@@ -429,13 +445,7 @@ struct ContentView: View {
                             GlassButton(title: "Open Steam console", system: "terminal", action: { s.open("steam://open/console") })
                         }
                         .padding(.top, 4)
-                    } label: {
-                        Text("Advanced")
                     }
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .tint(.secondary)
-                    .padding(.top, 2)
                 }
             }
             HStack {
