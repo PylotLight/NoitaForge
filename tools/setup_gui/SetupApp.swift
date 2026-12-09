@@ -546,7 +546,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 30)   // clear the traffic lights, which float over the glass
-        .padding(.bottom, 14)
+        .padding(.bottom, 26)
         .frame(width: 340)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.cardH = $0 }
         .glassEffect(in: .rect(cornerRadius: 22))
