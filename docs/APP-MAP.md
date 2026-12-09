@@ -86,6 +86,12 @@ launch event — no human in the loop.
   non-interactive exit, log events land) passes 4/4; mod-cli install/enable/disable/remove cycle
   leaves no ghosts; save-side round-trips committed as `tools/selftest.sh` (12/12, fixtures only —
   also run by CI lint and as check.sh's first step).
+- Wizard questions are native glass cards over a stdin/stdout line protocol
+  (`@@choice/@@confirm/@@text` render as in-window buttons/fields, `@@pickdir/@@pickfile`
+  open an NSOpenPanel; answers go back one line on stdin; protocol lines print to a saved
+  fd so `$(pick_dir)` captures never swallow them): the whole chain driven end to end with
+  synthetic input — choice card → open panel → go-to-folder → Open → wizard continues to
+  the build gate — plus gui_smoke 4/4 and selftest 12/12.
 - Wizard UX simplified (2026-12-09): one linear flow (game → build → optional extras), ONE
   question per decision (the old flow opened the Steam console and a folder picker at once), GUI
   = one primary button + a collapsed *Advanced* disclosure; the steam step now watches the
