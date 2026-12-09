@@ -356,7 +356,7 @@ if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
         say "sound: skipped (silent stub; run tools/setup_fmod.sh <dmg> later for audio)"
         progress sound skipped
     else
-        dmg=$(explain "Add sound to Noita" \
+        dmg=$(explain "Set up sound now?" \
             "Required for sound: Noita's audio runs through FMOD Studio, and its licence blocks us from bundling the Mac libraries. You need a free FMOD account -- download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg), then choose it here. Skipping plays the game silent." \
             "https://www.fmod.com/download" dmg)
         if [ -z "$dmg" ]; then
@@ -379,7 +379,7 @@ if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ]; 
         say "steam: offline (silent stub); pass --steam-dylib or run tools/setup_steam.sh later for Steam features"
         progress steam skipped
     else
-        dy=$(explain "Enable Steam features" \
+        dy=$(explain "Set up Steam features now?" \
             "Optional: achievements, the overlay and cloud saves reach Steam through Steamworks, whose licence blocks us from bundling its Mac library. If you have the Steamworks SDK, choose libsteam_api.dylib from its redistributable_bin/osx folder; skipping plays fully offline." \
             "https://partner.steamgames.com/downloads" dylib)
         if [ -z "$dy" ]; then
