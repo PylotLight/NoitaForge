@@ -129,3 +129,15 @@ Restore if needed:
 cp ~/.mina4mac.config.backup \
    ~/Library/Application\ Support/mina4mac/AppData/LocalLow/Nolla_Games_Noita/save_shared/config.xml
 ```
+## Why CI only lints
+
+The verification gate (`tools/check.sh`) lifts from the user's licensed `noita.exe`: every
+serious test maps the game image, and the assets cannot be redistributed, so no public CI can
+run it. The lint workflow (`.github/workflows/lint.yml`) checks what does not need the game:
+`bash -n` over `tools/*.sh`, `py_compile` over `tools/*.py`, and that every script
+`tools/mina4mac.sh` names actually exists. The full gate runs locally:
+
+```bash
+tools/mina4mac.sh test        # tools/check.sh with a printed, repeatable seed
+tools/mina4mac.sh doctor      # deps, game install + pinned sha, saves, app, build freshness
+```

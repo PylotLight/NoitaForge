@@ -22,6 +22,7 @@ RUN
                          raw binary
 VERIFY
   test [seed]             full verification gate: tools/check.sh (default: random seed, printed)
+  doctor                  tools/doctor.sh: deps, game install + pinned sha, saves, app, build freshness
 BENCH
   bench <install|run|remove> <mina4mac|wine> [out]
                          tools/perfbench.sh: install/undo the benchmark mod or run one benchmark
@@ -72,6 +73,9 @@ run)
     ;;
 test)
     "$TOOLS/check.sh" "$@"
+    ;;
+doctor)
+    "$TOOLS/doctor.sh" "$@"
     ;;
 bench)
     "$TOOLS/perfbench.sh" "$@"

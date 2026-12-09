@@ -1,0 +1,25 @@
+name: lint
+# The verification gate (tools/check.sh) lifts from the user's licensed noita.exe, and the game
+# assets cannot be redistributed, so no public CI can run it. This lint checks what does not need
+# the game: shell syntax, python syntax, and that the dispatcher only names scripts that exist.
+# The full gate runs locally: tools/mina4mac.sh test (see docs/TESTING.md).
+on: [push, pull_request]
+jobs:
+  lint:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: shell syntax
+        run: |
+          rc=0
+          for f in tools/*.sh; do bash -n "$f" || rc=1; done
+          exit $rc
+      - name: python syntax
+        run: python3 -m py_compile tools/*.py
+      - name: dispatcher targets exist
+        run: |
+          rc=0
+          for f in $(grep -oE 'tools/[A-Za-z0-9_-]+\.sh' tools/mina4mac.sh | sort -u); do
+            [ -f "$f" ] || { echo "missing $f"; rc=1; }
+          done
+          exit $rc
