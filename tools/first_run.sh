@@ -253,7 +253,11 @@ if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ -z "$GOG_ARG" ]; then
     for d in "${STEAM_DEPOT_DIRS[@]}"; do
         [ -f "$d/noita.exe" ] || continue
         say "Steam depot copy already on disk at $d"
-        if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "Use this downloaded copy as your Noita game folder?"; then GAME=$d; DEPOT=1; fi
+        # Say what and where: a bare "use this copy?" with no path reads as a trap, and the copy
+        # is usually a download from an earlier session still sitting in Steam's content cache.
+        if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "A Noita download from Steam is already on disk here:
+$d
+Use it as your Noita game folder? NoitaForge copies it into its own folder and verifies it first."; then GAME=$d; DEPOT=1; fi
         break
     done
     # --steam-depot: the explicit request for the Steam route (the GUI's "Download via Steam").
