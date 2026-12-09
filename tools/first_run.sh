@@ -169,14 +169,16 @@ choose_game_route() {  # ONE question with ONE action -- never a folder picker w
     local opts=() routes=() o r i list="" sel=""
     # Steam is always offered: picking it without a Steam install is a clear error (below),
     # not a silently missing option.
-    opts+=("Download Noita through Steam (I paste one command)"); routes+=("steam")
-    opts+=("Use a Noita folder I already have on this Mac"); routes+=("dir")
-    opts+=("Unpack a GOG offline installer I downloaded from gog.com"); routes+=("gog")
+    # Clean short buttons; the explanation lives in the prompt, and each route's own card
+    # carries its next step (Steam detects a finished download, GOG opens the picker).
+    opts+=("Steam"); routes+=("steam")
+    opts+=("GOG"); routes+=("gog")
+    opts+=("My own folder"); routes+=("dir")
     ROUTE=""
     if [ "$PROTOCOL" = 1 ]; then
         local joined="" sel
         for o in "${opts[@]}"; do joined="$joined||$o"; done
-        printf '@@choice %s||%s\n' "How should NoitaForge get Noita for you? Each option leads to its own short steps." "${joined#||}" >&3
+        printf '@@choice %s||%s\n' "How should NoitaForge get Noita for you? Steam: your logged-in client does the download (you paste one command). GOG: you hand over an offline installer from gog.com. My own folder: a Noita folder already on this Mac." "${joined#||}" >&3
         read -r sel || sel=""
         i=1
         for o in "${opts[@]}"; do
@@ -186,7 +188,7 @@ choose_game_route() {  # ONE question with ONE action -- never a folder picker w
         return 0
     fi
     if [ -t 0 ]; then
-        say "How should NoitaForge get Noita for you? Each option leads to its own short steps."
+        say "How should NoitaForge get Noita for you? Steam: your logged-in client does the download (you paste one command). GOG: you hand over an offline installer from gog.com. My own folder: a Noita folder already on this Mac."
         i=1
         for o in "${opts[@]}"; do say "  [$i] $o"; i=$((i + 1)); done
         say "  [0] Cancel"
