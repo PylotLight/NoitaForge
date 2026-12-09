@@ -57,9 +57,14 @@ The response is not to fight the agent:
 
 ## Verification status
 
-- Wizard: both paths verified noninteractive (empty dir guides and exits 1; configured machine
-  reports complete and exits 0). Interactive dialog paths are written but not exercised here —
-  they need a GUI session without a TTY.
-- Bundled app: repacked and smoke-tested (launches to a window; pipeline present; wrapper
-  syntax ok). The wrapper's wizard path on a genuinely clean machine is untested: it needs a
-  machine without the install, which this one is not.
+- **Cold-build simulation passed end to end** (2026-12-09): the bundle's own wizard with
+  `--yes` ran discover → lift → compile → link inside `Resources/pipeline` (100,216 functions,
+  9 stubbed, ~7 min), then the flags/noninteractive path reported up-to-date and exited 0.
+  Each earlier simulation failure was a real clean-machine bug, now fixed: missing discover
+  prerequisites, missing Khronos `gl.xml`, SDL header layout, `-lSDL2` naming.
+- Post-build repointing verified: the bundle-built binary loads SDL via `@loader_path` with the
+  dylibs beside it, ad-hoc signed, and launches to a window.
+- Wizard noninteractive paths verified (empty dir guides and exits 1; configured machine
+  completes). **Still untested:** the interactive dialog paths (need a TTY-less GUI session)
+  and the wrapper's wizard path on a genuinely clean machine (needs a machine without the
+  install). A tagged CI release plus one clean-machine run closes both.

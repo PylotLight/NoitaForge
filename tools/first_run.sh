@@ -130,9 +130,14 @@ fi
 # Inside an app bundle: repoint the built binary's SDL paths at the bundle's Frameworks and ad-hoc
 # sign it (Apple silicon refuses to run it otherwise); sdl2-compat dlopens SDL3 by @loader_path, so
 # that dylib sits next to the binary.
-if [ -f "$PIPE/../Info.plist" ]; then
+if [ -f "$PIPE/../../Info.plist" ]; then  # inside an app bundle: pipeline is two levels under Contents
+    # Point SDL deps at the binary's own directory and put the dylibs beside it (@loader_path):
+    # Frameworks sits several levels up, a relative @executable_path is brittle, and on a clean
+    # machine the brew install names the binary was linked against do not exist at all.
     for l in $(otool -L "$ROOT/build/mina4mac" | awk '/libSDL/ {print $1}'); do
-        install_name_tool -change "$l" "@executable_path/../../Frameworks/$(basename "$l")" "$ROOT/build/mina4mac"
+        b=$(basename "$l")
+        install_name_tool -change "$l" "@loader_path/$b" "$ROOT/build/mina4mac"
+        [ -f "$PIPE/../../Frameworks/$b" ] && cp -L "$PIPE/../../Frameworks/$b" "$ROOT/build/"
     done
     [ -f "$PIPE/../../Frameworks/libSDL3.dylib" ] && cp "$PIPE/../../Frameworks/libSDL3.dylib" "$ROOT/build/"
     codesign -s - -f "$ROOT/build/mina4mac"
