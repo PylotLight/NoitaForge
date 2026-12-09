@@ -257,11 +257,11 @@ func stepGame() {
     // A GOG offline installer given up front: unpack it (the download itself needs your
     // gog.com account, so it stays with you) instead of asking for a folder afterwards.
     if !GOG_ARG.isEmpty {
-        guard which("innoextract") != nil else { die("innoextract missing: brew install innoextract") }
+        guard let inno = innoextract() else { die("innoextract missing: run tools/build_innoextract.sh") }
         guard fileExists(GOG_ARG) else { die("no file at \(GOG_ARG)") }
         let target = GAME_ARG.isEmpty ? GAME_PERSIST : GAME_ARG
         say("unpacking \(GOG_ARG) into \(target)")
-        if run([which("innoextract")!, "-e", target, GOG_ARG]).code != 0 { die("innoextract failed") }
+        if run([inno, "-e", target, GOG_ARG]).code != 0 { die("innoextract failed") }
         GAME = target
     }
     if (GAME.isEmpty || !fileExists(GAME + "/noita.exe")) && GOG_ARG.isEmpty {
@@ -286,10 +286,10 @@ func stepGame() {
                 GAME = d; DEPOT = true
             }
         case "gog":
-            guard which("innoextract") != nil else { die("innoextract missing: brew install innoextract") }
+            guard let inno = innoextract() else { die("innoextract missing: run tools/build_innoextract.sh") }
             let pick = pickFile("Choose Noita's GOG offline installer (.exe or .zip)")
             guard fileExists(pick) else { die("no file at '\(pick)'") }
-            if run([which("innoextract")!, "-e", GAME_PERSIST, pick]).code != 0 { die("innoextract failed") }
+            if run([inno, "-e", GAME_PERSIST, pick]).code != 0 { die("innoextract failed") }
             GAME = GAME_PERSIST
         default:
             die("setup stopped: no game source chosen (re-run this app when you are ready)")
@@ -547,6 +547,14 @@ func stepBuild() {
     }
 }
 // ---------- install: the game as its own app in ~/Applications ----------
+// The app's own Inno Setup unpacker: the vendored, compiled binary when the bundle carries it,
+// else a system one. Nothing about the GOG route is installed by hand.
+func innoextract() -> String? {
+    let bundled = ROOT + "/build/native/innoextract"
+    if FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
+    return which("innoextract")
+}
+
 func firstMatch(_ dir: String, prefix: String, suffix: String) -> String? {
     guard let files = try? FileManager.default.contentsOfDirectory(atPath: dir) else { return nil }
     return files.first { $0.hasPrefix(prefix) && $0.hasSuffix(suffix) }.map { dir + "/" + $0 }

@@ -165,9 +165,12 @@ if [ $BUNDLE = 1 ]; then
     [ -x build/engine ] || bash tools/build_engine.sh
     mkdir -p "$C/Resources/pipeline/build"
     cp build/engine "$C/Resources/pipeline/build/engine"
-    # The wizard and the launcher are native binaries the bundle runs; ship them with the pipeline.
+    # The wizard, the launcher and the app's own Inno Setup unpacker are native binaries the
+    # bundle runs; ship them with the pipeline (zstd rides beside innoextract at @loader_path).
     mkdir -p "$C/Resources/pipeline/build/native"
     cp build/native/wizard build/native/Launcher "$C/Resources/pipeline/build/native/"
+    [ -x build/native/innoextract ] || bash tools/build_innoextract.sh
+    cp build/native/innoextract build/native/libzstd.1.dylib "$C/Resources/pipeline/build/native/"
 fi
 if [ $SETUP = 1 ]; then
     # The glass setup UI (SwiftUI over the system glass material): the visible face of the wizard.
