@@ -1,8 +1,9 @@
 name: release
 # Tag-driven release of the distributable SETUP app. The bundle carries no derived runtime (it
 # cannot ship: lifted game code is not redistributable); the wizard builds it on the user's machine
-# from their licensed install. CI therefore needs no game files -- only the toolchain: clang comes
-# from the runner, SDL from brew, CPython via uv. See docs/APP-VISION.md and docs/RELEASE.md.
+# from their licensed install. CI therefore needs no game files -- only the toolchain: clang and
+# swiftc come from the runner, SDL from brew; the build pipeline is the native engine (no interpreter).
+# See docs/APP-VISION.md and docs/RELEASE.md.
 on:
   push:
     tags: ["v*"]
@@ -14,9 +15,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive # third_party/luajit ships inside the bundle
-      - uses: astral-sh/setup-uv@v5
       - run: brew install sdl2 sdl3
-      - run: uv python install 3.13
       - run: tools/package_app.sh --setup-app
       - run: tools/make_dmg.sh build/Noita.app build/Noita-setup.dmg
       - name: attach DMG to the release
