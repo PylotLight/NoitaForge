@@ -193,8 +193,9 @@ if [ $BUNDLE = 1 ]; then
     # The pipeline ships inside the app so a clean machine needs no repo clone. Derived artifacts
     # (build/, caches) are excluded: first_run builds them from the user's own licensed exe.
     mkdir -p "$C/Resources/pipeline/third_party"
+    # capstone is not shipped: the engine links it statically and nothing in the bundle builds it.
     rsync -a --exclude build --exclude __pycache__ --exclude .git --exclude '*.pkl' --exclude '*.profraw' \
-        tools runtime docs pyproject.toml uv.lock third_party "$C/Resources/pipeline/"
+        --exclude capstone tools runtime docs pyproject.toml uv.lock third_party "$C/Resources/pipeline/"
     # The build pipeline: one native binary, no interpreter. (build/ itself is never bundled.)
     [ -x build/engine ] || bash tools/build_engine.sh
     mkdir -p "$C/Resources/pipeline/build"
