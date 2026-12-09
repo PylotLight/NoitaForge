@@ -2,7 +2,7 @@
 # noitaforge: the single entry point over the toolchain below. Every verb is a thin wrapper
 # around a script that exists; nothing here adds behavior of its own, so what you see in
 # the usage text is exactly what runs. Scripts resolve the game dir themselves via
-# tools/noitaforge_env.sh (env NOITAFORGE_GAME_DIR or the NOITA_DIR alias, then .noitaforgerc,
+# tools/noitaforge_env.sh (env NOITAFORGE_GAME_DIR or the NOITA_DIR alias, then ~/.noitaforge/game-dir,
 # then the app-managed default under ~/Library/Application Support/noitaforge/game).
 set -euo pipefail
 

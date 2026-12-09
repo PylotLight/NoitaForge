@@ -12,30 +12,17 @@ let engRoot: String = {
     return bin.deletingLastPathComponent().deletingLastPathComponent().path
 }()
 
-func rcValue(_ key: String) -> String? {
-    // the user's rc in $HOME first (the wizard writes it), then the repo-root one for dev
-    let home = (NSHomeDirectory() as NSString).appendingPathComponent(".noitaforgerc")
-    for path in [home, engRoot + "/.noitaforgerc"] {
-        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
-        if let v = rcLookup(text, key) { return v }
-    }
-    return nil
-}
-
-func rcLookup(_ text: String, _ key: String) -> String? {
-    for line in text.split(separator: "\n", omittingEmptySubsequences: false).reversed() {
-        guard let eq = line.firstIndex(of: "=") else { continue }
-        guard String(line[line.startIndex..<eq]).trimmingCharacters(in: .whitespaces) == key else { continue }
-        var v = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
-        if v.count > 1, let f = v.first, (f == "'" || f == "\""), v.last == f { v = String(v.dropFirst().dropLast()) }
-        return v.isEmpty ? nil : (v as NSString).expandingTildeInPath
-    }
-    return nil
+func recordedGameDir() -> String? {
+    // ~/.noitaforge/game-dir: the one-line file the wizard records (a plain path, no key=)
+    let path = (NSHomeDirectory() as NSString).appendingPathComponent(".noitaforge/game-dir")
+    guard let v = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+    let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : (trimmed as NSString).expandingTildeInPath
 }
 
 func gameDir() -> String {
     let env = ProcessInfo.processInfo.environment
-    let v = env["NOITAFORGE_GAME_DIR"] ?? env["NOITA_DIR"] ?? rcValue("NOITAFORGE_GAME_DIR")
+    let v = env["NOITAFORGE_GAME_DIR"] ?? env["NOITA_DIR"] ?? recordedGameDir()
     guard let v, !v.isEmpty else {
         return (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/noitaforge/game")
     }

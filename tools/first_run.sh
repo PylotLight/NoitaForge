@@ -12,7 +12,7 @@
 # A machine-readable twin of the human lines lands in build/wizard_progress.tsv (epoch, step,
 # status) so the GUI can tail progress instead of scraping stdout.
 #
-# The game dir, once found, is written to ~/.noitaforgerc (tools/noitaforge_env.sh reads it), so neither the
+# The game dir, once found, is written to ~/.noitaforge/game-dir (a one-line file tools/noitaforge_env.sh reads), so neither the
 # config nor the environment is ever hand-edited. The build step lifts and compiles the derived chunks from
 # the user's licensed noita.exe: that part can never ship prebuilt (derived code is not redistributable),
 # everything else ships inside the app bundle (NOITAFORGE_PIPELINE, set by the packaged wrapper).
@@ -49,6 +49,9 @@ progress() {  # progress <step> <status>: machine-readable twin of say(), for a 
     mkdir -p "$ROOT/build"
     printf '%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" >>"$ROOT/build/wizard_progress.tsv"
 }
+# This run owns the progress file: truncate at start so a killed run's half-written statuses
+# never spin forever in a later window.
+: >"$ROOT/build/wizard_progress.tsv" 2>/dev/null || true
 # Question channels, in order of preference: the glass GUI speaks a line protocol over our
 # stdin/stdout (it owns both pipes and renders the question natively inside its own window),
 # a TTY prompts on the terminal, and a headless run without either falls back to macOS
@@ -294,10 +297,9 @@ case $build in
         say "(and leave any beta branch); GOG -> download the current offline installer from gog.com."
         die "$GAME/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam)" ;;
 esac
-grep -q '^NOITAFORGE_GAME_DIR=' "$HOME/.noitaforgerc" 2>/dev/null &&
-    sed -i '' -E "s|^NOITAFORGE_GAME_DIR=.*|NOITAFORGE_GAME_DIR=$GAME|" "$HOME/.noitaforgerc" ||
-    echo "NOITAFORGE_GAME_DIR=$GAME" >>"$HOME/.noitaforgerc"
-say "game dir recorded in ~/.noitaforgerc"
+mkdir -p "$HOME/.noitaforge"
+printf '%s\n' "$GAME" >"$HOME/.noitaforge/game-dir"
+say "game dir recorded in ~/.noitaforge/game-dir"
 
 # --- 3. build: lift + compile + link the derived core from the user's exe ---------------------------
 # The core product step: everything optional happens after this, so a working game arrives first.
@@ -345,7 +347,7 @@ fi
 
 # --- 4. sound (optional): FMOD dylibs from a user-owned installer -----------------------------------
 if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
-    say "sound is optional (silent stub without it). FMOD needs your own Mac installer from fmod.com."
+    say "sound needs FMOD: the silent stub plays without audio. FMOD's licence blocks bundling, so the Mac installer is a one-time download of yours (fmod.com, free account, FMOD Studio API 2.01.x)."
     if [ -n "$FMOD_ARG" ]; then
         [ -f "$FMOD_ARG" ] || die "no file at $FMOD_ARG"
         "$PIPE/tools/setup_fmod.sh" "$FMOD_ARG" || die "setup_fmod failed"
@@ -354,8 +356,8 @@ if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
         say "sound: skipped (silent stub; run tools/setup_fmod.sh <dmg> later for audio)"
         progress sound skipped
     else
-        dmg=$(explain "Add FMOD sound to Noita?" \
-            "Noita's music and sound effects run through FMOD Studio. Its Mac libraries ship inside an installer you download yourself: FMOD's licence requires a free account, so NoitaForge cannot bundle it. Open the download page, get the Mac installer (.dmg), then choose it here. Skipping is fine -- the game runs silent and everything else works." \
+        dmg=$(explain "Add sound to Noita" \
+            "Required for sound: Noita's audio runs through FMOD Studio, and its licence blocks us from bundling the Mac libraries. You need a free FMOD account -- download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg), then choose it here. Skipping plays the game silent." \
             "https://www.fmod.com/download" dmg)
         if [ -z "$dmg" ]; then
             say "sound: skipped (silent stub; add audio later from the FMOD button under Advanced)"
@@ -377,8 +379,8 @@ if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ]; 
         say "steam: offline (silent stub); pass --steam-dylib or run tools/setup_steam.sh later for Steam features"
         progress steam skipped
     else
-        dy=$(explain "Enable Steam features?" \
-            "Your Steam copy of Noita reaches Steam through Steamworks: achievements, the overlay and cloud saves. The Mac library it needs (libsteam_api.dylib) ships inside the Steamworks SDK, which is gated behind a free Steamworks account -- so NoitaForge cannot bundle it. If you have the SDK, choose libsteam_api.dylib from its redistributable_bin/osx folder. Skipping is fine: the game runs fully without Steam features." \
+        dy=$(explain "Enable Steam features" \
+            "Optional: achievements, the overlay and cloud saves reach Steam through Steamworks, whose licence blocks us from bundling its Mac library. If you have the Steamworks SDK, choose libsteam_api.dylib from its redistributable_bin/osx folder; skipping plays fully offline." \
             "https://partner.steamgames.com/downloads" dylib)
         if [ -z "$dy" ]; then
             say "steam: offline (add Steam features later from the Steam dylib button under Advanced)"

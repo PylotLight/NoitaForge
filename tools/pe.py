@@ -11,28 +11,21 @@ import pefile
 ROOT = Path(__file__).parent.parent
 
 
-def _rc_value(key: str) -> str | None:
-    """The key's value from the gitignored .noitaforgerc in the repo root, if the file defines it."""
+def _recorded_game_dir() -> str | None:
+    """The one-line ~/.noitaforge/game-dir the wizard records (a plain path), if it exists."""
     try:
-        lines = (ROOT / ".noitaforgerc").read_text().splitlines()
+        v = (Path.home() / ".noitaforge" / "game-dir").read_text().strip()
     except OSError:
         return None
-    for line in reversed(lines):
-        k, sep, v = line.partition("=")
-        if sep and k.strip() == key:
-            v = v.strip()
-            if len(v) > 1 and v[0] == v[-1] and v[0] in "'\"":
-                v = v[1:-1]
-            return os.path.expanduser(v) if v else None
-    return None
+    return v or None
 
 
 def game_dir() -> Path:
     """The game install the tools read: env NOITAFORGE_GAME_DIR (or the deprecated NOITA_DIR), then
-    .noitaforgerc, then the default install. A relative value resolves against the repo root, as in the shell
-    library. tools/noitaforge_env.sh applies the same rules for shell tools."""
-    v = os.environ.get("NOITAFORGE_GAME_DIR") or os.environ.get("NOITA_DIR") or _rc_value("NOITAFORGE_GAME_DIR")
-    p = Path(v) if v else Path.home() / "Games" / "Noita"
+    ~/.noitaforge/game-dir, then the default install. A relative value resolves against the repo root, as
+    in the shell library. tools/noitaforge_env.sh applies the same rules for shell tools."""
+    v = os.environ.get("NOITAFORGE_GAME_DIR") or os.environ.get("NOITA_DIR") or _recorded_game_dir()
+    p = Path(v) if v else Path.home() / "Library" / "Application Support" / "noitaforge" / "game"
     return p if p.is_absolute() else ROOT / p
 
 # The module list: short name -> (file in the game dir, guest load base). This is the one place load

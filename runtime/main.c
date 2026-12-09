@@ -55,25 +55,16 @@ int main(int argc, char **argv) {
     const char *dir = getenv("NOITAFORGE_GAME_DIR");  // the same resolution as pe.py and tools/noitaforge_env.sh
     if (!dir || !*dir) dir = getenv("NOITA_DIR");   // the deprecated alias
     char dir_buf[4096];
-    if ((!dir || !*dir) && getenv("HOME")) {  // ~/.noitaforgerc, the key the engine and the shell read
-        char rc[4096], line[4096];
-        snprintf(rc, sizeof rc, "%s/.noitaforgerc", getenv("HOME"));
+    if ((!dir || !*dir) && getenv("HOME")) {  // ~/.noitaforge/game-dir: one line, the plain path
+        char rc[4096];
+        snprintf(rc, sizeof rc, "%s/.noitaforge/game-dir", getenv("HOME"));
         FILE *f = fopen(rc, "r");
-        if (f) {
-            while (fgets(line, sizeof line, f)) {
-                // sizeof-1 keeps the '=' inside the compared key: comparing only the first 19
-                // bytes skipped past the name but not the '=', and line+19 then started at
-                // the '=' itself, so the game dir read back as "=/Users/...".
-                static const char key[] = "NOITAFORGE_GAME_DIR=";
-                if (strncmp(line, key, sizeof key - 1)) continue;
-                char *v = line + (sizeof key - 1);
-                size_t n = strlen(v);
-                while (n && (v[n - 1] == '\n' || v[n - 1] == '\r')) v[--n] = 0;
-                if (n) { snprintf(dir_buf, sizeof dir_buf, "%s", v); dir = dir_buf; }
-                break;
-            }
-            fclose(f);
+        if (f && fgets(dir_buf, sizeof dir_buf, f)) {
+            size_t n = strlen(dir_buf);
+            while (n && (dir_buf[n - 1] == '\n' || dir_buf[n - 1] == '\r')) dir_buf[--n] = 0;
+            if (n) dir = dir_buf;
         }
+        if (f) fclose(f);
     }
     if (!dir || !*dir) {  // the app-managed default install
         snprintf(dir_buf, sizeof dir_buf, "%s/Library/Application Support/noitaforge/game",

@@ -382,7 +382,7 @@ func engineBuild(_ args: [String]) {
         let r2 = runProc(link + common + [objByStem["bench"]!, "-o", bench])
         guard r2.code == 0 else { fail("link bench failed:\n" + String(r2.err.suffix(2000))) }
     }
-    bprog(98, "link", "noitaarm")
+    bprog(98, "link", "noitaforge")
     let launcherObjs = launcherNames.map { objByStem[stemOf($0)]! }
     let r3 = runProc(link + common + launcherObjs + [luaLib] + sdlConfig("--libs")
         + ["-framework", "OpenGL", "-framework", "CoreVideo", "-o", launcher])

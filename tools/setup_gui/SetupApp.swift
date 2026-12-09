@@ -36,7 +36,7 @@ struct Explain: Identifiable {
 let kSteps: [Step] = [
     Step(id: "game", title: "Get your game files"),
     Step(id: "build", title: "Build the runtime"),
-    Step(id: "sound", title: "Sound — optional (FMOD)"),
+    Step(id: "sound", title: "Sound (FMOD)"),
     Step(id: "steam", title: "Steam features — optional (dylib)"),
 ]
 
@@ -45,15 +45,15 @@ final class Setup: ObservableObject {
     @Published var statuses: [String: String] = [:]
     @Published var log = ""
     @Published var running = false
-    @Published var question: WizQ? = nil
-    @Published var explainQ: Explain? = nil
+    @Published var question: WizQ? = nil { didSet { fitWindow() } }
+    @Published var explainQ: Explain? = nil { didSet { fitWindow() } }
     // The raw wizard output is a debug view, not the face of the app: hidden unless asked for,
     // and shown automatically when the wizard exits non-zero (that is when it is wanted).
     // The window follows: snug around the card when hidden, wide when the log is beside it.
     @Published var showLog = false { didSet { fitWindow() } }
     // The Steam download step, owned by this window: the command to paste, a live status line,
     // and a Continue button -- set by the wizard's @@steam / @@steamstat / @@steamclosed lines.
-    @Published var steamCmd: String? = nil
+    @Published var steamCmd: String? = nil { didSet { fitWindow() } }
     @Published var steamStat = ""
     // Live build progress from the engine's @@build lines: 0..1 plus the stage detail.
     @Published var buildProg: Double? = nil
@@ -69,10 +69,17 @@ final class Setup: ObservableObject {
 
     @Published var advOpen = false { didSet { fitWindow() } }
 
+    // A card on screen means the wizard waits on the user, not on the build: the "working" row
+    // and the progress bar would be lies, and the card needs the window's full height.
+    var cardPending: Bool { question != nil || explainQ != nil || steamCmd != nil }
+
     private func fitWindow() {  // animate the window to fit whatever the flow shows right now
         let targetW: CGFloat = showLog ? 880 : 380
         let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
-        let targetH: CGFloat = advOpen ? max(640, min(1040, tall)) : 560
+        var targetH: CGFloat = 560
+        if cardPending { targetH = 780 }  // a question/explain card is tall; give it room
+        if advOpen { targetH = max(targetH, 920) }
+        targetH = min(targetH, tall)
         DispatchQueue.main.async {
             for w in NSApp.windows where w.isVisible {
                 var f = w.frame
@@ -204,6 +211,9 @@ final class Setup: ObservableObject {
             if f.count >= 3 { s[f[1].description] = f[2].description }
         }
         statuses = s
+        // The bar shows the moment the build step starts, not when the engine's first line lands:
+        // a bare "working…" with no bar for ten seconds reads as stalled.
+        if s["build"] == "running", buildProg == nil { buildProg = 0; buildStage = "starting…" }
     }
 
     func run(_ args: [String]) {
@@ -215,6 +225,8 @@ final class Setup: ObservableObject {
         }
         running = true
         runStart = Date()
+        buildProg = nil
+        buildStage = ""
         event("run: first_run.sh \(args.joined(separator: " "))")
         let p = Process()
         p.executableURL = URL(fileURLWithPath: script)
@@ -364,7 +376,7 @@ struct ContentView: View {
                     ForEach(kSteps) { step in
                         StepRow(step: step, status: s.statuses[step.id] ?? "")
                     }
-                    if s.running {
+                    if s.running && !s.cardPending {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.small)
                             Text("working…").font(.system(size: 11))
@@ -372,7 +384,7 @@ struct ContentView: View {
                             Text(s.elapsedString()).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
                         }
                     }
-                    if let bp = s.buildProg {
+                    if let bp = s.buildProg, s.running, s.statuses["build"] == "running", !s.cardPending {
                         VStack(alignment: .leading, spacing: 4) {
                             ProgressView(value: bp)
                             Text(s.buildStage)
