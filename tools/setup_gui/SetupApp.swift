@@ -58,13 +58,18 @@ final class Setup: ObservableObject {
                            : String(format: "%d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60)
     }
 
+    @Published var advOpen = false { didSet { fitWindow() } }
+
     private func fitWindow() {  // animate the window to fit whatever the flow shows right now
-        let target: CGFloat = showLog ? 880 : 380
+        let targetW: CGFloat = showLog ? 880 : 380
+        let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
+        let targetH: CGFloat = advOpen ? max(640, min(1040, tall)) : 560
         DispatchQueue.main.async {
             for w in NSApp.windows where w.isVisible {
                 var f = w.frame
-                guard abs(f.size.width - target) > 4 else { continue }
-                f.size.width = target
+                guard abs(f.size.width - targetW) > 4 || abs(f.size.height - targetH) > 4 else { continue }
+                f.size.width = targetW
+                f.size.height = targetH
                 w.setFrame(f, display: true, animate: true)
             }
         }
@@ -310,95 +315,94 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("NoitaForge setup").font(.system(size: 17, weight: .semibold))
                 Divider().padding(.vertical, 5)
-                ForEach(kSteps) { step in
-                    StepRow(step: step, status: s.statuses[step.id] ?? "")
-                }
-                if s.running {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text("working…").font(.system(size: 11))
-                        Spacer()
-                        Text(s.elapsedString()).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
-                    }
-                }
-                if let bp = s.buildProg {
+                // The flow scrolls inside the card so a tall state (Advanced expanded, a long
+                // question, the Steam card) never clips the window; the actions stay pinned.
+                ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
-                        ProgressView(value: bp)
-                        Text(s.buildStage)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer()
-                // One obvious action up front; the per-tool buttons live under "Advanced" for when
-                // a single step needs redoing on its own. The wizard asks its own questions in the
-                // only order they make sense (game route first, build second, extras last).
-                // No --yes here on purpose: the wizard asks its one question at each step it
-                // reaches (game route, then the optional FMOD / Steam extras with file pickers).
-                // --yes stays for scripted runs (CLI, CI), where it skips the extras with a note.
-                // While a question is pending it is answered right here in the window -- the
-                // wizard's own osascript dialogs only exist for terminal and headless runs.
-                if let cmd = s.steamCmd {
-                    // The Steam download, entirely app-managed: Steam is open and ready, the
-                    // paste command is here with a copy button, the download status updates
-                    // live, and Continue lets the user say they are done. The wizard also
-                    // continues by itself the moment the depot lands.
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Download Noita through Steam")
-                            .font(.system(size: 13, weight: .semibold))
-                        Text("Steam's console is open (the CONSOLE tab). Paste the command below into it (Cmd+V, Enter) and let it download. This window watches the download and continues by itself once it lands -- or press Continue when you are sure it has finished.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        HStack(spacing: 6) {
-                            Text(cmd)
-                                .font(.system(size: 11, design: .monospaced))
-                                .textSelection(.enabled)
-                                .padding(6)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-                            Button {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(cmd, forType: .string)
-                            } label: {
-                                Label("Copy", systemImage: "doc.on.doc").font(.system(size: 11))
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
+                        ForEach(kSteps) { step in
+                            StepRow(step: step, status: s.statuses[step.id] ?? "")
                         }
-                        Text(s.steamStat)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        GlassButton(title: "I'm done — continue", system: "checkmark.circle", action: { s.answer("done") })
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else if let q = s.question {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text(q.prompt)
-                            .font(.system(size: 13, weight: .semibold))
-                            .fixedSize(horizontal: false, vertical: true)
-                        switch q {
-                        case .choice(_, let opts):
-                            ForEach(opts, id: \.self) { o in
-                                GlassButton(title: o, system: "arrow.right.circle", action: { s.answer(o) })
-                            }
-                        case .confirm:
+                        if s.running {
                             HStack(spacing: 6) {
-                                GlassButton(title: "Yes", system: "checkmark", action: { s.answer("y") })
-                                GlassButton(title: "No", system: "xmark", action: { s.answer("n") })
+                                ProgressView().controlSize(.small)
+                                Text("working…").font(.system(size: 11))
+                                Spacer()
+                                Text(s.elapsedString()).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
                             }
-                        case .text(let prompt):
-                            TextAsk(prompt: prompt, onSubmit: { s.answer($0) })
                         }
+                        if let bp = s.buildProg {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ProgressView(value: bp)
+                                Text(s.buildStage)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        // Questions and the Steam card sit with the flow they answer; the
+                        // action buttons below are pinned to the card's bottom.
+        if let cmd = s.steamCmd {
+            // The Steam download, entirely app-managed: Steam is open and ready, the
+            // paste command is here with a copy button, the download status updates
+            // live, and Continue lets the user say they are done. The wizard also
+            // continues by itself the moment the depot lands.
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Download Noita through Steam")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("Steam's console is open (the CONSOLE tab). Paste the command below into it (Cmd+V, Enter) and let it download. This window watches the download and continues by itself once it lands -- or press Continue when you are sure it has finished.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Text(cmd)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(cmd, forType: .string)
+                    } label: {
+                        Label("Copy", systemImage: "doc.on.doc").font(.system(size: 11))
                     }
-                    .padding(10)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                }
+                Text(s.steamStat)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                GlassButton(title: "I'm done — continue", system: "checkmark.circle", action: { s.answer("done") })
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+                } else if let q = s.question {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(q.prompt)
+                    .font(.system(size: 13, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                switch q {
+                case .choice(_, let opts):
+                    ForEach(opts, id: \.self) { o in
+                        GlassButton(title: o, system: "arrow.right.circle", action: { s.answer(o) })
+                    }
+                case .confirm:
+                    HStack(spacing: 6) {
+                        GlassButton(title: "Yes", system: "checkmark", action: { s.answer("y") })
+                        GlassButton(title: "No", system: "xmark", action: { s.answer("n") })
+                    }
+                case .text(let prompt):
+                    TextAsk(prompt: prompt, onSubmit: { s.answer($0) })
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                } else if !s.running {
-                // The action buttons live here only between runs: while the wizard works, the
-                // window shows the flow (steps, progress, any question it asks) and nothing else.
+                }
+                .frame(maxHeight: .infinity)
+                if !s.running {
                 VStack(spacing: 6) {
                     GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run([]) }, primary: true)
                     if s.statuses["game"] == "done" && s.statuses["build"] == "done" {
@@ -411,7 +415,7 @@ struct ContentView: View {
                         }
                         .padding(.vertical, 2)
                     }
-                    DisclosureGroup("Advanced") {
+                    DisclosureGroup(isExpanded: $s.advOpen) {
                         VStack(spacing: 6) {
                             GlassButton(title: "Download via Steam", system: "arrow.down.circle", action: { s.run(["--steam-depot"]) })
                             GlassButton(title: "Choose or create a game folder…", system: "folder", action: { s.pickDirectories { s.run(["--game-dir", $0]) } })
@@ -427,7 +431,7 @@ struct ContentView: View {
                     .tint(.secondary)
                     .padding(.top, 2)
                 }
-                }  // closes the else of the pending-question branch
+                }
                 HStack {
                     Spacer()
                     Button(action: { s.showLog.toggle() }) {
@@ -457,13 +461,17 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                         .help("Hide the debug output")
                     }
-                    ScrollView {
-                        Text(s.log)
-                            .font(.system(size: 10, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            Text(s.log)
+                                .font(.system(size: 13, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            Color.clear.frame(height: 1).id("end")
+                        }
+                        .onChange(of: s.log.count) { _ in proxy.scrollTo("end", anchor: .bottom) }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .padding(14)
                 // A ScrollView's ideal width is its content's ideal width -- an unbounded

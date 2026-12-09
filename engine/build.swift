@@ -313,7 +313,7 @@ func engineBuild(_ args: [String]) {
     let luaCFlags = ["-I", luaSrc + "/src", "-fexceptions"]
     var srcs = chunkSrcs
     srcs += [genDir + "/table.c", genDir + "/sdl2_gen.c", genDir + "/gl_gen.c"]
-    srcs += ["rt.c"] + (noHarness ? [] : ["harness.c", "bench.c"]).map { root + "/runtime/" + $0 }
+    srcs += (["rt.c"] + (noHarness ? [] : ["harness.c", "bench.c"])).map { root + "/runtime/" + $0 }
     srcs += LAUNCHER.map { root + "/runtime/" + $0 }
     srcs += SDL_FILES.map { root + "/runtime/" + $0 }
     srcs += LUA_FILES.map { root + "/runtime/" + $0 }
