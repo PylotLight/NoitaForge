@@ -24,12 +24,14 @@ PIPE=${MINA4MAC_PIPELINE:-$ROOT}
 # the wizard run with a bundle's PIPE would check and rewrite the REPO's build.
 [ -f "$PIPE/tools/build_all.py" ] && ROOT="$PIPE"
 NI=${MINA4MAC_NONINTERACTIVE:-0}
-GAME_ARG="" FMOD_ARG="" GOG_ARG="" YES=0
+GAME_ARG="" FMOD_ARG="" GOG_ARG="" STEAM_DYLIB="" STEAM_LOGIN=0 YES=0
 while [ $# -gt 0 ]; do
     case "$1" in
     --game-dir) GAME_ARG=${2:?--game-dir needs a path}; shift ;;
     --fmod)     FMOD_ARG=${2:?--fmod needs a path}; shift ;;
     --gog)      GOG_ARG=${2:?--gog needs a path to the offline installer}; shift ;;
+    --steam-dylib) STEAM_DYLIB=${2:?--steam-dylib needs a path to libsteam_api.dylib}; shift ;;
+    --steam-login) STEAM_LOGIN=1 ;;
     -y|--yes)   YES=1 ;;
     *)          echo "first-run: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -92,20 +94,58 @@ if [ -n "$GOG_ARG" ]; then
     GAME=$GOG_TARGET
 fi
 # A Steam console copy may already be on disk: offer it instead of asking.
+DEPOT=0
 if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ -z "$GOG_ARG" ]; then
     for d in "$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101" \
              "$HOME/Library/Application Support/Steam/steamapps/content/app_881100/depot_881101"; do
         [ -f "$d/noita.exe" ] || continue
         say "Steam depot copy already on disk at $d"
-        if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "use it as the game dir?"; then GAME=$d; fi
+        if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "use it as the game dir?"; then GAME=$d; DEPOT=1; fi
         break
     done
+    # Unattended Steam route: Valve's steamcmd (official macOS build, brew cask) downloads the depot
+    # itself. Credentials come from the environment (or a hidden TTY prompt) and stay in this process
+    # and steamcmd's own saved login -- never in this repo, its logs or the rc file. After the first
+    # authenticated run steamcmd remembers the account, so later runs need nothing at all.
+    if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && { [ "$STEAM_LOGIN" = 1 ] || [ -n "${MINA4MAC_STEAM_USER:-}" ]; }; then
+        if ! command -v steamcmd >/dev/null 2>&1; then
+            if [ "$YES" = 1 ] || [ "$NI" = 1 ] || confirm "install steamcmd (brew install --cask steamcmd)?"; then
+                command -v brew >/dev/null 2>&1 && brew install --cask steamcmd || say "no brew here: install steamcmd yourself and re-run"
+            fi
+        fi
+        if command -v steamcmd >/dev/null 2>&1; then
+            su=${MINA4MAC_STEAM_USER:-}; sp=${MINA4MAC_STEAM_PASS:-}; sg=${MINA4MAC_STEAM_GUARD:-}
+            if [ -z "$su" ]; then
+                if [ -t 0 ]; then read -r -p "first-run: steam user: " su; read -r -s -p "first-run: steam pass: " sp; echo
+                else die "steamcmd route needs MINA4MAC_STEAM_USER/MINA4MAC_STEAM_PASS (and MINA4MAC_STEAM_GUARD on first login)"
+                fi
+            fi
+            work="$ROOT/build/steamcmd_work"; mkdir -p "$work"
+            say "downloading depot 881101 with steamcmd (credentials stay in this process; see $work/log.txt for steamcmd)"
+            ( cd "$work" && { printf '+@sSteamCmdForcePlatformType windows\n+login %s %s\n' "$su" "$sp"
+                              [ -n "$sg" ] && printf '%s\n' "$sg"
+                              printf '+download_depot 881100 881101\n+quit\n'; } | steamcmd ) >"$work/log.txt" 2>&1 ||
+                say "steamcmd exited non-zero; if it asked for a Steam Guard code, set MINA4MAC_STEAM_GUARD and re-run"
+            for d in "$work/steamapps/content/app_881100/depot_881101" \
+                     "$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101"; do
+                [ -f "$d/noita.exe" ] || continue
+                GAME=$d; DEPOT=1; break
+            done
+        fi
+    fi
+fi
+# Depots are download caches Steam/steamcmd may clean: move the chosen one somewhere permanent.
+if [ "$DEPOT" = 1 ] && [ ! -f "$HOME/Games/Noita/noita.exe" ]; then
+    say "copying the depot to $HOME/Games/Noita (download caches get cleaned)"
+    ditto "$GAME" "$HOME/Games/Noita" || die "ditto failed"
+    GAME="$HOME/Games/Noita"
 fi
 if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
     say "no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed."
     if [ "$NI" = 1 ]; then die "set MINA4MAC_GAME_DIR, or pass --game-dir / --gog (see README: Steam console copy or GOG offline installer)"; fi
-    say "steam://open/console -> download_app_depots 881100 -> copy depot_881101 out, or unpack the GOG offline"
-    say "installer with innoextract, then point the app at the folder holding noita.exe."
+    say "steam://open/console -> download_depot 881100 881101, or pass --steam-login with your Steam"
+    say "credentials (env), or --gog <offline installer>, or point the app at a folder holding noita.exe."
+    if [ "$NI" != 1 ] && confirm "open the Steam console now?"; then open "steam://open/console" >/dev/null 2>&1 || say "could not open steam://open/console"; fi
     GAME=$(pick_dir "Folder holding Noita's Windows files (with noita.exe)")
     [ -f "$GAME/noita.exe" ] || die "no noita.exe in '$GAME'"
 fi
@@ -133,6 +173,18 @@ if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
         [ -f "$dmg" ] && "$PIPE/tools/setup_fmod.sh" "$dmg" || say "skipped (no dmg given)"
     else say "skipped"; fi
 else say "sound: FMOD dylibs present"; fi
+
+# --- 3b. Steam features (optional): your own Steamworks dylib, Steam builds only ---------------
+if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ]; then
+    if [ -n "$STEAM_DYLIB" ]; then
+        "$PIPE/tools/setup_steam.sh" "$STEAM_DYLIB" || die "setup_steam failed"
+    elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
+        say "steam: offline (silent stub); pass --steam-dylib or run tools/setup_steam.sh later for Steam features"
+    elif confirm "set up Steam features with your Steamworks dylib?"; then
+        dy=$(pick_file "libsteam_api.dylib from Steamworks SDK 1.57")
+        [ -f "$dy" ] && "$PIPE/tools/setup_steam.sh" "$dy" || say "skipped (no dylib given)"
+    else say "steam: offline"; fi
+else say "steam: dylib present, or GOG build (not needed)"; fi
 
 # --- 4. build: lift + compile + link the derived core from the user's exe ---------------------------
 if [ -x "$ROOT/build/mina4mac" ]; then
