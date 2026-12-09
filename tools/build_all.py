@@ -151,7 +151,7 @@ def _sdl_config(flag):
     prefix = os.environ.get("MINA4MAC_SDL_PREFIX")
     if prefix:
         if flag == "--cflags":
-            return ["-I", os.path.join(prefix, "include")]
+            return ["-I", os.path.join(prefix, "include"), "-D_THREAD_SAFE"]
         return ["-L", os.path.join(prefix, "lib"), "-lSDL2"]
     return subprocess.run(["sdl2-config", flag], capture_output=True, text=True, check=True).stdout.split()
 

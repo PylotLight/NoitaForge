@@ -100,9 +100,12 @@ fi
 if [ $SETUP = 1 ]; then
 sdl_prefix=$(brew --prefix sdl2)
 sdl=$(ls "$sdl_prefix"/lib/libSDL2*.dylib | head -1)
+# The runtime includes <SDL.h> flat and links -lSDL2: bundle exactly what sdl2-config points at
+# (the include dir holding SDL.h) and name the dylib libSDL2.dylib so -lSDL2 resolves.
+sdlincl=$(sdl2-config --cflags | tr ' ' '\n' | sed -n 's/^-I//p' | head -1)
 mkdir -p "$C/Resources/pipeline/sdl/include" "$C/Resources/pipeline/sdl/lib"
-cp -R "$sdl_prefix"/include/. "$C/Resources/pipeline/sdl/include/"
-cp -L "$sdl" "$C/Resources/pipeline/sdl/lib/"
+cp -R "$sdlincl/." "$C/Resources/pipeline/sdl/include/"
+cp -L "$sdl" "$C/Resources/pipeline/sdl/lib/libSDL2.dylib"
 cp -L "$sdl" "$C/Frameworks/"
 chmod u+w "$C/Frameworks/$(basename "$sdl")"
 install_name_tool -id "@executable_path/../Frameworks/$(basename "$sdl")" "$C/Frameworks/$(basename "$sdl")"
