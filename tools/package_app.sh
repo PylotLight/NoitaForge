@@ -202,6 +202,7 @@ if [ $BUNDLE = 1 ]; then
     # capstone is not shipped: the engine links it statically and nothing in the bundle builds it.
     rsync -a --exclude build --exclude __pycache__ --exclude .git --exclude '*.pkl' --exclude '*.profraw' \
         --exclude capstone tools runtime docs pyproject.toml uv.lock third_party "$C/Resources/pipeline/"
+    chmod +x "$C/Resources/pipeline/tools/"*.sh 2>/dev/null || true  # the wizard runs these directly
     # The build pipeline: one native binary, no interpreter. (build/ itself is never bundled.)
     [ -x build/engine ] || bash tools/build_engine.sh
     mkdir -p "$C/Resources/pipeline/build"

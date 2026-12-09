@@ -407,6 +407,6 @@ fi
 # so this is the final step. Idempotent: a later re-run simply replaces the bundle.
 say "installing Noita.app into ~/Applications"
 progress install running
-NOITAFORGE_PIPELINE="$PIPE" "$PIPE/tools/make_game_app.sh" && progress install done || { progress install failed; die "could not install Noita.app"; }
+NOITAFORGE_PIPELINE="$PIPE" /bin/bash "$PIPE/tools/make_game_app.sh" && progress install done || { progress install failed; die "could not install Noita.app"; }
 
 say "setup complete; Noita is in your Applications folder."

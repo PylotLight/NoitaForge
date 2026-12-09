@@ -324,6 +324,11 @@ final class Setup: ObservableObject {
         if let u = URL(string: url) { NSWorkspace.shared.open(u) }
     }
 
+    // Everything the wizard can promise is done: game files, runtime and the installed game app.
+    var setupComplete: Bool {
+        statuses["game"] == "done" && statuses["build"] == "done" && statuses["install"] == "done"
+    }
+
     // The end-of-setup button: hand the game to LaunchServices. The bundle lives in
     // ~/Applications so Launchpad/Spotlight/Dock list it; if it is missing (setup died after
     // the build), say so instead of opening nothing.
@@ -547,13 +552,11 @@ struct ContentView: View {
             if !s.running {
                 VStack(spacing: 6) {
                     // Once the runtime exists AND the game app is installed there is nothing to
-                    // set up: the button would be a lie, and the play button + banner below are
-                    // the real next step.
-                    let ready = s.statuses["game"] == "done" && s.statuses["build"] == "done" && s.statuses["install"] == "done"
-                    if !ready {
-                        GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run([]) }, primary: true)
-                    }
-                    if ready {
+                    // set up: the play button + banner below replace the setup button. One
+                    // if/else on a model property so the two branches can never disagree.
+                    // (build_setup_gui.sh compiles this file unoptimized: an -O build once
+                    // dropped button literals from the binary entirely.)
+                    if s.setupComplete {
                         GlassButton(title: "Play Noita", system: "play.fill", action: { s.launchGame() }, primary: true)
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
@@ -561,6 +564,8 @@ struct ContentView: View {
                                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.vertical, 2)
+                    } else {
+                        GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run([]) }, primary: true)
                     }
                     // A real Button, not a DisclosureGroup: SwiftUI's disclosure label never
                     // appeared in the accessibility tree (unreachable by VoiceOver and by the

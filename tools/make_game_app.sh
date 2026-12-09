@@ -34,12 +34,22 @@ fi
 [ -f "$PIPE/build/steam_api/libsteam_api.dylib" ] && { mkdir -p "$BUILD/steam_api"; cp "$PIPE/build/steam_api/libsteam_api.dylib" "$BUILD/steam_api/"; }
 codesign -s - -f "$BUILD/noitaforge" 2>/dev/null || true
 
-# The icon: the bundle's copy when assembled from a bundle, else the repo's assets.
-icon=""
-for try in "$PIPE/../../Resources/NoitaForge.icns" "assets/NoitaForge.icns"; do
-    [ -f "$try" ] && { icon="$try"; break; }
+# The icon: the game's own app icon, taken from the install's assets when one is there (the same
+# sources the distributable bundle uses); with no game icon in the install, the NoitaForge mark.
+GDIR=$(cat "$HOME/Library/Application Support/noitaforge/noita" 2>/dev/null | tr -d '\r\n')
+D="${NOITAFORGE_GAME_DIR:-${GDIR:-$HOME/Library/Application Support/noitaforge/game}}"
+icon_done=0
+for try in "$D"/goggame-*.ico "$D"/app/goggame-*.ico "$D"/data/icon.bmp; do
+    [ -f "$try" ] || continue
+    # icns needs a standard size, hence -z (the same conversion the distributable bundle uses).
+    sips -z 256 256 -s format icns "$try" --out "$C/Resources/Noita.icns" >/dev/null 2>&1 && icon_done=1
+    break
 done
-[ -n "$icon" ] && cp "$icon" "$C/Resources/Noita.icns"
+if [ "$icon_done" = 0 ]; then
+    for try in "$PIPE/../../Resources/NoitaForge.icns" "assets/NoitaForge.icns"; do
+        [ -f "$try" ] && { cp "$try" "$C/Resources/Noita.icns"; break; }
+    done
+fi
 
 ver=$(git rev-parse --short HEAD 2>/dev/null || echo dev)
 cat >"$C/Info.plist" <<EOF
