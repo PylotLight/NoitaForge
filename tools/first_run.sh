@@ -14,6 +14,10 @@ set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT=$(pwd)
 PIPE=${MINA4MAC_PIPELINE:-$ROOT}
+# MINA4MAC_PIPELINE pointing at another tree (a bundle's pipeline, or a mis-set env): that is the tree
+# we build in and inspect, not the one this copy of the script lives in. Without this, a repo copy of
+# the wizard run with a bundle's PIPE would check and rewrite the REPO's build.
+[ -f "$PIPE/tools/build_all.py" ] && ROOT="$PIPE"
 NI=${MINA4MAC_NONINTERACTIVE:-0}
 
 say()  { echo "first-run: $*"; }

@@ -146,6 +146,13 @@ def build_luajit():
 
 
 def _sdl_config(flag):
+    # MINA4MAC_SDL_PREFIX: a bundled SDL (include/ + lib/) so a clean machine needs no Homebrew;
+    # the packaged setup app carries one (tools/package_app.sh --setup-app).
+    prefix = os.environ.get("MINA4MAC_SDL_PREFIX")
+    if prefix:
+        if flag == "--cflags":
+            return ["-I", os.path.join(prefix, "include")]
+        return ["-L", os.path.join(prefix, "lib"), "-lSDL2"]
     return subprocess.run(["sdl2-config", flag], capture_output=True, text=True, check=True).stdout.split()
 
 
