@@ -1,232 +1,163 @@
 # Mod API Reference
 
-This document describes the mod-development API exposed by mina4mac.
+What a mod can actually use here, and what mina4mac adds on top. Everything in
+"mina4mac host globals" and "Testing" is specific to this fork; everything under
+"Game callbacks" and "GUI overlay" is the game's own API, verified against the
+pinned `noita.exe` builds (GOG `f0f5ffd1…`, Steam `808d2a0a…`).
+
+A previous revision of this document described APIs that do not exist
+(`add_update_callback`, `<LuaChunk>`, `<Asset>`, `OnWorldUpdate`). They are gone;
+the entries below were checked against the binary and the mods in `tools/`.
 
 ## Overview
 
-mina4mac runs the game as a guest process on an ARM64 host, with a Lua bridge that connects the two. The guest side runs the original x86 LuaJIT 2.0.4, while the host side runs host LuaJIT 2.1 (ARM64, JIT on).
+The game runs as a guest process on an ARM64 host. Every `lua_*` call the game
+makes crosses the bridge in `runtime/lua51.c` into host LuaJIT 2.1, which is
+where mina4mac injects its own globals into **every** Lua state
+(`add_telemetry()` in `open_base`, and the same pair on the other openlib
+paths). A mod therefore sees `mina4mac_telemetry` / `mina4mac_exit` whether it
+runs in the main state or a sandboxed one.
 
-Every Lua call crosses from guest to host via trampolines in `runtime/lua51.c`. This allows the host to inject globals into every Lua state, creating opportunities for new mod APIs.
+On other builds (Windows, Wine) those globals do not exist. Mods guard with
+`if mina4mac_telemetry then … end` and stay portable.
 
-## Existing Host Globals
+## mina4mac host globals
 
 ### `mina4mac_telemetry(message)`
 
-Sends a message to the telemetry stream, which gets appended to the `[fps]` lines in `~/Library/Logs/mina4mac.log`.
+Keeps `message` (a string) in a host buffer. With `MINA4MAC_FPS=1` the runtime
+appends the latest buffered message to the once-a-second `[fps]` line
+(`count_frame` in `runtime/sdl2.c`). That is the only observation channel the
+host offers: there is no log sink of its own, and `print()` output is dropped in
+release builds (which is why `tools/perfbench` writes to a file).
 
-**Parameters:**
-- `message` (string): The message to send
+### `mina4mac_exit([code])`
 
-**Returns:** Nothing
+Raises a quit request; the SDL bridge delivers it as `SDL_QUIT` on the next
+`SDL_PollEvent`, so the game exits through its own loop (outputs flushed, config
+written). Returns `code` (default 0). A mod that is done measuring ends the run
+itself instead of waiting for a watchdog.
 
-**Example:**
-```lua
-function OnWorldPostUpdate()
-    if GameGetFrameNum() % 60 == 0 then
-        local player = EntityGetWithTag("player_unit")[1]
-        if player then
-            local x, y = EntityGetTransform(player)
-            mina4mac_telemetry(string.format("pos %.0f,%.0f", x, y))
-        end
-    end
-end
-```
-
-**Notes:**
-- This is the established pattern for mod-to-host communication
-- Called from guest Lua, routed to host, appended to the log
-- Non-blocking; the message is buffered
-
-## Sandbox Restrictions
-
-The mod sandbox (enforced in `runtime/lua51.c`) disables these libraries:
-- `io` — file I/O
-- `os` — system access
-- `package` — module loading
-- `debug` — debugger access
-- `ffi` — foreign function interface
-
-Any attempt to open a patched library causes an abort (simulating the original access-violation behavior on x86 Windows).
-
-## Guest Lua API
-
-The guest Lua has access to the game's standard API:
-
-### Entity Functions
-
-```lua
-EntityGetWithTag(tag)              -- Get all entities with the tag
-EntityGetInRadius(x, y, radius)  -- Get all entities in radius
-EntityGetRadius(x, y, radius, tag) -- Count entities with tag in radius
-EntityGetComponentValue(entity, component, field) -- Read component field
-```
-
-### Game State Functions
-
-```lua
-GameGetFrameNum()                  -- Current frame number
-BiomeMapGetName(x, y)             -- Get biome name at world position
-```
-
-### Physics Functions
-
-```lua
-PhysicsBodyComponent              -- Component for physics bodies
-PhysicsBody2Component             -- Component for rigid bodies
-```
-
-## Building a Mod
-
-### Directory Structure
+## Mod layout and manifest
 
 ```
 mods/my-mod/
-├── init.lua              -- Main Lua file
-├── mod.xml               -- Metadata (name, description, author)
-├── components/           -- Lua components
-└── assets/              -- Textures, sprites
+├── init.lua     -- loaded automatically by convention
+└── mod.xml      -- metadata
 ```
 
-### mod.xml Format
+The manifest is a bare `<Mod>` element carrying attributes; **it has no child
+elements**. The game loads `init.lua` by convention — there is no `<LuaChunk>`
+or `<Asset>` element, and none of the game's own mods or `tools/`'s use one.
+Attributes seen on working mods (`tools/telemetry`, `tools/perfbench`, and the
+bundled example/nightmare/daily_practice):
 
-```xml
-<Mod
-    name="my-mod"
-    description="What my mod does"
-    author="Your Name"
-    version="1.0"
->
-    <!-- Lua files -->
-    <LuaChunk source="init.lua" />
-    
-    <!-- Assets (optional) -->
-    <Asset file="assets/textures.png" />
-</Mod>
-```
+| attribute | meaning |
+|---|---|
+| `name` | display name (the mods menu keys entries by directory name) |
+| `description` | shown in the mods menu |
+| `request_no_api_restrictions="1"` | ask for the full Lua API (io/os/…); see Sandbox |
+| `is_game_mode="1"` | appear in the new-game menu as a game mode |
+| `ui_newgame_*`, `is_translation`, `translation_*_path` | menu banner / translation wiring |
 
-### init.lua Pattern
+## Game callbacks
+
+The game invokes these by name if the mod defines them; there is no
+registration function of any kind. Verified present in the pinned builds:
+
+`OnModPreInit`, `OnModInit`, `OnModPostInit`, `OnWorldInitialized`,
+`OnPlayerSpawned`, `OnPlayerDied`, `OnWorldPreUpdate`, `OnWorldPostUpdate`,
+`OnMagicNumbersAndWorldSeedInitialized`, `OnModSettingsChanged`.
+
+`OnWorldPostUpdate` runs on the main thread after each world update; it is the
+hook `tools/telemetry` and `tools/perfbench` use, and the right place for both
+telemetry and overlay painting.
+
+Commonly used game API (signatures as embedded in the binary):
 
 ```lua
--- Called once on mod load
-function on_init()
-    -- Initialize your mod
-end
-
--- Called every frame
-function OnWorldUpdate()
-    -- Main update loop
-end
-
--- Called after world update
-function OnWorldPostUpdate()
-    -- Post-update hook (good for telemetry)
-end
-
--- Register callbacks
-add_update_callback(on_init)
-add_world_update_callback(OnWorldUpdate)
-add_world_post_update_callback(OnWorldPostUpdate)
+EntityGetWithTag(tag) -> {entity}
+EntityGetInRadius(x, y, radius) -> {entity}
+EntityGetInRadiusWithTag(x, y, radius, tag) -> {entity}
+EntityGetTransform(entity) -> x, y
+EntityGetFirstComponent(entity, component) -> component
+GameGetFrameNum() -> int
+GameGetRealWorldTimeSinceStarted() -> seconds
+BiomeMapGetName(x, y) -> string
 ```
 
-## Telemetry Pattern
+## Sandbox
 
-The most common pattern is to report state to the host:
+With the sandbox on (`mods_sandbox_enabled="1"` in
+`<save>/save_shared/config.xml`) the game strips `io`, `os`, `package`,
+`debug` and `ffi` from mod states; the bridge also verifies the game's own
+patch table and aborts on a tampered one. The game API and the two host globals
+are unaffected.
+
+A mod that writes files needs both halves: `request_no_api_restrictions="1"` in
+its manifest **and** the sandbox off in config (the game rewrites config.xml on
+exit, so `tools/perfbench.sh` forces it off for the run and restores it after).
+`tools/fps_counter` needs neither: it draws with the game API and reports
+through a host global.
+
+## GUI overlay
+
+On-screen text goes through the game's GUI object API (verified signatures):
 
 ```lua
-local TELEMETRY_INTERVAL = 60  -- frames
+GuiCreate() -> gui:obj
+GuiStartFrame(gui:obj)
+GuiText(gui:obj, x, y, text, scale, font, font_is_pixel_font)
+GuiGetScreenDimensions(gui:obj) -> width, height
+GuiDestroy(gui:obj)
+```
 
+Observed behaviour (`tools/fps_counter`, confirmed on screen): a widget is only
+on screen for the frames it is painted into. Painting the counter once, or only
+when its number changes, makes it flash; **painting it in every
+`OnWorldPostUpdate` keeps it steady**. The fps figure itself can still be
+recomputed a few times a second (a 0.25 s window smooths jitter) — only the
+paint has to be per-frame. Coordinates are in the GUI coordinate system from
+`GuiGetScreenDimensions`; `(10, 10)` is top-left.
+
+```lua
+local gui
 function OnWorldPostUpdate()
-    if GameGetFrameNum() % TELEMETRY_INTERVAL ~= 0 then
-        return  -- Skip this frame
-    end
-    
-    local player = EntityGetWithTag("player_unit")[1]
-    if not player then
-        mina4mac_telemetry("f " .. GameGetFrameNum() .. ", no player")
-        return
-    end
-    
-    local x, y = EntityGetTransform(player)
-    local biome = BiomeMapGetName(x, y)
-    local nearby = EntityGetInRadius(x, y, 1024) or {}
-    local enemies = EntityGetInRadiusWithTag(x, y, 1024, "enemy") or {}
-    
-    mina4mac_telemetry(string.format(
-        "f %d, %s at %.0f,%.0f, entities %d, enemies %d",
-        GameGetFrameNum(),
-        biome,
-        x, y,
-        #nearby,
-        #enemies
-    ))
+    if not gui then gui = GuiCreate() end
+    GuiStartFrame(gui)
+    GuiText(gui, 10, 10, string.format("%.1f fps", fps), 1.0, "", false)
 end
 ```
 
-## Performance Considerations
+## Testing and observation
 
-- **Telemetry has overhead**: Calling host functions crosses the guest/host boundary
-- **Batch your telemetry**: Emit once per N frames, not every frame
-- **Cache expensive computations**: If you're scanning the world, cache the result
+Unattended runs follow `tools/perfbench.sh`: launch `build/mina4mac` with
+`-no_logo_splashes -gamemode 0` under `caffeinate`, **wait for the mod's own
+output** (a telemetry suffix on the `[fps]` lines, or a file the mod writes)
+rather than a fixed sleep — first-world generation spends seconds in its first
+frame and a run that is killed early shows nothing and proves nothing. Stop the
+game pid first (TERM, then KILL), the wrapper last.
 
-## Debugging
+`tools/screenshot.sh` captures the game window (`build/winlist` from
+`tools/winlist.c`); note the window may be attributed to the caffeinate wrapper
+pid rather than the game's own, so search both.
 
-### Viewing Telemetry
+Log destinations: the packaged app's launcher writes `~/Library/Logs/mina4mac.log`
+(previous launches in `.1`–`.5`); a raw `build/mina4mac` run puts `[fps]` lines
+on stderr.
 
-The `[fps]` log lines go to:
-- `~/Library/Logs/mina4mac.log`
-- Previous runs: `mina4mac.log.1` to `.5` (newest first)
+## Pitfalls
 
-### Stderr Output
+- Killing the game before it finishes loading yields empty output that looks
+  like a broken mod; wait for the mod's output (above).
+- `print()` is dropped in release builds: write to a file (needs the sandbox
+  off) or use `mina4mac_telemetry`.
+- A stuck `while true do end` in a mod freezes the game; there is no timeout.
+- Gating an overlay's *paint* makes it flash; gate the *measurement*, not the
+  paint.
 
-If your mod prints to stderr, it will appear in:
-- The terminal running the game
-- `build/perfbench_<type>.log` when running benchmarks
+## Examples in-tree
 
-### Common Pitfalls
-
-1. **Accessing the sandboxed libraries**: Attempting to `require("io")` will abort
-2. **Cross-boundary pointer issues**: Lua objects are allocated from the guest heap
-3. **Infinite loops**: The guest has no timeout; a stuck `while true do end` freezes the game
-
-## Examples
-
-### Telemetry Mod
-
-See `tools/telemetry/init.lua` for a complete example that:
-- Finds the player (handles polymorph)
-- Counts entities and enemies
-- Reports biome and position
-
-### Perfbench Mod
-
-See `tools/perfbench/init.lua` for a more complex example that:
-- Spawns entities in a controlled pattern
-- Measures frame timing
-- Writes results to a file
-
-## Future API Extensions
-
-Planned additions (not yet implemented):
-
-- `mina4mac_screenshot()` — trigger a screenshot
-- `mina4mac_log(level, message)` — structured logging to host
-- `mina4mac_query(lua_code)` — evaluate Lua code on the host
-- `mina4mac_register_command(name, callback)` — register a chat command
-
-These would require a REPL/socket API, which is under consideration.
-
-## Resources
-
-- **Source code**: `runtime/lua51.c` (the Lua bridge)
-- **Example mods**: `tools/telemetry/`, `tools/perfbench/`
-- **Game API docs**: Consult the official Noita modding wiki
-
-## Getting Help
-
-- Check the existing mods for patterns
-- Read the source code of the telemetry and perfbench mods
-- Ask in the Noita modding Discord
-
----
-
-**Note**: This API is specific to mina4mac and does not apply to the original Windows version of Noita. Mods that use these APIs will only work on this platform.
+- `tools/telemetry/` — once-a-second state report via `mina4mac_telemetry`
+- `tools/perfbench/` — pinned seed, scene setup, file output, self-exit
+- `tools/fps_counter/` — steady on-screen counter (per-frame paint) plus telemetry

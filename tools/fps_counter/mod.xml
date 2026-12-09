@@ -1,7 +1,5 @@
-<?xml version="1.0"?>
 <Mod
 	name="mina4mac_fps"
-	description="On-screen fps and frame-time counter for mina4mac"
+	description="On-screen fps and frame-time counter; on mina4mac it also reports the rate to the fps log"
 >
-	<LuaChunk source="init.lua" />
 </Mod>
