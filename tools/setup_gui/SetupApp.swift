@@ -45,16 +45,16 @@ let kSteps: [Step] = [
 final class Setup: ObservableObject {
     @Published var statuses: [String: String] = [:]
     @Published var log = ""
-    @Published var running = false
-    @Published var question: WizQ? = nil
-    @Published var explainQ: Explain? = nil
+    @Published var running = false { didSet { fitWindow() } }
+    @Published var question: WizQ? = nil { didSet { fitWindow() } }
+    @Published var explainQ: Explain? = nil { didSet { fitWindow() } }
     // The raw wizard output is a debug view, not the face of the app: hidden unless asked for,
     // and shown automatically when the wizard exits non-zero (that is when it is wanted).
     // The window follows: snug around the card when hidden, wide when the log is beside it.
-    @Published var showLog = false
+    @Published var showLog = false { didSet { fitWindow() } }
     // The Steam download step, owned by this window: the command to paste, a live status line,
     // and a Continue button -- set by the wizard's @@steam / @@steamstat / @@steamclosed lines.
-    @Published var steamCmd: String? = nil
+    @Published var steamCmd: String? = nil { didSet { fitWindow() } }
     @Published var steamStat = ""
     // Live build progress from the engine's @@build lines: 0..1 plus the stage detail.
     @Published var buildProg: Double? = nil
@@ -68,11 +68,37 @@ final class Setup: ObservableObject {
                            : String(format: "%d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60)
     }
 
-    @Published var advOpen = false
+    @Published var advOpen = false { didSet { fitWindow() } }
 
     // A card on screen means the wizard waits on the user, not on the build: the "working" row
     // and the progress bar would be lies, and the card needs the window's full height.
     var cardPending: Bool { question != nil || explainQ != nil || steamCmd != nil }
+
+    // The scrolling flow's natural height, measured as it lays out: the ScrollView's ideal size
+    // feeds the window's (.contentSize), and a bare maxHeight cap would instead make the cap the
+    // ideal -- a giant empty window with the content stranded at the top of it.
+    @Published var flowH: CGFloat = 0 { didSet { fitWindow() } }
+    @Published var pinnedH: CGFloat = 0 { didSet { fitWindow() } }
+    var flowCap: CGFloat { (NSScreen.main?.visibleFrame.height ?? 900) - 160 }
+
+    // The window is exactly the content: the two measured regions (the scrolling flow, the pinned
+    // actions) plus the card's own chrome. Anything guessed by eye became dead air at some point.
+    private func fitWindow() {
+        let pin = running ? 0 : pinnedH
+        let flow = min(flowH, flowCap)
+        let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
+        let targetH = min(showLog ? max(110 + flow + pin, 640) : 110 + flow + pin, tall)
+        let targetW: CGFloat = showLog ? 880 : 380
+        DispatchQueue.main.async {
+            for w in NSApp.windows where w.isVisible {
+                var f = w.frame
+                guard abs(f.size.width - targetW) > 4 || abs(f.size.height - targetH) > 4 else { continue }
+                f.size.width = targetW
+                f.size.height = targetH
+                w.setFrame(f, display: true, animate: true)
+            }
+        }
+    }
 
     let pipeline: String
     private var proc: Process?
@@ -442,8 +468,9 @@ struct ContentView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.flowH = $0 }
             }
-            .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 140)
+            .frame(idealHeight: min(s.flowH, s.flowCap), maxHeight: s.flowCap)
             if !s.running {
                 VStack(spacing: 6) {
                     // Once the runtime exists there is nothing to set up: the button would be a
@@ -487,6 +514,7 @@ struct ContentView: View {
                         .padding(.top, 4)
                     }
                 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.pinnedH = $0 }
             }
             HStack {
                 Spacer()
@@ -586,6 +614,6 @@ struct SetupApp: App {
             ContentView()
                 .containerBackground(for: .window) { Color.clear }  // let the desktop blur through
         }
-        .windowResizability(.contentSize)
+        .defaultSize(width: 380, height: 480)
     }
 }
