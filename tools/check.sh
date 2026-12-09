@@ -13,7 +13,8 @@ LOG=build/check
 mkdir -p "$LOG"
 # Per build (tools/pe.py BUILDS): tools/lifted_baseline.txt for GOG, tools/lifted_baseline.<build>.txt for others,
 # started at the first run's count.
-GAME_BUILD=$(uv run python -c 'import sys; sys.path.insert(0, "tools"); import pe; print(pe.game_build())') || exit 1
+[ -x build/engine ] || bash tools/build_engine.sh
+GAME_BUILD=$(./build/engine game-build) || exit 1
 BASELINE_FILE=tools/lifted_baseline.txt
 [ "$GAME_BUILD" = gog ] || BASELINE_FILE=tools/lifted_baseline.$GAME_BUILD.txt
 status=0
@@ -41,7 +42,7 @@ else
     echo "survey: ok lifted $lifted/$total (baseline $baseline)"
 fi
 
-step build_all uv run tools/build_all.py
+step build_all ./build/engine build
 echo "build_all: ok $(head -1 "$LOG/build_all.log")"
 
 for mode in default x87 sse; do

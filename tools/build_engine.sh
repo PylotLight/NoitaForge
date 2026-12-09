@@ -29,7 +29,8 @@ module capstone {
 }
 EOF
 xcrun swiftc -O -swift-version 5 \
-    engine/ordlookup.swift engine/pe.swift engine/discover.swift engine/memorder.swift \
+    engine/ordlookup.swift engine/pe.swift engine/discover.swift engine/memorder.swift engine/procs.swift \
+    engine/gensdl.swift engine/genGl.swift engine/build.swift \
     engine/lift.swift engine/regsum.swift engine/main.swift \
     -Xcc -fmodule-map-file="$CB/capstone.module.map" \
     -I "$CAP/include" \

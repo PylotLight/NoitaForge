@@ -14,7 +14,7 @@ usage() {
 tools/mina4mac.sh <command> [args]
 
 BUILD
-  build [module ...]      compile the lift pipeline (uv run tools/build_all.py; default: noita + msvcp120,
+  build [module ...]      compile the lift pipeline (build/engine build; default: noita + msvcp120,
                          the modules the launcher needs)
 RUN
   run [game args]         run the game with the given arguments; through ~/Applications/Noita.app when it
@@ -56,7 +56,8 @@ shift
 
 case $cmd in
 build)
-    (cd "$ROOT" && uv run tools/build_all.py "$@")
+    [ -x "$ROOT/build/engine" ] || bash "$ROOT/tools/build_engine.sh"
+    (cd "$ROOT" && ./build/engine build "$@")
     ;;
 run)
     [ -x "$ROOT/build/mina4mac" ] || die "nothing built yet: run 'tools/mina4mac.sh build' first"

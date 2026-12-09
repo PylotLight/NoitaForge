@@ -228,6 +228,14 @@ case "dump-req":
         out += "\(hx8(addr)) \(rs)\n"
     }
     FileHandle.standardOutput.write(out.data(using: .utf8)!)
+case "build":
+    engineBuild(Array(args.dropFirst(2)))
+case "game-build":
+    print(gameBuild())
+case "gen-sdl":
+    genSdlMain()
+case "gen-gl":
+    genGlMain()
 case "dump-facts":
     // dump-facts <mod> <addr>... : the abstract ops the facts pass produced, in Python-tuple form
     let mod = args.count > 2 ? args[2] : "noita"
@@ -264,6 +272,6 @@ case "dump-facts":
     }
     FileHandle.standardOutput.write(out.data(using: .utf8)!)
 default:
-    FileHandle.standardError.write("usage: engine discover|dump-insns|dump-memorder|dump-regsum|dump-lift <module>\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: engine discover|dump-insns|dump-memorder|dump-regsum|dump-lift|dump-facts|dump-req <module> [args]  |  engine gen-sdl|gen-gl\n".data(using: .utf8)!)
     exit(2)
 }

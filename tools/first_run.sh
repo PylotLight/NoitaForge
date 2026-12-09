@@ -22,7 +22,7 @@ PIPE=${MINA4MAC_PIPELINE:-$ROOT}
 # MINA4MAC_PIPELINE pointing at another tree (a bundle's pipeline, or a mis-set env): that is the tree
 # we build in and inspect, not the one this copy of the script lives in. Without this, a repo copy of
 # the wizard run with a bundle's PIPE would check and rewrite the REPO's build.
-[ -f "$PIPE/tools/build_all.py" ] && ROOT="$PIPE"
+[ -d "$PIPE/runtime" ] && ROOT="$PIPE"
 NI=${MINA4MAC_NONINTERACTIVE:-0}
 GAME_ARG="" FMOD_ARG="" GOG_ARG="" STEAM_DYLIB="" STEAM_DEPOT=0 YES=0
 while [ $# -gt 0 ]; do
@@ -61,7 +61,7 @@ pick_file() {  # pick_file <question> -> POSIX path
         /usr/bin/osascript -e "POSIX path of (choose file with prompt \"$1\")"; fi
 }
 
-# --- 1. deps: clang (the one external ask), and a python that can run the pipeline -------------------
+# --- 1. deps: clang (the one external ask) and the native engine -----------------------------------
 if ! command -v clang >/dev/null 2>&1; then
     say "clang missing: Command Line Tools are the one thing this app cannot bundle."
     if [ "$NI" = 1 ]; then die "run: xcode-select --install"; fi
@@ -70,14 +70,19 @@ if ! command -v clang >/dev/null 2>&1; then
     /usr/bin/osascript -e 'display dialog "Finish the Command Line Tools installer Apple just opened, then open Noita again." buttons {"OK"}' >/dev/null 2>&1
     exit 1
 fi
-PY=()  # the command that runs python: the bundle's venv, uv's project env, or the system one
-if [ -x "$PIPE/venv/bin/python" ]; then PY=("$PIPE/venv/bin/python")
-elif command -v uv >/dev/null 2>&1; then PY=(uv run python)
-elif [ -x "$PIPE/tools/python/bin/python3" ]; then PY=("$PIPE/tools/python/bin/python3")
-elif command -v python3 >/dev/null 2>&1; then PY=(python3)
-else die "no python: install uv (brew install uv) or re-package the app with a bundled interpreter"; fi
+# The build pipeline is the native engine: no interpreter ships with the app anymore. A bundle
+# carries a prebuilt one (Resources/pipeline/build/engine); a repo checkout builds it on demand.
+ENGINE=""
+if [ -x "$PIPE/build/engine" ]; then ENGINE="$PIPE/build/engine"
+elif [ -x "$ROOT/build/engine" ]; then ENGINE="$ROOT/build/engine"
+elif [ -x "$ROOT/tools/build_engine.sh" ]; then
+    say "building the engine (one time)..."
+    bash "$ROOT/tools/build_engine.sh" >/dev/null || die "engine build failed (needs Xcode's swiftc)"
+    ENGINE="$ROOT/build/engine"
+fi
+[ -n "$ENGINE" ] || die "no engine: run tools/build_engine.sh, or re-package the app"
 [ -d "$PIPE/sdl/include" ] && export MINA4MAC_SDL_PREFIX="$PIPE/sdl"  # bundled SDL: no brew needed
-say "deps ok (clang; runner: ${PY[*]})"
+say "deps ok (clang; engine: $ENGINE)"
 
 # --- 2. game files: the user's own licensed install, pinned-build checked ----------------------------
 . "$PIPE/tools/mina4mac_env.sh" 2>/dev/null || true
@@ -142,10 +147,10 @@ if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
     [ -f "$GAME/noita.exe" ] || die "no noita.exe in '$GAME'"
 fi
 progress game done
-build=$("${PY[@]}" -c 'import sys; sys.path.insert(0, sys.argv[1]); import pe; print(pe.game_build())' "$PIPE/tools" 2>/dev/null) || build=""
+build=$("$ENGINE" game-build 2>/dev/null) || build=""
 case $build in
     gog|steam) say "game: $GAME (supported $build build, Jan 25 2025)" ;;
-    *) die "$GAME/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam; tools/pe.py BUILDS)" ;;
+    *) die "$GAME/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam)" ;;
 esac
 grep -q '^MINA4MAC_GAME_DIR=' "$HOME/.mina4macrc" 2>/dev/null &&
     sed -i '' -E "s|^MINA4MAC_GAME_DIR=.*|MINA4MAC_GAME_DIR=$GAME|" "$HOME/.mina4macrc" ||
@@ -184,23 +189,20 @@ if [ -x "$ROOT/build/mina4mac" ]; then
     [ -z "$newer" ] && say "build: up to date" || say "build: stale ($newer), rebuilding"
     if [ -n "$newer" ] && [ "$NI" = 1 ]; then die "run: tools/mina4mac.sh build"; fi
     if [ -n "$newer" ]; then
-        MINA4MAC_GAME_DIR="$GAME" "${PY[@]}" "$PIPE/tools/build_all.py" || die "build failed"
+        MINA4MAC_GAME_DIR="$GAME" "$ENGINE" build || die "build failed"
     fi
 else
     [ "$NI" = 1 ] && die "run: tools/mina4mac.sh build"
     say "building the runtime from your files (a few minutes; the window stays responsive)."
-    # The same prerequisites package_app.sh applies: cached analysis (discover.pkl, ...) is per
-    # noita.exe, so drop it when the exe changes, and discover what is missing.
+    # The engine's analysis caches are per noita.exe: drop them when the exe changes. Discovery
+    # then happens inside the build (the engine decodes and caches what it needs).
     EXE_SHA=$(shasum -a 256 "$GAME/noita.exe" | cut -d' ' -f1)
     if [ "$(cat "$ROOT/build/noita/exe.sha256" 2>/dev/null)" != "$EXE_SHA" ]; then
         rm -rf "$ROOT/build/noita"
         mkdir -p "$ROOT/build/noita" && echo "$EXE_SHA" >"$ROOT/build/noita/exe.sha256"
     fi
-    for m in noita msvcp120; do
-        [ -f "$ROOT/build/$m/discover.pkl" ] || "${PY[@]}" "$PIPE/tools/discover.py" "$m" || die "discover $m failed"
-    done
     progress build running
-    MINA4MAC_GAME_DIR="$GAME" "${PY[@]}" "$PIPE/tools/build_all.py" || { progress build failed; die "build failed"; }
+    MINA4MAC_GAME_DIR="$GAME" "$ENGINE" build || { progress build failed; die "build failed"; }
     progress build done
 fi
 # Inside an app bundle: repoint the built binary's SDL paths at the bundle's Frameworks and ad-hoc

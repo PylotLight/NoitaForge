@@ -76,7 +76,7 @@ func buildData(_ name: String) -> String {
     let b = gameBuild()
     guard b != "gog" else { return p }
     let ns = p as NSString
-    return ns.deletingPathExtension + "." + b + ns.pathExtension
+    return ns.deletingPathExtension + "." + b + "." + ns.pathExtension
 }
 
 func buildDir(_ module: String) -> String { engRoot + "/build/" + module }

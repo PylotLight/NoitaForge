@@ -8,17 +8,18 @@
 # Usage: tools/package_app.sh [--no-build] [--fps] [--telemetry] [--bundle-pipeline] [install dir]
 #   install: $1, defaulting to the configured game dir (tools/mina4mac_env.sh: env MINA4MAC_GAME_DIR or the
 #     NOITA_DIR alias, then .mina4macrc, then $HOME/Games/Noita)
-#   $MINA4MAC_BUILD_ARGS: extra tools/build_all.py arguments, e.g. "--sync check"
+#   $MINA4MAC_BUILD_ARGS: extra engine build arguments, e.g. "--sync check"
 #   output: $MINA4MAC_APP, default build/Noita.app (gitignored; copy it anywhere, e.g. ~/Applications)
 #   --no-build: reuse the existing build/mina4mac (it must have been built from the same exe)
-#   --bundle-pipeline: ship tools/, runtime/, third_party/ (luajit, Khronos gl.xml) and the manifests inside the app
-#     (Resources/pipeline), so a clean machine needs no repo clone: the wrapper runs
+#   --bundle-pipeline: ship tools/, runtime/, third_party/ (luajit, Khronos gl.xml), the native engine
+#     (Resources/pipeline/build/engine) and the manifests inside the app, so a clean machine needs no
+#     repo clone: the wrapper runs
 #     tools/first_run.sh (guided deps/game/sound/build) when the install or the build is missing.
 #     Derived artifacts (build/) are never bundled; first_run builds them from the user's own exe.
 #   --setup-app: imply --bundle-pipeline and build the DISTRIBUTABLE bundle: no game install on the
-#     packaging machine, no derived binary inside (it cannot ship), SDL headers+dylibs and a CPython
-#     3.13 venv (capstone/pefile/unicorn) bundled so the wizard can build on a clean machine with
-#     only Command Line Tools. This is the artifact tools/make_dmg.sh turns into the release DMG.
+#     packaging machine, no derived binary inside (it cannot ship), SDL headers+dylibs and the native
+#     engine bundled so the wizard can build on a clean machine with only Command Line Tools. This is
+#     the artifact tools/make_dmg.sh turns into the release DMG.
 #   --fps: the app shows fps and the worst frame time in the window title (MINA4MAC_FPS=1; not in fullscreen)
 #   --telemetry: --fps, plus the playtest mod tools/telemetry, installed into the install's mods/ and enabled in
 #     the app's save, so each [fps] line in the log also names the frame, biome, position and nearby entities
@@ -70,14 +71,12 @@ if [ -e "$APP" ] && ! made_here; then
 fi
 
 if [ $BUILD = 1 ] && [ $SETUP = 0 ]; then
-    export MINA4MAC_GAME_DIR="$SRC"  # tools/pe.py reads the modules from here
-    # Cached analysis (discover.pkl, regsum.pkl, ...) is for one noita.exe: drop it when the exe changes.
+    export MINA4MAC_GAME_DIR="$SRC"  # the engine reads the modules from here
+    # The engine's analysis caches are for one noita.exe: drop them when the exe changes.
     [ "$(cat build/noita/exe.sha256 2>/dev/null)" = "$EXE_SHA" ] || rm -rf build/noita
     mkdir -p build/noita && echo "$EXE_SHA" >build/noita/exe.sha256
-    for m in noita msvcp120; do
-        [ -f "build/$m/discover.pkl" ] || uv run tools/discover.py "$m"
-    done
-    uv run tools/build_all.py ${MINA4MAC_BUILD_ARGS:-}
+    bash tools/build_engine.sh
+    ./build/engine build ${MINA4MAC_BUILD_ARGS:-}
 fi
 if [ $SETUP = 0 ]; then
 [ -x build/mina4mac ] || { echo "build/mina4mac is missing (run without --no-build)"; exit 1; }
@@ -196,17 +195,12 @@ if [ $BUNDLE = 1 ]; then
     mkdir -p "$C/Resources/pipeline/third_party"
     rsync -a --exclude build --exclude __pycache__ --exclude .git --exclude '*.pkl' --exclude '*.profraw' \
         tools runtime docs pyproject.toml uv.lock third_party "$C/Resources/pipeline/"
+    # The build pipeline: one native binary, no interpreter. (build/ itself is never bundled.)
+    [ -x build/engine ] || bash tools/build_engine.sh
+    mkdir -p "$C/Resources/pipeline/build"
+    cp build/engine "$C/Resources/pipeline/build/engine"
 fi
 if [ $SETUP = 1 ]; then
-    # A CPython 3.13 venv with the pipeline's three deps (capstone, pefile, unicorn), so a clean machine
-    # builds with neither uv nor a system python. uv's standalone CPython is relocatable.
-    pyu=$(uv python find 3.13 2>/dev/null) || { echo "no CPython 3.13 for the bundle: uv python install 3.13"; exit 1; }
-    pyroot=$(cd "$(dirname "$pyu")/.." && pwd)  # uv python find gives bin/python3; bundle the install root
-    rm -rf "$C/Resources/pipeline/tools/python"
-    mkdir -p "$C/Resources/pipeline/tools"
-    cp -R "$pyroot" "$C/Resources/pipeline/tools/python"
-    "$C/Resources/pipeline/tools/python/bin/python3" -m venv "$C/Resources/pipeline/venv"
-    "$C/Resources/pipeline/venv/bin/pip" install -q capstone pefile unicorn
     # The glass setup UI (SwiftUI over the system glass material): the visible face of first_run.sh.
     # A packing machine without swiftc simply ships without it; the wrapper then falls back to the
     # headless wizard, which does everything this window does.

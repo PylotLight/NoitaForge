@@ -20,11 +20,15 @@ done
 echo "game install"
 if [ -n "${MINA4MAC_GAME_DIR:-}" ] && [ -f "$MINA4MAC_GAME_DIR/noita.exe" ]; then
     ok "MINA4MAC_GAME_DIR=$MINA4MAC_GAME_DIR"
-    build=$(uv run python -c 'import sys; sys.path.insert(0, "tools"); import pe; print(pe.game_build())' 2>/dev/null) || build=""
+    if [ -x build/engine ]; then
+        build=$(./build/engine game-build 2>/dev/null) || build=""
+    else
+        build=$(uv run python -c 'import sys; sys.path.insert(0, "tools"); import pe; print(pe.game_build())' 2>/dev/null) || build=""
+    fi
     case "$build" in
         gog|steam) ok "noita.exe sha matches the pinned $build build (Jan 25 2025)" ;;
-        "") bad "noita.exe sha is not a supported build (tools/pe.py BUILDS); see README 'Supported builds'" ;;
-        *)  bad "pe.game_build() failed: $build" ;;
+        "") bad "noita.exe sha is not a supported build (engine's BUILDS table); see README 'Supported builds'" ;;
+        *)  bad "game-build detection failed: $build" ;;
     esac
     [ -f "$MINA4MAC_GAME_DIR/data/data.wak" ] && ok "data/data.wak present" || bad "data/data.wak missing (incomplete install)"
 else
