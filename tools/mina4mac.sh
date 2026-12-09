@@ -17,7 +17,9 @@ BUILD
   build [module ...]      compile the lift pipeline (uv run tools/build_all.py; default: noita + msvcp120,
                          the modules the launcher needs)
 RUN
-  run [game args]         run the game (build/mina4mac) with the given arguments
+  run [game args]         run the game with the given arguments; through ~/Applications/Noita.app when it
+                         exists (menu-bar handle "Noita"), else build/mina4mac; MINA4MAC_RAW=1 forces the
+                         raw binary
 VERIFY
   test [seed]             full verification gate: tools/check.sh (default: random seed, printed)
 BENCH
@@ -57,6 +59,15 @@ build)
     ;;
 run)
     [ -x "$ROOT/build/mina4mac" ] || die "nothing built yet: run 'tools/mina4mac.sh build' first"
+    # Launch through the packaged bundle when it is there: LaunchServices registers it as "Noita", so the
+    # menu-bar handle (and the Dock name) read Noita while you play. The raw binary is a child of this
+    # shell, and macOS then keeps the launching app's handle, or the executable's own name ("mina4mac").
+    # MINA4MAC_RAW=1 forces the raw binary (dev runs, MINA4MAC_* knobs the wrapper does not set).
+    app="$HOME/Applications/Noita.app"
+    if [ -d "$app" ] && [ -z "${MINA4MAC_RAW:-}" ]; then
+        echo "mina4mac: launching $app (menu-bar handle \"Noita\"); MINA4MAC_RAW=1 runs build/mina4mac directly" >&2
+        exec open "$app" --args "$@"
+    fi
     "$ROOT/build/mina4mac" "$@"
     ;;
 test)
