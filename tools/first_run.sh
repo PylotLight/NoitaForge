@@ -402,4 +402,11 @@ if [ -f "$PIPE/../../Info.plist" ]; then  # inside an app bundle: pipeline is tw
     codesign -s - -f "$ROOT/build/noitaforge"
 fi
 
-say "setup complete; launching Noita.app again starts the game."
+# --- 6. install (last): the game as its own app in ~/Applications ----------------------------
+# Launchpad, Spotlight and the Dock index ~/Applications; the runtime only exists after the build,
+# so this is the final step. Idempotent: a later re-run simply replaces the bundle.
+say "installing Noita.app into ~/Applications"
+progress install running
+NOITAFORGE_PIPELINE="$PIPE" "$PIPE/tools/make_game_app.sh" && progress install done || { progress install failed; die "could not install Noita.app"; }
+
+say "setup complete; Noita is in your Applications folder."

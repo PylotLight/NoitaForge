@@ -41,8 +41,9 @@ are never redistributed: nothing here ships a byte of Noita, which is why NoitaF
    the app opens Apple's own installer for them and waits — that dialog is the only thing it can't
    bundle, and it's the only thing you install by hand, ever.
 3. **Follow the window.** Get your game files → build the runtime → optional extras, in that order.
-   One question at a time, each with the answer right there in the window. Close it and open NoitaForge
-   again to play.
+   One question at a time, each with the answer right there in the window. At the end, **Play Noita**
+   starts the game — and Noita itself is installed as `Noita.app` in `~/Applications`, so Launchpad,
+   Spotlight and the Dock find it too.
 
 **Requirements:** an Apple Silicon Mac, macOS 14 or newer, Command Line Tools (the app handles
 installing them), your own licensed copy of Noita on Steam or GOG (Build Jan 25 2025 — the only builds

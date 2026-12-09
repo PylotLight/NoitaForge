@@ -39,6 +39,7 @@ let kSteps: [Step] = [
     Step(id: "sound", title: "Sound (FMOD)"),
     Step(id: "steam", title: "Steam features — optional (dylib)"),
     Step(id: "build", title: "Build the runtime"),
+    Step(id: "install", title: "Add Noita to Applications"),
 ]
 
 @MainActor
@@ -323,6 +324,18 @@ final class Setup: ObservableObject {
         if let u = URL(string: url) { NSWorkspace.shared.open(u) }
     }
 
+    // The end-of-setup button: hand the game to LaunchServices. The bundle lives in
+    // ~/Applications so Launchpad/Spotlight/Dock list it; if it is missing (setup died after
+    // the build), say so instead of opening nothing.
+    func launchGame() {
+        let app = NSHomeDirectory() + "/Applications/Noita.app"
+        guard FileManager.default.fileExists(atPath: app) else {
+            event("Noita.app missing at \(app) — run setup once more")
+            return
+        }
+        open("file://" + app)
+    }
+
     // emptyOnCancel: the wizard blocks on our reply, so a cancelled panel must answer with an
     // empty line (the wizard reads that as "skip") instead of hanging forever. Menu pickers
     // that merely start a run stay silent on cancel.
@@ -533,15 +546,18 @@ struct ContentView: View {
             .frame(minHeight: s.cardPending ? 0 : 46, alignment: .top)
             if !s.running {
                 VStack(spacing: 6) {
-                    // Once the runtime exists there is nothing to set up: the button would be a
-                    // lie, and the banner below is the real next step.
-                    if s.statuses["game"] != "done" || s.statuses["build"] != "done" {
+                    // Once the runtime exists AND the game app is installed there is nothing to
+                    // set up: the button would be a lie, and the play button + banner below are
+                    // the real next step.
+                    let ready = s.statuses["game"] == "done" && s.statuses["build"] == "done" && s.statuses["install"] == "done"
+                    if !ready {
                         GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run([]) }, primary: true)
                     }
-                    if s.statuses["game"] == "done" && s.statuses["build"] == "done" {
+                    if ready {
+                        GlassButton(title: "Play Noita", system: "play.fill", action: { s.launchGame() }, primary: true)
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
-                            Text("Setup complete — close this window and open Noita again to play")
+                            Text("Setup complete — Noita is in your Applications folder")
                                 .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(.vertical, 2)
