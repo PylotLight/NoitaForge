@@ -101,12 +101,21 @@ final class Setup: ObservableObject {
             // glass card -- the measured sum kept leaking the bottom margin, so the card's edge
             // touched the window's edge. The margin is what the user sees; make it explicit.
             let targetH = min(fixed + desired + 60, tall)
-            let targetW: CGFloat = self.showLog ? 880 : 380
+            let targetW: CGFloat = self.showLog ? 1000 : 380
             for w in NSApp.windows where w.isVisible {
                 var f = w.frame
                 guard abs(f.size.width - targetW) > 4 || abs(f.size.height - targetH) > 4 else { continue }
                 f.size.width = targetW
                 f.size.height = targetH
+                // A window growing past the screen edge keeps its origin otherwise: pull it back
+                // inside whenever the resize would push it off.
+                let vf = NSScreen.main?.visibleFrame
+                if let vf {
+                    if f.maxX > vf.maxX { f.origin.x = vf.maxX - f.size.width }
+                    if f.minX < vf.minX { f.origin.x = vf.minX }
+                    if f.maxY > vf.maxY { f.origin.y = vf.maxY - f.size.height }
+                    if f.minY < vf.minY { f.origin.y = vf.minY }
+                }
                 w.setFrame(f, display: true, animate: true)
             }
         }
@@ -158,6 +167,19 @@ final class Setup: ObservableObject {
         h.seekToEndOfFile()
         if let d = s.data(using: .utf8) { h.write(d) }
         try? h.close()
+    }
+
+    // Logs you can scan: failure lines in warm colour, everything else verbatim.
+    func attributedLog() -> AttributedString {
+        let bad = #"failed|error|has no |no such|cannot|not permitted|abort"#
+        var md = ""
+        for line in log.components(separatedBy: "\n") {
+            var esc = line.replacingOccurrences(of: "\\", with: "\\\\")
+            for ch in ["*", "_", "#", "["] { esc = esc.replacingOccurrences(of: ch, with: "\\" + ch) }
+            md += line.range(of: bad, options: .regularExpression) != nil ? "**" + esc + "**" : esc
+            md += "\n"
+        }
+        return (try? AttributedString(markdown: md)) ?? AttributedString(log)
     }
 
     func feed(_ s: String) {  // wizard output: shown and persisted verbatim
@@ -564,6 +586,15 @@ struct ContentView: View {
                     HStack {
                         Text("output").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                         Spacer()
+                        Button(action: {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(s.log, forType: .string)
+                        }) {
+                            Image(systemName: "doc.on.doc").font(.system(size: 11))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Copy the whole log")
                         Button(action: { s.showLog = false }) {
                             Image(systemName: "chevron.down.square").font(.system(size: 11))
                         }
@@ -573,8 +604,9 @@ struct ContentView: View {
                     }
                     ScrollViewReader { proxy in
                         ScrollView {
-                            Text(s.log)
+                            Text(s.attributedLog())
                                 .font(.system(size: 13, design: .monospaced))
+                                .lineSpacing(4)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Color.clear.frame(height: 1).id("end")
@@ -588,7 +620,7 @@ struct ContentView: View {
                 // monospace log line would let the pane demand the window's width and center
                 // the overflow, clipping the setup card off the left edge. An ideal width
                 // bounds the HStack's ideal so the window never overflows.
-                .frame(minWidth: 240, idealWidth: 420, maxWidth: .infinity, idealHeight: 620, maxHeight: .infinity)
+                .frame(minWidth: 240, idealWidth: 520, maxWidth: .infinity, idealHeight: 620, maxHeight: .infinity)
                 .glassEffect(in: .rect(cornerRadius: 22))
             }
         }
