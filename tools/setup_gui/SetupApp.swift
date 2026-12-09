@@ -549,7 +549,7 @@ struct ContentView: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.top, 30)   // clear the traffic lights, which float over the glass
+        .padding(.top, 22)   // clear the traffic lights, which float over the glass; matched to the bottom's air
         .padding(.bottom, 34)
         .frame(width: 340)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.cardH = $0 }
