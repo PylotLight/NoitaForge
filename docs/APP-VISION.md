@@ -65,8 +65,13 @@ python when present and guide when not).
    solved by shipping the interpreter, not by rewriting the analysis.
 5. **Long-term architecture note**: a runtime x86 emulator/JIT would let a shipped binary
    simply *load* user assets with no local build at all. Multi-year project; parked, not planned.
-6. **GUI companion** (native macOS) only after the engine stabilizes; CLI culture preserved
-   underneath it.
+6. **GUI layer: GPUIX** (github.com/remorses/gpuix, Apache-2.0): React/Solid over Zed's GPUI,
+   painted by Metal/DirectX/Vulkan, no Electron, runs on Bun or Node. The setup wizard and the
+   companion GUI are React/Solid trees over GPUIX that call the *same* scripts the CLI runs, so
+   CLI-first culture survives a GUI. First increment after the MVP PoC, with two caveats on
+   record: GPUIX is pre-1.0 (API churn) and bundling a Bun runtime adds app weight. An earlier
+   note in this project's history called GPUIX fabricated; that note was wrong and is corrected
+   here (repo: remorses/gpuix, ~3.1k stars at time of writing).
 
 ## Feature inventory (exists today)
 
@@ -96,3 +101,5 @@ python when present and guide when not).
 
 - 2026-12-09: created. Captures the app idea, the locked decisions table, the MVP definition,
   the slimming phases, and the feature inventory from the ongoing sessions.
+- 2026-12-09: corrected — GPUIX is real (remorses/gpuix); the earlier "fabricated framework"
+  note was wrong. GPUIX named as the GUI layer for the wizard/companion, after the MVP PoC.
