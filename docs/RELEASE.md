@@ -1,5 +1,8 @@
 # Release: the published app
 
+The canonical statement of the app idea, the locked decisions and the MVP definition lives in
+`docs/APP-VISION.md`; this file is the release mechanics that follow from it.
+
 Decisions locked 2026-12-09: **DMG + Homebrew cask**, **unsigned** (right-click → Open until a
 Developer ID exists), **dependencies self-installed** where possible.
 

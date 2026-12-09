@@ -50,5 +50,7 @@ paint overlays every frame; the menu-bar handle follows the launch path).
 - `docs/MOD-API.md` — the verified mod surface.
 - `docs/TESTING.md` — profiles and how to run the gate; why CI cannot build here.
 - `docs/VSYNC-AB.md` — vsync-pacing A/B: measured numbers and the open 120 Hz/uncapped question.
+- `docs/APP-VISION.md` — the canonical app idea: locked decisions, MVP definition, slimming
+  phases, feature inventory. Read it before changing the app's shape.
 - `docs/ROADMAP.md`, `docs/TRACK3-TRACK4-STRATEGY.md` — historical plans, disclaimed at the top;
   the toolset that exists is the one `tools/mina4mac.sh` lists.
