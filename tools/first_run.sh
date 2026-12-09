@@ -44,11 +44,13 @@ if ! command -v clang >/dev/null 2>&1; then
     /usr/bin/osascript -e 'display dialog "Finish the Command Line Tools installer Apple just opened, then open Noita again." buttons {"OK"}' >/dev/null 2>&1
     exit 1
 fi
-PY=()  # the command that runs python: uv's project env, a bundled interpreter, or the system one
-if command -v uv >/dev/null 2>&1; then PY=(uv run python)
+PY=()  # the command that runs python: the bundle's venv, uv's project env, or the system one
+if [ -x "$PIPE/venv/bin/python" ]; then PY=("$PIPE/venv/bin/python")
+elif command -v uv >/dev/null 2>&1; then PY=(uv run python)
 elif [ -x "$PIPE/tools/python/bin/python3" ]; then PY=("$PIPE/tools/python/bin/python3")
 elif command -v python3 >/dev/null 2>&1; then PY=(python3)
 else die "no python: install uv (brew install uv) or re-package the app with a bundled interpreter"; fi
+[ -d "$PIPE/sdl/include" ] && export MINA4MAC_SDL_PREFIX="$PIPE/sdl"  # bundled SDL: no brew needed
 say "deps ok (clang; runner: ${PY[*]})"
 
 # --- 2. game files: the user's own licensed install, pinned-build checked ----------------------------
@@ -93,6 +95,16 @@ else
     [ "$NI" = 1 ] && die "run: tools/mina4mac.sh build"
     say "building the runtime from your files (a few minutes; the window stays responsive)."
     MINA4MAC_GAME_DIR="$GAME" "${PY[@]}" "$PIPE/tools/build_all.py" || die "build failed"
+fi
+# Inside an app bundle: repoint the built binary's SDL paths at the bundle's Frameworks and ad-hoc
+# sign it (Apple silicon refuses to run it otherwise); sdl2-compat dlopens SDL3 by @loader_path, so
+# that dylib sits next to the binary.
+if [ -f "$PIPE/../Info.plist" ]; then
+    for l in $(otool -L "$ROOT/build/mina4mac" | awk '/libSDL/ {print $1}'); do
+        install_name_tool -change "$l" "@executable_path/../../Frameworks/$(basename "$l")" "$ROOT/build/mina4mac"
+    done
+    [ -f "$PIPE/../../Frameworks/libSDL3.dylib" ] && cp "$PIPE/../../Frameworks/libSDL3.dylib" "$ROOT/build/"
+    codesign -s - -f "$ROOT/build/mina4mac"
 fi
 
 say "setup complete; launching Noita.app again starts the game."

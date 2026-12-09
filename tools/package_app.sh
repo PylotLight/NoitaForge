@@ -15,6 +15,10 @@
 #     (Resources/pipeline), so a clean machine needs no repo clone: the wrapper runs
 #     tools/first_run.sh (guided deps/game/sound/build) when the install or the build is missing.
 #     Derived artifacts (build/) are never bundled; first_run builds them from the user's own exe.
+#   --setup-app: imply --bundle-pipeline and build the DISTRIBUTABLE bundle: no game install on the
+#     packaging machine, no derived binary inside (it cannot ship), SDL headers+dylibs and a CPython
+#     3.13 venv (capstone/pefile/unicorn) bundled so the wizard can build on a clean machine with
+#     only Command Line Tools. This is the artifact tools/make_dmg.sh turns into the release DMG.
 #   --fps: the app shows fps and the worst frame time in the window title (MINA4MAC_FPS=1; not in fullscreen)
 #   --telemetry: --fps, plus the playtest mod tools/telemetry, installed into the install's mods/ and enabled in
 #     the app's save, so each [fps] line in the log also names the frame, biome, position and nearby entities
@@ -24,11 +28,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/mina4mac_env.sh
-BUILD=1 FPS= TELEMETRY=0 BUNDLE=0
+BUILD=1 FPS= TELEMETRY=0 BUNDLE=0 SETUP=0
 while [ $# -gt 0 ]; do
     case "$1" in
     --no-build) BUILD=0 ;;
     --bundle-pipeline) BUNDLE=1 ;;
+    --setup-app) SETUP=1; BUNDLE=1 ;;
     --fps) FPS='export MINA4MAC_FPS="${MINA4MAC_FPS:-1}"' ;;
     --telemetry) FPS='export MINA4MAC_FPS="${MINA4MAC_FPS:-1}"' TELEMETRY=1 ;;
     *) break ;;
@@ -37,9 +42,12 @@ while [ $# -gt 0 ]; do
 done
 SRC=${1:-$MINA4MAC_GAME_DIR}
 APP=${MINA4MAC_APP:-build/Noita.app}
+GAME_BUILD=""
 
 # The runtime is written against the Jan 25 2025 build of the game, from GOG or Steam (tools/pe.py BUILDS):
-# check the binaries it recompiles.
+# check the binaries it recompiles. A --setup-app bundle has no install on the packaging machine (and
+# none in CI), so there is nothing to check: the wizard checks the user's copy on their machine.
+if [ $SETUP = 0 ]; then
 sha() { [ -f "$SRC/$1" ] || { echo "no Noita install at $SRC ($1 missing)"; exit 1; }; shasum -a 256 "$SRC/$1" | cut -d' ' -f1; }
 EXE_SHA=$(sha noita.exe)
 case $EXE_SHA in
@@ -51,6 +59,7 @@ esac
     { echo "$SRC/msvcp120.dll is not the supported build"; exit 1; }
 [ -f "$SRC/data/data.wak" ] || { echo "no Noita install at $SRC (data/data.wak missing)"; exit 1; }
 SRC=$(cd "$SRC" && pwd)
+fi
 made_here() {  # made by this script (NoitamacGameDir: before the project was renamed)
     local k; for k in Mina4macGameDir NoitamacGameDir; do
         /usr/libexec/PlistBuddy -c "Print :$k" "$APP/Contents/Info.plist" >/dev/null 2>&1 && return 0
@@ -60,7 +69,7 @@ if [ -e "$APP" ] && ! made_here; then
     echo "refusing to overwrite $APP: it wasn't made by this script"; exit 1
 fi
 
-if [ $BUILD = 1 ]; then
+if [ $BUILD = 1 ] && [ $SETUP = 0 ]; then
     export MINA4MAC_GAME_DIR="$SRC"  # tools/pe.py reads the modules from here
     # Cached analysis (discover.pkl, regsum.pkl, ...) is for one noita.exe: drop it when the exe changes.
     [ "$(cat build/noita/exe.sha256 2>/dev/null)" = "$EXE_SHA" ] || rm -rf build/noita
@@ -70,18 +79,34 @@ if [ $BUILD = 1 ]; then
     done
     uv run tools/build_all.py ${MINA4MAC_BUILD_ARGS:-}
 fi
+if [ $SETUP = 0 ]; then
 [ -x build/mina4mac ] || { echo "build/mina4mac is missing (run without --no-build)"; exit 1; }
+fi
 
 TMP="$APP.tmp"
 rm -rf "$TMP"
 mkdir -p "$TMP/Contents/MacOS" "$TMP/Contents/Frameworks" "$TMP/Contents/Resources"
 C="$TMP/Contents"
+if [ $SETUP = 0 ]; then
 cp build/mina4mac "$C/MacOS/mina4mac"
 sdl=$(otool -L build/mina4mac | awk '/libSDL2/ {print $1}')
 cp -L "$sdl" "$C/Frameworks/"
 chmod u+w "$C/Frameworks/$(basename "$sdl")"
 install_name_tool -id "@executable_path/../Frameworks/$(basename "$sdl")" "$C/Frameworks/$(basename "$sdl")"
 install_name_tool -change "$sdl" "@executable_path/../Frameworks/$(basename "$sdl")" "$C/MacOS/mina4mac"
+fi
+# A setup app bundles SDL itself (dylibs for the runtime, headers+lib for the wizard's build): the
+# binary it builds on the user's machine gets its SDL paths rewritten to Frameworks by first_run.sh.
+if [ $SETUP = 1 ]; then
+sdl_prefix=$(brew --prefix sdl2)
+sdl=$(ls "$sdl_prefix"/lib/libSDL2*.dylib | head -1)
+mkdir -p "$C/Resources/pipeline/sdl/include" "$C/Resources/pipeline/sdl/lib"
+cp -R "$sdl_prefix"/include/. "$C/Resources/pipeline/sdl/include/"
+cp -L "$sdl" "$C/Resources/pipeline/sdl/lib/"
+cp -L "$sdl" "$C/Frameworks/"
+chmod u+w "$C/Frameworks/$(basename "$sdl")"
+install_name_tool -id "@executable_path/../Frameworks/$(basename "$sdl")" "$C/Frameworks/$(basename "$sdl")"
+fi
 # Homebrew's sdl2 is sdl2-compat, which dlopens SDL3 at runtime (not an otool dependency); among other places it
 # looks for @loader_path/libSDL3.dylib, so that is where SDL3 goes.
 if strings "$sdl" | grep -q '@loader_path/libSDL3.dylib'; then
@@ -93,31 +118,37 @@ if strings "$sdl" | grep -q '@loader_path/libSDL3.dylib'; then
     install_name_tool -id "@loader_path/libSDL3.dylib" "$C/Frameworks/libSDL3.dylib"
 fi
 fmod=no
-if [ -f build/fmod_api/lib/libfmodstudio.dylib ]; then
+# FMOD and Steamworks dylibs are proprietary: never bundled into a distributable --setup-app.
+if [ $SETUP = 0 ] && [ -f build/fmod_api/lib/libfmodstudio.dylib ]; then
     cp build/fmod_api/lib/libfmod.dylib build/fmod_api/lib/libfmodstudio.dylib "$C/Frameworks/"
     fmod=yes
 fi
 steam=no
-if [ "$GAME_BUILD" = Steam ] && [ -f build/steam_api/libsteam_api.dylib ]; then
+if [ $SETUP = 0 ] && [ "$GAME_BUILD" = Steam ] && [ -f build/steam_api/libsteam_api.dylib ]; then
     cp build/steam_api/libsteam_api.dylib "$C/Frameworks/"
     steam=yes
 fi
 # The app icon: GOG's (in app/), else the window icon both builds ship (noita.exe has no icon resources).
 # icns needs a standard size, hence -z.
+if [ $SETUP = 0 ]; then
 for icon in "$SRC"/goggame-*.ico "$SRC"/app/goggame-*.ico "$SRC"/data/icon.bmp ""; do [ -f "$icon" ] && break; done
 [ -z "$icon" ] || sips -z 256 256 -s format icns "$icon" --out "$C/Resources/Noita.icns" >/dev/null ||
     echo "warning: couldn't convert $icon to an app icon"
+fi
 
 # The bundle's executable: point the launcher at the install, keep the display awake (with it asleep,
 # SDL_GL_SwapWindow blocks on vsync) and log to ~/Library/Logs. MINA4MAC_GAME_DIR/MINA4MAC_* from the environment win.
-q=$(printf %q "$SRC")
+if [ $SETUP = 0 ]; then q=$(printf %q "$SRC"); else q=""; fi
 cat >"$C/MacOS/Noita" <<EOF
 #!/bin/bash
 # Generated by mina4mac's tools/package_app.sh.
 C="\$(cd "\$(dirname "\$0")/.." && pwd)"
-GAME=$q  # the install this app was built from
-export MINA4MAC_GAME_DIR="\${MINA4MAC_GAME_DIR:-\$GAME}"
-if [ ! -f "\$MINA4MAC_GAME_DIR/noita.exe" ]; then
+GAME=$q  # the install this app was built from (empty in a --setup-app bundle)
+[ -n "\$GAME" ] && export MINA4MAC_GAME_DIR="\${MINA4MAC_GAME_DIR:-\$GAME}"
+BIN="\$C/MacOS/mina4mac"
+[ -x "\$BIN" ] || BIN="\$C/Resources/pipeline/build/mina4mac"  # setup app: the wizard builds it
+D="\${MINA4MAC_GAME_DIR:-\$HOME/Games/Noita}"
+if [ ! -f "\$D/noita.exe" ] || [ ! -x "\$BIN" ]; then
     PIPE="\$C/Resources/pipeline"
     if [ -x "\$PIPE/tools/first_run.sh" ]; then
         # Guided first-run setup, the published-app path: deps, game files, sound, build. It records the
@@ -128,7 +159,7 @@ if [ ! -f "\$MINA4MAC_GAME_DIR/noita.exe" ]; then
         g=\$(sed -nE 's/^MINA4MAC_GAME_DIR=//p' "\$HOME/.mina4macrc" | tail -1)
         [ -n "\$g" ] && export MINA4MAC_GAME_DIR="\$g"
     else
-        /usr/bin/osascript -e "display alert \"Noita install not found\" message \"No noita.exe in \$MINA4MAC_GAME_DIR. Rebuild the app with tools/package_app.sh.\"" >/dev/null
+        /usr/bin/osascript -e "display alert \"Noita install not found\" message \"No noita.exe in \$D. Rebuild the app with tools/package_app.sh.\"" >/dev/null
         exit 1
     fi
 fi
@@ -141,7 +172,7 @@ for i in 4 3 2 1; do  # keep the last 5 launches' logs (a crash, a playtest): mi
     [ -f "\$LOG.\$i" ] && mv -f "\$LOG.\$i" "\$LOG.\$((i + 1))"
 done
 [ -f "\$LOG" ] && mv -f "\$LOG" "\$LOG.1"
-exec /usr/bin/caffeinate -d -u "\$C/MacOS/mina4mac" "\$@" >"\$LOG" 2>&1
+exec /usr/bin/caffeinate -d -u "\$BIN" "\$@" >"\$LOG" 2>&1
 EOF
 chmod +x "$C/MacOS/Noita"
 
@@ -152,6 +183,17 @@ if [ $BUNDLE = 1 ]; then
     rsync -a --exclude build --exclude __pycache__ --exclude .git --exclude '*.pkl' --exclude '*.profraw' \
         tools runtime docs pyproject.toml uv.lock "$C/Resources/pipeline/"
     rsync -a --exclude .git third_party/luajit "$C/Resources/pipeline/third_party/"
+fi
+if [ $SETUP = 1 ]; then
+    # A CPython 3.13 venv with the pipeline's three deps (capstone, pefile, unicorn), so a clean machine
+    # builds with neither uv nor a system python. uv's standalone CPython is relocatable.
+    pyu=$(uv python find 3.13 2>/dev/null) || { echo "no CPython 3.13 for the bundle: uv python install 3.13"; exit 1; }
+    pyroot=$(cd "$(dirname "$pyu")/.." && pwd)  # uv python find gives bin/python3; bundle the install root
+    rm -rf "$C/Resources/pipeline/tools/python"
+    mkdir -p "$C/Resources/pipeline/tools"
+    cp -R "$pyroot" "$C/Resources/pipeline/tools/python"
+    "$C/Resources/pipeline/tools/python/bin/python3" -m venv "$C/Resources/pipeline/venv"
+    "$C/Resources/pipeline/venv/bin/pip" install -q capstone pefile unicorn
 fi
 
 cat >"$C/Info.plist" <<EOF
@@ -170,13 +212,14 @@ cat >"$C/Info.plist" <<EOF
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>Mina4macGameDir</key><string>$(sed 's/&/\&amp;/g; s/</\&lt;/g' <<<"$SRC")</string>
+    <key>Mina4macGameDir</key><string>$(if [ $SETUP = 0 ]; then sed 's/&/\&amp;/g; s/</\&lt;/g' <<<"$SRC"; fi)</string>
 </dict>
 </plist>
 EOF
 
 # install_name_tool invalidated the linker's ad-hoc signatures; Apple silicon won't run unsigned code.
-codesign -s - -f "$C/Frameworks/"*.dylib "$C/MacOS/mina4mac"
+codesign -s - -f "$C/Frameworks/"*.dylib
+if [ $SETUP = 0 ]; then codesign -s - -f "$C/MacOS/mina4mac"; fi
 codesign -s - -f "$TMP"
 rm -rf "$APP"
 mv "$TMP" "$APP"

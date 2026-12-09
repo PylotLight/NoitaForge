@@ -28,6 +28,20 @@ manifests — no derived artifacts). A clean machine then needs no repo clone:
   binary that contains them. The runtime is built on the user's machine from their licensed
   `noita.exe` (pinned by sha, so identical input for every user of that build, but their copy).
 
+## Image builds on DLP-managed machines
+
+Observed 2026-12-09: on a machine with Forcepoint DLP, `hdiutil create` was intercepted --
+a disk image counts as removable media, so copying the bundle into it tripped containment
+("files have been contained…"): the process hung and a partial `.dmg` was left on disk.
+The response is not to fight the agent:
+
+- **CI is the canonical image builder.** `.github/workflows/release.yml` runs on a GitHub
+  runner (no DLP agent), packages the setup app and attaches the DMG to the tagged release.
+- **Local testing never mounts an image.** The `.app` bundle in `build/` runs directly; the
+  wizard's first-run path is tested against it (bundled venv + SDL, build into the bundle).
+- `tools/make_dmg.sh` remains for machines without a DLP agent (and for CI's convenience);
+  its header carries the warning.
+
 ## Remaining release steps (not done yet)
 
 1. **Bundle the interpreter:** a CPython 3.13 (arm64) with capstone/pefile/unicorn inside
