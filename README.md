@@ -75,10 +75,10 @@ ways to get it:
 
   ```sh
   brew install innoextract
-  innoextract --gog -d ~/Games/Noita ~/Downloads/setup_noita_*.exe
+  innoextract --gog -d "$HOME/Library/Application Support/mina4mac/game" ~/Downloads/setup_noita_*.exe
   ```
 
-  The game folder is `~/Games/Noita`, or `~/Games/Noita/app` if innoextract put the files in an `app` subfolder:
+  The game folder is the app-managed default (`~/Library/Application Support/mina4mac/game`), or its `app` subfolder if innoextract put the files there:
   use whichever one contains `noita.exe`.
 - **From Steam**, on the Mac itself (Steam won't install Noita on a Mac, but it downloads the Windows files): in
   Terminal, run `open steam://open/console`, and in the Console tab that opens in Steam, run
@@ -86,10 +86,10 @@ ways to get it:
   `~/Library/Application Support/Steam/`); copy that folder somewhere permanent, since Steam may clean it up:
 
   ```sh
-  ditto ~/Library/Application\ Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101 ~/Games/Noita
+  ditto ~/Library/Application\ Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101 "$HOME/Library/Application Support/mina4mac/game"
   ```
 
-  (Use the folder Steam printed if it's a different one.) The game folder is `~/Games/Noita`.
+  (Use the folder Steam printed if it's a different one.) The wizard copies it to the app-managed default game folder.
 
 Keep this folder where it is: the app runs the game from it.
 
@@ -191,7 +191,7 @@ in bug reports.
 
 `docs/PLAN.md` and `docs/PLAN2.md` describe the design and record the history. The tools read the game install in
 place, from `$MINA4MAC_GAME_DIR` (resolved the same way everywhere: the env or the deprecated `NOITA_DIR`, then
-`.mina4macrc`, then `$HOME/Games/Noita`).
+`.mina4macrc`, then the app-managed default, `~/Library/Application Support/mina4mac/game`).
 `tools/mina4mac.sh build` (the native engine, `build/engine build`) builds `build/mina4mac` with ThinLTO (about 2 and a
 half minutes cold; `--lto off` skips it), and `tools/check.sh` runs the verification sequence. `tools/determinism.sh run`
 checks world generation against the Wine build without clicks. The build first runs the engine's regsum analysis, which

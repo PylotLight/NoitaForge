@@ -109,12 +109,12 @@ steam_download() {  # The user's logged-in Steam client does the download throug
                 printf '@@steamclosed\n' >&3
                 GAME=$d; DEPOT=1; return 0
             done
-            if [ $((waited % 60)) = 0 ]; then
-                size=$(du -sm "${STEAM_DEPOT_DIRS[0]}" "${STEAM_DEPOT_DIRS[1]}" 2>/dev/null | awk '{s+=$1} END {print s}')
-                sig="watching the download..."
-                [ -n "$size" ] && sig="download in progress: ${size} MB so far"
-                [ "$sig" != "$last" ] && { printf '@@steamstat %s\n' "$sig" >&3; last=$sig; }
-            fi
+            # live tracker: re-measure every tick and report whenever the size moves, so the
+            # window's status line tracks the download instead of sitting static
+            size=$(du -sm "${STEAM_DEPOT_DIRS[0]}" "${STEAM_DEPOT_DIRS[1]}" 2>/dev/null | awk '{s+=$1} END {print s}')
+            sig="watching the download..."
+            [ -n "$size" ] && [ "$size" -gt 0 ] 2>/dev/null && sig="download in progress: ${size} MB so far"
+            if [ "$sig" != "$last" ]; then printf '@@steamstat %s\n' "$sig" >&3; last=$sig; fi
             read -r -t 5 sig || sig=""   # doubles as the loop sleep; "done" = the Continue button
             if [ "$sig" = "done" ]; then
                 printf '@@steamstat %s\n' "continue pressed: no depot on disk yet -- still watching" >&3
@@ -211,13 +211,17 @@ say "deps ok (clang; engine: $ENGINE)"
 # --- 2. game files: the user's own licensed install, pinned-build checked ----------------------------
 . "$PIPE/tools/mina4mac_env.sh" 2>/dev/null || true
 GAME=${GAME_ARG:-${MINA4MAC_GAME_DIR:-}}
+# Where a downloaded copy becomes permanent: under the app's support dir, not ~/Games. Steam may
+# clean its download caches at any time, and modders who keep their own install just point
+# MINA4MAC_GAME_DIR at it -- the app never needs a user-visible game folder of its own.
+GAME_PERSIST="$HOME/Library/Application Support/mina4mac/game"
 progress game running
 # A GOG offline installer given up front: unpack it (the download itself needs your gog.com
 # account, so it stays with you) instead of asking for a folder afterwards.
 if [ -n "$GOG_ARG" ]; then
     command -v innoextract >/dev/null 2>&1 || die "innoextract missing: brew install innoextract"
     [ -f "$GOG_ARG" ] || die "no file at $GOG_ARG"
-    GOG_TARGET=${GAME_ARG:-$HOME/Games/Noita}
+    GOG_TARGET=${GAME_ARG:-$GAME_PERSIST}
     say "unpacking $GOG_ARG into $GOG_TARGET"
     innoextract -e "$GOG_TARGET" "$GOG_ARG" || die "innoextract failed"
     GAME=$GOG_TARGET
@@ -237,10 +241,10 @@ if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ -z "$GOG_ARG" ]; then
     fi
 fi
 # Depots are download caches Steam/steamcmd may clean: move the chosen one somewhere permanent.
-if [ "$DEPOT" = 1 ] && [ ! -f "$HOME/Games/Noita/noita.exe" ]; then
-    say "copying the depot to $HOME/Games/Noita (download caches get cleaned)"
-    ditto "$GAME" "$HOME/Games/Noita" || die "ditto failed"
-    GAME="$HOME/Games/Noita"
+if [ "$DEPOT" = 1 ] && [ ! -f "$GAME_PERSIST/noita.exe" ]; then
+    say "copying the depot to $GAME_PERSIST (Steam may clean its download caches)"
+    ditto "$GAME" "$GAME_PERSIST" || die "ditto failed"
+    GAME="$GAME_PERSIST"
 fi
 if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
     say "no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed."
@@ -257,13 +261,15 @@ if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
         command -v innoextract >/dev/null 2>&1 || die "innoextract missing: brew install innoextract"
         GOG_PICK=$(pick_file "Noita's GOG offline installer (.exe or .zip)")
         [ -f "$GOG_PICK" ] || die "no file at '$GOG_PICK'"
-        innoextract -e "$HOME/Games/Noita" "$GOG_PICK" || die "innoextract failed"
-        GAME="$HOME/Games/Noita" ;;
+        innoextract -e "$GAME_PERSIST" "$GOG_PICK" || die "innoextract failed"
+        GAME="$GAME_PERSIST" ;;
     *) die "setup stopped: no game source chosen (re-run this app when you are ready)" ;;
     esac
 fi
 progress game done
-build=$("$ENGINE" game-build 2>/dev/null) || build=""
+# Pass the game dir explicitly: the engine resolves env -> rc -> default on its own, and with no
+# rc on a fresh machine it would look at the default dir and reject a perfectly good build.
+build=$(MINA4MAC_GAME_DIR="$GAME" "$ENGINE" game-build 2>/dev/null) || build=""
 case $build in
     gog|steam) say "game: $GAME (supported $build build, Jan 25 2025)" ;;
     *)

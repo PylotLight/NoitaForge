@@ -37,7 +37,7 @@ flowchart TD
 | CLI face | `mina4mac.sh`: `run`, `doctor`, `mod`, `save`, `bench`, `ab`, `steam` | `tools/mina4mac.sh` |
 | Wizard | the wizard: deps → game → sound → steam → build → repoint SDL → sign | `tools/first_run.sh` (the only thing both faces drive) |
 | Build | the native engine: discovery, memorder audit, regsum summaries, lifter, bridge generators, compile+link; parity-checked against the Python reference (`tools/engine_parity.sh`) | `engine/`, built by `tools/build_engine.sh` |
-| Assets | your licensed copy: GOG or Steam, Jan 25 2025 build; **never redistributed** | `~/Games/Noita` (recorded in `~/.mina4macrc`) |
+| Assets | your licensed copy: GOG or Steam, Jan 25 2025 build; **never redistributed** | app-managed default under `~/Library/Application Support/mina4mac/game` (recorded in `~/.mina4macrc`) |
 | Persistence | game dir, saves/mod config, launch logs, step progress | `~/.mina4macrc`, `~/Library/Application Support/mina4mac/…`, `~/Library/Logs/mina4mac.log*` + `~/Library/Logs/mina4mac/setup.log`, `build/wizard_progress.tsv` |
 | Ship | setup-app bundle (pipeline + native engine + SDL, no derived binary, no interpreter), DMG via CI | `tools/package_app.sh --setup-app`, `.github/workflows/release.yml` |
 
@@ -63,7 +63,7 @@ automates both sides of them.
    `MINA4MAC_NONINTERACTIVE=1 MINA4MAC_GAME_DIR=/tmp/empty tools/first_run.sh`
    prints the exact commands for what is missing and exits 1 — the same guidance the window shows.
 4. **Cold build, end to end** (≈7 min): in the glass window press *Set up Noita*, or
-   `MINA4MAC_PIPELINE=$PWD tools/first_run.sh --game-dir ~/Games/Noita --yes`.
+   `MINA4MAC_PIPELINE=$PWD tools/first_run.sh --game-dir "$GAME" --yes`.
 5. **Clean machine**: tag `v*` → CI builds the DMG (your Forcepoint DLP blocks local `hdiutil`);
    install on a Mac without the repo or the game and repeat step 2.
 

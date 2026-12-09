@@ -3,7 +3,7 @@
 # around a script that exists; nothing here adds behavior of its own, so what you see in
 # the usage text is exactly what runs. Scripts resolve the game dir themselves via
 # tools/mina4mac_env.sh (env MINA4MAC_GAME_DIR or the NOITA_DIR alias, then .mina4macrc,
-# then $HOME/Games/Noita).
+# then the app-managed default under ~/Library/Application Support/mina4mac/game).
 set -euo pipefail
 
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
