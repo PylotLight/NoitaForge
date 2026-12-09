@@ -53,7 +53,7 @@ func run(_ args: [String], cwd: String? = nil, extraEnv: [String: String]? = nil
         p.environment = e
     }
     var inPipe: Pipe?
-    if let stdin { inPipe = Pipe(); p.standardInput = inPipe }
+    if stdin != nil { inPipe = Pipe(); p.standardInput = inPipe }
     let out = Pipe(), err = Pipe()
     if capture { p.standardOutput = out; p.standardError = err }
     do { try p.run() } catch { die("spawn \(args[0]) failed: \(error.localizedDescription)") }
@@ -642,6 +642,7 @@ func stepInstall() {
         <key>CFBundlePackageType</key><string>APPL</string>
         <key>CFBundleShortVersionString</key><string>\(version)</string>
         <key>CFBundleVersion</key><string>1</string>
+        <key>LSMinimumSystemVersion</key><string>14.0</string>
         <key>NSHighResolutionCapable</key><true/>
     </dict>
     </plist>

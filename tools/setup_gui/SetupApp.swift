@@ -662,7 +662,7 @@ struct ContentView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             Color.clear.frame(height: 1).id("end")
                         }
-                        .onChange(of: s.log.count) { _ in proxy.scrollTo("end", anchor: .bottom) }
+                        .onChange(of: s.log.count) { proxy.scrollTo("end", anchor: .bottom) }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
