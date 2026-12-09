@@ -143,10 +143,17 @@ func computeRegsum(_ mod: String, _ dis: Dis) -> [String: RegsumSummary] {
     let extern = externSummaries(mod, dis, cache: [:])
     let prog = Program(mod, dis)
     prog.syncOverride = "full"
-    var facts: [UInt32: RegsumFacts] = [:]
-    for a in startsOf(prog) {
-        let lf = FnLifter(prog, a)
-        if let (_, f) = try? lf.lift(facts: true), let f { facts[a] = f }
+    let starts = startsOf(prog)
+    var facts = [UInt32: RegsumFacts](minimumCapacity: starts.count)
+    // Each lift reads only its own body and writes only its own facts, so the pass runs across
+    // all cores (workers decode through their own capstone handle); the solve is the only
+    // sequential step left.
+    let lock = NSLock()
+    DispatchQueue.concurrentPerform(iterations: starts.count) { i in
+        let lf = FnLifter(prog, starts[i])
+        if let (_, f) = try? lf.lift(facts: true), let f {
+            lock.lock(); facts[starts[i]] = f; lock.unlock()
+        }
     }
     return regsumSolve(facts, extern)
 }

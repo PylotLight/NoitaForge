@@ -49,7 +49,16 @@ enum Line {
 final class Program {
     let module: String
     let img: Image
-    let dis: Dis
+    private let ownerDis: Dis
+    // The capstone handle is not thread-safe, and the register-preservation pass lifts across
+    // all cores: the main thread keeps the handle it was given, worker threads get their own.
+    var dis: Dis {
+        if Thread.isMainThread { return ownerDis }
+        if let d = Thread.current.threadDictionary["noitaforge.dis.\(module)"] as? Dis { return d }
+        let d = Dis()
+        Thread.current.threadDictionary["noitaforge.dis.\(module)"] = d
+        return d
+    }
     var insns: [UInt32: (size: UInt32, mn: String, op: String)] = [:]
     var jumpTables: [UInt32: (tbl: UInt32, targets: [UInt32])] = [:]
     var allStarts: Set<UInt32> = []
@@ -69,7 +78,7 @@ final class Program {
 
     init(_ module: String = "noita", _ dis: Dis) {
         self.module = module
-        self.dis = dis
+        self.ownerDis = dis
         img = loadImage(module)
         let disc = loadOrDiscover(module, dis)
         insns = disc.insns
