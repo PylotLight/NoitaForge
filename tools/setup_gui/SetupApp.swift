@@ -23,6 +23,14 @@ enum WizQ {
     }
 }
 
+// An optional extra the user has to download themselves (FMOD, the Steamworks dylib): the card
+// explains what the file is and why it is not bundled, links the download page, and defers the
+// picker until the user is ready -- a bare open panel with no story leaves the user guessing.
+struct Explain: Identifiable {
+    let id = UUID()
+    let title, body, url, ext: String
+}
+
 // The wizard's real execution order, so the checklist lights up in the sequence the user lives it:
 // get the game, build the runtime, then the optional extras.
 let kSteps: [Step] = [
@@ -38,6 +46,7 @@ final class Setup: ObservableObject {
     @Published var log = ""
     @Published var running = false
     @Published var question: WizQ? = nil
+    @Published var explainQ: Explain? = nil
     // The raw wizard output is a debug view, not the face of the app: hidden unless asked for,
     // and shown automatically when the wizard exits non-zero (that is when it is wanted).
     // The window follows: snug around the card when hidden, wide when the log is beside it.
@@ -164,12 +173,16 @@ final class Setup: ObservableObject {
             guard parts.count == 3, let pct = Double(parts[0]) else { return }
             buildProg = pct / 100.0
             buildStage = "\(parts[1]) · \(parts[2])"
+        case "explain":
+            let parts = payload.components(separatedBy: "||")
+            guard parts.count >= 4 else { return }
+            explainQ = Explain(title: parts[0], body: parts[1], url: parts[2], ext: parts[3])
         case "pickdir":
             event("choosing: \(payload)")
-            pickDirectories { [weak self] in self?.answer($0) }
+            pickDirectories(message: payload, emptyOnCancel: true) { [weak self] in self?.answer($0) }
         case "pickfile":
             event("choosing: \(payload)")
-            pickFiles([]) { [weak self] in self?.answer($0) }
+            pickFiles([], message: payload, emptyOnCancel: true) { [weak self] in self?.answer($0) }
         default:
             break
         }
@@ -177,6 +190,7 @@ final class Setup: ObservableObject {
 
     func answer(_ s: String) {  // one line back to the wizard's stdin
         question = nil
+        explainQ = nil
         guard let w = wstdin, let d = (s + "\n").data(using: .utf8) else { return }
         w.write(d)
     }
@@ -224,6 +238,7 @@ final class Setup: ObservableObject {
                 self?.running = false
                 self?.runStart = nil
                 self?.question = nil
+                self?.explainQ = nil
                 self?.steamCmd = nil
                 if t.terminationStatus != 0 { self?.showLog = true }  // a failure wants its raw output
                 self?.event("wizard exit \(t.terminationStatus)")
@@ -239,16 +254,23 @@ final class Setup: ObservableObject {
         if let u = URL(string: url) { NSWorkspace.shared.open(u) }
     }
 
-    func pickDirectories(_ done: @escaping (String) -> Void) {
+    // emptyOnCancel: the wizard blocks on our reply, so a cancelled panel must answer with an
+    // empty line (the wizard reads that as "skip") instead of hanging forever. Menu pickers
+    // that merely start a run stay silent on cancel.
+    func pickDirectories(message: String = "", emptyOnCancel: Bool = false, _ done: @escaping (String) -> Void) {
         let p = NSOpenPanel()
         p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false; p.canCreateDirectories = true
+        p.prompt = "Choose"; if !message.isEmpty { p.message = message }
         if p.runModal() == .OK, let u = p.url { event("picked dir: \(u.path)"); done(u.path) }
+        else if emptyOnCancel { event("picker cancelled"); done("") }
     }
-    func pickFiles(_ exts: [String], _ done: @escaping (String) -> Void) {
+    func pickFiles(_ exts: [String], message: String = "", emptyOnCancel: Bool = false, _ done: @escaping (String) -> Void) {
         let p = NSOpenPanel()
         p.canChooseDirectories = false; p.canChooseFiles = true; p.allowsMultipleSelection = false
         if !exts.isEmpty { p.allowedContentTypes = exts.compactMap { UTType(filenameExtension: $0) } }
+        p.prompt = "Choose"; if !message.isEmpty { p.message = message }
         if p.runModal() == .OK, let u = p.url { event("picked file: \(u.path)"); done(u.path) }
+        else if emptyOnCancel { event("picker cancelled"); done("") }
     }
 }
 
@@ -381,6 +403,22 @@ struct ContentView: View {
                             }
                             Text(s.steamStat).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             GlassButton(title: "I'm done — continue", system: "checkmark.circle", action: { s.answer("done") })
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else if let ex = s.explainQ {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(ex.title).font(.system(size: 13, weight: .semibold))
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text(ex.body).font(.system(size: 11)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            GlassButton(title: "Open the download page", system: "globe",
+                                        action: { s.open(ex.url) })
+                            GlassButton(title: "Choose the downloaded file…", system: "doc.badge.plus",
+                                        action: { s.pickFiles([ex.ext], message: ex.title, emptyOnCancel: true) { p in s.answer(p) } },
+                                        primary: true)
+                            GlassButton(title: "Skip for now", system: "xmark.circle",
+                                        action: { s.answer("") })
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)

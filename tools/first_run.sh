@@ -53,7 +53,8 @@ progress() {  # progress <step> <status>: machine-readable twin of say(), for a 
 # stdin/stdout (it owns both pipes and renders the question natively inside its own window),
 # a TTY prompts on the terminal, and a headless run without either falls back to macOS
 # dialogs. Protocol lines: "@@confirm <q>", "@@text <q>", "@@pickdir <q>", "@@pickfile <q>",
-# "@@choice <prompt>||<option>||<option>..."; the answer comes back one line on stdin.
+# "@@choice <prompt>||<option>||<option>...", "@@explain <title>||<body>||<url>||<ext>";
+# the answer comes back one line on stdin.
 PROTOCOL=${NOITAFORGE_GUI_PROTOCOL:-0}
 ask()  {  # ask <question> -> answer on stdout
     if [ "$PROTOCOL" = 1 ]; then
@@ -79,6 +80,21 @@ pick_file() {  # pick_file <question> -> POSIX path
         printf '@@pickfile %s\n' "$1" >&3; read -r REPLY || REPLY=""; echo "$REPLY"
     elif [ -t 0 ]; then ask "$1"; else
         /usr/bin/osascript -e "POSIX path of (choose file with prompt \"$1\")"; fi
+}
+explain() {  # explain <title> <body> <url> <ext> -> chosen path, "" to skip
+    # For the extras a user has to download themselves (account-gated, never redistributable):
+    # the GUI shows an explaining card with the download page beside the picker; the CLI tells
+    # the same story and reads a path. An empty answer means "skip".
+    if [ "$PROTOCOL" = 1 ]; then
+        printf '@@explain %s||%s||%s||%s\n' "$1" "$2" "$3" "$4" >&3
+        read -r REPLY || REPLY=""; echo "$REPLY"
+    else
+        say "$1"
+        say "$2"
+        say "Download page: $3"
+        read -r -p "first-run: path to the $4, or Enter to skip " REPLY || REPLY=""
+        echo "$REPLY"
+    fi
 }
 
 # --- game-acquisition helpers -------------------------------------------------------------------------
@@ -232,7 +248,7 @@ if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ -z "$GOG_ARG" ]; then
     for d in "${STEAM_DEPOT_DIRS[@]}"; do
         [ -f "$d/noita.exe" ] || continue
         say "Steam depot copy already on disk at $d"
-        if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "use it as the game dir?"; then GAME=$d; DEPOT=1; fi
+        if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "Use this downloaded copy as your Noita game folder?"; then GAME=$d; DEPOT=1; fi
         break
     done
     # --steam-depot: the explicit request for the Steam route (the GUI's "Download via Steam").
@@ -255,11 +271,11 @@ if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
         steam_installed || die "Steam does not appear to be installed on this Mac: install it from steam.com, or re-run and pick another route"
         steam_download || die "Steam download did not complete; re-run this app to try again" ;;
     dir)
-        GAME=$(pick_dir "Folder holding Noita's Windows files (with noita.exe)")
+        GAME=$(pick_dir "Choose the folder that contains Noita's files (the one with noita.exe)")
         [ -f "$GAME/noita.exe" ] || die "no noita.exe in '$GAME'" ;;
     gog)
         command -v innoextract >/dev/null 2>&1 || die "innoextract missing: brew install innoextract"
-        GOG_PICK=$(pick_file "Noita's GOG offline installer (.exe or .zip)")
+        GOG_PICK=$(pick_file "Choose Noita's GOG offline installer (.exe or .zip)")
         [ -f "$GOG_PICK" ] || die "no file at '$GOG_PICK'"
         innoextract -e "$GAME_PERSIST" "$GOG_PICK" || die "innoextract failed"
         GAME="$GAME_PERSIST" ;;
@@ -329,7 +345,7 @@ fi
 
 # --- 4. sound (optional): FMOD dylibs from a user-owned installer -----------------------------------
 if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
-    say "sound is optional (silent stub without it). FMOD needs your own Mac installer from fmood.com."
+    say "sound is optional (silent stub without it). FMOD needs your own Mac installer from fmod.com."
     if [ -n "$FMOD_ARG" ]; then
         [ -f "$FMOD_ARG" ] || die "no file at $FMOD_ARG"
         "$PIPE/tools/setup_fmod.sh" "$FMOD_ARG" || die "setup_fmod failed"
@@ -337,12 +353,19 @@ if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
     elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
         say "sound: skipped (silent stub; run tools/setup_fmod.sh <dmg> later for audio)"
         progress sound skipped
-    elif confirm "set up FMOD sound now?"; then
-        dmg=$(pick_file "fmodstudioapi201XXmac-installer.dmg")
-        if [ -f "$dmg" ]; then
+    else
+        dmg=$(explain "Add FMOD sound to Noita?" \
+            "Noita's music and sound effects run through FMOD Studio. Its Mac libraries ship inside an installer you download yourself: FMOD's licence requires a free account, so NoitaForge cannot bundle it. Open the download page, get the Mac installer (.dmg), then choose it here. Skipping is fine -- the game runs silent and everything else works." \
+            "https://www.fmod.com/download" dmg)
+        if [ -z "$dmg" ]; then
+            say "sound: skipped (silent stub; add audio later from the FMOD button under Advanced)"
+            progress sound skipped
+        elif [ -f "$dmg" ]; then
             "$PIPE/tools/setup_fmod.sh" "$dmg" && progress sound done || progress sound failed
-        else say "skipped (no dmg given)"; progress sound skipped; fi
-    else say "skipped"; progress sound skipped; fi
+        else
+            die "no file at $dmg"
+        fi
+    fi
 else say "sound: FMOD dylibs present"; progress sound done; fi
 
 # --- 5. Steam features (optional): your own Steamworks dylib, Steam builds only --------------
@@ -353,12 +376,19 @@ if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ]; 
     elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
         say "steam: offline (silent stub); pass --steam-dylib or run tools/setup_steam.sh later for Steam features"
         progress steam skipped
-    elif confirm "set up Steam features with your Steamworks dylib?"; then
-        dy=$(pick_file "libsteam_api.dylib from Steamworks SDK 1.57")
-        if [ -f "$dy" ]; then
+    else
+        dy=$(explain "Enable Steam features?" \
+            "Your Steam copy of Noita reaches Steam through Steamworks: achievements, the overlay and cloud saves. The Mac library it needs (libsteam_api.dylib) ships inside the Steamworks SDK, which is gated behind a free Steamworks account -- so NoitaForge cannot bundle it. If you have the SDK, choose libsteam_api.dylib from its redistributable_bin/osx folder. Skipping is fine: the game runs fully without Steam features." \
+            "https://partner.steamgames.com/downloads" dylib)
+        if [ -z "$dy" ]; then
+            say "steam: offline (add Steam features later from the Steam dylib button under Advanced)"
+            progress steam skipped
+        elif [ -f "$dy" ]; then
             "$PIPE/tools/setup_steam.sh" "$dy" && progress steam done || progress steam failed
-        else say "skipped (no dylib given)"; progress steam skipped; fi
-    else say "steam: offline"; progress steam skipped; fi
+        else
+            die "no file at $dy"
+        fi
+    fi
 else say "steam: dylib present, or GOG build (not needed)"; progress steam done; fi
 
 say "setup complete; launching Noita.app again starts the game."
