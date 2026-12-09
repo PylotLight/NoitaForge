@@ -155,6 +155,7 @@ func choice(_ prompt: String, _ opts: [String]) -> String {
 // ---------- arguments ----------
 var GAME_ARG = "", FMOD_ARG = "", GOG_ARG = "", STEAM_DYLIB = ""
 var STEAM_DEPOT = false, YES = false
+var PINNED_BUILD = ""  // gog|steam, from the engine's game-build check in stepGame
 var args = Array(CommandLine.arguments.dropFirst())
 var i = 0
 while i < args.count {
@@ -311,13 +312,169 @@ func stepGame() {
         say("(and leave any beta branch); GOG -> download the current offline installer from gog.com.")
         die("\(GAME)/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam)")
     }
+    PINNED_BUILD = build
     say("game: \(GAME) (supported \(build) build, Jan 25 2025)")
     try? FileManager.default.createDirectory(atPath: HOME + "/Library/Application Support/noitaforge", withIntermediateDirectories: true)
     try? (GAME + "\n").write(toFile: HOME + "/Library/Application Support/noitaforge/noita", atomically: true, encoding: .utf8)
     say("game dir recorded in ~/Library/Application Support/noitaforge/noita")
 }
-func stepSound() { die("port pending: sound") }
-func stepSteam() { die("port pending: steam") }
+// ---------- sound (port of setup_fmod.sh) ----------
+func installFmod(_ dmg: String) -> Bool {
+    guard fileExists(dmg) else {
+        say("no FMOD installer at \(dmg) (download the FMOD Engine for Mac from fmod.com)")
+        return false
+    }
+    // macOS hides protected folders (~/Downloads, ~/Desktop, ~/Documents) from apps without
+    // access; say so plainly instead of failing with a bare read error.
+    let fh = FileHandle(forReadingAtPath: dmg)
+    guard fh != nil, (try? fh?.read(upToCount: 1)) != nil else {
+        say("cannot read \(dmg): macOS hides protected folders (~/Downloads, ~/Desktop, ~/Documents)")
+        say("from apps without access. Grant it under System Settings > Privacy & Security >")
+        say("Files and Folders, or move the dmg somewhere else and pick it again.")
+        return false
+    }
+    let DST = ROOT + "/build/fmod_api"
+    if DST.hasPrefix(ROOT + "/") {
+        // inside a repo the destination must be gitignored (never commit FMOD)
+        if run(["/usr/bin/git", "check-ignore", "-q", DST], cwd: ROOT).code != 0 {
+            say("refusing: \(DST) is inside the repo but not gitignored")
+            return false
+        }
+    }
+    let mnt = NSTemporaryDirectory() + "fmod.XXXXXX" + String(UUID().uuidString.prefix(6))
+    try? FileManager.default.createDirectory(atPath: mnt, withIntermediateDirectories: true)
+    defer {
+        _ = run(["/usr/bin/hdiutil", "detach", "-quiet", mnt])
+        try? FileManager.default.removeItem(atPath: mnt)
+    }
+    let at = run(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noverify", "-mountpoint", mnt, dmg])
+    guard at.code == 0 else {
+        say("hdiutil could not mount \(dmg):")
+        say(at.out.trimmingCharacters(in: .whitespacesAndNewlines) + at.err)
+        return false
+    }
+    let api = mnt + "/FMOD Programmers API/api"
+    guard FileManager.default.fileExists(atPath: api) else {
+        say("\(dmg) has no 'FMOD Programmers API/api'")
+        return false
+    }
+    try? FileManager.default.createDirectory(atPath: DST + "/lib", withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(atPath: DST + "/inc", withIntermediateDirectories: true)
+    for (src, dst) in [(api + "/core/lib/libfmod.dylib", DST + "/lib/libfmod.dylib"),
+                       (api + "/studio/lib/libfmodstudio.dylib", DST + "/lib/libfmodstudio.dylib")] {
+        try? FileManager.default.removeItem(atPath: dst)
+        guard (try? FileManager.default.copyItem(atPath: src, toPath: dst)) != nil else {
+            say("copy failed: \(src)")
+            return false
+        }
+    }
+    for inc in [api + "/core/inc", api + "/studio/inc"] {
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath: inc) else { continue }
+        for f in files where f.hasSuffix(".h") {
+            try? FileManager.default.removeItem(atPath: DST + "/inc/" + f)
+            try? FileManager.default.copyItem(atPath: inc + "/" + f, toPath: DST + "/inc/" + f)
+        }
+    }
+    let hdr = (try? String(contentsOfFile: DST + "/inc/fmod_common.h", encoding: .utf8)) ?? ""
+    var version = ""
+    for line in hdr.split(separator: "\n") where line.hasPrefix("#define FMOD_VERSION 0x") {
+        version = String(line.dropFirst("#define FMOD_VERSION 0x".count)).trimmingCharacters(in: .whitespaces)
+    }
+    guard version.count == 6, version.hasPrefix("000201") else {
+        say("FMOD_VERSION 0x\(version): expected 2.01.x (0x000201xx)")
+        return false
+    }
+    for lib in ["libfmod.dylib", "libfmodstudio.dylib"] {
+        let arch = run(["/usr/bin/lipo", "-archs", DST + "/lib/" + lib]).out
+        guard arch.split(separator: " ").contains("arm64") else { say("\(lib) has no arm64 slice"); return false }
+    }
+    say("FMOD 0x\(version): \(dmg) -> \(DST)")
+    return true
+}
+
+func stepSound() {
+    if fileExists(ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
+        say("sound: FMOD dylibs present"); progress("sound", "done"); return
+    }
+    say("sound is required: FMOD's licence blocks bundling, so the Mac installer is a one-time download of yours (fmod.com, free account, FMOD Studio API 2.01.x).")
+    if !FMOD_ARG.isEmpty {
+        guard fileExists(FMOD_ARG) else { die("no file at \(FMOD_ARG)") }
+        guard installFmod(FMOD_ARG) else { die("setup_fmod failed") }
+        progress("sound", "done"); return
+    }
+    if YES || NI {
+        say("sound: skipped (silent stub; pick the FMOD dmg under Advanced later for audio)")
+        progress("sound", "skipped"); return
+    }
+    // Audio always: no skip. The card repeats until a real installer is chosen; closing the
+    // window stays the only way out.
+    var dmg = ""
+    while true {
+        dmg = explain("Set up sound now?",
+                      "Required: Noita's audio runs through FMOD Studio, and its licence blocks us from bundling the Mac libraries. Nothing has been downloaded for this step yet. Three steps: 1) open the download page and sign in (free account); 2) download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg); 3) choose that file here. The game plays silent until you do.",
+                      "https://www.fmod.com/download", "dmg", true)
+        if dmg == "__closed__" { die("window closed during the sound step") }
+        if dmg.isEmpty { say("sound is required: choose the FMOD installer when the card is ready"); continue }
+        if fileExists(dmg) { break }
+        say("no file at \(dmg); choose the FMOD installer")
+    }
+    if installFmod(dmg) { progress("sound", "done") } else { progress("sound", "failed") }
+}
+
+// ---------- Steam features (port of setup_steam.sh) ----------
+func installSteam(_ src: String) -> Bool {
+    guard fileExists(src) else { say("no file at \(src)"); return false }
+    let arch = run(["/usr/bin/lipo", "-archs", src]).out
+    guard arch.split(separator: " ").contains("arm64") else {
+        say("\(src) has no arm64 code (\(arch)): use the dylib from Steamworks SDK 1.52 or later")
+        return false
+    }
+    let syms = run(["/usr/bin/nm", "-gU", "-arch", "arm64", src]).out
+    let lines = syms.split(separator: "\n").map(String.init)
+    func has(_ s: String) -> Bool { lines.contains { $0.hasSuffix(" " + s) } }
+    guard has("SteamAPI_Init") || has("SteamAPI_InitSafe") else {
+        say("\(src) has neither SteamAPI_Init nor SteamAPI_InitSafe: not a Steamworks SDK mac library")
+        return false
+    }
+    for s in ["SteamInternal_FindOrCreateUserInterface", "SteamAPI_ManualDispatch_GetNextCallback"] where !has(s) {
+        say("\(src) has no \(s): not a Steamworks SDK redistributable mac library?")
+        return false
+    }
+    let dst = ROOT + "/build/steam_api"
+    try? FileManager.default.createDirectory(atPath: dst, withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(atPath: dst + "/libsteam_api.dylib")
+    guard (try? FileManager.default.copyItem(atPath: src, toPath: dst + "/libsteam_api.dylib")) != nil else {
+        say("copy failed: \(src)")
+        return false
+    }
+    say("libsteam_api (\(arch)): \(src) -> build/steam_api")
+    return true
+}
+
+func stepSteam() {
+    guard PINNED_BUILD == "steam", !fileExists(ROOT + "/build/steam_api/libsteam_api.dylib") else {
+        say("steam: dylib present, or GOG build (not needed)"); progress("steam", "done"); return
+    }
+    if !STEAM_DYLIB.isEmpty {
+        guard installSteam(STEAM_DYLIB) else { die("setup_steam failed") }
+        progress("steam", "done"); return
+    }
+    if YES || NI {
+        say("steam: offline (silent stub); pass --steam-dylib or pick the dylib under Advanced later for Steam features")
+        progress("steam", "skipped"); return
+    }
+    let dy = explain("Set up Steam features now?",
+                     "Optional: achievements, the overlay and cloud saves. You need one file, libsteam_api.dylib. 1) Open the download page -- the public SDK mirror needs no account; or sign in at partner.steamgames.com (free) and download the Steamworks SDK. 2) The Mac library is libsteam_api.dylib under redistributable_bin/osx -- inside the SDK zip that is sdk/redistributable_bin/osx. 3) Choose it here. Skipping plays fully offline.",
+                     "https://github.com/rlabrecque/SteamworksSDK/tree/main/redistributable_bin/osx", "dylib", false)
+    if dy.isEmpty {
+        say("steam: offline (add Steam features later from the Steam dylib button under Advanced)")
+        progress("steam", "skipped")
+    } else if fileExists(dy) {
+        if installSteam(dy) { progress("steam", "done") } else { progress("steam", "failed") }
+    } else {
+        die("no file at \(dy)")
+    }
+}
 func stepBuild() { die("port pending: build") }
 func stepInstall() { die("port pending: install") }
 
