@@ -147,8 +147,9 @@ cat >"$C/MacOS/NoitaForge" <<EOF
 C="\$(cd "\$(dirname "\$0")/.." && pwd)"
 GAME=$q  # the install this app was built from (empty in a --setup-app bundle)
 [ -n "\$GAME" ] && export NOITAFORGE_GAME_DIR="\${NOITAFORGE_GAME_DIR:-\$GAME}"
-BIN="\$C/Resources/pipeline/build/noitaforge"  # the wizard builds it there in every bundle kind
-[ -x "\$BIN" ] || BIN="\$C/MacOS/noitaforge"  # a distributable bundle may sit beside the launcher
+BIN="\$C/Resources/pipeline/build/noitaforge"  # the wizard builds it there in every bundle kind;
+# no fallback name beside the launcher: on a case-insensitive volume MacOS/noitaforge resolves to
+# the launcher script itself, and caffeinate would re-exec this script forever.
 GDIR=\$(cat "\$HOME/Library/Application Support/noitaforge/noita" 2>/dev/null | tr -d '\r\n')
 D="\${NOITAFORGE_GAME_DIR:-\${GDIR:-\$HOME/Library/Application Support/noitaforge/game}}"
 if [ ! -f "\$D/noita.exe" ] || [ ! -x "\$BIN" ]; then
