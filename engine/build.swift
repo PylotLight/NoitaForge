@@ -392,6 +392,12 @@ func engineBuild(_ args: [String]) {
     let r3 = runProc(link + common + launcherObjs + [luaLib] + sdlConfig("--libs")
         + ["-framework", "OpenGL", "-framework", "CoreVideo", "-o", launcher])
     guard r3.code == 0 else { fail("link noitaforge failed:\n" + String(r3.err.suffix(2000))) }
+    // Apple Silicon refuses to run an unsigned arm64 binary: anything leaving the linker is
+    // unrunnable until signed, so sign here -- not only in the bundle's post-build wrapper.
+    for target in [launcher, exe, bench] where FileManager.default.fileExists(atPath: target) {
+        let sg = runProc(["codesign", "-s", "-", "-f", target])
+        guard sg.code == 0 else { fail("codesign \(target) failed:\n" + String(sg.err.suffix(500))) }
+    }
     let t3 = Date()
 
     // ---- the summary line (same shape as build_all.py's) ----
