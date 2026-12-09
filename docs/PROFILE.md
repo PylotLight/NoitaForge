@@ -301,3 +301,27 @@ licensed exe, so there is no shipped binary to profile-optimize, and training ru
 would multiply setup time for a dev-only win. It stays a workshop tool for benchmarking changes on a
 dev machine -- with one rule learned the hard way: train through an isolated `NOITAFORGE_SAVE`,
 because perfbench deletes the save00 run in progress.
+
+## Decode race and the stale-engine lesson (2026-12-10)
+
+The parallel lift stage has always shared one capstone handle across worker
+threads; cs_disasm on a single handle from two threads fails nondeterministically,
+surfacing as `engine: undecoded <addr>` with a different address every run. The
+Steam exe hit it reliably while the GOG exe passed by luck. The thread-local handle
+(added with the parallel regsum) fixes every decode path, and the current source
+builds both exes clean. The bundle was carrying an engine binary from before the
+fix: after any engine change the shipped bundle's engine must be re-synced -- the
+gate's bundle audit proves the faces are native, not that the engine inside is
+current.
+
+## GOG route, end to end (2026-12-10)
+
+Picked through the glass window's open panel (the only path that can read
+~/Downloads), the vendored innoextract unpacked the 1.5 GB installer (Inno Setup
+5.6.2), the pinned check reported `supported gog build`, and the runtime rebuilt
+from the GOG exe (100,129 functions, vs 100,216 on Steam). Noita.app launches to
+the mods menu on the GOG-derived runtime, and the user's mods came back with
+mod-cli. Open item: with the perfbench mod installed the GOG build dies right
+after the seed line with `ERROR: FindFirstChangeNotification function failed 50.`
+-- the Steam build tolerates the same unsupported-call failure -- so perfbench
+scenes currently only run against a Steam install.

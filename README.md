@@ -48,6 +48,11 @@ are never redistributed: nothing here ships a byte of Noita, which is why NoitaF
    starts the game — and Noita itself is installed as `Noita.app` in `~/Applications`, so Launchpad,
    Spotlight and the Dock find it too.
 
+`NoitaForge` stays the control center: its window shows setup status and, once
+everything is done, a **Play Noita** button -- double-clicking it never jumps
+straight into the game. The game itself is `Noita.app` in `~/Applications`, so
+Launchpad and Spotlight find it too.
+
 **Requirements:** an Apple Silicon Mac, macOS 14 or newer, Command Line Tools (the app handles
 installing them), your own licensed copy of Noita on Steam or GOG (Build Jan 25 2025 — the only builds
 the pipeline is verified against), and a few GB of disk for the build.

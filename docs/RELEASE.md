@@ -93,6 +93,9 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 - Wizard noninteractive paths verified (empty dir guides and exits 1; configured machine
   completes; `NOITAFORGE_NONINTERACTIVE=1` with no build refuses and prints the exact command,
   by design).
+- **GOG route verified end to end** (2026-12-10): window picker → vendored
+  innoextract → pinned gog check → rebuild from the GOG exe → launch to the mods
+  menu; the Steam install stays on disk as a backup dir for restores and A/Bs.
 - **2026-12-10:** the whole product is native (wizard, launcher, installer in Swift; the shell is
   workshop-only); the verification gate is green after the port; the snowcave benchmark scenes hold
   a flat 60 fps (PLAN5 Phase 19); PGO measured at -6.8% work_ms on a dev build (PROFILE.md) and
