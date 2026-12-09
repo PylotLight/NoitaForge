@@ -21,8 +21,6 @@ final class Setup: ObservableObject {
     @Published var statuses: [String: String] = [:]
     @Published var log = ""
     @Published var running = false
-    @Published var steamSheet = false
-    @Published var su = ""; @Published var sp = ""; @Published var sg = ""
     let pipeline: String
     private var proc: Process?
     private var timer: Timer?
@@ -31,11 +29,49 @@ final class Setup: ObservableObject {
         let env = ProcessInfo.processInfo.environment
         pipeline = env["MINA4MAC_PIPELINE"] ??
             ((env["HOME"] ?? "") + "/repos/Personal/mina4mac")
+        event("setup app launched; pipeline \(pipeline)")
         poll()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
     }
+
+    // Logs live in the user folder like any Mac app: everything the wizard prints, plus app
+    // events, is appended to ~/Library/Logs/mina4mac/setup.log so failures stay traceable
+    // after the window is gone.
+    static let logURL: URL = {
+        let dir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/mina4mac")
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        return URL(fileURLWithPath: dir + "/setup.log")
+    }()
+
+    static func stamp() -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return f.string(from: Date())
+    }
+
+    static func append(_ s: String) {  // bounded at 2 MB, the spirit of launch.log rotation
+        let url = logURL
+        if let sz = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int, sz > 2_000_000 {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? "".write(to: url, atomically: true, encoding: .utf8)
+        }
+        guard let h = try? FileHandle(forWritingTo: url) else { return }
+        h.seekToEndOfFile()
+        if let d = s.data(using: .utf8) { h.write(d) }
+        try? h.close()
+    }
+
+    func feed(_ s: String) {  // wizard output: shown and persisted verbatim
+        log += s
+        if log.count > 200_000 { log = String(log.suffix(100_000)) }
+        Self.append(s)
+    }
+
+    func event(_ s: String) { feed("[\(Self.stamp())] \(s)\n") }
 
     func poll() {  // tail of the wizard's machine-readable progress
         let tsv = pipeline + "/build/wizard_progress.tsv"
@@ -48,54 +84,55 @@ final class Setup: ObservableObject {
         statuses = s
     }
 
-    func run(_ args: [String], env: [String: String] = [:]) {
+    func run(_ args: [String]) {
         guard !running else { return }
         let script = pipeline + "/tools/first_run.sh"
         guard FileManager.default.isExecutableFile(atPath: script) else {
-            log += "no wizard at \(script)\n"; return
+            event("run aborted: no wizard at \(script)")
+            return
         }
         running = true
-        log += "\n$ first_run.sh \(args.joined(separator: " "))\n"
+        event("run: first_run.sh \(args.joined(separator: " "))")
         let p = Process()
         p.executableURL = URL(fileURLWithPath: script)
         p.arguments = args
         var e = ProcessInfo.processInfo.environment
         e["MINA4MAC_PIPELINE"] = pipeline
-        for (k, v) in env { e[k] = v }
         p.environment = e
         let pipe = Pipe()
         p.standardOutput = pipe; p.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { h in
             let d = h.availableData
             if !d.isEmpty, let s = String(data: d, encoding: .utf8) {
-                Task { @MainActor in self.log += s; if self.log.count > 200_000 { self.log = String(self.log.suffix(100_000)) } }
+                Task { @MainActor in self.feed(s) }
             }
         }
         p.terminationHandler = { [weak self] t in
             Task { @MainActor in
                 self?.running = false
-                self?.log += "\n(exit \(t.terminationStatus))\n"
+                self?.event("wizard exit \(t.terminationStatus)")
                 self?.poll()
             }
         }
         proc = p
-        do { try p.run() } catch { log += "spawn failed: \(error)\n"; running = false }
+        do { try p.run() } catch { event("spawn failed: \(error)"); running = false }
     }
 
     func open(_ url: String) {
+        event("open \(url)")
         if let u = URL(string: url) { NSWorkspace.shared.open(u) }
     }
 
     func pickDirectories(_ done: @escaping (String) -> Void) {
         let p = NSOpenPanel()
         p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false
-        if p.runModal() == .OK, let u = p.url { done(u.path) }
+        if p.runModal() == .OK, let u = p.url { event("picked dir: \(u.path)"); done(u.path) }
     }
     func pickFiles(_ exts: [String], _ done: @escaping (String) -> Void) {
         let p = NSOpenPanel()
         p.canChooseDirectories = false; p.canChooseFiles = true; p.allowsMultipleSelection = false
         if !exts.isEmpty { p.allowedContentTypes = exts.compactMap { UTType(filenameExtension: $0) } }
-        if p.runModal() == .OK, let u = p.url { done(u.path) }
+        if p.runModal() == .OK, let u = p.url { event("picked file: \(u.path)"); done(u.path) }
     }
 }
 
@@ -145,8 +182,6 @@ struct ContentView: View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("mina4mac setup").font(.system(size: 17, weight: .semibold))
-                Text("Runs tools/first_run.sh — the CLI path does everything this window does.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
                 Divider().padding(.vertical, 5)
                 ForEach(kSteps) { step in
                     StepRow(step: step, status: s.statuses[step.id] ?? "")
@@ -159,7 +194,7 @@ struct ContentView: View {
                     GlassButton(title: "GOG installer…", system: "shippingbox", action: { s.pickFiles(["exe", "zip"]) { s.run(["--gog", $0]) } })
                     GlassButton(title: "FMOD dmg…", system: "speaker.wave.2", action: { s.pickFiles(["dmg"]) { s.run(["--fmod", $0]) } })
                     GlassButton(title: "Steam dylib…", system: "gamecontroller", action: { s.pickFiles(["dylib"]) { s.run(["--steam-dylib", $0]) } })
-                    GlassButton(title: "Steam login…", system: "person.crop.circle", action: { s.steamSheet = true })
+                    GlassButton(title: "Download via Steam", system: "arrow.down.circle", action: { s.run(["--steam-depot"]) })
                     GlassButton(title: "Open Steam console", system: "terminal", action: { s.open("steam://open/console") })
                 }
             }
@@ -184,25 +219,6 @@ struct ContentView: View {
         }
         .padding(16)
         .frame(minWidth: 860, minHeight: 540)
-        .sheet(isPresented: $s.steamSheet) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Steam credentials stay in the child process and steamcmd's saved login — this app never writes them to disk.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                TextField("steam user", text: $s.su)
-                SecureField("steam pass", text: $s.sp)
-                TextField("steam guard code (first login only)", text: $s.sg)
-                HStack {
-                    Button("Cancel") { s.steamSheet = false }
-                    Button("Download depot") {
-                        s.steamSheet = false
-                        s.run(["--steam-login"], env: ["MINA4MAC_STEAM_USER": s.su,
-                                                      "MINA4MAC_STEAM_PASS": s.sp,
-                                                      "MINA4MAC_STEAM_GUARD": s.sg])
-                    }.buttonStyle(.glassProminent)
-                }
-            }
-            .padding(20).frame(width: 380)
-        }
         .onAppear {
             // A raw binary launched from a shell is not a registered foreground app; claim it so the
             // window is actually visible and activatable (bundled launches get this from Info.plist).

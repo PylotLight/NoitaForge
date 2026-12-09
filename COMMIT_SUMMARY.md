@@ -22,9 +22,14 @@ removed, and why, so release docs never advertise something that isn't there.
   runs it when the install or the build is missing. See docs/RELEASE.md for the release plan.
 - **Glass setup window** — `tools/setup_gui/SetupApp.swift` + `tools/build_setup_gui.sh`: SwiftUI
   over the system glass material (macOS 26+), ~280 KB, no runtime dependency; shells out to the
-  same wizard and tails `build/wizard_progress.tsv`. Shipped as `Contents/MacOS/Setup` in
-  `--setup-app` bundles; the wrapper execs it on first run. See docs/APP-MAP.md for the lay of
-  the land.
+  same wizard and tails `build/wizard_progress.tsv`; tees everything the wizard prints to
+  `~/Library/Logs/mina4mac/setup.log` (the bundled wrapper tees the headless wizard there too).
+  Shipped as `Contents/MacOS/Setup` in `--setup-app` bundles; the wrapper execs it on first run.
+  See docs/APP-MAP.md for the lay of the land.
+- **GUI self-test** — `tools/gui_smoke.sh` + `tools/uiprobe.swift` (accessibility tree) +
+  `tools/uievent.swift` (synthetic mouse): launches the window, clicks a real button, verifies the
+  file panel opens, dismisses it via AX, checks the log event. 5/5 on 2026-12-09. Synthetic
+  *keys* do not land in this context (mouse + AX do); the smoke says so instead of pretending.
 - **Benchmarking** — `tools/perfbench.sh` (flood/heavy/jungle scenes, Wine comparison, fresh-world
   runs), `tools/perfab.sh` (interleaved ABBA A/B of two binaries), `tools/ab_vsync.sh` (same for
   MINA4MAC_VSYNC via per-side wrappers), `tools/perfprof.sh`/`perfprof.py`, `tools/playprof.sh`.

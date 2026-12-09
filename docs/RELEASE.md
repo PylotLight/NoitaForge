@@ -47,17 +47,20 @@ The response is not to fight the agent:
 Upstream PR #8's manual steps (Steam console `download_depot 881100 881101`, ditto to a
 permanent dir, optional Steamworks dylib, GOG installer + innoextract) are automated by
 `tools/first_run.sh` around their edges: depot detection plus a copy somewhere permanent,
-`--steam-login` (Valve's official macOS steamcmd; credentials from the environment only, and
-steamcmd remembers the account after the first authenticated run), a one-click Steam console,
-`--gog` unpacking, and `--steam-dylib` validation + install.
+`--steam-depot` (the user's *already logged-in Steam client* does the download: the wizard puts
+`download_depot 881100 881101` on the clipboard, opens the console, and waits for the depot to
+land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpacking, and
+`--steam-dylib` validation + install.
 
-- **Untested:** the steamcmd download itself -- it needs real Steam credentials (and a Steam
-  Guard code on first login, via `MINA4MAC_STEAM_GUARD`). Everything around it is tested.
+- **Credentials were removed on purpose (2026-12-09):** an earlier steamcmd route with env
+  credentials was replaced by the Steam-client route above; the app never sees a Steam password.
 - **Observed 2026-12-09:** the depot scan found a real depot on a dev machine and the sha gate
   rejected it -- Steam has moved past the pinned Jan 25 2025 build. The pin working as intended.
-- The downloads themselves stay human by design: a Steam depot pull needs an authenticated
-  session, a GOG installer needs a gog.com login. The wizard guides those two and automates
-  everything on either side of them.
+- The two account-bound downloads stay human by design (Steam's authenticated session, a gog.com
+  login); everything on either side of them is scripted.
+- **Logs:** the setup app tees everything the wizard prints to `~/Library/Logs/mina4mac/setup.log`
+  (bounded, user folder like any Mac app); the bundled wrapper tees the headless wizard there too;
+  game launches keep logging to `~/Library/Logs/mina4mac.log(.1-.5)`.
 
 ## Remaining release steps (not done yet)
 

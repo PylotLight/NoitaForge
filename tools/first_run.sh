@@ -9,7 +9,7 @@
 #   MINA4MAC_NONINTERACTIVE=1     print the exact commands for anything unsatisfied and exit 1
 #
 # A machine-readable twin of the human lines lands in build/wizard_progress.tsv (epoch, step,
-# status) so a GUI (the GPUIX increment) can tail progress instead of scraping stdout.
+# status) so the GUI can tail progress instead of scraping stdout.
 #
 # The game dir, once found, is written to ~/.mina4macrc (tools/mina4mac_env.sh reads it), so neither the
 # config nor the environment is ever hand-edited. The build step lifts and compiles the derived chunks from
@@ -24,14 +24,14 @@ PIPE=${MINA4MAC_PIPELINE:-$ROOT}
 # the wizard run with a bundle's PIPE would check and rewrite the REPO's build.
 [ -f "$PIPE/tools/build_all.py" ] && ROOT="$PIPE"
 NI=${MINA4MAC_NONINTERACTIVE:-0}
-GAME_ARG="" FMOD_ARG="" GOG_ARG="" STEAM_DYLIB="" STEAM_LOGIN=0 YES=0
+GAME_ARG="" FMOD_ARG="" GOG_ARG="" STEAM_DYLIB="" STEAM_DEPOT=0 YES=0
 while [ $# -gt 0 ]; do
     case "$1" in
     --game-dir) GAME_ARG=${2:?--game-dir needs a path}; shift ;;
     --fmod)     FMOD_ARG=${2:?--fmod needs a path}; shift ;;
     --gog)      GOG_ARG=${2:?--gog needs a path to the offline installer}; shift ;;
     --steam-dylib) STEAM_DYLIB=${2:?--steam-dylib needs a path to libsteam_api.dylib}; shift ;;
-    --steam-login) STEAM_LOGIN=1 ;;
+    --steam-depot) STEAM_DEPOT=1 ;;
     -y|--yes)   YES=1 ;;
     *)          echo "first-run: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -103,35 +103,27 @@ if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ -z "$GOG_ARG" ]; then
         if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "use it as the game dir?"; then GAME=$d; DEPOT=1; fi
         break
     done
-    # Unattended Steam route: Valve's steamcmd (official macOS build, brew cask) downloads the depot
-    # itself. Credentials come from the environment (or a hidden TTY prompt) and stay in this process
-    # and steamcmd's own saved login -- never in this repo, its logs or the rc file. After the first
-    # authenticated run steamcmd remembers the account, so later runs need nothing at all.
-    if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && { [ "$STEAM_LOGIN" = 1 ] || [ -n "${MINA4MAC_STEAM_USER:-}" ]; }; then
-        if ! command -v steamcmd >/dev/null 2>&1; then
-            if [ "$YES" = 1 ] || [ "$NI" = 1 ] || confirm "install steamcmd (brew install --cask steamcmd)?"; then
-                command -v brew >/dev/null 2>&1 && brew install --cask steamcmd || say "no brew here: install steamcmd yourself and re-run"
-            fi
-        fi
-        if command -v steamcmd >/dev/null 2>&1; then
-            su=${MINA4MAC_STEAM_USER:-}; sp=${MINA4MAC_STEAM_PASS:-}; sg=${MINA4MAC_STEAM_GUARD:-}
-            if [ -z "$su" ]; then
-                if [ -t 0 ]; then read -r -p "first-run: steam user: " su; read -r -s -p "first-run: steam pass: " sp; echo
-                else die "steamcmd route needs MINA4MAC_STEAM_USER/MINA4MAC_STEAM_PASS (and MINA4MAC_STEAM_GUARD on first login)"
-                fi
-            fi
-            work="$ROOT/build/steamcmd_work"; mkdir -p "$work"
-            say "downloading depot 881101 with steamcmd (credentials stay in this process; see $work/log.txt for steamcmd)"
-            ( cd "$work" && { printf '+@sSteamCmdForcePlatformType windows\n+login %s %s\n' "$su" "$sp"
-                              [ -n "$sg" ] && printf '%s\n' "$sg"
-                              printf '+download_depot 881100 881101\n+quit\n'; } | steamcmd ) >"$work/log.txt" 2>&1 ||
-                say "steamcmd exited non-zero; if it asked for a Steam Guard code, set MINA4MAC_STEAM_GUARD and re-run"
-            for d in "$work/steamapps/content/app_881100/depot_881101" \
-                     "$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101"; do
+    # Steam route without credentials: the user's Steam client is already logged in, so the depot
+    # download goes through its console -- no steamcmd, no password anywhere in this app. We put the
+    # command on the clipboard, open the console, and wait for the depot to land on disk.
+    if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ "$STEAM_DEPOT" = 1 ]; then
+        [ -d "/Applications/Steam.app" ] || [ -d "$HOME/Library/Application Support/Steam" ] ||
+            die "--steam-depot: no Steam install found on this machine"
+        printf 'download_depot 881100 881101' | pbcopy
+        open "steam://open/console" >/dev/null 2>&1 || say "could not open steam://open/console"
+        say "the command 'download_depot 881100 881101' is on the clipboard: paste it into the"
+        say "Steam console (Cmd+V, Enter) and let it download; waiting up to 10 min for the depot..."
+        waited=0
+        while [ "$waited" -lt 600 ]; do
+            for d in "$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101" \
+                     "$HOME/Library/Application Support/Steam/steamapps/content/app_881100/depot_881101"; do
                 [ -f "$d/noita.exe" ] || continue
-                GAME=$d; DEPOT=1; break
+                say "depot downloaded: $d"
+                GAME=$d; DEPOT=1; break 2
             done
-        fi
+            sleep 5; waited=$((waited + 5))
+        done
+        [ "$DEPOT" = 1 ] || die "no depot after 10 min: check the Steam console, then re-run"
     fi
 fi
 # Depots are download caches Steam/steamcmd may clean: move the chosen one somewhere permanent.
@@ -143,8 +135,8 @@ fi
 if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
     say "no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed."
     if [ "$NI" = 1 ]; then die "set MINA4MAC_GAME_DIR, or pass --game-dir / --gog (see README: Steam console copy or GOG offline installer)"; fi
-    say "steam://open/console -> download_depot 881100 881101, or pass --steam-login with your Steam"
-    say "credentials (env), or --gog <offline installer>, or point the app at a folder holding noita.exe."
+    say "or pass --steam-depot (your logged-in Steam client does the download: clipboard, console, wait),"
+    say "--gog <offline installer>, or point the app at a folder holding noita.exe."
     if [ "$NI" != 1 ] && confirm "open the Steam console now?"; then open "steam://open/console" >/dev/null 2>&1 || say "could not open steam://open/console"; fi
     GAME=$(pick_dir "Folder holding Noita's Windows files (with noita.exe)")
     [ -f "$GAME/noita.exe" ] || die "no noita.exe in '$GAME'"

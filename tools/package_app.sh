@@ -162,7 +162,12 @@ if [ ! -f "\$D/noita.exe" ] || [ ! -x "\$BIN" ]; then
     if [ -x "\$PIPE/tools/first_run.sh" ]; then
         # Guided first-run setup, the published-app path: deps, game files, sound, build. It records the
         # game dir in ~/.mina4macrc; re-resolve it here because this launch exported the stale one.
-        MINA4MAC_PIPELINE="\$PIPE" /bin/bash "\$PIPE/tools/first_run.sh" || {
+        # The wizard's words go to the user-folder log too: launched from Finder, stdout goes nowhere.
+        mkdir -p "\$HOME/Library/Logs/mina4mac"
+        MINA4MAC_PIPELINE="\$PIPE" /bin/bash "\$PIPE/tools/first_run.sh" 2>&1 |
+            tee -a "\$HOME/Library/Logs/mina4mac/setup.log"
+        rc=\${PIPESTATUS[0]}
+        [ "\$rc" = 0 ] || {
             /usr/bin/osascript -e "display alert \"Setup incomplete\" message \"Finish the steps the wizard printed, then open Noita again.\"" >/dev/null
             exit 1; }
         g=\$(sed -nE 's/^MINA4MAC_GAME_DIR=//p' "\$HOME/.mina4macrc" | tail -1)

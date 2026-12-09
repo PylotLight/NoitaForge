@@ -20,7 +20,7 @@ flowchart TD
     GUI -->|shells out, tails progress| W["tools/first_run.sh<br/>the wizard (single source of truth)"]
     CLI -->|run| W
     W --> D["deps check (CLT, brew formulae)"]
-    W --> G["game files: detect / --game-dir / --gog / steamcmd / steam console"]
+    W --> G["game files: detect / --game-dir / --gog / Steam-client depot / steam console"]
     W --> F["sound: --fmod dmg → FMOD dylibs"]
     W --> S["steam: --steam-dylib (optional bridge)"]
     W --> B["tools/build_all.py<br/>discover → lift → compile → link (build/mina4mac)"]
@@ -38,17 +38,17 @@ flowchart TD
 | Engine | the wizard: deps → game → sound → steam → build → repoint SDL → sign | `tools/first_run.sh` (the only thing both faces drive) |
 | Build | lift/compile/link the runtime from your exe; sha-pins the supported builds | `tools/build_all.py`, `tools/pe.py` |
 | Assets | your licensed copy: GOG or Steam, Jan 25 2025 build; **never redistributed** | `~/Games/Noita` (recorded in `~/.mina4macrc`) |
-| Persistence | game dir, saves/mod config, launch logs, step progress | `~/.mina4macrc`, `~/Library/Application Support/mina4mac/…`, `~/Library/Logs/mina4mac.log*`, `build/wizard_progress.tsv` |
+| Persistence | game dir, saves/mod config, launch logs, step progress | `~/.mina4macrc`, `~/Library/Application Support/mina4mac/…`, `~/Library/Logs/mina4mac.log*` + `~/Library/Logs/mina4mac/setup.log`, `build/wizard_progress.tsv` |
 | Ship | setup-app bundle (pipeline + CPython venv + SDL, no derived binary), DMG via CI | `tools/package_app.sh --setup-app`, `.github/workflows/release.yml` |
 
 ## Automated vs. human
 
 Everything after you *possess* the files is scripted: sha-validation, depot detection and copy to
-a permanent dir, `--steam-login` (Valve's macOS steamcmd; credentials from env only, steamcmd
-remembers the account after first login), `--gog` unpacking via innoextract, `--fmod` extraction,
-the optional Steamworks dylib validation, the whole build, and the SDL repoint + codesign.
-Two things stay human by design — the account-bound downloads: a Steam depot pull needs an
-authenticated session, a GOG installer needs a gog.com login. The wizard guides those two and
+a permanent dir, `--steam-depot` (your logged-in Steam client does the download: clipboard +
+console + wait, no credentials in this app), `--gog` unpacking via innoextract, `--fmod`
+extraction, the optional Steamworks dylib validation, the whole build, and the SDL repoint +
+codesign. Two things stay human by design — the account-bound downloads: a Steam depot pull needs
+an authenticated session, a GOG installer needs a gog.com login. The wizard guides those two and
 automates both sides of them.
 
 ## Test it fresh, by hand
@@ -67,11 +67,18 @@ automates both sides of them.
 5. **Clean machine**: tag `v*` → CI builds the DMG (your Forcepoint DLP blocks local `hdiutil`);
    install on a Mac without the repo or the game and repeat step 2.
 
+Machine-driven instead of by hand: `tools/gui_smoke.sh` launches the window and drives it with
+synthetic input (`tools/uievent.swift`) plus the accessibility tree (`tools/uiprobe.swift`) —
+click, verify the panel, dismiss, check the log — no human in the loop.
+
 ## Verified vs. open (2026-12-09)
 
 - Verified: cold-build simulation inside the bundle (100,216 functions, 9 stubbed); SDL repointed
   to `@loader_path` with dylibs beside the binary, signed, launches to a window; glass window
   renders (system glass, live status), activates from a shell launch and from LaunchServices on a
-  fresh bundle; steam-depot sha gate rejected a wrong-build depot found on disk.
-- Open: interactive dialog paths (need a TTY-less GUI session); the steamcmd download with real
-  credentials; one genuinely clean machine; 120 Hz/uncapped vsync A/B (`VSYNC-AB.md`).
+  fresh bundle; steam-depot sha gate rejected a wrong-build depot found on disk; GUI self-test
+  `tools/gui_smoke.sh` (synthetic click opens the file panel, AX dismisses it, log event lands)
+  passes 5/5.
+- Open: interactive dialog paths (need a TTY-less GUI session); the Steam-client depot download
+  end to end (needs a logged-in Steam that owns the game); one genuinely clean machine;
+  120 Hz/uncapped vsync A/B (`VSYNC-AB.md`).
