@@ -97,7 +97,9 @@ final class Setup: ObservableObject {
             guard fixed > 0 else { return }
             let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
             let desired = min(self.flowH, max(120, tall - fixed))
-            let targetH = min(fixed + desired, tall)
+            // +32: the container's own 16pt top and bottom padding, which the card's measured
+            // height does not include but the window must.
+            let targetH = min(fixed + desired + 32, tall)
             let targetW: CGFloat = self.showLog ? 880 : 380
             for w in NSApp.windows where w.isVisible {
                 var f = w.frame
