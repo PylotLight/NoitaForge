@@ -309,6 +309,11 @@ func engineBuild(_ args: [String]) {
     writeTextFile(genDir + "/table.c", table.joined(separator: "\n"))
 
     // ---- compile everything in parallel ----
+    // Defensive: compile must never start without the header, whatever state the caches or a
+    // concurrent process left it in -- rewrite it here if it is missing at this point.
+    if !FileManager.default.fileExists(atPath: genDir + "/decls.h") {
+        writeTextFile(genDir + "/decls.h", starts.map { "void F_\(hx8($0))(CPU *restrict c);" }.joined(separator: "\n"))
+    }
     let luaSrc = engRoot + "/third_party/luajit"
     let luaCFlags = ["-I", luaSrc + "/src", "-fexceptions"]
     var srcs = chunkSrcs
