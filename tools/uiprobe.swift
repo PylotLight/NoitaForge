@@ -77,6 +77,15 @@ guard let wl = attr(app, kAXWindowsAttribute as CFString) as? [AXUIElement], !wl
 
 // "uiprobe <pid> cancel": dismiss a modal (open panel) via its window's cancel action.
 // Synthetic keyboard events do not land in this context; AX actions do.
+if CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "press" && CommandLine.arguments.count > 3 {
+    let want = CommandLine.arguments[3]
+    for w in wl {
+        if let kids = attr(w, kAXChildrenAttribute as CFString) as? [AXUIElement], pressTitle(kids, want) {
+            print("pressed \"\(want)\""); exit(0)
+        }
+    }
+    print("no button titled \"\(want)\""); exit(1)
+}
 if CommandLine.arguments.count > 2 && CommandLine.arguments[2] == "cancel" {
     for w in wl {
         let title = attr(w, kAXTitleAttribute as CFString) as? String ?? ""
