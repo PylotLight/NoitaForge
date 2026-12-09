@@ -43,6 +43,12 @@ local WARMUP = 120        -- frames after spawn: start measuring
 local SETTLE_AT, MOBS_AT = 180, 200
 local JUNGLE_X, JUNGLE_Y = -768, 6912  -- biome map pixel (33, 27): Underground Jungle (data/biome/rainforest.xml)
 if scene == "jungle" then WARMUP = 360 end
+-- snow (PLAN5 Phase 19): the snowcave scenes teleport like jungle, then stay quiet or set fires in
+-- the wood and fungus -- the dip report's hypotheses, one scene each. snow_fight and friends wait
+-- for verified snowcave mob paths (the Steam build packs data/entities into data.wak).
+local SNOW_X, SNOW_Y = 500, 4200  -- the playtest report's coordinates (PLAN5)
+local function is_snow() return scene == "snow_quiet" or scene == "snow_fire" end
+if is_snow() then WARMUP = 360 end
 local FRAMES = 1800       -- frames measured (30 s at 60 fps)
 
 local spawn_frame, px, py
@@ -104,7 +110,7 @@ end
 function OnWorldPostUpdate()
 	if not spawn_frame then return end
 	local n = GameGetFrameNum() - spawn_frame
-	if n == LOAD_AT and scene ~= "jungle" then
+	if n == LOAD_AT and scene ~= "jungle" and not is_snow() then
 		local player = EntityGetWithTag("player_unit")[1]
 		if player then LoadGameEffectEntityTo(player, "data/entities/misc/effect_protection_all.xml") end
 		EntityLoad("data/entities/projectiles/deck/sea_water.xml", px - 200, py - 250)
@@ -151,6 +157,32 @@ function OnWorldPostUpdate()
 				EntityLoad("data/entities/projectiles/deck/tntbox.xml", px - side * 250, py - 100)
 			end
 			if t == 0 then out("load") end
+		end
+	end
+	if is_snow() then
+		local player = EntityGetWithTag("player_unit")[1]
+		if n == LOAD_AT and player then
+			LoadGameEffectEntityTo(player, "data/entities/misc/effect_protection_all.xml")
+			px, py = SNOW_X, SNOW_Y
+			EntitySetTransform(player, px, py)
+			out(string.format("teleport %.0f,%.0f biome %s", px, py, BiomeMapGetName(px, py)))
+		elseif n == SETTLE_AT and player then
+			local x, y = open_spot(SNOW_X, SNOW_Y)
+			local biome = x and BiomeMapGetName(x, y)
+			if not x or biome ~= "$biome_snowcave" then
+				out(string.format("fail open spot %s biome %s", tostring(x), tostring(biome)))
+				out("done") ; finished() ; spawn_frame = nil ; return
+			end
+			px, py = x, y
+			EntitySetTransform(player, px, py)
+			out(string.format("spot %.0f,%.0f biome %s", px, py, biome))
+		elseif n >= SETTLE_AT and n <= WARMUP + FRAMES then
+			local t = n - SETTLE_AT
+			if t == 0 then out("load") end
+			if scene == "snow_fire" and t % 240 == 60 then  -- fires in the wood and fungus, alternating sides
+				local side = (t / 240) % 2 == 0 and -1 or 1
+				EntityLoad("data/entities/projectiles/deck/circle_fire.xml", px + side * 200, py - 40)
+			end
 		end
 	end
 	if scene == "heavy" and n > LOAD_AT and n <= WARMUP + FRAMES then

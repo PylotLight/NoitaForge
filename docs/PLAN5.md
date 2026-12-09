@@ -168,6 +168,11 @@ entity and enemy counts. Each scene is a separate `SCENE=snow_*`.
 
 - [ ] `snow_quiet`: nothing happens. The baseline; it should hold 60 fps. If it doesn't, the snow level itself is
   the finding.
+  - 2026-12-10: `snow_quiet` and `snow_fire` implemented in `tools/perfbench/init.lua` (teleport + biome
+    check like jungle; fires at fixed frames for snow_fire). `snow_fight` and the rest wait on verified
+    snowcave mob paths -- the Steam build packs `data/entities` into `data.wak`, so names can't be listed
+    from disk. Runs must isolate the save (`NOITAFORGE_SAVE=<scratch>`): perfbench deletes the in-progress
+    save00 run, and the user's playthrough lives there now.
 - [ ] `snow_fight`: spawn a handful of snowcave enemies (from the biome's own spawn list) near the player and kill
   them after a few seconds (damage them from the mod), then measure the aftermath with no living enemies. Covers
   ragdolls, gibs, blood, frozen bodies (hypothesis 3).
