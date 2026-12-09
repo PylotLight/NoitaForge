@@ -9,6 +9,13 @@ cd "$(dirname "$0")/.."
 . tools/noitaforge_env.sh
 
 SEED=${1:-$RANDOM}
+# Every engine-side step builds against a real install; say so plainly instead of letting the
+# engine report a missing file as an unsupported build.
+if [ ! -f "$NOITAFORGE_GAME_DIR/noita.exe" ]; then
+    echo "check: no game install at $NOITAFORGE_GAME_DIR"
+    echo "check: run the app's setup (the e2e steam run) first; the suite builds against a real install"
+    exit 1
+fi
 LOG=build/check
 mkdir -p "$LOG"
 # Per build (tools/pe.py BUILDS): tools/lifted_baseline.txt for GOG, tools/lifted_baseline.<build>.txt for others,

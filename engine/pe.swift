@@ -64,7 +64,10 @@ func die(_ msg: String) -> Never {
 
 func gameBuild() -> String {
     let path = gameDir() + "/noita.exe"
-    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { die("\(path) is not a supported build") }
+    guard FileManager.default.fileExists(atPath: path) else {
+        die("\(path) missing: run the app's setup first; the pipeline builds against a real install")
+    }
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { die("\(path) is not readable") }
     guard let b = builds[sha256(data)] else { die("\(path) is not a supported build (Noita, Build Jan 25 2025, GOG or Steam)") }
     return b
 }
