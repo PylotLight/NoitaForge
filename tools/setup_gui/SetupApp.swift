@@ -100,7 +100,7 @@ final class Setup: ObservableObject {
             // +48: the container's 16pt top and bottom padding plus a matching margin under the
             // glass card -- the measured sum kept leaking the bottom margin, so the card's edge
             // touched the window's edge. The margin is what the user sees; make it explicit.
-            let targetH = min(fixed + desired + 48, tall)
+            let targetH = min(fixed + desired + 60, tall)
             let targetW: CGFloat = self.showLog ? 880 : 380
             for w in NSApp.windows where w.isVisible {
                 var f = w.frame
@@ -550,7 +550,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 30)   // clear the traffic lights, which float over the glass
-        .padding(.bottom, 26)
+        .padding(.bottom, 34)
         .frame(width: 340)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.cardH = $0 }
         .glassEffect(in: .rect(cornerRadius: 22))
