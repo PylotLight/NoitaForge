@@ -507,6 +507,7 @@ func stepBuild() {
             stale = "exe sha"
         }
         if stale == nil && recSha.isEmpty && !shaNow.isEmpty {
+            try? FileManager.default.createDirectory(atPath: ROOT + "/build/noita", withIntermediateDirectories: true)
             try? (shaNow + "\n").write(toFile: keyFile, atomically: true, encoding: .utf8)
         }
         if stale == nil {
