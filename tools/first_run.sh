@@ -303,6 +303,21 @@ mkdir -p "$HOME/Library/Application Support/noitaforge"
 printf '%s\n' "$GAME" >"$HOME/Library/Application Support/noitaforge/noita"
 say "game dir recorded in ~/Library/Application Support/noitaforge/noita"
 
+# --- 2.5 extras already handed to us install before the build: unpacking a dmg has nothing to
+# do with a rebuild (the runtime dlopens FMOD/Steam at play), so a pre-supplied file never waits
+# behind it. Interactive cards stay after the build: a first-run user without the file on hand
+# gets their working game first and the question when they can answer it.
+if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ] && [ -n "$FMOD_ARG" ]; then
+    [ -f "$FMOD_ARG" ] || die "no file at $FMOD_ARG"
+    "$PIPE/tools/setup_fmod.sh" "$FMOD_ARG" || die "setup_fmod failed"
+    progress sound done
+fi
+if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ] && [ -n "$STEAM_DYLIB" ]; then
+    [ -f "$STEAM_DYLIB" ] || die "no file at $STEAM_DYLIB"
+    "$PIPE/tools/setup_steam.sh" "$STEAM_DYLIB" || die "setup_steam failed"
+    progress steam done
+fi
+
 # --- 3. build: lift + compile + link the derived core from the user's exe ---------------------------
 # The core product step: everything optional happens after this, so a working game arrives first.
 if [ -x "$ROOT/build/noitaforge" ]; then
