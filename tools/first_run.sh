@@ -84,18 +84,20 @@ pick_file() {  # pick_file <question> -> POSIX path
     elif [ -t 0 ]; then ask "$1"; else
         /usr/bin/osascript -e "POSIX path of (choose file with prompt \"$1\")"; fi
 }
-explain() {  # explain <title> <body> <url> <ext> -> chosen path, "" to skip
+explain() {  # explain <title> <body> <url> <ext> <keep|skip> -> chosen path, "" when nothing chosen
     # For the extras a user has to download themselves (account-gated, never redistributable):
     # the GUI shows an explaining card with the download page beside the picker; the CLI tells
-    # the same story and reads a path. An empty answer means "skip".
+    # the same story and reads a path. "skip" offers a Skip button; "keep" does not -- the
+    # caller decides whether an empty answer repeats the card or ends the step.
     if [ "$PROTOCOL" = 1 ]; then
-        printf '@@explain %s||%s||%s||%s\n' "$1" "$2" "$3" "$4" >&3
-        read -r REPLY || REPLY=""; echo "$REPLY"
+        printf '@@explain %s||%s||%s||%s||%s\n' "$1" "$2" "$3" "$4" "$5" >&3
+        read -r REPLY || REPLY="__closed__"  # stdin gone: the window closed, not a skip
+        echo "$REPLY"
     else
         say "$1"
         say "$2"
         say "Download page: $3"
-        read -r -p "first-run: path to the $4, or Enter to skip " REPLY || REPLY=""
+        read -r -p "first-run: path to the $4, or Enter when done " REPLY || REPLY=""
         echo "$REPLY"
     fi
 }
@@ -347,7 +349,7 @@ fi
 
 # --- 4. sound (optional): FMOD dylibs from a user-owned installer -----------------------------------
 if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
-    say "sound needs FMOD: the silent stub plays without audio. FMOD's licence blocks bundling, so the Mac installer is a one-time download of yours (fmod.com, free account, FMOD Studio API 2.01.x)."
+    say "sound is required: FMOD's licence blocks bundling, so the Mac installer is a one-time download of yours (fmod.com, free account, FMOD Studio API 2.01.x)."
     if [ -n "$FMOD_ARG" ]; then
         [ -f "$FMOD_ARG" ] || die "no file at $FMOD_ARG"
         "$PIPE/tools/setup_fmod.sh" "$FMOD_ARG" || die "setup_fmod failed"
@@ -356,17 +358,18 @@ if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
         say "sound: skipped (silent stub; run tools/setup_fmod.sh <dmg> later for audio)"
         progress sound skipped
     else
-        dmg=$(explain "Set up sound now?" \
-            "Required for sound: Noita's audio runs through FMOD Studio, and its licence blocks us from bundling the Mac libraries. You need a free FMOD account -- download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg), then choose it here. Skipping plays the game silent." \
-            "https://www.fmod.com/download" dmg)
-        if [ -z "$dmg" ]; then
-            say "sound: skipped (silent stub; add audio later from the FMOD button under Advanced)"
-            progress sound skipped
-        elif [ -f "$dmg" ]; then
-            "$PIPE/tools/setup_fmod.sh" "$dmg" && progress sound done || progress sound failed
-        else
-            die "no file at $dmg"
-        fi
+        # Audio always: no skip. The card repeats until a real installer is chosen; closing the
+        # window stays the only way out.
+        while :; do
+            dmg=$(explain "Set up sound now?" \
+                "Required: Noita's audio runs through FMOD Studio, and its licence blocks us from bundling the Mac libraries. You need a free FMOD account -- download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg), then choose it here." \
+                "https://www.fmod.com/download" dmg keep)
+            [ "$dmg" = "__closed__" ] && die "window closed during the sound step"
+            [ -z "$dmg" ] && { say "sound is required: choose the FMOD installer when the card is ready"; continue; }
+            [ -f "$dmg" ] && break
+            say "no file at $dmg; choose the FMOD installer"
+        done
+        "$PIPE/tools/setup_fmod.sh" "$dmg" && progress sound done || progress sound failed
     fi
 else say "sound: FMOD dylibs present"; progress sound done; fi
 
@@ -381,7 +384,7 @@ if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ]; 
     else
         dy=$(explain "Set up Steam features now?" \
             "Optional: achievements, the overlay and cloud saves reach Steam through Steamworks, whose licence blocks us from bundling its Mac library. If you have the Steamworks SDK, choose libsteam_api.dylib from its redistributable_bin/osx folder; skipping plays fully offline." \
-            "https://partner.steamgames.com/downloads" dylib)
+            "https://partner.steamgames.com/downloads" dylib skip)
         if [ -z "$dy" ]; then
             say "steam: offline (add Steam features later from the Steam dylib button under Advanced)"
             progress steam skipped

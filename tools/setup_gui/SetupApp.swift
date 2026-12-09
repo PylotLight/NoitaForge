@@ -29,6 +29,7 @@ enum WizQ {
 struct Explain: Identifiable {
     let id = UUID()
     let title, body, url, ext: String
+    let skip: Bool  // false for required extras: no Skip button, the card waits
 }
 
 // The wizard's real execution order, so the checklist lights up in the sequence the user lives it:
@@ -183,7 +184,8 @@ final class Setup: ObservableObject {
         case "explain":
             let parts = payload.components(separatedBy: "||")
             guard parts.count >= 4 else { return }
-            explainQ = Explain(title: parts[0], body: parts[1], url: parts[2], ext: parts[3])
+            explainQ = Explain(title: parts[0], body: parts[1], url: parts[2], ext: parts[3],
+                               skip: parts.count < 5 || parts[4] == "skip")
         case "pickdir":
             event("choosing: \(payload)")
             pickDirectories(message: payload, emptyOnCancel: true) { [weak self] in self?.answer($0) }
@@ -429,8 +431,10 @@ struct ContentView: View {
                             GlassButton(title: "Choose the downloaded file…", system: "doc.badge.plus",
                                         action: { s.pickFiles([ex.ext], message: ex.title, emptyOnCancel: true) { p in s.answer(p) } },
                                         primary: true)
-                            GlassButton(title: "Skip for now", system: "xmark.circle",
-                                        action: { s.answer("") })
+                            if ex.skip {
+                                GlassButton(title: "Skip for now", system: "xmark.circle",
+                                            action: { s.answer("") })
+                            }
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -460,7 +464,11 @@ struct ContentView: View {
             .frame(maxHeight: .infinity)
             if !s.running {
                 VStack(spacing: 6) {
-                    GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run([]) }, primary: true)
+                    // Once the runtime exists there is nothing to set up: the button would be a
+                    // lie, and the banner below is the real next step.
+                    if s.statuses["game"] != "done" || s.statuses["build"] != "done" {
+                        GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run([]) }, primary: true)
+                    }
                     if s.statuses["game"] == "done" && s.statuses["build"] == "done" {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
