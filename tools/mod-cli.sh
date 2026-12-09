@@ -14,7 +14,7 @@
 #
 # Commands:
 #   install <mod-src> [<mod-name>]   copy a mod directory into <game dir>/mods/<name>
-#   remove <mod-name>               delete the mod directory and disable its flag
+#   remove <mod-name>               delete the mod directory and its entry in every save slot
 #   enable <mod-name>              set its enabled flag in every save slot
 #   disable <mod-name>             clear its enabled flag in every save slot
 #   save-preset [preset-name]     write the current on/off set to a preset
@@ -168,6 +168,18 @@ cmd_remove() {
     }
     require_configs
     set_flag 0 "$name"
+    # Drop the entry itself (opening <Mod> line and its </Mod> line), not just the flag: a
+    # disabled ghost would linger in every save config and keep showing up in list.
+    local cfg tmp
+    for cfg in "$MINA4MAC_SAVE"/save*/mod_config.xml; do
+        [ -f "$cfg" ] || continue
+        tmp="$cfg.tmp.$$"
+        awk -v name="$name" '
+            $0 ~ "^[[:space:]]*<Mod[[:space:]][^>]*name=\"" name "\"[^>]*>[[:space:]]*$" { skip = 1; next }
+            skip && /<\/Mod>[[:space:]]*$/ { skip = 0; next }
+            { skip = 0; print }
+        ' "$cfg" >"$tmp" && mv "$tmp" "$cfg"
+    done
     local removed=0
     local dst="$MINA4MAC_GAME_DIR/mods/$name"
     if [ -e "$dst" ]; then
