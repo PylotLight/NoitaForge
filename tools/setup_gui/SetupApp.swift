@@ -221,7 +221,7 @@ final class Setup: ObservableObject {
             guard parts.count > 1 else { return }
             question = .choice(parts[0], Array(parts.dropFirst()))
         case "confirm":
-            question = .confirm(payload)
+            question = .confirm(payload.replacingOccurrences(of: "\\n", with: "\n"))
         case "text":
             question = .text(payload)
         case "steam":

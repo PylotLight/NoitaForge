@@ -65,9 +65,9 @@ ask()  {  # ask <question> -> answer on stdout
     elif [ -t 0 ]; then read -r -p "first-run: $1 " REPLY; echo "$REPLY"
     else /usr/bin/osascript -e "text returned of (display dialog \"$1\" default answer \"\")"; fi
 }
-confirm() {  # confirm <question> -> 0 yes / 1 no
+confirm() {  # confirm <question> -> 0 yes / 1 no (newlines travel as \n: the protocol is line-based)
     if [ "$PROTOCOL" = 1 ]; then
-        printf '@@confirm %s\n' "$1" >&3; read -r REPLY || REPLY=""
+        printf '@@confirm %s\n' "${1//$'\n'/\n}" >&3; read -r REPLY || REPLY=""
         case $REPLY in [yY]*) return 0;; *) return 1;; esac
     elif [ -t 0 ]; then read -r -p "first-run: $1 [y/N] " REPLY; case $REPLY in [yY]*) return 0;; *) return 1;; esac
     else /usr/bin/osascript -e "button returned of (display dialog \"$1\" buttons {\"No\",\"Yes\"} default button \"No\")" | grep -q Yes; fi
@@ -247,39 +247,33 @@ if [ -n "$GOG_ARG" ]; then
     innoextract -e "$GOG_TARGET" "$GOG_ARG" || die "innoextract failed"
     GAME=$GOG_TARGET
 fi
-# A Steam console copy may already be on disk: offer it instead of asking.
 DEPOT=0
 if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ -z "$GOG_ARG" ]; then
-    for d in "${STEAM_DEPOT_DIRS[@]}"; do
-        [ -f "$d/noita.exe" ] || continue
-        say "Steam depot copy already on disk at $d"
-        # Say what and where: a bare "use this copy?" with no path reads as a trap, and the copy
-        # is usually a download from an earlier session still sitting in Steam's content cache.
-        if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "Noita is already downloaded on this Mac:
-$d
-Use it as your game folder?
-(Copies and verifies it first. No starts over.)"; then GAME=$d; DEPOT=1; fi
-        break
-    done
-    # --steam-depot: the explicit request for the Steam route (the GUI's "Download via Steam").
-    if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ "$STEAM_DEPOT" = 1 ]; then
-        steam_download || die "Steam download did not complete; re-run with --steam-depot when ready"
+    # Context first: how should the game arrive? Only the Steam route can make use of a
+    # download already in Steam's content cache, so the depot question lives under it and
+    # never orphans itself in front of the route choice.
+    if [ "$STEAM_DEPOT" = 1 ]; then
+        ROUTE=steam
+    else
+        say "no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed."
+        if [ "$NI" = 1 ]; then die "set NOITAFORGE_GAME_DIR, or pass --game-dir DIR / --gog INSTALLER / --steam-depot (see README)"; fi
+        choose_game_route
     fi
-fi
-# Depots are download caches Steam/steamcmd may clean: move the chosen one somewhere permanent.
-if [ "$DEPOT" = 1 ] && [ ! -f "$GAME_PERSIST/noita.exe" ]; then
-    say "copying the depot to $GAME_PERSIST (Steam may clean its download caches)"
-    ditto "$GAME" "$GAME_PERSIST" || die "ditto failed"
-    GAME="$GAME_PERSIST"
-fi
-if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
-    say "no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed."
-    if [ "$NI" = 1 ]; then die "set NOITAFORGE_GAME_DIR, or pass --game-dir DIR / --gog INSTALLER / --steam-depot (see README)"; fi
-    choose_game_route
     case ${ROUTE:-} in
     steam)
         steam_installed || die "Steam does not appear to be installed on this Mac: install it from steam.com, or re-run and pick another route"
-        steam_download || die "Steam download did not complete; re-run this app to try again" ;;
+        for d in "${STEAM_DEPOT_DIRS[@]}"; do
+            [ -f "$d/noita.exe" ] || continue
+            say "Steam depot copy already on disk at $d"
+            if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "You chose Steam, and Steam has already finished a Noita download on this Mac. The finished files are here:
+$d
+Use them as your game folder?
+(Copies and verifies them first. No downloads a fresh copy.)"; then GAME=$d; DEPOT=1; fi
+            break
+        done
+        if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; }; then
+            steam_download || die "Steam download did not complete; re-run with --steam-depot when ready"
+        fi ;;
     dir)
         GAME=$(pick_dir "Choose the folder that contains Noita's files (the one with noita.exe)")
         [ -f "$GAME/noita.exe" ] || die "no noita.exe in '$GAME'" ;;
@@ -291,6 +285,12 @@ if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
         GAME="$GAME_PERSIST" ;;
     *) die "setup stopped: no game source chosen (re-run this app when you are ready)" ;;
     esac
+fi
+# Depots are download caches Steam/steamcmd may clean: move the chosen one somewhere permanent.
+if [ "$DEPOT" = 1 ] && [ ! -f "$GAME_PERSIST/noita.exe" ]; then
+    say "copying the depot to $GAME_PERSIST (Steam may clean its download caches)"
+    ditto "$GAME" "$GAME_PERSIST" || die "ditto failed"
+    GAME="$GAME_PERSIST"
 fi
 progress game done
 # Pass the game dir explicitly: the engine resolves env -> rc -> default on its own, and with no
