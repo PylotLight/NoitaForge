@@ -149,6 +149,16 @@ final class Setup: ObservableObject {
         return URL(fileURLWithPath: dir + "/setup.log")
     }()
 
+    // Branding in the window: the same mark as the Dock icon. The bundle resource when packaged;
+    // the repo's generated source when the binary runs straight from a build tree.
+    static let appIcon: NSImage? = {
+        if let u = Bundle.main.url(forResource: "AppIcon", withExtension: "png"),
+           let i = NSImage(contentsOf: u) { return i }
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return NSImage(contentsOf: repo.appendingPathComponent("assets/icon-source.png"))
+    }()
+
     static func stamp() -> String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -415,7 +425,14 @@ struct ContentView: View {
     // action buttons stay pinned at the bottom. Advanced expands into a taller window.
     private var card: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("NoitaForge setup").font(.system(size: 17, weight: .semibold))
+            HStack(spacing: 10) {
+                if let icon = Setup.appIcon {
+                    Image(nsImage: icon)
+                        .resizable().interpolation(.high)
+                        .frame(width: 34, height: 34)
+                }
+                Text("NoitaForge setup").font(.system(size: 17, weight: .semibold))
+            }
             Divider().padding(.vertical, 5)
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {

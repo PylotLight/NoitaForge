@@ -192,6 +192,7 @@ chmod +x "$C/MacOS/NoitaForge"
 # The icon ships from assets/NoitaForge.icns (tools/make_icon.sh); a bundle without it just
 # falls back to the generic app icon rather than failing.
 if [ -f assets/NoitaForge.icns ]; then cp assets/NoitaForge.icns "$C/Resources/"; fi
+if [ -f assets/icon-source.png ]; then cp assets/icon-source.png "$C/Resources/AppIcon.png"; fi
 
 if [ $BUNDLE = 1 ]; then
     # The pipeline ships inside the app so a clean machine needs no repo clone. Derived artifacts
