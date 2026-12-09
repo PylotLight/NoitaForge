@@ -189,6 +189,9 @@ done
 exec /usr/bin/caffeinate -d -u "\$BIN" "\$@" >"\$LOG" 2>&1
 EOF
 chmod +x "$C/MacOS/NoitaForge"
+# The icon ships from assets/NoitaForge.icns (tools/make_icon.sh); a bundle without it just
+# falls back to the generic app icon rather than failing.
+if [ -f assets/NoitaForge.icns ]; then cp assets/NoitaForge.icns "$C/Resources/"; fi
 
 if [ $BUNDLE = 1 ]; then
     # The pipeline ships inside the app so a clean machine needs no repo clone. Derived artifacts
@@ -223,6 +226,7 @@ cat >"$C/Info.plist" <<EOF
     <key>CFBundleExecutable</key><string>NoitaForge</string>
     <key>CFBundleIdentifier</key><string>local.noitaforge.NoitaForge</string>
     <key>CFBundleName</key><string>NoitaForge</string>
+    <key>CFBundleIconFile</key><string>NoitaForge</string>
     <key>CFBundleDisplayName</key><string>Noita</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>Noita</string>
