@@ -147,8 +147,8 @@ cat >"$C/MacOS/NoitaForge" <<EOF
 C="\$(cd "\$(dirname "\$0")/.." && pwd)"
 GAME=$q  # the install this app was built from (empty in a --setup-app bundle)
 [ -n "\$GAME" ] && export NOITAFORGE_GAME_DIR="\${NOITAFORGE_GAME_DIR:-\$GAME}"
-BIN="\$C/MacOS/noitaforge"
-[ -x "\$BIN" ] || BIN="\$C/Resources/pipeline/build/noitaforge"  # setup app: the wizard builds it
+BIN="\$C/Resources/pipeline/build/noitaforge"  # the wizard builds it there in every bundle kind
+[ -x "\$BIN" ] || BIN="\$C/MacOS/noitaforge"  # a distributable bundle may sit beside the launcher
 GDIR=\$(cat "\$HOME/Library/Application Support/noitaforge/noita" 2>/dev/null | tr -d '\r\n')
 D="\${NOITAFORGE_GAME_DIR:-\${GDIR:-\$HOME/Library/Application Support/noitaforge/game}}"
 if [ ! -f "\$D/noita.exe" ] || [ ! -x "\$BIN" ]; then
