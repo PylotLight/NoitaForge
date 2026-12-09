@@ -303,22 +303,56 @@ mkdir -p "$HOME/Library/Application Support/noitaforge"
 printf '%s\n' "$GAME" >"$HOME/Library/Application Support/noitaforge/noita"
 say "game dir recorded in ~/Library/Application Support/noitaforge/noita"
 
-# --- 2.5 extras already handed to us install before the build: unpacking a dmg has nothing to
-# do with a rebuild (the runtime dlopens FMOD/Steam at play), so a pre-supplied file never waits
-# behind it. Interactive cards stay after the build: a first-run user without the file on hand
-# gets their working game first and the question when they can answer it.
-if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ] && [ -n "$FMOD_ARG" ]; then
-    [ -f "$FMOD_ARG" ] || die "no file at $FMOD_ARG"
-    "$PIPE/tools/setup_fmod.sh" "$FMOD_ARG" || die "setup_fmod failed"
-    progress sound done
-fi
-if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ] && [ -n "$STEAM_DYLIB" ]; then
-    [ -f "$STEAM_DYLIB" ] || die "no file at $STEAM_DYLIB"
-    "$PIPE/tools/setup_steam.sh" "$STEAM_DYLIB" || die "setup_steam failed"
-    progress steam done
-fi
+# --- 3. sound (optional): FMOD dylibs from a user-owned installer -----------------------------------
+if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
+    say "sound is required: FMOD's licence blocks bundling, so the Mac installer is a one-time download of yours (fmod.com, free account, FMOD Studio API 2.01.x)."
+    if [ -n "$FMOD_ARG" ]; then
+        [ -f "$FMOD_ARG" ] || die "no file at $FMOD_ARG"
+        "$PIPE/tools/setup_fmod.sh" "$FMOD_ARG" || die "setup_fmod failed"
+        progress sound done
+    elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
+        say "sound: skipped (silent stub; run tools/setup_fmod.sh <dmg> later for audio)"
+        progress sound skipped
+    else
+        # Audio always: no skip. The card repeats until a real installer is chosen; closing the
+        # window stays the only way out.
+        while :; do
+            dmg=$(explain "Set up sound now?" \
+                "Required: Noita's audio runs through FMOD Studio, and its licence blocks us from bundling the Mac libraries. You need a free FMOD account -- download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg), then choose it here." \
+                "https://www.fmod.com/download" dmg keep)
+            [ "$dmg" = "__closed__" ] && die "window closed during the sound step"
+            [ -z "$dmg" ] && { say "sound is required: choose the FMOD installer when the card is ready"; continue; }
+            [ -f "$dmg" ] && break
+            say "no file at $dmg; choose the FMOD installer"
+        done
+        "$PIPE/tools/setup_fmod.sh" "$dmg" && progress sound done || progress sound failed
+    fi
+else say "sound: FMOD dylibs present"; progress sound done; fi
 
-# --- 3. build: lift + compile + link the derived core from the user's exe ---------------------------
+# --- 4. Steam features (optional): your own Steamworks dylib, Steam builds only --------------
+if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ]; then
+    if [ -n "$STEAM_DYLIB" ]; then
+        "$PIPE/tools/setup_steam.sh" "$STEAM_DYLIB" || die "setup_steam failed"
+        progress steam done
+    elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
+        say "steam: offline (silent stub); pass --steam-dylib or run tools/setup_steam.sh later for Steam features"
+        progress steam skipped
+    else
+        dy=$(explain "Set up Steam features now?" \
+            "Optional: achievements, the overlay and cloud saves reach Steam through Steamworks, whose licence blocks us from bundling its Mac library. If you have the Steamworks SDK, choose libsteam_api.dylib from its redistributable_bin/osx folder; skipping plays fully offline." \
+            "https://partner.steamgames.com/downloads" dylib skip)
+        if [ -z "$dy" ]; then
+            say "steam: offline (add Steam features later from the Steam dylib button under Advanced)"
+            progress steam skipped
+        elif [ -f "$dy" ]; then
+            "$PIPE/tools/setup_steam.sh" "$dy" && progress steam done || progress steam failed
+        else
+            die "no file at $dy"
+        fi
+    fi
+else say "steam: dylib present, or GOG build (not needed)"; progress steam done; fi
+
+# --- 5. build (last): lift + compile + link the derived core from the user's exe -----------------------
 # The core product step: everything optional happens after this, so a working game arrives first.
 if [ -x "$ROOT/build/noitaforge" ]; then
     newer=$(find "$PIPE/runtime" -name '*.c' -newer "$ROOT/build/noitaforge" 2>/dev/null | head -1)
@@ -361,54 +395,5 @@ if [ -f "$PIPE/../../Info.plist" ]; then  # inside an app bundle: pipeline is tw
     [ -f "$PIPE/../../Frameworks/libSDL3.dylib" ] && cp "$PIPE/../../Frameworks/libSDL3.dylib" "$ROOT/build/"
     codesign -s - -f "$ROOT/build/noitaforge"
 fi
-
-# --- 4. sound (optional): FMOD dylibs from a user-owned installer -----------------------------------
-if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
-    say "sound is required: FMOD's licence blocks bundling, so the Mac installer is a one-time download of yours (fmod.com, free account, FMOD Studio API 2.01.x)."
-    if [ -n "$FMOD_ARG" ]; then
-        [ -f "$FMOD_ARG" ] || die "no file at $FMOD_ARG"
-        "$PIPE/tools/setup_fmod.sh" "$FMOD_ARG" || die "setup_fmod failed"
-        progress sound done
-    elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
-        say "sound: skipped (silent stub; run tools/setup_fmod.sh <dmg> later for audio)"
-        progress sound skipped
-    else
-        # Audio always: no skip. The card repeats until a real installer is chosen; closing the
-        # window stays the only way out.
-        while :; do
-            dmg=$(explain "Set up sound now?" \
-                "Required: Noita's audio runs through FMOD Studio, and its licence blocks us from bundling the Mac libraries. You need a free FMOD account -- download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg), then choose it here." \
-                "https://www.fmod.com/download" dmg keep)
-            [ "$dmg" = "__closed__" ] && die "window closed during the sound step"
-            [ -z "$dmg" ] && { say "sound is required: choose the FMOD installer when the card is ready"; continue; }
-            [ -f "$dmg" ] && break
-            say "no file at $dmg; choose the FMOD installer"
-        done
-        "$PIPE/tools/setup_fmod.sh" "$dmg" && progress sound done || progress sound failed
-    fi
-else say "sound: FMOD dylibs present"; progress sound done; fi
-
-# --- 5. Steam features (optional): your own Steamworks dylib, Steam builds only --------------
-if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ]; then
-    if [ -n "$STEAM_DYLIB" ]; then
-        "$PIPE/tools/setup_steam.sh" "$STEAM_DYLIB" || die "setup_steam failed"
-        progress steam done
-    elif [ "$YES" = 1 ] || [ "$NI" = 1 ]; then
-        say "steam: offline (silent stub); pass --steam-dylib or run tools/setup_steam.sh later for Steam features"
-        progress steam skipped
-    else
-        dy=$(explain "Set up Steam features now?" \
-            "Optional: achievements, the overlay and cloud saves reach Steam through Steamworks, whose licence blocks us from bundling its Mac library. If you have the Steamworks SDK, choose libsteam_api.dylib from its redistributable_bin/osx folder; skipping plays fully offline." \
-            "https://partner.steamgames.com/downloads" dylib skip)
-        if [ -z "$dy" ]; then
-            say "steam: offline (add Steam features later from the Steam dylib button under Advanced)"
-            progress steam skipped
-        elif [ -f "$dy" ]; then
-            "$PIPE/tools/setup_steam.sh" "$dy" && progress steam done || progress steam failed
-        else
-            die "no file at $dy"
-        fi
-    fi
-else say "steam: dylib present, or GOG build (not needed)"; progress steam done; fi
 
 say "setup complete; launching Noita.app again starts the game."

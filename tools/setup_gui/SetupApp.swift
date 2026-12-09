@@ -36,9 +36,9 @@ struct Explain: Identifiable {
 // get the game, build the runtime, then the optional extras.
 let kSteps: [Step] = [
     Step(id: "game", title: "Get your game files"),
-    Step(id: "build", title: "Build the runtime"),
     Step(id: "sound", title: "Sound (FMOD)"),
     Step(id: "steam", title: "Steam features — optional (dylib)"),
+    Step(id: "build", title: "Build the runtime"),
 ]
 
 @MainActor
