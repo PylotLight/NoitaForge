@@ -4,9 +4,12 @@
 # failure picks up where it stopped. Steps: deps, game files, sound (optional), build, handoff.
 #
 #   tools/first_run.sh            interactive: prompts on a TTY, macOS dialogs without one
-#   tools/first_run.sh --game-dir DIR --fmod sound.dmg --yes
+#   tools/first_run.sh --game-dir DIR --fmod sound.dmg --gog setup_noita_....exe --yes
 #                                 fully automated: no prompts at all (scriptable, CI-friendly)
 #   MINA4MAC_NONINTERACTIVE=1     print the exact commands for anything unsatisfied and exit 1
+#
+# A machine-readable twin of the human lines lands in build/wizard_progress.tsv (epoch, step,
+# status) so a GUI (the GPUIX increment) can tail progress instead of scraping stdout.
 #
 # The game dir, once found, is written to ~/.mina4macrc (tools/mina4mac_env.sh reads it), so neither the
 # config nor the environment is ever hand-edited. The build step lifts and compiles the derived chunks from
@@ -21,11 +24,12 @@ PIPE=${MINA4MAC_PIPELINE:-$ROOT}
 # the wizard run with a bundle's PIPE would check and rewrite the REPO's build.
 [ -f "$PIPE/tools/build_all.py" ] && ROOT="$PIPE"
 NI=${MINA4MAC_NONINTERACTIVE:-0}
-GAME_ARG="" FMOD_ARG="" YES=0
+GAME_ARG="" FMOD_ARG="" GOG_ARG="" YES=0
 while [ $# -gt 0 ]; do
     case "$1" in
     --game-dir) GAME_ARG=${2:?--game-dir needs a path}; shift ;;
     --fmod)     FMOD_ARG=${2:?--fmod needs a path}; shift ;;
+    --gog)      GOG_ARG=${2:?--gog needs a path to the offline installer}; shift ;;
     -y|--yes)   YES=1 ;;
     *)          echo "first-run: unknown argument: $1" >&2; exit 2 ;;
     esac
@@ -34,6 +38,10 @@ done
 
 say()  { echo "first-run: $*"; }
 die()  { echo "first-run: $*" >&2; exit 1; }
+progress() {  # progress <step> <status>: machine-readable twin of say(), for a GUI to tail
+    mkdir -p "$ROOT/build"
+    printf '%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" >>"$ROOT/build/wizard_progress.tsv"
+}
 ask()  {  # ask <question> -> answer on stdout; TTY prompt, else an osascript dialog
     if [ -t 0 ]; then read -r -p "first-run: $1 " REPLY; echo "$REPLY"
     else /usr/bin/osascript -e "text returned of (display dialog \"$1\" default answer \"\")"; fi
@@ -72,14 +80,36 @@ say "deps ok (clang; runner: ${PY[*]})"
 # --- 2. game files: the user's own licensed install, pinned-build checked ----------------------------
 . "$PIPE/tools/mina4mac_env.sh" 2>/dev/null || true
 GAME=${GAME_ARG:-${MINA4MAC_GAME_DIR:-}}
+progress game running
+# A GOG offline installer given up front: unpack it (the download itself needs your gog.com
+# account, so it stays with you) instead of asking for a folder afterwards.
+if [ -n "$GOG_ARG" ]; then
+    command -v innoextract >/dev/null 2>&1 || die "innoextract missing: brew install innoextract"
+    [ -f "$GOG_ARG" ] || die "no file at $GOG_ARG"
+    GOG_TARGET=${GAME_ARG:-$HOME/Games/Noita}
+    say "unpacking $GOG_ARG into $GOG_TARGET"
+    innoextract -e "$GOG_TARGET" "$GOG_ARG" || die "innoextract failed"
+    GAME=$GOG_TARGET
+fi
+# A Steam console copy may already be on disk: offer it instead of asking.
+if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ -z "$GOG_ARG" ]; then
+    for d in "$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101" \
+             "$HOME/Library/Application Support/Steam/steamapps/content/app_881100/depot_881101"; do
+        [ -f "$d/noita.exe" ] || continue
+        say "Steam depot copy already on disk at $d"
+        if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "use it as the game dir?"; then GAME=$d; fi
+        break
+    done
+fi
 if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
     say "no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed."
-    if [ "$NI" = 1 ]; then die "set MINA4MAC_GAME_DIR (see README: Steam console copy or GOG offline installer)"; fi
+    if [ "$NI" = 1 ]; then die "set MINA4MAC_GAME_DIR, or pass --game-dir / --gog (see README: Steam console copy or GOG offline installer)"; fi
     say "steam://open/console -> download_app_depots 881100 -> copy depot_881101 out, or unpack the GOG offline"
     say "installer with innoextract, then point the app at the folder holding noita.exe."
     GAME=$(pick_dir "Folder holding Noita's Windows files (with noita.exe)")
     [ -f "$GAME/noita.exe" ] || die "no noita.exe in '$GAME'"
 fi
+progress game done
 build=$("${PY[@]}" -c 'import sys; sys.path.insert(0, sys.argv[1]); import pe; print(pe.game_build())' "$PIPE/tools" 2>/dev/null) || build=""
 case $build in
     gog|steam) say "game: $GAME (supported $build build, Jan 25 2025)" ;;
@@ -125,7 +155,9 @@ else
     for m in noita msvcp120; do
         [ -f "$ROOT/build/$m/discover.pkl" ] || "${PY[@]}" "$PIPE/tools/discover.py" "$m" || die "discover $m failed"
     done
-    MINA4MAC_GAME_DIR="$GAME" "${PY[@]}" "$PIPE/tools/build_all.py" || die "build failed"
+    progress build running
+    MINA4MAC_GAME_DIR="$GAME" "${PY[@]}" "$PIPE/tools/build_all.py" || { progress build failed; die "build failed"; }
+    progress build done
 fi
 # Inside an app bundle: repoint the built binary's SDL paths at the bundle's Frameworks and ad-hoc
 # sign it (Apple silicon refuses to run it otherwise); sdl2-compat dlopens SDL3 by @loader_path, so
