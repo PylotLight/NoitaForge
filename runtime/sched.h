@@ -1,9 +1,9 @@
 // Scheduling knobs (PLAN3 Phase 9): the CPU count the guest sees, the QoS class of guest threads and how a
 // zero-length sleep or yield waits. Each is set by an env var, read once at startup (sched_init):
-//   MINA4MAC_CPUS=all|pcores|<n>                  CPU count for GetSystemInfo and ConcRT (sizes the job pool)
-//   MINA4MAC_QOS=interactive|initiated|none        QoS class of the main thread and every guest thread
+//   COVEN_CPUS=all|pcores|<n>                  CPU count for GetSystemInfo and ConcRT (sizes the job pool)
+//   COVEN_QOS=interactive|initiated|none        QoS class of the main thread and every guest thread
 //                                                   (default interactive; none leaves it unspecified)
-//   MINA4MAC_YIELD=nap<us>|usleep|sched|spin      Sleep(0)/_Thrd_yield: usleep(<us>) (default nap20), usleep(0),
+//   COVEN_YIELD=nap<us>|usleep|sched|spin      Sleep(0)/_Thrd_yield: usleep(<us>) (default nap20), usleep(0),
 //                                                   sched_yield, or a short spin of yield instructions then
 //                                                   sched_yield
 // The defaults are what won the PLAN3 Phase 9 A/Bs (docs/PROFILE.md "Scheduling"): all CPUs and nap20; user-interactive

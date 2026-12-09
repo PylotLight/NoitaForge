@@ -2,7 +2,7 @@
 # build_setup_gui.sh: compile the glass setup GUI (tools/setup_gui/SetupApp.swift, SwiftUI) into
 # build/gui/Setup, ad-hoc signed. The packaged app ships it as Contents/MacOS/Setup and the
 # wrapper runs it for first-run setup when the bundle carries it; on a repo checkout you can run
-# it directly with MINA4MAC_PIPELINE pointing at the tree.
+# it directly with COVEN_PIPELINE pointing at the tree.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/gui

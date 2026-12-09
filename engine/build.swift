@@ -1,6 +1,6 @@
 // build.swift: the build orchestration — port of tools/build_all.py's main(). Lifts every function
 // of the given modules into chunked C files, compiles them in parallel with clang, and links the test
-// harness (build/harness_all), the microbenchmark (build/bench) and the launcher (build/mina4mac,
+// harness (build/harness_all), the microbenchmark (build/bench) and the launcher (build/coven,
 // which also links the SDL2 and OpenGL bridges and LuaJIT). Per-module chunks go in build/<module>/gen/;
 // the combined decls.h, FN_TABLE and runtime objects go in build/gen_all/. Functions the lifter can't
 // handle become stubs that report guest_unimpl.
@@ -18,6 +18,20 @@ let SDL_FILES = ["sdl2.c"]  // runtime files of the SDL2 bridge (launcher only; 
 let LUA_FILES = ["lua51.c"]  // the LuaJIT bridge (launcher only; LUA_CFLAGS, LUAJIT_LIB)
 let CHUNKS = 128
 
+// Bump when lift output changes: the lift-chunk cache keys on it.
+let LIFT_VERSION = 1
+
+// Live build progress for the glass window: "@@build <pct> <stage> <detail>" lines on stdout.
+func bprog(_ pct: Int, _ stage: String, _ detail: String) {
+    FileHandle.standardOutput.write("@@build \(pct) \(stage) \(detail)\n".data(using: .utf8)!)
+}
+
+func sha8(_ s: String) -> String { String(sha256(Data(s.utf8)).prefix(8)) }
+func fileSha8(_ path: String) -> String? {
+    guard let d = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+    return String(sha256(d).prefix(8))
+}
+
 func comma(_ n: Int) -> String {
     let s = String(n)
     var out = ""
@@ -28,9 +42,9 @@ func comma(_ n: Int) -> String {
     return out
 }
 
-/// MINA4MAC_SDL_PREFIX: a bundled SDL (include/ + lib/) so a clean machine needs no Homebrew.
+/// COVEN_SDL_PREFIX: a bundled SDL (include/ + lib/) so a clean machine needs no Homebrew.
 func sdlConfig(_ flag: String) -> [String] {
-    if let prefix = ProcessInfo.processInfo.environment["MINA4MAC_SDL_PREFIX"] {
+    if let prefix = ProcessInfo.processInfo.environment["COVEN_SDL_PREFIX"] {
         if flag == "--cflags" { return ["-I", prefix + "/include", "-D_THREAD_SAFE"] }
         return ["-L", prefix + "/lib", "-lSDL2"]
     }
@@ -76,11 +90,12 @@ func loadIc(_ path: String, starts: Set<UInt32>) -> [UInt32: [UInt32]] {
 }
 
 /// A bounded process pool: run jobs `width` at a time; fail with the first errors on nonzero exit.
-func runPool(_ jobs: [[String]], width: Int) {
+func runPool(_ jobs: [[String]], width: Int, onDone: ((Int, Int) -> Void)? = nil) {
     let group = DispatchGroup()
     let sem = DispatchSemaphore(value: max(1, width))
     let lock = NSLock()
     var idx = 0
+    var done = 0
     var errors: [String] = []
     while true {
         lock.lock()
@@ -91,7 +106,11 @@ func runPool(_ jobs: [[String]], width: Int) {
         sem.wait()
         group.enter()
         DispatchQueue.global().async {
-            defer { sem.signal(); group.leave() }
+            defer {
+                sem.signal()
+                if let onDone { lock.lock(); done += 1; let d = done; lock.unlock(); onDone(d, jobs.count) }
+                group.leave()
+            }
             let r = runProc(job)
             if r.code != 0 {
                 lock.lock()
@@ -113,7 +132,7 @@ func engineBuild(_ args: [String]) {
     var icprof = false
     var icArg: String? = nil
     var chunking = "roundrobin"
-    var slots = ProcessInfo.processInfo.environment["MINA4MAC_SLOTS"] ?? "off"
+    var slots = ProcessInfo.processInfo.environment["COVEN_SLOTS"] ?? "off"
     var pgo: String? = nil
     var order = false
     var i = 0
@@ -155,11 +174,11 @@ func engineBuild(_ args: [String]) {
     let root = engRoot
     let genDir = root + "/build/gen_all"
     let pgoRaw = root + "/build/pgo/raw"
-    let pData = root + "/build/pgo/mina4mac.profdata"
-    let pOrder = root + "/build/pgo/mina4mac.order"
+    let pData = root + "/build/pgo/coven.profdata"
+    let pOrder = root + "/build/pgo/coven.order"
     let ltoCache = root + "/build/lto_cache"
     var pgoFlags: [String] = []
-    if pgo == "gen" { pgoFlags = ["-fprofile-generate=\(pgoRaw)", "-DMINA4MAC_PGO_GEN"] }
+    if pgo == "gen" { pgoFlags = ["-fprofile-generate=\(pgoRaw)", "-DCOVEN_PGO_GEN"] }
     if pgo == "use" {
         guard FileManager.default.fileExists(atPath: pData) else { fail("no \(pData): make one with tools/pgo.sh") }
         pgoFlags = ["-fprofile-use=\(pData)"]
@@ -200,8 +219,9 @@ func engineBuild(_ args: [String]) {
     // ---- register-preservation summaries (msvcp120 first: noita's use its exports') ----
     var sums: [String: [String: RegsumSummary]] = [:]
     let modNames = startsByMod.map(\.0)
-    for m in modNames.filter({ $0 == "msvcp120" }) + modNames.filter({ $0 != "msvcp120" }) {
+    for (i, m) in (modNames.filter({ $0 == "msvcp120" }) + modNames.filter({ $0 != "msvcp120" })).enumerated() {
         sums[m] = sync == "live" || sync == "check" ? regsumFor(m, Dis()) : [:]
+        bprog(5 + 10 * i, "regsum", m)
     }
     let tsum = Date()
 
@@ -213,6 +233,27 @@ func engineBuild(_ args: [String]) {
         let mgen = buildDir(m) + "/gen"
         try? FileManager.default.createDirectory(atPath: mgen, withIntermediateDirectories: true)
         let fm = FileManager.default
+        // lift-chunk cache: same starts, same parameters, same engine lift logic -> reuse the
+        // chunks on disk instead of re-lifting (this is what makes repeat builds quick)
+        let startsKey = sha8(ms.map { String(format: "%08x", $0) }.joined())
+        let icHash8 = (icArg == "none" || !fm.fileExists(atPath: icPath)) ? "noic" : (fileSha8(icPath) ?? "noic")
+        let keyBody = "\(LIFT_VERSION) \(startsKey) \(chunking) \(sync) \(icHash8)"
+        let keyFile = buildDir(m) + "/lift.key"
+        let oldKey = (try? String(contentsOfFile: keyFile)) ?? ""
+        let keyLines = oldKey.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let chunksOnDisk = (0..<CHUNKS).allSatisfy { fm.fileExists(atPath: mgen + "/chunk" + String(format: "%03d", $0) + ".c") }
+        if keyLines.first == keyBody && chunksOnDisk {
+            let nums = (keyLines.count > 1 ? keyLines[1] : "").split(separator: " ").compactMap { Int($0) }
+            if nums.count == 5 {
+                for j in 0..<4 { syncStats[j] += nums[j] }
+                failed += nums[4]
+            }
+            bprog(60, "lift", "\(m) cached")
+            chunkSrcs += (0..<CHUNKS).map { mgen + "/chunk" + String(format: "%03d", $0) + ".c" }
+            continue
+        }
+        let statsBefore = syncStats
+        let failedBefore = failed
         if let olds = try? fm.contentsOfDirectory(atPath: mgen) {
             for old in olds where old.hasPrefix("chunk") { try? fm.removeItem(atPath: mgen + "/" + old) }
         }
@@ -247,7 +288,11 @@ func engineBuild(_ args: [String]) {
             let cname = "\(mgen)/chunk\(String(format: "%03d", k)).c"
             writeTextFile(cname, out.joined(separator: "\n"))
             chunkSrcs.append(cname)
+            bprog(20 + 40 * (modNames.firstIndex(of: m)! * CHUNKS + k + 1) / (modNames.count * CHUNKS),
+                  "lift", "\(m) chunk \(k + 1)/\(CHUNKS)")
         }
+        let delta = (0..<4).map { syncStats[$0] - statsBefore[$0] } + [failed - failedBefore]
+        writeTextFile(keyFile, keyBody + "\n" + delta.map(String.init).joined(separator: " "))
     }
     let t1 = Date()
 
@@ -275,9 +320,12 @@ func engineBuild(_ args: [String]) {
     func objOf(_ src: String) -> String {
         let name = (src as NSString).lastPathComponent
         let dir = (src as NSString).deletingLastPathComponent
-        return ((name.hasPrefix("chunk") ? dir : genDir) as NSString).appendingPathComponent(stemOf(src) + ".o")
+        let base = name.hasPrefix("chunk") ? dir : genDir
+        // object cache keyed on the source content: unchanged input -> reuse the .o
+        return base + "/" + stemOf(src) + "." + (fileSha8(src) ?? "x") + ".o"
     }
     var jobs: [[String]] = []
+    var cachedObjs = 0
     for s in srcs {
         var extra: [String] = []
         if pgo == "gen" || pgo == "use" { extra += pgoFlags }
@@ -285,14 +333,20 @@ func engineBuild(_ args: [String]) {
         let stem = stemOf(s)
         let sdl = stem.hasPrefix("sdl2") && stem != "sdl2_stdlib" ? sdlConfig("--cflags") : []
         let lua = LUA_FILES.contains((s as NSString).lastPathComponent) ? luaCFlags : []
+        let obj = objOf(s)
+        if FileManager.default.fileExists(atPath: obj) { cachedObjs += 1; continue }
         jobs.append(["clang", "-c", "-\(opt)", "-ffp-contract=off", "-fno-strict-aliasing", "-w"]
-            + sdl + lua + extra + ["-I", root + "/runtime", "-I", genDir, s, "-o", objOf(s)])
+            + sdl + lua + extra + ["-I", root + "/runtime", "-I", genDir, s, "-o", obj])
     }
-    runPool(jobs, width: ProcessInfo.processInfo.activeProcessorCount)
+    bprog(60, "compile", "\(jobs.count) objects" + (cachedObjs > 0 ? ", \(cachedObjs) cached" : ""))
+    runPool(jobs, width: ProcessInfo.processInfo.activeProcessorCount) { done, total in
+        bprog(60 + 30 * done / max(total, 1), "compile", "\(done)/\(total)")
+    }
     let objs = srcs.map(objOf)
     let t2 = Date()
 
     // ---- link ----
+    bprog(90, "luajit", "building")
     let luaLib = buildLuajit()
     let launcherNames = LAUNCHER + SDL_FILES + LUA_FILES + ["sdl2_gen.c", "gl_gen.c"]
     let onlyStems = Set(["harness", "bench"] + launcherNames.map { stemOf($0) })
@@ -305,15 +359,19 @@ func engineBuild(_ args: [String]) {
     if order { link += ["-Wl,-order_file,\(pOrder)"] }
     let exe = root + "/build/harness_all"
     let bench = root + "/build/bench"
-    let launcher = root + "/build/mina4mac"
-    let r1 = runProc(link + common + [genDir + "/harness.o", "-o", exe])
+    let launcher = root + "/build/coven"
+    let objByStem = Dictionary(srcs.map { (stemOf($0), objOf($0)) }, uniquingKeysWith: { $1 })
+    bprog(92, "link", "harness_all")
+    let r1 = runProc(link + common + [objByStem["harness"]!, "-o", exe])
     guard r1.code == 0 else { fail("link harness_all failed:\n" + String(r1.err.suffix(2000))) }
-    let r2 = runProc(link + common + [genDir + "/bench.o", "-o", bench])
+    bprog(95, "link", "bench")
+    let r2 = runProc(link + common + [objByStem["bench"]!, "-o", bench])
     guard r2.code == 0 else { fail("link bench failed:\n" + String(r2.err.suffix(2000))) }
-    let launcherObjs = launcherNames.map { genDir + "/" + stemOf($0) + ".o" }
+    bprog(98, "link", "noitaarm")
+    let launcherObjs = launcherNames.map { objByStem[stemOf($0)]! }
     let r3 = runProc(link + common + launcherObjs + [luaLib] + sdlConfig("--libs")
         + ["-framework", "OpenGL", "-framework", "CoreVideo", "-o", launcher])
-    guard r3.code == 0 else { fail("link mina4mac failed:\n" + String(r3.err.suffix(2000))) }
+    guard r3.code == 0 else { fail("link coven failed:\n" + String(r3.err.suffix(2000))) }
     let t3 = Date()
 
     // ---- the summary line (same shape as build_all.py's) ----
@@ -323,8 +381,8 @@ func engineBuild(_ args: [String]) {
     let icDesc = icprof ? "icprof" : "inline caches \(ic.count) sites"
     let storesPer = Double(syncStats[1]) / Double(max(syncStats[0], 1))
     let reloadsPer = Double(syncStats[3]) / Double(max(syncStats[2], 1))
-    print("functions \(comma(starts.count)) (stubbed \(comma(failed))); MINA4MAC_TSO=\(tso); pgo \(pgo ?? "off")\(order ? ", order file" : ""); -\(opt)\(lto != "off" ? ", lto " + lto : ""); \(chunking) chunks; "
-        + "\(icDesc); sync \(sync) (MINA4MAC_VCALL=\(VCALL_MODE)): "
+    print("functions \(comma(starts.count)) (stubbed \(comma(failed))); COVEN_TSO=\(tso); pgo \(pgo ?? "off")\(order ? ", order file" : ""); -\(opt)\(lto != "off" ? ", lto " + lto : ""); \(chunking) chunks; "
+        + "\(icDesc); sync \(sync) (COVEN_VCALL=\(VCALL_MODE)): "
         + String(format: "%.2f", storesPer) + " stores/call site, "
         + String(format: "%.2f", reloadsPer) + " reloads/return (of 8); slots \(slots) (0 accesses)")
     print(String(format: "regsum %.0fs, lift %.0fs, compile %.0fs, link %.0fs; C source %.0f MB; binary %.1f MB",

@@ -86,7 +86,7 @@ terrain rebuild or tile rendering. Box2D bodies, Lua and the entity systems don'
 
 ## Job system (PLAN3 Phase 9)
 
-Taken 2026-09-27 with `MINA4MAC_JOBLOG=<file>` (`runtime/joblog.c`) during perfbench, summarized with
+Taken 2026-09-27 with `COVEN_JOBLOG=<file>` (`runtime/joblog.c`) during perfbench, summarized with
 `uv run tools/joblog.py <log> --framelog <perfbench_frames.txt>`. Logs and reports: `build/joblog/` (flood, heavy).
 The log hooks every `std::function` call on guest threads (all jobs run through one), the main thread's wait loops
 (polls of ConcRT's scheduler id), condvar waits and notifies, and records the core each job ran on
@@ -126,7 +126,7 @@ The log hooks every `std::function` call on guest threads (all jobs run through 
 
 ## Scheduling (PLAN3 Phase 9)
 
-Taken 2026-09-27 with `runtime/sched.c`'s env knobs (`MINA4MAC_CPUS`, `MINA4MAC_QOS`, `MINA4MAC_YIELD`) through
+Taken 2026-09-27 with `runtime/sched.c`'s env knobs (`COVEN_CPUS`, `COVEN_QOS`, `COVEN_YIELD`) through
 wrapper scripts in `build/sched/`, each run as `tools/perfab.sh <default> <variant> 3` (ABBA-interleaved, medians,
 min–max in parentheses). Logs: `build/sched/{heavy,combo,h2h}.txt`, runs in `build/perfab/`. The baseline drifts
 between batches (heavy 31.8–35.1 fps), so only compare A with B inside one row.
@@ -229,7 +229,7 @@ work plus the tail of the single-threaded physics step.
   guest-memory stores through the fixed `MEM` address may alias it. 85% of Box2D's self time is in functions with
   ≥20% XMM instructions; main thread 31% (+10% with 5–20%); cell-sim workers 12% (their hot code is integer).
   This is the XMM analogue of PLAN3's register sync (GPRs in locals, −18% heavy).
-- **Scheduling**: `MINA4MAC_QOS=interactive` (runtime/sched.c, off since PLAN3 Phase 9 found nothing on heavy; the
+- **Scheduling**: `COVEN_QOS=interactive` (runtime/sched.c, off since PLAN3 Phase 9 found nothing on heavy; the
   default since PLAN4 Phase 16, uncapped flood neutral)
   gives jungle work_ms **−8.2%** (18.1 → 16.6, fps +4.7%, p95 −10.6%, ranges disjoint, build/perfab_jungle_qos.log).
   The single-thread critical path (Box2D, main) is what an E-core hurts most.
@@ -266,7 +266,7 @@ Main thread, % of its busy samples (scratch script over perfprof.parse; before �
 
 ## Jungle: job system (PLAN4 Phase 16)
 
-Taken 2026-09-29 at c7895d0, `SCENE=jungle MINA4MAC_JOBLOG=… tools/perfbench.sh run mina4mac`, summarized with
+Taken 2026-09-29 at c7895d0, `SCENE=jungle COVEN_JOBLOG=… tools/perfbench.sh run coven`, summarized with
 `tools/joblog.py --framelog`: `build/joblog/jungle*.txt`. The run: 50.9 fps with the logger on, work_ms 15.6.
 
 | per frame | jungle | heavy (PLAN3, nap20) |

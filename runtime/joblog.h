@@ -1,4 +1,4 @@
-// Job system log (PLAN3 Phase 9), MINA4MAC_JOBLOG=<file>: what the game's worker threads do per frame and how
+// Job system log (PLAN3 Phase 9), COVEN_JOBLOG=<file>: what the game's worker threads do per frame and how
 // long the main thread waits for them. Off (and free, beyond one flag test in a few HLE calls) without the env var.
 // Analysed by tools/joblog.py; the line format is described in joblog.c.
 #pragma once

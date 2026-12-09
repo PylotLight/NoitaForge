@@ -1,11 +1,11 @@
-# Mina4mac Roadmap: Toward a Single-Packaged Deployment Solution
+# NoitaArm Roadmap: Toward a Single-Packaged Deployment Solution
 
 > **Historical planning document.** Script names and plans below may be stale; the toolset
-> that actually exists is the one `tools/mina4mac.sh` lists when run with no arguments.
+> that actually exists is the one `tools/coven.sh` lists when run with no arguments.
 
 ## Current Architecture Assessment
 
-The mina4mac project has evolved into a sophisticated performance engineering platform with:
+The coven project has evolved into a sophisticated performance engineering platform with:
 
 ### Strong Foundations ✅
 - **Runtime HLE layer** (~9,500 lines of C): Windows API bridging (kernel32, user32, shell32, etc.)
@@ -32,7 +32,7 @@ The mina4mac project has evolved into a sophisticated performance engineering pl
 - Profiles declare resolution, vsync, framerate, window mode
 
 **Files created**:
-- `tools/mina4mac_profile.sh` — profile loader
+- `tools/coven_profile.sh` — profile loader
 - `tools/test-profiles/*` — profile definitions
 - `docs/TESTING.md` — user guide
 
@@ -42,7 +42,7 @@ The mina4mac project has evolved into a sophisticated performance engineering pl
 
 **Goal**: One command to rule them all.
 
-**Vision**: `mina4mac run [scene] [profile]` does everything:
+**Vision**: `coven run [scene] [profile]` does everything:
 - Resolves game directory from config
 - Installs/verifies the scene mod
 - Applies the profile to the game config
@@ -56,7 +56,7 @@ The mina4mac project has evolved into a sophisticated performance engineering pl
 
 **Proposed solution**: Refactor into a layered architecture:
 ```
-mina4mac (main entry point)
+coven (main entry point)
 ├── runtime/ (existing C/HLE layer)
 ├── tools/lib/ (shared utilities)
 │   ├── config.sh (XML manipulation)
@@ -74,12 +74,12 @@ mina4mac (main entry point)
 
 **Concept**: Interactive CLI that asks questions and generates configuration:
 ```bash
-mina4mac init
+coven init
 ? Where is your Noita installation? [/Users/you/Games/Noita]
 ? Which benchmark scene? [flood]
 ? Windowed or fullscreen? [borderless]
 ? 60 or 120 fps? [60]
-✓ Configuration saved to ~/.mina4mac.rc
+✓ Configuration saved to ~/.coven.rc
 ```
 
 **Technology**: Either pure bash/zsh with `read -p`, or a thin Python/Node script wrapping the CLI.
@@ -110,13 +110,13 @@ The user asked: "is there anyway to improve the solution of deploying the packag
 ### Immediate (Next 2 weeks)
 1. ✅ Create profile system (done)
 2. 📝 Refactor `tools/perfbench.sh` to use the new profile loader
-3. 📝 Create `tools/mina4mac.sh` main entry point with subcommands
+3. 📝 Create `tools/coven.sh` main entry point with subcommands
 4. 📝 Write installer script (`tools/setup.sh`)
 
 ### Short-term (Next month)
 1. Extract shared utilities into `tools/lib/`
-2. Add `mina4mac doctor` diagnostic command
-3. Add `mina4mac config show/set/list` subcommands
+2. Add `coven doctor` diagnostic command
+3. Add `coven config show/set/list` subcommands
 4. Deprecate scattered scripts in favor of the unified CLI
 
 ### Long-term (Quarter+)

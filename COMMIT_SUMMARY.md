@@ -1,6 +1,6 @@
 # Commit Summary — what actually exists
 
-The source of truth for the toolset is `tools/mina4mac.sh` (run it with no arguments for usage);
+The source of truth for the toolset is `tools/coven.sh` (run it with no arguments for usage);
 each script's header describes its real interface. This file records what was built, what was
 removed, and why, so release docs never advertise something that isn't there.
 
@@ -11,20 +11,20 @@ removed, and why, so release docs never advertise something that isn't there.
   `name` attribute order); round-trips committed as `tools/selftest.sh` (fixtures only: no
   game install needed — CI lint runs them, check.sh starts with them).
 - **Save snapshots** — `tools/save-snapshot.sh`: save/restore/list/delete, round-trip verified.
-- **Unified entry point** — `tools/mina4mac.sh`: build, run, test, bench, ab, prof, play, mod,
+- **Unified entry point** — `tools/coven.sh`: build, run, test, bench, ab, prof, play, mod,
   snapshot, shot, determinism, app, doctor, env. A thin dispatcher; nothing adds behavior of its
   own.
-- **App packaging** — `tools/package_app.sh`: wraps `build/mina4mac` in `~/Applications/Noita.app`
+- **App packaging** — `tools/package_app.sh`: wraps `build/coven` in `~/Applications/Noita.app`
   (CFBundleName "Noita", so the macOS menu-bar handle reads Noita when the game is focused; the
-  wrapper execs caffeinate and rotates `~/Library/Logs/mina4mac.log`). `--bundle-pipeline` ships
+  wrapper execs caffeinate and rotates `~/Library/Logs/coven.log`). `--bundle-pipeline` ships
   the pipeline inside the app so a clean machine needs no repo clone.
 - **Guided first-run setup** — `tools/first_run.sh`: deps / game files / sound / build steps,
-  TTY prompts or macOS dialogs, records the game dir in `~/.mina4macrc`; the packaged wrapper
+  TTY prompts or macOS dialogs, records the game dir in `~/.covenrc`; the packaged wrapper
   runs it when the install or the build is missing. See docs/RELEASE.md for the release plan.
 - **Glass setup window** — `tools/setup_gui/SetupApp.swift` + `tools/build_setup_gui.sh`: SwiftUI
   over the system glass material (macOS 26+), ~280 KB, no runtime dependency; shells out to the
   same wizard and tails `build/wizard_progress.tsv`; tees everything the wizard prints to
-  `~/Library/Logs/mina4mac/setup.log` (the bundled wrapper tees the headless wizard there too).
+  `~/Library/Logs/coven/setup.log` (the bundled wrapper tees the headless wizard there too).
   Shipped as `Contents/MacOS/Setup` in `--setup-app` bundles; the wrapper execs it on first run.
   See docs/APP-MAP.md for the lay of the land.
 - **GUI self-test** — `tools/gui_smoke.sh` + `tools/uiprobe.swift` (accessibility tree) +
@@ -33,7 +33,7 @@ removed, and why, so release docs never advertise something that isn't there.
   *keys* do not land in this context (mouse + AX do); the smoke says so instead of pretending.
 - **Benchmarking** — `tools/perfbench.sh` (flood/heavy/jungle scenes, Wine comparison, fresh-world
   runs), `tools/perfab.sh` (interleaved ABBA A/B of two binaries), `tools/ab_vsync.sh` (same for
-  MINA4MAC_VSYNC via per-side wrappers), `tools/perfprof.sh`/`perfprof.py`, `tools/playprof.sh`.
+  COVEN_VSYNC via per-side wrappers), `tools/perfprof.sh`/`perfprof.py`, `tools/playprof.sh`.
 - **Verification gate** — `tools/check.sh` (survey, build, difftest incl. x87/sse, atomictest,
   importtest, hosttest, envtest, loadtest, undnametest, sdltest, luatest, gltest, fmodtest,
   launcher run; lifted-count baseline), `tools/determinism.sh`, `tools/screenshot.sh`.
@@ -42,7 +42,7 @@ removed, and why, so release docs never advertise something that isn't there.
 - **Asset setup** — `tools/setup_fmod.sh` (user-owned FMOD dmg), `tools/setup_steam.sh` (Steam
   depot copy); game assets themselves are never redistributed (README "What you need").
 - **Test profiles** — `tools/test-profiles/*` (base/windowed/borderless/lowres/uncapped) through
-  `tools/mina4mac_profile.sh`.
+  `tools/coven_profile.sh`.
 - **Build pipeline** — the native engine (`engine/`, built by `tools/build_engine.sh` against the
   vendored capstone 5.0.7): PE parsing, discovery, the memory-ordering audit, the register-
   preservation summaries, the lifter, the SDL2/OpenGL bridge generators and the whole build
@@ -72,4 +72,4 @@ paint overlays every frame; the menu-bar handle follows the launch path).
 - `docs/APP-VISION.md` — the canonical app idea: locked decisions, MVP definition, slimming
   phases, feature inventory. Read it before changing the app's shape.
 - `docs/ROADMAP.md`, `docs/TRACK3-TRACK4-STRATEGY.md` — historical plans, disclaimed at the top;
-  the toolset that exists is the one `tools/mina4mac.sh` lists.
+  the toolset that exists is the one `tools/coven.sh` lists.

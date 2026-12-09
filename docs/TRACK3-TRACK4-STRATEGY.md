@@ -1,7 +1,7 @@
 # Mod-Support DX and Combined Setup/Config App
 
 > **Historical planning document.** Some of the tools named here were never built, or were
-> removed later as broken. The toolset that actually exists is the one `tools/mina4mac.sh`
+> removed later as broken. The toolset that actually exists is the one `tools/coven.sh`
 > lists when run with no arguments; each script's header describes its real interface.
 
 This document outlines the strategy for improving mod developer experience (Track 3) and creating a unified setup/config app (Track 4).
@@ -15,13 +15,13 @@ Enable rapid iteration on mods without restarting the game, and expose the host 
 ### Current Infrastructure
 
 **Host Lua Bridge** (`runtime/lua51.c`, 474 lines):
-- Injects globals into every Lua state (established pattern: `mina4mac_telemetry` via `add_telemetry()`)
+- Injects globals into every Lua state (established pattern: `coven_telemetry` via `add_telemetry()`)
 - Mod sandbox enforces security (disables io/os/package/debug/ffi libraries)
 - All guest `lua_*` calls cross into host LuaJIT 2.1 (ARM64, JIT on)
 
 **Existing Hooks**:
-- `MINA4MAC_FPS=1` → per-second stderr `[fps]` output with work/cpu metrics
-- `MINA4MAC_FRAMELOG=<file>` → per-frame CSV log with work_ms, cpu_ms, swap_ms
+- `COVEN_FPS=1` → per-second stderr `[fps]` output with work/cpu metrics
+- `COVEN_FRAMELOG=<file>` → per-frame CSV log with work_ms, cpu_ms, swap_ms
 - `tools/telemetry/init.lua` → once-per-second Lua mod reporting biome, position, entity counts
 
 ### Proposed Solutions
@@ -73,13 +73,13 @@ dofile('/path/to/mod/config.lua')
 Expose host functions as Lua globals that mods can call:
 
 ```lua
-mina4mac_telemetry("my mod: " .. message)  -- Send to [fps] log
-mina4mac_log("debug message")              -- Print to stderr
-mina4mac_screenshot()                      -- Trigger a screenshot
+coven_telemetry("my mod: " .. message)  -- Send to [fps] log
+coven_log("debug message")              -- Print to stderr
+coven_screenshot()                      -- Trigger a screenshot
 ```
 
 **Already Available**:
-- `mina4mac_telemetry(message)` → appends to `[fps]` lines in `~/Library/Logs/mina4mac.log`
+- `coven_telemetry(message)` → appends to `[fps]` lines in `~/Library/Logs/coven.log`
 
 **Missing**:
 - No way to trigger screenshots programmatically
@@ -93,7 +93,7 @@ mina4mac_screenshot()                      -- Trigger a screenshot
 - What host globals exist
 - How to use the telemetry pattern to emit data
 
-**Priority 2**: Add a minimal REPL for debugging. Not a full socket, but a simple `MINA4MAC_REPL=1` mode that:
+**Priority 2**: Add a minimal REPL for debugging. Not a full socket, but a simple `COVEN_REPL=1` mode that:
 - Pauses the game
 - Enters a Lua REPL
 - Lets you type commands
@@ -105,7 +105,7 @@ mina4mac_screenshot()                      -- Trigger a screenshot
 
 ### Goal
 
-One entry point for all mina4mac operations, replacing scattered tools with a unified experience.
+One entry point for all coven operations, replacing scattered tools with a unified experience.
 
 ### Current State
 
@@ -119,8 +119,8 @@ One entry point for all mina4mac operations, replacing scattered tools with a un
 - `tools/package_app.sh` — build the app
 
 **Fragmented Config**:
-- Game directory: `$MINA4MAC_GAME_DIR` from env or `.mina4macrc`
-- Save directory: `$MINA4MAC_SAVE` from env or default
+- Game directory: `$COVEN_GAME_DIR` from env or `.covenrc`
+- Save directory: `$COVEN_SAVE` from env or default
 - Mods: enabled/disabled via direct XML editing
 - Config: edited via sed by multiple scripts
 
@@ -128,9 +128,9 @@ One entry point for all mina4mac operations, replacing scattered tools with a un
 
 ```
 tools/
-├── mina4mac.sh              # Main entry point (unified launcher)
-├── mina4mac_env.sh          # Shared environment resolution
-├── mina4mac_profile.sh      # Test profile loader
+├── coven.sh              # Main entry point (unified launcher)
+├── coven_env.sh          # Shared environment resolution
+├── coven_profile.sh      # Test profile loader
 ├── mod-cli.sh               # Mod management (install/enable/disable)
 ├── save-snapshot.sh         # Save state snapshots
 ├── environment.sh            # Named config+mod presets
@@ -145,14 +145,14 @@ tools/
 
 ### Unified Launcher Design
 
-`tools/mina4mac.sh` becomes the single entry point:
+`tools/coven.sh` becomes the single entry point:
 
 ```bash
-tools/mina4mac.sh build          # Build the project
-tools/mina4mac.sh run            # Run the game
-tools/mina4mac.sh test           # Run tests
-tools/mina4mac.sh mod list      # Manage mods
-tools/mina4mac.sh bench [scene] # Run benchmarks
+tools/coven.sh build          # Build the project
+tools/coven.sh run            # Run the game
+tools/coven.sh test           # Run tests
+tools/coven.sh mod list      # Manage mods
+tools/coven.sh bench [scene] # Run benchmarks
 ```
 
 Each subcommand delegates to the underlying tool, but hides the complexity.
@@ -162,9 +162,9 @@ Each subcommand delegates to the underlying tool, but hides the complexity.
 Combine config + mods into named presets:
 
 ```bash
-tools/mina4mac.sh env create benchmarking
-tools/mina4mac.sh env activate benchmarking
-tools/mina4mac.sh run
+tools/coven.sh env create benchmarking
+tools/coven.sh env activate benchmarking
+tools/coven.sh run
 ```
 
 An environment stores:
@@ -191,13 +191,13 @@ An environment stores:
 ✅ **Config System**: Declarative test profiles in `tools/test-profiles/`  
 ✅ **Mod Management**: Basic CLI in `tools/mod-cli.sh`  
 ✅ **Save Snapshots**: Full save state backup/restore in `tools/save-snapshot.sh`  
-✅ **Unified Launcher**: Entry point in `tools/mina4mac.sh`  
+✅ **Unified Launcher**: Entry point in `tools/coven.sh`  
 
 ### Phase 2: Enhancement
 
 - [ ] **Environment Presets**: Combine config + mods into named presets
 - [ ] **Mod API Documentation**: Write `docs/MOD-API.md`
-- [ ] **Minimal REPL**: Add `MINA4MAC_REPL=1` for debugging
+- [ ] **Minimal REPL**: Add `COVEN_REPL=1` for debugging
 - [ ] **Mod Template Generator**: `tools/new-mod.sh` scaffolding
 
 ### Phase 3: Advanced Features
@@ -222,14 +222,14 @@ To avoid breaking existing workflows:
 
 ```bash
 # Old way (fragmented):
-tools/perfbench.sh install mina4mac
+tools/perfbench.sh install coven
 sed -i '' 's/vsync="2"/vsync="0"/' ~/Library/Application\ Support/.../config.xml
-tools/perfbench.sh run mina4mac
+tools/perfbench.sh run coven
 
 # New way (unified):
-tools/mina4mac.sh env create uncapped
-tools/mina4mac.sh env activate uncapped
-tools/mina4mac.sh bench flood 1800
+tools/coven.sh env create uncapped
+tools/coven.sh env activate uncapped
+tools/coven.sh bench flood 1800
 ```
 
 ### Workflow 2: Develop a Mod
@@ -239,29 +239,29 @@ tools/mina4mac.sh bench flood 1800
 tools/mod-cli.sh install ~/my-new-mod
 
 # Test it
-tools/mina4mac.sh env create mymod-test
-tools/mina4mac.sh env activate mymod-test
-tools/mina4mac.sh run
+tools/coven.sh env create mymod-test
+tools/coven.sh env activate mymod-test
+tools/coven.sh run
 
 # Iterate on the mod (hot reload when available)
 vim ~/my-new-mod/init.lua
-tools/mina4mac.sh run
+tools/coven.sh run
 ```
 
 ### Workflow 3: Compare Two Mods
 
 ```bash
 # Snapshot first setup
-tools/mina4mac.sh env create mod-v1
+tools/coven.sh env create mod-v1
 tools/save-snapshot.sh before-update
 
 # Try second setup
-tools/mina4mac.sh env create mod-v2
+tools/coven.sh env create mod-v2
 tools/save-snapshot.sh after-update
 
 # Compare results
-tools/perfbench.sh run mina4mac  # First
-tools/perfbench.sh run mina4mac  # Second
+tools/perfbench.sh run coven  # First
+tools/perfbench.sh run coven  # Second
 diff build/perfbench_*.txt
 ```
 
@@ -272,7 +272,7 @@ diff build/perfbench_*.txt
    - Con: Confusing if the mod expects a specific path
 
 2. **Should mod config live in the save directory or the mod directory?**
-   - Current: Save directory (`~/.config/mina4mac/environments/`)
+   - Current: Save directory (`~/.config/coven/environments/`)
    - Alternative: Mod directory (`~/games/noita/mods/my-mod/config.json`)
 
 3. **How granular should environment presets be?**

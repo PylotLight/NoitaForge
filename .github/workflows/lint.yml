@@ -3,7 +3,7 @@ name: lint
 # assets cannot be redistributed, so no public CI can run it. This lint checks what does not need
 # the game: shell syntax, python syntax, that the dispatcher only names scripts that exist, and
 # the save-side tool round-trips (tools/selftest.sh runs on fixtures, no install needed).
-# The full gate runs locally: tools/mina4mac.sh test (see docs/TESTING.md).
+# The full gate runs locally: tools/coven.sh test (see docs/TESTING.md).
 on: [push, pull_request]
 jobs:
   lint:
@@ -22,7 +22,7 @@ jobs:
       - name: dispatcher targets exist
         run: |
           rc=0
-          for f in $(grep -oE 'tools/[A-Za-z0-9_-]+\.sh' tools/mina4mac.sh | sort -u); do
+          for f in $(grep -oE 'tools/[A-Za-z0-9_-]+\.sh' tools/coven.sh | sort -u); do
             [ -f "$f" ] || { echo "missing $f"; rc=1; }
           done
           exit $rc

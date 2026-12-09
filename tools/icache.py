@@ -1,6 +1,6 @@
 """Pick inline-cache sites from indirect-call profiles (PLAN3 Phase 11).
 
-A --icprof build (tools/build_all.py --icprof) run with MINA4MAC_ICPROF=<file> writes "site<TAB>target<TAB>calls"
+A --icprof build (tools/build_all.py --icprof) run with COVEN_ICPROF=<file> writes "site<TAB>target<TAB>calls"
 lines. This merges one or more of them (each scaled to the same total, so scenes weigh equally), takes the hottest
 sites until they cover --coverage of all calls, and for each keeps up to --max-targets targets that get at least
 --min-share of the site's calls. The result (tools/icache_sites.txt by default; tools/icache_sites.steam.txt for the Steam build) is what build_all.py --ic reads:
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("profiles", nargs="+")
-    ap.add_argument("-o", "--out", help="default: tools/icache_sites.txt for the build in MINA4MAC_GAME_DIR")
+    ap.add_argument("-o", "--out", help="default: tools/icache_sites.txt for the build in COVEN_GAME_DIR")
     ap.add_argument("--coverage", type=float, default=0.99, help="fraction of all indirect calls the sites cover")
     ap.add_argument("--min-share", type=float, default=0.05, help="a target's minimum share of its site's calls")
     ap.add_argument("--max-targets", type=int, default=2)

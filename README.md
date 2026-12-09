@@ -1,4 +1,4 @@
-# mina4mac
+# coven
 
 Native Noita on Apple Silicon, without Wine or Rosetta. `noita.exe` (32-bit x86) is statically recompiled to C
 and compiled for ARM64, and a native runtime (`runtime/`, see its README) stands in for Windows and the game's
@@ -23,8 +23,8 @@ whole build pipeline inside the app bundle. On a machine without a game install 
 runtime, the app's first launch opens a glass setup window: it finds or fetches your own licensed
 files (your logged-in Steam client's depot, or a GOG offline installer), checks the build sha,
 optionally sets up FMOD sound, builds the runtime from your files, and records the game dir in
-`~/.mina4macrc`; every step stays a plain script (`tools/first_run.sh`) you can run without the
-window, and the window's progress and errors land in `~/Library/Logs/mina4mac/setup.log`.
+`~/.covenrc`; every step stays a plain script (`tools/first_run.sh`) you can run without the
+window, and the window's progress and errors land in `~/Library/Logs/coven/setup.log`.
 Command Line Tools (`xcode-select --install`) are the only thing the app cannot bundle; the
 runtime is built locally because lifted game code is derived from your copy and is not
 redistributable. Distribution (DMG, Homebrew cask) and the signing story are in docs/RELEASE.md.
@@ -50,14 +50,14 @@ brew install sdl2 uv
 Homebrew's `sdl2` is sdl2-compat, an SDL2 layer that runs on SDL3; it installs SDL3 too, and step 5 copies both into
 the app.
 
-### 2. Get mina4mac
+### 2. Get coven
 
 ```sh
-git clone --recursive https://github.com/paulstraw/mina4mac.git
-cd mina4mac
+git clone --recursive https://github.com/paulstraw/coven.git
+cd coven
 ```
 
-The remaining commands run from this `mina4mac` folder. If you cloned without `--recursive`, run
+The remaining commands run from this `coven` folder. If you cloned without `--recursive`, run
 `git submodule update --init` once.
 
 ### 3. Get Noita's Windows files onto your Mac
@@ -75,10 +75,10 @@ ways to get it:
 
   ```sh
   brew install innoextract
-  innoextract --gog -d "$HOME/Library/Application Support/mina4mac/game" ~/Downloads/setup_noita_*.exe
+  innoextract --gog -d "$HOME/Library/Application Support/coven/game" ~/Downloads/setup_noita_*.exe
   ```
 
-  The game folder is the app-managed default (`~/Library/Application Support/mina4mac/game`), or its `app` subfolder if innoextract put the files there:
+  The game folder is the app-managed default (`~/Library/Application Support/coven/game`), or its `app` subfolder if innoextract put the files there:
   use whichever one contains `noita.exe`.
 - **From Steam**, on the Mac itself (Steam won't install Noita on a Mac, but it downloads the Windows files): in
   Terminal, run `open steam://open/console`, and in the Console tab that opens in Steam, run
@@ -86,7 +86,7 @@ ways to get it:
   `~/Library/Application Support/Steam/`); copy that folder somewhere permanent, since Steam may clean it up:
 
   ```sh
-  ditto ~/Library/Application\ Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101 "$HOME/Library/Application Support/mina4mac/game"
+  ditto ~/Library/Application\ Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101 "$HOME/Library/Application Support/coven/game"
   ```
 
   (Use the folder Steam printed if it's a different one.) The wizard copies it to the app-managed default game folder.
@@ -104,7 +104,7 @@ work):
    from the version list (it's an older version, so you may have to open the older versions list); any 2.01.x
    works, but 2.01.23 is the one that's been tested.
 3. Download the **Mac** installer. You get `fmodstudioapi20123mac-installer.dmg` in your Downloads folder.
-4. Back in Terminal, in the `mina4mac` folder:
+4. Back in Terminal, in the `coven` folder:
 
    ```sh
    tools/setup_fmod.sh
@@ -135,17 +135,17 @@ Copy the app to your Applications folder (or anywhere else) and open it. The nam
 with a Wine wrapper that may already be called `Noita.app`:
 
 ```sh
-ditto build/Noita.app ~/Applications/"Noita (mina4mac).app"
-open ~/Applications/"Noita (mina4mac).app"
+ditto build/Noita.app ~/Applications/"Noita (coven).app"
+open ~/Applications/"Noita (coven).app"
 ```
 
-**Existing saves.** mina4mac keeps its own saves, laid out like a Windows profile, in
-`~/Library/Application Support/mina4mac/AppData/LocalLow/Nolla_Games_Noita/`. To continue a run from Windows or
+**Existing saves.** coven keeps its own saves, laid out like a Windows profile, in
+`~/Library/Application Support/coven/AppData/LocalLow/Nolla_Games_Noita/`. To continue a run from Windows or
 Wine, open the app once so that folder exists, quit it, and copy your old `Nolla_Games_Noita` folder's contents
 there (from `%USERPROFILE%\AppData\LocalLow\` on Windows, or `drive_c/users/<name>/AppData/LocalLow/` in a Wine
 prefix). Back up both sides first.
 
-**Updating mina4mac.** In the `mina4mac` folder, run `git pull && git submodule update --init`, then repeat steps
+**Updating coven.** In the `coven` folder, run `git pull && git submodule update --init`, then repeat steps
 5 and 6. Do the same if you move the game folder.
 
 ## Supported builds
@@ -180,19 +180,19 @@ in bug reports.
 - **"no Noita install at …"**: the path in step 5 isn't the folder that contains `noita.exe` and `data/`.
 - **No sound**: step 4 wasn't done, or was done after step 5. Run `tools/setup_fmod.sh`, then steps 5 and 6 again.
 - **"Failed loading SDL3 library"** (in the log, or the app quits at once): the app was built before step 5
-  bundled SDL3. Update mina4mac (`git pull`) and run steps 5 and 6 again.
+  bundled SDL3. Update coven (`git pull`) and run steps 5 and 6 again.
 - **"Noita install not found" when opening the app**: the game folder moved or was deleted. Run steps 5 and 6
   again with its new location.
-- **Crashes or other bugs**: [open an issue](https://github.com/paulstraw/mina4mac/issues) with your Mac's chip
-  and macOS version, and attach the log, `~/Library/Logs/mina4mac.log`. Earlier launches' logs are
-  `mina4mac.log.1` (the one before) to `mina4mac.log.5`.
+- **Crashes or other bugs**: [open an issue](https://github.com/paulstraw/coven/issues) with your Mac's chip
+  and macOS version, and attach the log, `~/Library/Logs/coven.log`. Earlier launches' logs are
+  `coven.log.1` (the one before) to `coven.log.5`.
 
 ## Development
 
 `docs/PLAN.md` and `docs/PLAN2.md` describe the design and record the history. The tools read the game install in
-place, from `$MINA4MAC_GAME_DIR` (resolved the same way everywhere: the env or the deprecated `NOITA_DIR`, then
-`.mina4macrc`, then the app-managed default, `~/Library/Application Support/mina4mac/game`).
-`tools/mina4mac.sh build` (the native engine, `build/engine build`) builds `build/mina4mac` with ThinLTO (about 2 and a
+place, from `$COVEN_GAME_DIR` (resolved the same way everywhere: the env or the deprecated `NOITA_DIR`, then
+`.covenrc`, then the app-managed default, `~/Library/Application Support/coven/game`).
+`tools/coven.sh build` (the native engine, `build/engine build`) builds `build/coven` with ThinLTO (about 2 and a
 half minutes cold; `--lto off` skips it), and `tools/check.sh` runs the verification sequence. `tools/determinism.sh run`
 checks world generation against the Wine build without clicks. The build first runs the engine's regsum analysis, which
 proves per function which callee-saved registers it preserves and how many argument bytes it pops, so call sites can skip
@@ -201,9 +201,9 @@ builds a binary that verifies every skipped reload at run time and exits 12 on a
 optimization off. The engine is parity-checked against the Python reference pipeline (`tools/engine_parity.sh` diffs
 every stage on the real install; the `tools/*.py` tools stay in-tree as the reference).
 
-Optional profile-guided build: `tools/pgo.sh` builds an instrumented `build/mina4mac`, trains it on the perfbench
-scenes (`tools/perfbench.sh install mina4mac` first; about 10 minutes, since the instrumented game runs ~12× slower),
-merges the profile into `build/pgo/mina4mac.profdata`, writes an order file (hottest functions first) and rebuilds
+Optional profile-guided build: `tools/pgo.sh` builds an instrumented `build/coven`, trains it on the perfbench
+scenes (`tools/perfbench.sh install coven` first; about 10 minutes, since the instrumented game runs ~12× slower),
+merges the profile into `build/pgo/coven.profdata`, writes an order file (hottest functions first) and rebuilds
 with both (`engine build --pgo use --order`). The profile is derived from your own copy of the game, so it
 stays in `build/` and is never committed. The gain is small (see `docs/PLAN3.md`, Phase 10), and the default build doesn't use it.
 

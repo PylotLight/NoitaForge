@@ -1,4 +1,4 @@
-"""Summarize a macOS `sample` report of build/mina4mac (tools/perfprof.sh takes one during perfbench).
+"""Summarize a macOS `sample` report of build/coven (tools/perfprof.sh takes one during perfbench).
 
   uv run tools/perfprof.py build/perfprof/<run>/sample.txt [--top 30]
 
@@ -13,7 +13,7 @@ Every sample of every thread is a leaf of sample's call graph; each goes into on
   SDL / FMOD                     sdl2*.c and libSDL2; fmod*.c and libfmod*
   waiting                        blocked in the kernel (condvar, usleep, sched_yield, mutex, mach_msg...)
   other                          anything else (AppKit, CoreAudio, dispatch queues...)
-A system-library leaf that isn't a wait (memmove, malloc, ...) counts for the bucket of the nearest mina4mac frame
+A system-library leaf that isn't a wait (memmove, malloc, ...) counts for the bucket of the nearest coven frame
 above it. Symbols are mapped to runtime files with nm over build/gen_all/*.o and LuaJIT's libluajit.a.
 """
 import argparse
@@ -37,7 +37,7 @@ SWAP = "hostcall_SDL2_SDL_GL_SwapWindow"
 
 
 def symbol_files():
-    """mina4mac symbol (without the leading _) -> runtime file stem, or 'luajit'."""
+    """coven symbol (without the leading _) -> runtime file stem, or 'luajit'."""
     out = {}
     objs = sorted((ROOT / "build/gen_all").glob("*.o"))
     lib = ROOT / "build/luajit/src/libluajit.a"
@@ -112,16 +112,16 @@ def classify(path, files):
     if SWAP in syms:
         return "GL swap", None
     sym, lib = path[-1]
-    ours = [(s, sym_bucket(s, files)) for s, l in reversed(path) if l == "mina4mac" and not s.startswith("DYLD-STUB")]
-    if lib == "mina4mac" and not sym.startswith("DYLD-STUB"):
+    ours = [(s, sym_bucket(s, files)) for s, l in reversed(path) if l == "coven" and not s.startswith("DYLD-STUB")]
+    if lib == "coven" and not sym.startswith("DYLD-STUB"):
         return sym_bucket(sym, files) or "HLE", None
     if sym in WAITS:
         host = next((s for s, b in ours if not s.startswith("F_")), "-")
         guest = next((s for s, b in ours if s.startswith("F_")), "-")
         return "waiting", (host, guest)
-    below = []  # frames between the leaf and the nearest mina4mac frame
+    below = []  # frames between the leaf and the nearest coven frame
     for s, l in reversed(path):
-        if l == "mina4mac":
+        if l == "coven":
             break
         below.append(l)
     if any(l in GL_LIBS or l.startswith("AGX") for l in below):
@@ -177,7 +177,7 @@ def main():
                 waits[(g, *site)] += n
             if b == "waiting":
                 continue
-            if path[-1][1] == "mina4mac":
+            if path[-1][1] == "coven":
                 self_fn[path[-1][0]][g] += n
             for s in {s for s, _ in path if s.startswith("F_")}:
                 incl[s][g] += n

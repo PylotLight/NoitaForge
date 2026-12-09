@@ -320,7 +320,7 @@ static void event_to_guest(SDL_Event *e, uint32_t g) {
 }
 
 // Scripted input for driving the game without a person (the game reads the mouse only through events):
-// MINA4MAC_CLICKS="t:action[;t:action...]" acts t seconds after the first SDL_PollEvent. An action is
+// COVEN_CLICKS="t:action[;t:action...]" acts t seconds after the first SDL_PollEvent. An action is
 // "x,y" (left-click at window point (x, y): the pointer moves there, the button goes down 100 ms later and
 // comes up 100 ms after that) or "quit" (push SDL_QUIT, so the game exits through its own event loop instead
 // of waiting for a watchdog to kill it). A quit ends the script; later entries never fire.
@@ -329,7 +329,7 @@ static void scripted_input(void) {
     static uint32_t t0, up;  // up: when a pending click's release is due
     if (!t0) {
         t0 = SDL_GetTicks() | 1;
-        next = getenv("MINA4MAC_CLICKS");
+        next = getenv("COVEN_CLICKS");
     }
     SDL_Window *w = SDL_GL_GetCurrentWindow();
     SDL_Event e = {0};
@@ -370,7 +370,7 @@ static void scripted_input(void) {
     down = SDL_GetTicks() + 100;  // some widgets (dialog buttons) only take a press they were hovered before
 }
 
-// MINA4MAC_TRACE=...,SDL_WINDOWEVENT logs the window events the game receives, with the window's size,
+// COVEN_TRACE=...,SDL_WINDOWEVENT logs the window events the game receives, with the window's size,
 // drawable size and flags at that moment.
 static void trace_window_event(const SDL_Event *e) {
     SDL_Window *w = SDL_GetWindowFromID(e->window.windowID);
@@ -385,7 +385,7 @@ HOST_CDECL(SDL2, SDL_PollEvent) {  // int SDL_PollEvent(SDL_Event *event)
     SDL_Event e;
     static int trace = -1;
     if (trace < 0) trace = rt_traced("SDL2", "SDL_WINDOWEVENT");
-    if (mina4mac_take_exit()) {  // a mod raised mina4mac_exit: SDL_QUIT, the event the close button sends
+    if (coven_take_exit()) {  // a mod raised coven_exit: SDL_QUIT, the event the close button sends
         memset(&e, 0, sizeof e);  // SDL_QUIT carries no other members; the guest sees a well-formed event
         e.type = SDL_QUIT;
         if (ARG(0)) event_to_guest(&e, ARG(0));
@@ -398,14 +398,14 @@ HOST_CDECL(SDL2, SDL_PollEvent) {  // int SDL_PollEvent(SDL_Event *event)
     ret_i32(c, r);
 }
 
-// MINA4MAC_FPS=1 counts frames at the swap: once a second, the frame rate and the average and worst frame
+// COVEN_FPS=1 counts frames at the swap: once a second, the frame rate and the average and worst frame
 // time (swap to swap, so vsync caps it at the display's refresh rate), on stderr and in the window title. The
-// stderr line also has the main thread's average work and cpu per frame (as MINA4MAC_FRAMELOG measures them:
+// stderr line also has the main thread's average work and cpu per frame (as COVEN_FRAMELOG measures them:
 // cpu close to work means main's own work, cpu well below it means main waits for the job workers) and ends with
 // the playtest mod's latest telemetry (lua_telemetry), if it runs.
 static int fps_on(void) {
     static int on = -1;
-    if (on < 0) on = getenv("MINA4MAC_FPS") && strcmp(getenv("MINA4MAC_FPS"), "0");
+    if (on < 0) on = getenv("COVEN_FPS") && strcmp(getenv("COVEN_FPS"), "0");
     return on;
 }
 
@@ -444,7 +444,7 @@ static void count_frame(SDL_Window *w, double work, double cpu) {
     t0 = now, frames = 0, worst = work_sum = cpu_sum = 0;
 }
 
-// MINA4MAC_FRAMELOG=<file> appends one line per frame, "f <work ms> <cpu ms> <swap ms>": work is the main thread's
+// COVEN_FRAMELOG=<file> appends one line per frame, "f <work ms> <cpu ms> <swap ms>": work is the main thread's
 // wall time from the previous swap's return to this swap (the frame's CPU side, including waits for job workers,
 // excluding swap and vsync), cpu its thread CPU time over the same span, swap the time inside SDL_GL_SwapWindow.
 // O_APPEND, one write per line, so other writers of the file (perfbench's start/end marks) interleave in order.
@@ -454,7 +454,7 @@ static double now_ms(clockid_t id) {
     return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
-// MINA4MAC_VSYNC picks how the game's vsync (interval 1) is done. SDL's Cocoa backend paces swaps itself from a
+// COVEN_VSYNC picks how the game's vsync (interval 1) is done. SDL's Cocoa backend paces swaps itself from a
 // display-link callback, and with interval 1 every swap waits for the next tick, even when one has passed since
 // the last swap, so a frame that runs a little over a refresh interval waits for a whole extra one.
 //   late (default): late swap, paced here: SDL's pacing off (0), our own display link counts ticks, and a swap
@@ -544,10 +544,10 @@ static void pace_wait(SDL_Window *w) {
 HOST_CDECL(SDL2, SDL_GL_SetSwapInterval) {  // int SDL_GL_SetSwapInterval(int interval)
     static const char *mode;
     if (!mode) {
-        const char *e = getenv("MINA4MAC_VSYNC");
+        const char *e = getenv("COVEN_VSYNC");
         mode = e && !strcmp(e, "sdl") ? "sdl" : "late";
         if (e && *e && strcmp(e, "sdl") && strcmp(e, "late"))
-            fprintf(stderr, "[vsync] unknown MINA4MAC_VSYNC=%s (late or sdl): using late\n", e);
+            fprintf(stderr, "[vsync] unknown COVEN_VSYNC=%s (late or sdl): using late\n", e);
     }
     int want = (int)ARG(0), r;
     PACE.on = 0;
@@ -566,7 +566,7 @@ HOST_CDECL(SDL2, SDL_GL_SwapWindow) {  // void SDL_GL_SwapWindow(SDL_Window *win
     static int fd = -2;
     static double wall0, cpu0;
     if (fd == -2) {
-        const char *path = getenv("MINA4MAC_FRAMELOG");
+        const char *path = getenv("COVEN_FRAMELOG");
         fd = path && *path ? open(path, O_WRONLY | O_CREAT | O_APPEND, 0644) : -1;
     }
     int timed = fd >= 0 || fps_on();

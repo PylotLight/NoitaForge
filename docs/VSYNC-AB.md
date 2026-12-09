@@ -7,7 +7,7 @@
 
 ## What was measured (2026-12-09, MacBook Pro Mac17,8 / M5 Pro, game at the 60 fps cap)
 
-Method: `tools/perfab.sh` with per-side wrappers pinning `MINA4MAC_VSYNC` (A=sdl, B=late),
+Method: `tools/perfab.sh` with per-side wrappers pinning `COVEN_VSYNC` (A=sdl, B=late),
 interleaved ABBA, medians and min-max. N=2 pairs per scene (the quick pass); the killed first
 pass adds flood N=3.
 

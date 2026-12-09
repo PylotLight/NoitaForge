@@ -6,22 +6,22 @@
 # (mods_sandbox_enabled="0") and remove turns it back on.
 #   tools/determinism.sh install <game dir> <Nolla_Games_Noita save dir>    copy + enable the mod (game not running)
 #   tools/determinism.sh remove  <game dir> <Nolla_Games_Noita save dir>    disable + delete it again
-#   tools/determinism.sh diff [a b]      compare two seedprint.txt files (default: mina4mac's and the Wine build's);
+#   tools/determinism.sh diff [a b]      compare two seedprint.txt files (default: coven's and the Wine build's);
 #                                        FULL=1 also prints the first 60 lines of the raw diff
-#   tools/determinism.sh run [binary]    unattended, mina4mac only: pause the perfbench mod, install seedprint, start a
+#   tools/determinism.sh run [binary]    unattended, coven only: pause the perfbench mod, install seedprint, start a
 #                                        fresh run with -gamemode 0 (no menu), wait for "SEEDPRINT done", stop the game,
-#                                        restore the mods, then diff against the Wine build (default build/mina4mac)
-# Defaults: the mina4mac game dir and save dir come from tools/mina4mac_env.sh ($MINA4MAC_GAME_DIR,
-# $MINA4MAC_SAVE); the Wine target's come from $WINE_PREFIX, and an explicit <game dir> <save dir>
+#                                        restore the mods, then diff against the Wine build (default build/coven)
+# Defaults: the coven game dir and save dir come from tools/coven_env.sh ($COVEN_GAME_DIR,
+# $COVEN_SAVE); the Wine target's come from $WINE_PREFIX, and an explicit <game dir> <save dir>
 # argument overrides either.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. tools/mina4mac_env.sh
+. tools/coven_env.sh
 
 WINE_PREFIX="$HOME/Games/Noita/" 
 dirs() {  # dirs <name|game dir> [save dir]
     case "$1" in
-    mina4mac) GAME="$MINA4MAC_GAME_DIR" SAVE="$MINA4MAC_SAVE" ;;
+    coven) GAME="$COVEN_GAME_DIR" SAVE="$COVEN_SAVE" ;;
     wine) GAME="$WINE_PREFIX/GOG Games/Noita" SAVE="$WINE_PREFIX/users/Sikarugir/AppData/LocalLow/Nolla_Games_Noita" ;;
     *) GAME=$1 SAVE=$2 ;;
     esac
@@ -55,7 +55,7 @@ remove)
     rm -rf "$GAME/mods/seedprint"
     echo "removed seedprint from $GAME" ;;
 diff)
-    dirs mina4mac; A=${2:-$GAME/seedprint.txt}
+    dirs coven; A=${2:-$GAME/seedprint.txt}
     dirs wine; B=${3:-$GAME/seedprint.txt}
     a=$(mktemp) b=$(mktemp)
     sed $'s/\r$//; s/^SEEDPRINT //' "$A" >"$a"
@@ -72,13 +72,13 @@ diff)
     done
     [ -n "${FULL:-}" ] && diff "$a" "$b" | head -60 || true ;;
 run)
-    BIN=${2:-build/mina4mac}
-    dirs mina4mac
+    BIN=${2:-build/coven}
+    dirs coven
     CFG="$SAVE/save00/mod_config.xml"
     pb=0; grep -q '<Mod enabled="1" name="perfbench"' "$CFG" && pb=1
     sb=$(grep -oE 'mods_sandbox_enabled="[01]"' "$SAVE/save_shared/config.xml")
     sed -i '' 's/<Mod enabled="1" name="perfbench"/<Mod enabled="0" name="perfbench"/' "$CFG"
-    "$0" install mina4mac >/dev/null
+    "$0" install coven >/dev/null
     rm -rf "$SAVE/save00/world" "$SAVE/save00/player.xml" "$SAVE/save00/world_state.xml"  # a new run, as a New Game
     # the game is caffeinate's child, and killing the wrapper orphans it: the game's loop
     # never sees the signal and keeps rendering into the shared outputs (an occluded window
@@ -105,7 +105,7 @@ run)
         RUN_PID=""
     }
     # the game writes its config on exit, so the mods are restored only after it has stopped
-    trap 'stop; "$0" remove mina4mac >/dev/null
+    trap 'stop; "$0" remove coven >/dev/null
           sed -i "" -E "s/mods_sandbox_enabled=\"[01]\"/$sb/" "$SAVE/save_shared/config.xml"
           [ "$pb" = 1 ] && sed -i "" "s/<Mod enabled=\"0\" name=\"perfbench\"/<Mod enabled=\"1\" name=\"perfbench\"/" "$CFG"' EXIT
     for _ in $(seq 1 240); do

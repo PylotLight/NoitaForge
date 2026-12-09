@@ -1,5 +1,5 @@
 <Mod
-	name="mina4mac_fps"
-	description="On-screen fps and frame-time counter; on mina4mac it also reports the rate to the fps log"
+	name="coven_fps"
+	description="On-screen fps and frame-time counter; on coven it also reports the rate to the fps log"
 >
 </Mod>

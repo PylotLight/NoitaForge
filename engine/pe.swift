@@ -5,15 +5,24 @@ import Foundation
 import CommonCrypto
 
 let engRoot: String = {
-    if let r = ProcessInfo.processInfo.environment["MINA4MAC_ROOT"] { return r }
-    if let p = ProcessInfo.processInfo.environment["MINA4MAC_PIPELINE"] { return p }
+    if let r = ProcessInfo.processInfo.environment["COVEN_ROOT"] { return r }
+    if let p = ProcessInfo.processInfo.environment["COVEN_PIPELINE"] { return p }
     // <root>/build/engine in a repo or in a bundle's Resources/pipeline: the root is two levels up.
     let bin = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
     return bin.deletingLastPathComponent().deletingLastPathComponent().path
 }()
 
 func rcValue(_ key: String) -> String? {
-    guard let text = try? String(contentsOfFile: engRoot + "/.mina4macrc", encoding: .utf8) else { return nil }
+    // the user's rc in $HOME first (the wizard writes it), then the repo-root one for dev
+    let home = (NSHomeDirectory() as NSString).appendingPathComponent(".covenrc")
+    for path in [home, engRoot + "/.covenrc"] {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
+        if let v = rcLookup(text, key) { return v }
+    }
+    return nil
+}
+
+func rcLookup(_ text: String, _ key: String) -> String? {
     for line in text.split(separator: "\n", omittingEmptySubsequences: false).reversed() {
         guard let eq = line.firstIndex(of: "=") else { continue }
         guard String(line[line.startIndex..<eq]).trimmingCharacters(in: .whitespaces) == key else { continue }
@@ -26,8 +35,10 @@ func rcValue(_ key: String) -> String? {
 
 func gameDir() -> String {
     let env = ProcessInfo.processInfo.environment
-    let v = env["MINA4MAC_GAME_DIR"] ?? env["NOITA_DIR"] ?? rcValue("MINA4MAC_GAME_DIR")
-    guard let v, !v.isEmpty else { return (NSHomeDirectory() as NSString).appendingPathComponent("Games/Noita") }
+    let v = env["COVEN_GAME_DIR"] ?? env["NOITA_DIR"] ?? rcValue("COVEN_GAME_DIR")
+    guard let v, !v.isEmpty else {
+        return (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/coven/game")
+    }
     return (v as NSString).isAbsolutePath ? v : engRoot + "/" + v
 }
 

@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 OUT=${1:-build/window.png}
 DELAY=${2:-0.3}
 clang -O2 tools/winlist.c -framework CoreGraphics -framework CoreFoundation -o build/winlist || exit 1
-build/mina4mac >build/screenshot.log 2>&1 &
+build/coven >build/screenshot.log 2>&1 &
 pid=$!
 # the game turns SIGTERM into a quit event its loop reads only while it is running, so a
 # stalled loop survives the TERM: give it a moment, then make sure it is gone (-k by hand),

@@ -1,8 +1,8 @@
-"""Summarize a MINA4MAC_JOBLOG file (runtime/joblog.c): how the game's job system spends a frame.
+"""Summarize a COVEN_JOBLOG file (runtime/joblog.c): how the game's job system spends a frame.
 
-  uv run tools/joblog.py build/joblog/flood.txt [--framelog "$MINA4MAC_GAME_DIR/perfbench_frames.txt"]
+  uv run tools/joblog.py build/joblog/flood.txt [--framelog "$COVEN_GAME_DIR/perfbench_frames.txt"]
 
-With --framelog (perfbench's MINA4MAC_FRAMELOG, which has the mod's start/end marks) only the benchmark's
+With --framelog (perfbench's COVEN_FRAMELOG, which has the mod's start/end marks) only the benchmark's
 measured frames count; otherwise every frame after the first 10 s. Prints, per frame: the main thread's time in
 job barriers (by wait site), the workers' busy time, the jobs (count and duration by type), and per barrier how
 long the slowest job ran, how busy the workers were while main waited, and how late main noticed the last job

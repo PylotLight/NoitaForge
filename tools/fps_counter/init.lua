@@ -1,4 +1,4 @@
--- mina4mac on-screen fps/frame-time counter.
+-- coven on-screen fps/frame-time counter.
 -- The fps figure is recomputed 4x/second (a 0.25 s window smooths the jitter), but the text
 -- is repainted EVERY frame: the GUI object is immediate-mode, showing only what was drawn into
 -- it on the current frame, so painting solely when the number changes makes the counter flash.
@@ -19,8 +19,8 @@ function OnWorldPostUpdate()
 		frame_time = dt * 1000 / frame_count
 		last_time = now
 		frame_count = 0
-		if mina4mac_telemetry then
-			mina4mac_telemetry(string.format("fps %.1f, frame %.2f ms", fps, frame_time))
+		if coven_telemetry then
+			coven_telemetry(string.format("fps %.1f, frame %.2f ms", fps, frame_time))
 		end
 	end
 

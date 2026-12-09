@@ -100,7 +100,7 @@ int main(void) {
     CPU cpu = {.fpu_cw = 0x27f}, *c = &cpu;
     rt_thread_init(c);
     MAIN_TID = rd32(c->fs_base + TEB_TID);
-    setenv("MINA4MAC_AUDIO", "fmod", 1);  // exit rather than fall back to the stub
+    setenv("COVEN_AUDIO", "fmod", 1);  // exit rather than fall back to the stub
     uint32_t out = heap_calloc(16, 4), buf = heap_alloc(256);
 
     // The game's init sequence (0x47a6f5..0x47a8b7), with no-sound output.
@@ -123,8 +123,8 @@ int main(void) {
     CHECK("master channel group setVolume", FC(c, "?setVolume@ChannelControl@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", rd32(out), 0x3f000000), 0);
 
     // Every bank of the game, and every event in them (as 0x47c177 lists them). The game dir resolves as in
-    // runtime/main.c: MINA4MAC_GAME_DIR, then the deprecated NOITA_DIR, then the default install.
-    const char *gdir = getenv("MINA4MAC_GAME_DIR");
+    // runtime/main.c: COVEN_GAME_DIR, then the deprecated NOITA_DIR, then the default install.
+    const char *gdir = getenv("COVEN_GAME_DIR");
     if (!gdir || !*gdir) gdir = getenv("NOITA_DIR");
     char gdir_buf[4096];
     if (!gdir || !*gdir) {
@@ -135,7 +135,7 @@ int main(void) {
     char bankdir[4096];
     snprintf(bankdir, sizeof bankdir, "%s/data/audio/Desktop", gdir);
     DIR *d = opendir(bankdir);
-    CHECK("game banks present ($MINA4MAC_GAME_DIR)", d != NULL, 1);
+    CHECK("game banks present ($COVEN_GAME_DIR)", d != NULL, 1);
     if (!d) return 1;
     int banks = 0, banks_ok = 0, events = 0, paths_ok = 0, snapshots = 0;
     uint32_t list = heap_calloc(1024, 4), bank[64];

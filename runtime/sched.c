@@ -33,7 +33,7 @@ static const char *env(const char *name, const char *dflt) {
 }
 
 void sched_init(void) {
-    const char *cpus = env("MINA4MAC_CPUS", "all");
+    const char *cpus = env("COVEN_CPUS", "all");
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     if (!strcmp(cpus, "pcores")) {
         long p = sysctl_int("hw.perflevel0.logicalcpu");  // absent on Intel Macs: keep them all
@@ -43,18 +43,18 @@ void sched_init(void) {
     }
     NCPU = n < 1 ? 1 : n > 32 ? 32 : (uint32_t)n;
 
-    const char *qos = env("MINA4MAC_QOS", "interactive");
+    const char *qos = env("COVEN_QOS", "interactive");
     QOS = !strcmp(qos, "none")      ? QOS_CLASS_UNSPECIFIED
         : !strcmp(qos, "initiated") ? QOS_CLASS_USER_INITIATED
                                     : QOS_CLASS_USER_INTERACTIVE;
 
-    const char *y = env("MINA4MAC_YIELD", "nap20");
+    const char *y = env("COVEN_YIELD", "nap20");
     if (!strcmp(y, "sched")) YIELD = Y_SCHED;
     else if (!strcmp(y, "spin")) YIELD = Y_SPIN;
     else if (!strcmp(y, "usleep")) YIELD = Y_USLEEP;
     else if (!strncmp(y, "nap", 3)) YIELD = Y_NAP, NAP_US = (useconds_t)atol(y + 3);
-    if (getenv("MINA4MAC_CPUS") || getenv("MINA4MAC_QOS") || getenv("MINA4MAC_YIELD"))
-        fprintf(stderr, "[mina4mac] sched: %u cpus, qos %s, yield %s\n", NCPU, qos, y);
+    if (getenv("COVEN_CPUS") || getenv("COVEN_QOS") || getenv("COVEN_YIELD"))
+        fprintf(stderr, "[coven] sched: %u cpus, qos %s, yield %s\n", NCPU, qos, y);
     sched_thread_start();
 }
 

@@ -4,7 +4,7 @@
 # save_shared/, save00/ (world, player, mod config, stats) and everything else below it.
 # Useful for "try this mod setup, then roll back" experiments.
 #
-# Snapshots live in ~/Library/Application Support/mina4mac/snapshots/
+# Snapshots live in ~/Library/Application Support/coven/snapshots/
 #
 #   tools/save-snapshot.sh save <name>       create a named snapshot of the current save state
 #   tools/save-snapshot.sh restore <name>   restore the save from a snapshot (backs up the
@@ -19,9 +19,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-. "$SCRIPT_DIR/mina4mac_env.sh"
+. "$SCRIPT_DIR/coven_env.sh"
 
-SNAPSHOT_DIR="$HOME/Library/Application Support/mina4mac/snapshots"
+SNAPSHOT_DIR="$HOME/Library/Application Support/coven/snapshots"
 mkdir -p "$SNAPSHOT_DIR"
 
 usage() {
@@ -52,7 +52,7 @@ cmd_save() {
     fi
     
     echo "Creating snapshot: $name"
-    cp -r "$MINA4MAC_SAVE" "$dest"
+    cp -r "$COVEN_SAVE" "$dest"
     
     echo "Snapshot saved to: $dest"
 }
@@ -76,15 +76,15 @@ cmd_restore() {
     fi
     
     # Back up current state before restoring
-    if [ -d "$MINA4MAC_SAVE" ]; then
+    if [ -d "$COVEN_SAVE" ]; then
         local backup="$SNAPSHOT_DIR/${name}.pre-restore.$(date +%Y%m%d-%H%M%S)"
         echo "Backing up current save to: $backup"
-        cp -r "$MINA4MAC_SAVE" "$backup"
+        cp -r "$COVEN_SAVE" "$backup"
     fi
     
     # Replace current save with snapshot
-    rm -rf "$MINA4MAC_SAVE"
-    cp -r "$src" "$MINA4MAC_SAVE"
+    rm -rf "$COVEN_SAVE"
+    cp -r "$src" "$COVEN_SAVE"
     
     echo "Restored snapshot: $name"
 }

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# A/B benchmark of two mina4mac binaries: n interleaved pairs of tools/perfbench.sh runs (ABBA order, so a slow
+# A/B benchmark of two coven binaries: n interleaved pairs of tools/perfbench.sh runs (ABBA order, so a slow
 # drift of the machine hits both sides equally), then the median and spread (min-max) of fps, work_ms and cpu_ms
 # per side and B's change against A. SCENE and UNCAPPED pass through to perfbench.sh; the perfbench mod must be
-# installed (tools/perfbench.sh install mina4mac). Each run's summary (and its raw
-# MINA4MAC_FRAMELOG) is kept in build/perfab/<time>/.
-#   cp build/mina4mac build/mina4mac.A; <change, rebuild>; tools/perfab.sh build/mina4mac.A build/mina4mac 3
+# installed (tools/perfbench.sh install coven). Each run's summary (and its raw
+# COVEN_FRAMELOG) is kept in build/perfab/<time>/.
+#   cp build/coven build/coven.A; <change, rebuild>; tools/perfab.sh build/coven.A build/coven 3
 # A run that stalls or doesn't finish is retried once (a stalled run is invalid, not a finding); a second failure
 # stops the comparison.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-. tools/mina4mac_env.sh
+. tools/coven_env.sh
 [ $# -ge 2 ] || { sed -n '2,8p' "$0"; exit 2; }
 A=$1 B=$2 N=${3:-3}
 for b in "$A" "$B"; do [ -x "$b" ] || { echo "not an executable: $b"; exit 1; }; done
@@ -20,10 +20,10 @@ echo "A=$A B=$B n=$N scene=${SCENE:-flood}${UNCAPPED:+ uncapped} -> $OUT"
 run() {  # run <side> <binary> <i>
     local f="$OUT/$1_$3.txt"
     for try in 1 2; do
-        if MINA4MAC_BIN=$2 tools/perfbench.sh run mina4mac "$f" >/dev/null 2>&1 && grep -q 'work_ms' "$f"; then
+        if COVEN_BIN=$2 tools/perfbench.sh run coven "$f" >/dev/null 2>&1 && grep -q 'work_ms' "$f"; then
             # a frame over 1 s means the window stalled (see PLAN2): invalid
             if awk '/^PERFBENCH frame_ms/{exit !($10 < 1000)}' "$f"; then
-                cp "$MINA4MAC_GAME_DIR/perfbench_frames.txt" "$OUT/$1_$3.frames" 2>/dev/null || true  # raw per-frame times
+                cp "$COVEN_GAME_DIR/perfbench_frames.txt" "$OUT/$1_$3.frames" 2>/dev/null || true  # raw per-frame times
                 echo "$1 $3: $(awk '/ fps /{printf "%s fps", $7} / work_ms /{printf ", work %s ms", $4} / cpu_ms /{printf ", cpu %s ms", $4}' "$f")"
                 return
             fi

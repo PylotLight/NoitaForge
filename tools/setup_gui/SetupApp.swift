@@ -46,6 +46,9 @@ final class Setup: ObservableObject {
     // and a Continue button -- set by the wizard's @@steam / @@steamstat / @@steamclosed lines.
     @Published var steamCmd: String? = nil
     @Published var steamStat = ""
+    // Live build progress from the engine's @@build lines: 0..1 plus the stage detail.
+    @Published var buildProg: Double? = nil
+    @Published var buildStage = ""
 
     private func fitWindow() {  // animate the window to fit whatever the flow shows right now
         let target: CGFloat = showLog ? 880 : 380
@@ -66,7 +69,7 @@ final class Setup: ObservableObject {
 
     init() {
         let env = ProcessInfo.processInfo.environment
-        pipeline = env["MINA4MAC_PIPELINE"] ??
+        pipeline = env["COVEN_PIPELINE"] ??
             ((env["HOME"] ?? "") + "/repos/Personal/mina4mac")
         event("setup app launched; pipeline \(pipeline)")
         poll()
@@ -76,10 +79,10 @@ final class Setup: ObservableObject {
     }
 
     // Logs live in the user folder like any Mac app: everything the wizard prints, plus app
-    // events, is appended to ~/Library/Logs/mina4mac/setup.log so failures stay traceable
+    // events, is appended to ~/Library/Logs/coven/setup.log so failures stay traceable
     // after the window is gone.
     static let logURL: URL = {
-        let dir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/mina4mac")
+        let dir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/coven")
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         return URL(fileURLWithPath: dir + "/setup.log")
     }()
@@ -143,6 +146,11 @@ final class Setup: ObservableObject {
             steamStat = payload
         case "steamclosed":
             steamCmd = nil
+        case "build":
+            let parts = payload.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+            guard parts.count == 3, let pct = Double(parts[0]) else { return }
+            buildProg = pct / 100.0
+            buildStage = "\(parts[1]) · \(parts[2])"
         case "pickdir":
             event("choosing: \(payload)")
             pickDirectories { [weak self] in self?.answer($0) }
@@ -184,8 +192,8 @@ final class Setup: ObservableObject {
         p.executableURL = URL(fileURLWithPath: script)
         p.arguments = args
         var e = ProcessInfo.processInfo.environment
-        e["MINA4MAC_PIPELINE"] = pipeline
-        e["MINA4MAC_GUI_PROTOCOL"] = "1"  // the window answers the wizard's questions natively
+        e["COVEN_PIPELINE"] = pipeline
+        e["COVEN_GUI_PROTOCOL"] = "1"  // the window answers the wizard's questions natively
         p.environment = e
         let pipe = Pipe()
         let inPipe = Pipe()
@@ -218,7 +226,7 @@ final class Setup: ObservableObject {
 
     func pickDirectories(_ done: @escaping (String) -> Void) {
         let p = NSOpenPanel()
-        p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false
+        p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false; p.canCreateDirectories = true
         if p.runModal() == .OK, let u = p.url { event("picked dir: \(u.path)"); done(u.path) }
     }
     func pickFiles(_ exts: [String], _ done: @escaping (String) -> Void) {
@@ -290,12 +298,21 @@ struct ContentView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("mina4mac setup").font(.system(size: 17, weight: .semibold))
+                Text("Coven setup").font(.system(size: 17, weight: .semibold))
                 Divider().padding(.vertical, 5)
                 ForEach(kSteps) { step in
                     StepRow(step: step, status: s.statuses[step.id] ?? "")
                 }
                 if s.running { HStack { ProgressView().controlSize(.small); Text("working…").font(.system(size: 11)) } }
+                if let bp = s.buildProg {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ProgressView(value: bp)
+                        Text(s.buildStage)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 Spacer()
                 // One obvious action up front; the per-tool buttons live under "Advanced" for when
                 // a single step needs redoing on its own. The wizard asks its own questions in the
@@ -378,7 +395,7 @@ struct ContentView: View {
                     DisclosureGroup("Advanced") {
                         VStack(spacing: 6) {
                             GlassButton(title: "Download via Steam", system: "arrow.down.circle", action: { s.run(["--steam-depot"]) })
-                            GlassButton(title: "Point at a game folder…", system: "folder", action: { s.pickDirectories { s.run(["--game-dir", $0]) } })
+                            GlassButton(title: "Choose or create a game folder…", system: "folder", action: { s.pickDirectories { s.run(["--game-dir", $0]) } })
                             GlassButton(title: "GOG installer…", system: "shippingbox", action: { s.pickFiles(["exe", "zip"]) { s.run(["--gog", $0]) } })
                             GlassButton(title: "FMOD dmg…", system: "speaker.wave.2", action: { s.pickFiles(["dmg"]) { s.run(["--fmod", $0]) } })
                             GlassButton(title: "Steam dylib…", system: "gamecontroller", action: { s.pickFiles(["dylib"]) { s.run(["--steam-dylib", $0]) } })

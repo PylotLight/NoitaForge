@@ -1,7 +1,7 @@
 # Mod API Reference
 
-What a mod can actually use here, and what mina4mac adds on top. Everything in
-"mina4mac host globals" and "Testing" is specific to this fork; everything under
+What a mod can actually use here, and what coven adds on top. Everything in
+"coven host globals" and "Testing" is specific to this fork; everything under
 "Game callbacks" and "GUI overlay" is the game's own API, verified against the
 pinned `noita.exe` builds (GOG `f0f5ffd1…`, Steam `808d2a0a…`).
 
@@ -13,25 +13,25 @@ the entries below were checked against the binary and the mods in `tools/`.
 
 The game runs as a guest process on an ARM64 host. Every `lua_*` call the game
 makes crosses the bridge in `runtime/lua51.c` into host LuaJIT 2.1, which is
-where mina4mac injects its own globals into **every** Lua state
+where coven injects its own globals into **every** Lua state
 (`add_telemetry()` in `open_base`, and the same pair on the other openlib
-paths). A mod therefore sees `mina4mac_telemetry` / `mina4mac_exit` whether it
+paths). A mod therefore sees `coven_telemetry` / `coven_exit` whether it
 runs in the main state or a sandboxed one.
 
 On other builds (Windows, Wine) those globals do not exist. Mods guard with
-`if mina4mac_telemetry then … end` and stay portable.
+`if coven_telemetry then … end` and stay portable.
 
-## mina4mac host globals
+## coven host globals
 
-### `mina4mac_telemetry(message)`
+### `coven_telemetry(message)`
 
-Keeps `message` (a string) in a host buffer. With `MINA4MAC_FPS=1` the runtime
+Keeps `message` (a string) in a host buffer. With `COVEN_FPS=1` the runtime
 appends the latest buffered message to the once-a-second `[fps]` line
 (`count_frame` in `runtime/sdl2.c`). That is the only observation channel the
 host offers: there is no log sink of its own, and `print()` output is dropped in
 release builds (which is why `tools/perfbench` writes to a file).
 
-### `mina4mac_exit([code])`
+### `coven_exit([code])`
 
 Raises a quit request; the SDL bridge delivers it as `SDL_QUIT` on the next
 `SDL_PollEvent`, so the game exits through its own loop (outputs flushed, config
@@ -131,7 +131,7 @@ end
 
 ## Testing and observation
 
-Unattended runs follow `tools/perfbench.sh`: launch `build/mina4mac` with
+Unattended runs follow `tools/perfbench.sh`: launch `build/coven` with
 `-no_logo_splashes -gamemode 0` under `caffeinate`, **wait for the mod's own
 output** (a telemetry suffix on the `[fps]` lines, or a file the mod writes)
 rather than a fixed sleep — first-world generation spends seconds in its first
@@ -142,8 +142,8 @@ game pid first (TERM, then KILL), the wrapper last.
 `tools/winlist.c`); note the window may be attributed to the caffeinate wrapper
 pid rather than the game's own, so search both.
 
-Log destinations: the packaged app's launcher writes `~/Library/Logs/mina4mac.log`
-(previous launches in `.1`–`.5`); a raw `build/mina4mac` run puts `[fps]` lines
+Log destinations: the packaged app's launcher writes `~/Library/Logs/coven.log`
+(previous launches in `.1`–`.5`); a raw `build/coven` run puts `[fps]` lines
 on stderr.
 
 ## Pitfalls
@@ -151,13 +151,13 @@ on stderr.
 - Killing the game before it finishes loading yields empty output that looks
   like a broken mod; wait for the mod's output (above).
 - `print()` is dropped in release builds: write to a file (needs the sandbox
-  off) or use `mina4mac_telemetry`.
+  off) or use `coven_telemetry`.
 - A stuck `while true do end` in a mod freezes the game; there is no timeout.
 - Gating an overlay's *paint* makes it flash; gate the *measurement*, not the
   paint.
 
 ## Examples in-tree
 
-- `tools/telemetry/` — once-a-second state report via `mina4mac_telemetry`
+- `tools/telemetry/` — once-a-second state report via `coven_telemetry`
 - `tools/perfbench/` — pinned seed, scene setup, file output, self-exit
 - `tools/fps_counter/` — steady on-screen counter (per-frame paint) plus telemetry

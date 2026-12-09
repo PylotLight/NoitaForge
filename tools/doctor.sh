@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# doctor: diagnose a mina4mac install the way a newcomer would hit it -- dependencies, the licensed
+# doctor: diagnose a coven install the way a newcomer would hit it -- dependencies, the licensed
 # game install and its pinned build sha, save dir, packaged app, build freshness, profiles.
 # Hard failures (exit 1): missing dependencies, missing/unrecognized game install. Warnings: the
 # rest (they block part of the toolset, not all of it). Nothing here changes state.
-#   tools/doctor.sh        or: tools/mina4mac.sh doctor
+#   tools/doctor.sh        or: tools/coven.sh doctor
 set -uo pipefail
 cd "$(dirname "$0")/.."
-. tools/mina4mac_env.sh
+. tools/coven_env.sh
 fail=0
 ok()   { echo "  ok   $*"; }
 warn() { echo "  warn $*"; }
@@ -18,8 +18,8 @@ for c in clang uv sdl2-config; do
 done
 
 echo "game install"
-if [ -n "${MINA4MAC_GAME_DIR:-}" ] && [ -f "$MINA4MAC_GAME_DIR/noita.exe" ]; then
-    ok "MINA4MAC_GAME_DIR=$MINA4MAC_GAME_DIR"
+if [ -n "${COVEN_GAME_DIR:-}" ] && [ -f "$COVEN_GAME_DIR/noita.exe" ]; then
+    ok "COVEN_GAME_DIR=$COVEN_GAME_DIR"
     if [ -x build/engine ]; then
         build=$(./build/engine game-build 2>/dev/null) || build=""
     else
@@ -30,29 +30,29 @@ if [ -n "${MINA4MAC_GAME_DIR:-}" ] && [ -f "$MINA4MAC_GAME_DIR/noita.exe" ]; the
         "") bad "noita.exe sha is not a supported build (engine's BUILDS table); see README 'Supported builds'" ;;
         *)  bad "game-build detection failed: $build" ;;
     esac
-    [ -f "$MINA4MAC_GAME_DIR/data/data.wak" ] && ok "data/data.wak present" || bad "data/data.wak missing (incomplete install)"
+    [ -f "$COVEN_GAME_DIR/data/data.wak" ] && ok "data/data.wak present" || bad "data/data.wak missing (incomplete install)"
 else
-    bad "no game install at MINA4MAC_GAME_DIR=${MINA4MAC_GAME_DIR:-<unset>}/noita.exe (README 'Get Noita's Windows files')"
+    bad "no game install at COVEN_GAME_DIR=${COVEN_GAME_DIR:-<unset>}/noita.exe (README 'Get Noita's Windows files')"
 fi
 
 echo "saves and config"
-if [ -f "$MINA4MAC_SAVE/save_shared/config.xml" ]; then
-    ok "save dir: $MINA4MAC_SAVE"
-    grep -q 'mods_disclaimer_accepted="1"' "$MINA4MAC_SAVE/save_shared/config.xml" &&
+if [ -f "$COVEN_SAVE/save_shared/config.xml" ]; then
+    ok "save dir: $COVEN_SAVE"
+    grep -q 'mods_disclaimer_accepted="1"' "$COVEN_SAVE/save_shared/config.xml" &&
         ok "mod disclaimer accepted" || warn "mod disclaimer not accepted (mods may not load until the game shows it once)"
 else
-    warn "no save dir yet at $MINA4MAC_SAVE (run the game once)"
+    warn "no save dir yet at $COVEN_SAVE (run the game once)"
 fi
 
 echo "app and build"
 [ -x "$HOME/Applications/Noita.app/Contents/MacOS/Noita" ] && ok "packaged app: ~/Applications/Noita.app" ||
-    warn "no packaged app (tools/mina4mac.sh app); menu-bar handle and launch-log rotation need it"
-if [ -x build/mina4mac ]; then
-    newer=$(find runtime -name '*.c' -newer build/mina4mac 2>/dev/null | head -1)
-    [ -z "$newer" ] && ok "build/mina4mac is newer than every runtime/*.c" ||
-        warn "build/mina4mac is stale ($newer is newer); run tools/mina4mac.sh build"
+    warn "no packaged app (tools/coven.sh app); menu-bar handle and launch-log rotation need it"
+if [ -x build/coven ]; then
+    newer=$(find runtime -name '*.c' -newer build/coven 2>/dev/null | head -1)
+    [ -z "$newer" ] && ok "build/coven is newer than every runtime/*.c" ||
+        warn "build/coven is stale ($newer is newer); run tools/coven.sh build"
 else
-    warn "no build/mina4mac yet (tools/mina4mac.sh build)"
+    warn "no build/coven yet (tools/coven.sh build)"
 fi
 
 echo "profiles"

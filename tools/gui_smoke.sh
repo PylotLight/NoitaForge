@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # gui_smoke.sh: drive the glass setup window by synthetic input, to test the GUI itself without
-# a human. Clicks the primary button (Set up Noita) with MINA4MAC_NONINTERACTIVE=1: with no game
+# a human. Clicks the primary button (Set up Noita) with COVEN_NONINTERACTIVE=1: with no game
 # install the wizard exits at the game step, so the proof is that exit event landing in the
 # user-folder log -- button -> wizard wiring, end to end. Also checks the launch event got logged.
 # Reports what it could and could not do: synthetic input needs Accessibility trust for this
 # shell's host, and the script says so plainly instead of pretending.
 #   tools/gui_smoke.sh            repo pipeline
-#   MINA4MAC_PIPELINE=... tools/gui_smoke.sh
+#   COVEN_PIPELINE=... tools/gui_smoke.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
-export MINA4MAC_PIPELINE=${MINA4MAC_PIPELINE:-$ROOT}
+export COVEN_PIPELINE=${COVEN_PIPELINE:-$ROOT}
 PASS=0; FAIL=0
 ok()  { echo "PASS: $*"; PASS=$((PASS + 1)); }
 bad() { echo "FAIL: $*"; FAIL=$((FAIL + 1)); }
@@ -20,11 +20,11 @@ for h in uiprobe uievent; do
 done
 
 pkill -f "build/gui/Setup" 2>/dev/null; sleep 0.5
-mkdir -p "$HOME/Library/Logs/mina4mac"
-touch "$HOME/Library/Logs/mina4mac/setup.log"
-before=$(wc -l < "$HOME/Library/Logs/mina4mac/setup.log" | tr -d ' ')
+mkdir -p "$HOME/Library/Logs/coven"
+touch "$HOME/Library/Logs/coven/setup.log"
+before=$(wc -l < "$HOME/Library/Logs/coven/setup.log" | tr -d ' ')
 
-MINA4MAC_NONINTERACTIVE=1 MINA4MAC_PIPELINE="$ROOT" build/gui/Setup >/dev/null 2>&1 &
+COVEN_NONINTERACTIVE=1 COVEN_PIPELINE="$ROOT" build/gui/Setup >/dev/null 2>&1 &
 G=$!
 sleep 4
 kill -0 "$G" 2>/dev/null && ok "setup window process alive" || { bad "setup window died on launch"; exit 1; }
@@ -59,12 +59,12 @@ fi
 
 [ -n "$cx" ] || { bad "no click target"; exit 1; }
 build/uievent click "$cx" "$cy"
-# The primary button runs the wizard; with MINA4MAC_NONINTERACTIVE=1 and no game install the
+# The primary button runs the wizard; with COVEN_NONINTERACTIVE=1 and no game install the
 # wizard exits at the game step, so the proof is that exit event landing in the user-folder log.
 exited=""
 for _ in $(seq 1 30); do
     sleep 1
-    if tail -n +"$((before + 1))" "$HOME/Library/Logs/mina4mac/setup.log" | grep -q "wizard exit"; then
+    if tail -n +"$((before + 1))" "$HOME/Library/Logs/coven/setup.log" | grep -q "wizard exit"; then
         exited=1; break
     fi
 done
@@ -74,8 +74,8 @@ else
     bad "click landed but no 'wizard exit' event within 30s: synthetic input likely not trusted"
 fi
 
-tail -n +"$((before + 1))" "$HOME/Library/Logs/mina4mac/setup.log" | grep -q "setup app launched" \
-    && ok "launch event appended to ~/Library/Logs/mina4mac/setup.log" \
+tail -n +"$((before + 1))" "$HOME/Library/Logs/coven/setup.log" | grep -q "setup app launched" \
+    && ok "launch event appended to ~/Library/Logs/coven/setup.log" \
     || bad "no launch event appended to the user-folder log"
 
 kill -TERM "$G" 2>/dev/null

@@ -6,7 +6,7 @@ import Foundation
 import CommonCrypto
 import capstone
 
-let VCALL_MODE = ProcessInfo.processInfo.environment["MINA4MAC_VCALL"] ?? "abi"
+let VCALL_MODE = ProcessInfo.processInfo.environment["COVEN_VCALL"] ?? "abi"
 let REGSUM_INDIRECT: RegsumSummary = VCALL_MODE == "abi" ? .ok(preserved: Set(SAVED_REGS), popped: nil)
                                                           : .ok(preserved: [], popped: nil)
 let REGSUM_UNKNOWN: RegsumSummary = .ok(preserved: [], popped: nil)

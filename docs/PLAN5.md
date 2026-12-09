@@ -1,4 +1,4 @@
-# mina4mac, part 5: the snow-level slowdown
+# coven, part 5: the snow-level slowdown
 
 This continues `PLAN4.md`. Its benchmarks cover liquid floods (flood, heavy) and a mob-heavy jungle. The second
 telemetry playtest (PLAN4 Phase 17, 2026-09-29) found a slowdown that none of them look like: a steady 48 fps in an
@@ -14,8 +14,8 @@ cost is ours to cut.
 
 ### The report (2026-09-29, second telemetry session)
 
-- Build: `tools/package_app.sh --telemetry` at 476b7f4. Log: `~/Library/Logs/mina4mac.log` from that launch (it
-  becomes `mina4mac.log.1` on the next launch, then is gone; copied to `build/playtest2/mina4mac.log`, gitignored).
+- Build: `tools/package_app.sh --telemetry` at 476b7f4. Log: `~/Library/Logs/coven.log` from that launch (it
+  becomes `coven.log.1` on the next launch, then is gone; copied to `build/playtest2/coven.log`, gitignored).
 - What the user did: made Steve (the Holy Mountain shopkeeper) angry in the Holy Mountain below snowcave (y ≈ 4980),
   escaped back up into snowcave with a black hole, then fought "a couple normal snow level enemies". "It got slow
   even once they were dead." They went back down into the Holy Mountain, reached the Hiisi Base and died later.
@@ -76,12 +76,12 @@ cost is ours to cut.
 ### Phase 18: better eyes on playtests
 
 - [x] Per-second main-thread split in the `[fps]` line of the packaged app: the median `work_ms` and `cpu_ms` of
-  the second (the numbers `MINA4MAC_FRAMELOG` writes per frame, aggregated in `runtime/sdl2.c`, no file I/O).
+  the second (the numbers `COVEN_FRAMELOG` writes per frame, aggregated in `runtime/sdl2.c`, no file I/O).
   cpu close to work = main's own work (jungle-like); cpu well below work = main waits for the job workers
   (cell-simulation-like). Only with `--fps`/`--telemetry`; check the flood scene's fps is unchanged.
   - 2026-09-29: averages rather than medians (no per-frame storage): `main work 12.11 ms, cpu 5.05 ms` after the
-    frame times. Two clock reads per frame, only when `MINA4MAC_FPS` or `MINA4MAC_FRAMELOG` is set, so perfbench
-    (no `MINA4MAC_FPS`) and plain play are unchanged; no flood run needed. At the start area of a new game: work
+    frame times. Two clock reads per frame, only when `COVEN_FPS` or `COVEN_FRAMELOG` is set, so perfbench
+    (no `COVEN_FPS`) and plain play are unchanged; no flood run needed. At the start area of a new game: work
     12–13 ms, cpu ~5 ms, so main waits ~7 ms a frame for the workers there.
 - [x] More telemetry counters, still once a second: physics bodies near the player (entities with a
   `PhysicsBodyComponent` or `PhysicsBody2Component`, or a cheap tag-based stand-in), projectiles (`projectile`
@@ -92,16 +92,16 @@ cost is ours to cut.
     terrain cut into rigid bodies isn't an entity, so it doesn't show), `projectiles` (tag), and `poly` after the
     position when the player is found by `polymorphed_player` (not tested in a polymorph yet). No Lua-visible count
     of burning or moving cells found; skipped. Start area: `entities 290, enemies 47, bodies 38, projectiles 0`.
-- [x] `tools/playprof.sh`: sample the running `Noita.app` (its `mina4mac` binary) for 20 s and summarize with
+- [x] `tools/playprof.sh`: sample the running `Noita.app` (its `coven` binary) for 20 s and summarize with
   `tools/perfprof.py` into `build/playprof/<time>/`, so "it's slow right now" becomes a profile without stopping
   the game. Check that perfprof.py's buckets work against the app binary (symbols, path).
-  - 2026-09-29: samples the newest `mina4mac` process, keeps the `[fps]` lines logged meanwhile (`fps.txt`), then
+  - 2026-09-29: samples the newest `coven` process, keeps the `[fps]` lines logged meanwhile (`fps.txt`), then
     runs perfprof.py. Tested on the packaged app in a new game: buckets and threads come out as for perfbench runs
     (build/playprof/20260929-224813). Sampling every 5 ms costs ~10% fps while it runs (60 → 53); the `[fps]`
     lines show it, so read them with that in mind.
 - [x] Log retention: the launcher keeps two launches. Keep more (e.g. the last 5), or have the packager print a
   reminder, so a playtest isn't lost to a relaunch.
-  - 2026-09-29: the launcher keeps `mina4mac.log.1` (newest) to `.5`; README updated. check.sh ok (seed 9031).
+  - 2026-09-29: the launcher keeps `coven.log.1` (newest) to `.5`; README updated. check.sh ok (seed 9031).
 
 ### Phase 18b: vsync pacing (inserted 2026-10-02, from an outside review)
 
@@ -110,7 +110,7 @@ interval 1, `Cocoa_GL_SwapWindow` always waits for the *next* tick ("always wait
 interval"), even if one passed while the frame was built, so a frame a little over budget waits a whole extra
 interval. The old framelogs show it: flood on the 100 Hz display had work+swap in two clumps, 8-12 and 18-22 ms.
 
-- [x] `MINA4MAC_VSYNC` in a hand-written `SDL_GL_SetSwapInterval` (runtime/sdl2.c; gen_sdl.py `HAND`): `late`
+- [x] `COVEN_VSYNC` in a hand-written `SDL_GL_SetSwapInterval` (runtime/sdl2.c; gen_sdl.py `HAND`): `late`
   (first version; now `sdllate`) maps the game's interval 1 to -1 ("late swap tearing": wait only if no tick has
   passed since the last swap; falls back to 1), `sdl` passes it through, `native` sets SDL's to 0 and the context's CGL swap interval to 1.
   0 (vsync off in the settings) passes through. The launch log gets one `[vsync]` line per call (the game's first
@@ -141,7 +141,7 @@ interval. The old framelogs show it: flood on the 100 Hz display had work+swap i
   left in the process: SDL's display link had stopped, and SDL waits for its tick with no timeout. Interval 1 waits
   the same way (PLAN.md's "display asleep blocks the swap"), so it may not be specific to -1, but 2 of 14 against
   0 of 3 can't tell.
-- [x] So `late` now paces in mina4mac: SDL's interval 0, our own `CVDisplayLink` counts ticks, and the swap
+- [x] So `late` now paces in coven: SDL's interval 0, our own `CVDisplayLink` counts ticks, and the swap
   (hostcall `SDL_GL_SwapWindow`, inside the timed span so swap_ms still holds the wait) waits only if no tick has
   passed since the last swap, for at most 3 refresh periods. After a timeout it swaps unpaced (the game's limit
   holds 60) until the link ticks again, with a `[vsync] no display tick` line every 100 timeouts. The link

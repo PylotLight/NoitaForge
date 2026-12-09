@@ -1,4 +1,4 @@
--- mina4mac performance benchmark (tools/perfbench.sh installs and runs it). Pins the world seed, protects the
+-- coven performance benchmark (tools/perfbench.sh installs and runs it). Pins the world seed, protects the
 -- player, floods the start area with water, oil and lava (fire, steam, lots of moving cells), then records the
 -- real time of every frame and writes "PERFBENCH ..." lines to perfbench.txt in the game directory.
 -- Scene "heavy" (mods/perfbench/scene.txt, written by perfbench.sh) doubles the flood with acid and more water and
@@ -8,8 +8,8 @@
 -- biome there (a wrong spot writes "fail ..." and ends the run), spawns waves of jungle enemies around the player
 -- and sets off fire and TNT at fixed frames. It starts measuring later than the other scenes, after the world
 -- around the new position has streamed in.
--- The start and end of the measured frames are also marked in perfbench_frames.txt, which mina4mac's
--- MINA4MAC_FRAMELOG appends per-frame CPU times to.
+-- The start and end of the measured frames are also marked in perfbench_frames.txt, which coven's
+-- COVEN_FRAMELOG appends per-frame CPU times to.
 -- Start it with `-no_logo_splashes -gamemode 0` so no menu clicks are needed; don't touch the controls.
 ModMagicNumbersFileAdd("mods/perfbench/files/magic_numbers.xml")
 
@@ -24,12 +24,12 @@ local sf = io and io.open("mods/perfbench/scene.txt", "r")
 if sf then scene = sf:read("*l") or scene ; sf:close() end
 out("init " .. (file and "file" or "no io") .. " scene " .. scene)
 
--- End the run when the measurement is over: mina4mac_exit (a global of the mina4mac build's Lua bridge, runtime/
+-- End the run when the measurement is over: coven_exit (a global of the coven build's Lua bridge, runtime/
 -- lua51.c) raises the exit request the SDL bridge delivers as SDL_QUIT, so the game quits the way it does on the
 -- window's close button -- outputs flushed, config written. Other builds (Windows, Wine) don't have the function;
 -- there the run ends when the harness's watchdog reaps it.
 local function finished()
-	if mina4mac_exit then mina4mac_exit(0) end
+	if coven_exit then coven_exit(0) end
 end
 
 local function mark(s)

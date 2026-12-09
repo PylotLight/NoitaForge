@@ -72,26 +72,26 @@ class Program:
         self.md.detail = True
         self.noreturn_ops = {f"dword ptr [{slot:#x}]" for slot, (_, name) in self.img.imports.items()
                              if name in NORETURN_IMPORTS}
-        # Memory ordering (tools/memorder.py): MINA4MAC_TSO=auto (default) gives the instructions it
+        # Memory ordering (tools/memorder.py): COVEN_TSO=auto (default) gives the instructions it
         # finds acquire loads and release stores; all does that for every instruction; off for none.
-        self.tso_mode = os.environ.get("MINA4MAC_TSO", "auto")
+        self.tso_mode = os.environ.get("COVEN_TSO", "auto")
         if self.tso_mode not in ("auto", "all", "off"):
-            raise ValueError(f"MINA4MAC_TSO={self.tso_mode}")
+            raise ValueError(f"COVEN_TSO={self.tso_mode}")
         self._ordered = None
         self.ic_profile = False  # build_all.py --icprof: count indirect calls per site (guest_call_site)
         self.ic_targets = {}  # build_all.py --ic: call site address -> hot target function starts, hottest first
         # Register sync around calls (build_all.py --sync): "full" stores and reloads all 8 GPRs; "dirty" stores only
         # the ones assigned since the last sync; "live" (default) also skips reloads a callee's summary proves
         # unneeded (tools/regsum.py). `summaries` is None until loaded (then {} if there's no fresh cache).
-        self.sync_mode = os.environ.get("MINA4MAC_SYNC", "live")
+        self.sync_mode = os.environ.get("COVEN_SYNC", "live")
         if self.sync_mode not in ("full", "dirty", "live", "check"):
-            raise ValueError(f"MINA4MAC_SYNC={self.sync_mode}")
+            raise ValueError(f"COVEN_SYNC={self.sync_mode}")
         self._summaries = None
         # Stack slots in locals (tools/slots.py, needs "live" or "check" sync; opt-in, PLAN4 Phase 16 found no gain):
-        # MINA4MAC_SLOTS=off (default), on, or check (also verify each slot access's address and value at run time).
-        self.slot_mode = os.environ.get("MINA4MAC_SLOTS", "off")
+        # COVEN_SLOTS=off (default), on, or check (also verify each slot access's address and value at run time).
+        self.slot_mode = os.environ.get("COVEN_SLOTS", "off")
         if self.slot_mode not in ("on", "off", "check"):
-            raise ValueError(f"MINA4MAC_SLOTS={self.slot_mode}")
+            raise ValueError(f"COVEN_SLOTS={self.slot_mode}")
         self._slot_plans = None
 
     @property

@@ -7,24 +7,24 @@
 #   tools/first_run.sh            interactive: prompts on a TTY, macOS dialogs without one
 #   tools/first_run.sh --game-dir DIR --fmod sound.dmg --gog setup_noita_....exe --yes
 #                                 fully automated: no prompts at all (scriptable, CI-friendly)
-#   MINA4MAC_NONINTERACTIVE=1     print the exact commands for anything unsatisfied and exit 1
+#   COVEN_NONINTERACTIVE=1     print the exact commands for anything unsatisfied and exit 1
 #
 # A machine-readable twin of the human lines lands in build/wizard_progress.tsv (epoch, step,
 # status) so the GUI can tail progress instead of scraping stdout.
 #
-# The game dir, once found, is written to ~/.mina4macrc (tools/mina4mac_env.sh reads it), so neither the
+# The game dir, once found, is written to ~/.covenrc (tools/coven_env.sh reads it), so neither the
 # config nor the environment is ever hand-edited. The build step lifts and compiles the derived chunks from
 # the user's licensed noita.exe: that part can never ship prebuilt (derived code is not redistributable),
-# everything else ships inside the app bundle (MINA4MAC_PIPELINE, set by the packaged wrapper).
+# everything else ships inside the app bundle (COVEN_PIPELINE, set by the packaged wrapper).
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT=$(pwd)
-PIPE=${MINA4MAC_PIPELINE:-$ROOT}
-# MINA4MAC_PIPELINE pointing at another tree (a bundle's pipeline, or a mis-set env): that is the tree
+PIPE=${COVEN_PIPELINE:-$ROOT}
+# COVEN_PIPELINE pointing at another tree (a bundle's pipeline, or a mis-set env): that is the tree
 # we build in and inspect, not the one this copy of the script lives in. Without this, a repo copy of
 # the wizard run with a bundle's PIPE would check and rewrite the REPO's build.
 [ -d "$PIPE/runtime" ] && ROOT="$PIPE"
-NI=${MINA4MAC_NONINTERACTIVE:-0}
+NI=${COVEN_NONINTERACTIVE:-0}
 GAME_ARG="" FMOD_ARG="" GOG_ARG="" STEAM_DYLIB="" STEAM_DEPOT=0 YES=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -54,7 +54,7 @@ progress() {  # progress <step> <status>: machine-readable twin of say(), for a 
 # a TTY prompts on the terminal, and a headless run without either falls back to macOS
 # dialogs. Protocol lines: "@@confirm <q>", "@@text <q>", "@@pickdir <q>", "@@pickfile <q>",
 # "@@choice <prompt>||<option>||<option>..."; the answer comes back one line on stdin.
-PROTOCOL=${MINA4MAC_GUI_PROTOCOL:-0}
+PROTOCOL=${COVEN_GUI_PROTOCOL:-0}
 ask()  {  # ask <question> -> answer on stdout
     if [ "$PROTOCOL" = 1 ]; then
         printf '@@text %s\n' "$1" >&3; read -r REPLY || REPLY=""; echo "$REPLY"
@@ -205,16 +205,16 @@ elif [ -x "$ROOT/tools/build_engine.sh" ]; then
     ENGINE="$ROOT/build/engine"
 fi
 [ -n "$ENGINE" ] || die "no engine: run tools/build_engine.sh, or re-package the app"
-[ -d "$PIPE/sdl/include" ] && export MINA4MAC_SDL_PREFIX="$PIPE/sdl"  # bundled SDL: no brew needed
+[ -d "$PIPE/sdl/include" ] && export COVEN_SDL_PREFIX="$PIPE/sdl"  # bundled SDL: no brew needed
 say "deps ok (clang; engine: $ENGINE)"
 
 # --- 2. game files: the user's own licensed install, pinned-build checked ----------------------------
-. "$PIPE/tools/mina4mac_env.sh" 2>/dev/null || true
-GAME=${GAME_ARG:-${MINA4MAC_GAME_DIR:-}}
+. "$PIPE/tools/coven_env.sh" 2>/dev/null || true
+GAME=${GAME_ARG:-${COVEN_GAME_DIR:-}}
 # Where a downloaded copy becomes permanent: under the app's support dir, not ~/Games. Steam may
 # clean its download caches at any time, and modders who keep their own install just point
-# MINA4MAC_GAME_DIR at it -- the app never needs a user-visible game folder of its own.
-GAME_PERSIST="$HOME/Library/Application Support/mina4mac/game"
+# COVEN_GAME_DIR at it -- the app never needs a user-visible game folder of its own.
+GAME_PERSIST="$HOME/Library/Application Support/coven/game"
 progress game running
 # A GOG offline installer given up front: unpack it (the download itself needs your gog.com
 # account, so it stays with you) instead of asking for a folder afterwards.
@@ -248,7 +248,7 @@ if [ "$DEPOT" = 1 ] && [ ! -f "$GAME_PERSIST/noita.exe" ]; then
 fi
 if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
     say "no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed."
-    if [ "$NI" = 1 ]; then die "set MINA4MAC_GAME_DIR, or pass --game-dir DIR / --gog INSTALLER / --steam-depot (see README)"; fi
+    if [ "$NI" = 1 ]; then die "set COVEN_GAME_DIR, or pass --game-dir DIR / --gog INSTALLER / --steam-depot (see README)"; fi
     choose_game_route
     case ${ROUTE:-} in
     steam)
@@ -269,7 +269,7 @@ fi
 progress game done
 # Pass the game dir explicitly: the engine resolves env -> rc -> default on its own, and with no
 # rc on a fresh machine it would look at the default dir and reject a perfectly good build.
-build=$(MINA4MAC_GAME_DIR="$GAME" "$ENGINE" game-build 2>/dev/null) || build=""
+build=$(COVEN_GAME_DIR="$GAME" "$ENGINE" game-build 2>/dev/null) || build=""
 case $build in
     gog|steam) say "game: $GAME (supported $build build, Jan 25 2025)" ;;
     *)
@@ -278,26 +278,26 @@ case $build in
         say "(and leave any beta branch); GOG -> download the current offline installer from gog.com."
         die "$GAME/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam)" ;;
 esac
-grep -q '^MINA4MAC_GAME_DIR=' "$HOME/.mina4macrc" 2>/dev/null &&
-    sed -i '' -E "s|^MINA4MAC_GAME_DIR=.*|MINA4MAC_GAME_DIR=$GAME|" "$HOME/.mina4macrc" ||
-    echo "MINA4MAC_GAME_DIR=$GAME" >>"$HOME/.mina4macrc"
-say "game dir recorded in ~/.mina4macrc"
+grep -q '^COVEN_GAME_DIR=' "$HOME/.covenrc" 2>/dev/null &&
+    sed -i '' -E "s|^COVEN_GAME_DIR=.*|COVEN_GAME_DIR=$GAME|" "$HOME/.covenrc" ||
+    echo "COVEN_GAME_DIR=$GAME" >>"$HOME/.covenrc"
+say "game dir recorded in ~/.covenrc"
 
 # --- 3. build: lift + compile + link the derived core from the user's exe ---------------------------
 # The core product step: everything optional happens after this, so a working game arrives first.
-if [ -x "$ROOT/build/mina4mac" ]; then
-    newer=$(find "$PIPE/runtime" -name '*.c' -newer "$ROOT/build/mina4mac" 2>/dev/null | head -1)
+if [ -x "$ROOT/build/coven" ]; then
+    newer=$(find "$PIPE/runtime" -name '*.c' -newer "$ROOT/build/coven" 2>/dev/null | head -1)
     if [ -z "$newer" ]; then
         say "build: up to date"
     else
         say "build: stale ($newer), rebuilding"
-        if [ "$NI" = 1 ]; then die "run: tools/mina4mac.sh build"; fi
+        if [ "$NI" = 1 ]; then die "run: tools/coven.sh build"; fi
         progress build running
-        MINA4MAC_GAME_DIR="$GAME" "$ENGINE" build || { progress build failed; die "build failed"; }
+        COVEN_GAME_DIR="$GAME" "$ENGINE" build || { progress build failed; die "build failed"; }
     fi
     progress build done
 else
-    if [ "$NI" = 1 ]; then die "run: tools/mina4mac.sh build"; fi
+    if [ "$NI" = 1 ]; then die "run: tools/coven.sh build"; fi
     say "building the runtime from your files (a few minutes; the window stays responsive)."
     # The engine's analysis caches are per noita.exe: drop them when the exe changes. Discovery
     # then happens inside the build (the engine decodes and caches what it needs).
@@ -307,7 +307,7 @@ else
         mkdir -p "$ROOT/build/noita" && echo "$EXE_SHA" >"$ROOT/build/noita/exe.sha256"
     fi
     progress build running
-    MINA4MAC_GAME_DIR="$GAME" "$ENGINE" build || { progress build failed; die "build failed"; }
+    COVEN_GAME_DIR="$GAME" "$ENGINE" build || { progress build failed; die "build failed"; }
     progress build done
 fi
 
@@ -318,13 +318,13 @@ if [ -f "$PIPE/../../Info.plist" ]; then  # inside an app bundle: pipeline is tw
     # Point SDL deps at the binary's own directory and put the dylibs beside it (@loader_path):
     # Frameworks sits several levels up, a relative @executable_path is brittle, and on a clean
     # machine the brew install names the binary was linked against do not exist at all.
-    for l in $(otool -L "$ROOT/build/mina4mac" | awk '/libSDL/ {print $1}'); do
+    for l in $(otool -L "$ROOT/build/coven" | awk '/libSDL/ {print $1}'); do
         b=$(basename "$l")
-        install_name_tool -change "$l" "@loader_path/$b" "$ROOT/build/mina4mac"
+        install_name_tool -change "$l" "@loader_path/$b" "$ROOT/build/coven"
         [ -f "$PIPE/../../Frameworks/$b" ] && cp -L "$PIPE/../../Frameworks/$b" "$ROOT/build/"
     done
     [ -f "$PIPE/../../Frameworks/libSDL3.dylib" ] && cp "$PIPE/../../Frameworks/libSDL3.dylib" "$ROOT/build/"
-    codesign -s - -f "$ROOT/build/mina4mac"
+    codesign -s - -f "$ROOT/build/coven"
 fi
 
 # --- 4. sound (optional): FMOD dylibs from a user-owned installer -----------------------------------

@@ -1,10 +1,10 @@
 # Windowed mode at native resolution
 # Useful for debugging when you need to see what's happening
 
-export MINA4MAC_TEST_MODE=windowed
-export MINA4MAC_TEST_WIDTH=0
-export MINA4MAC_TEST_HEIGHT=0
-export MINA4MAC_TEST_INTERNAL_W=0
-export MINA4MAC_TEST_INTERNAL_H=0
-export MINA4MAC_TEST_FRAMERATE=60
-export MINA4MAC_TEST_VSYNC=1
+export COVEN_TEST_MODE=windowed
+export COVEN_TEST_WIDTH=0
+export COVEN_TEST_HEIGHT=0
+export COVEN_TEST_INTERNAL_W=0
+export COVEN_TEST_INTERNAL_H=0
+export COVEN_TEST_FRAMERATE=60
+export COVEN_TEST_VSYNC=1

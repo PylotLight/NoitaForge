@@ -252,16 +252,16 @@ def _combine(s, t):
 
 
 UNKNOWN = (frozenset(), None)
-# What an indirect call (vcall, function pointer; not an IAT slot) preserves. MINA4MAC_VCALL=abi (default): ebx/esi/edi/
+# What an indirect call (vcall, function pointer; not an IAT slot) preserves. COVEN_VCALL=abi (default): ebx/esi/edi/
 # ebp, by the calling convention. MSVC only gives a function a custom (LTCG) convention when it sees all its call
 # sites, so a function whose address is taken follows cdecl/stdcall/thiscall, and so do host thunks and the recompiled
 # msvcp120 exports guest_call can reach (the EH runtime that calls funclets with a borrowed ebp is host code). The
 # whole-program proof doesn't go through (regsum can't prove it for ~22% of address-taken functions, mostly through
 # CRT helpers it can't see into), so this is an assumption like the ones above; `build_all.py --sync check` verifies
-# it at run time. MINA4MAC_VCALL=unknown: indirect calls preserve nothing (the PLAN3 behaviour).
-VCALL_MODE = os.environ.get("MINA4MAC_VCALL", "abi")
+# it at run time. COVEN_VCALL=unknown: indirect calls preserve nothing (the PLAN3 behaviour).
+VCALL_MODE = os.environ.get("COVEN_VCALL", "abi")
 if VCALL_MODE not in ("abi", "unknown"):
-    raise ValueError(f"MINA4MAC_VCALL={VCALL_MODE}")
+    raise ValueError(f"COVEN_VCALL={VCALL_MODE}")
 INDIRECT = (frozenset(SAVED), None) if VCALL_MODE == "abi" else UNKNOWN
 
 
