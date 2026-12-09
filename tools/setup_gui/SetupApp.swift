@@ -350,6 +350,8 @@ final class Setup: ObservableObject {
             return
         }
         open("file://" + app)
+        // The Forge's job ends where the game's begins: once Play hands over, close it.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApplication.shared.terminate(nil) }
     }
 
     // emptyOnCancel: the wizard blocks on our reply, so a cancelled panel must answer with an
