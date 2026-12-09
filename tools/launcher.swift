@@ -44,17 +44,18 @@ func alert(_ title: String, _ message: String) {
         "-e", "display alert \"\(title)\" message \"\(message)\""])
 }
 
+if fm.isExecutableFile(atPath: SETUP) {
+    // The setup bundle is the control center, not a game shortcut: the window shows setup
+    // status -- and the Play button once everything is done -- instead of jumping straight
+    // into the game. The game itself lives in ~/Applications/Noita.app.
+    setenv("NOITAFORGE_PIPELINE", C + "/Resources/pipeline", 1)
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: SETUP)
+    do { try p.run() } catch { alert("Setup failed", "\(error.localizedDescription)"); exit(1) }
+    p.waitUntilExit()
+    exit(p.terminationStatus)
+}
 if !fm.isExecutableFile(atPath: BIN) || !fm.fileExists(atPath: D + "/noita.exe") {
-    if fm.isExecutableFile(atPath: SETUP) {
-        // The glass setup UI: the same wizard with a visible face. Once the runtime build
-        // exists the next launch falls through to the game; nothing here blocks on the GUI.
-        setenv("NOITAFORGE_PIPELINE", C + "/Resources/pipeline", 1)
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: SETUP)
-        do { try p.run() } catch { alert("Setup failed", "\(error.localizedDescription)"); exit(1) }
-        p.waitUntilExit()
-        exit(p.terminationStatus)
-    }
     if fm.isExecutableFile(atPath: BIN) {
         alert("Noita install not found", "No noita.exe in \(D). Run the NoitaForge setup wizard.")
     } else {

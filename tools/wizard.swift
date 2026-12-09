@@ -261,7 +261,11 @@ func stepGame() {
         guard fileExists(GOG_ARG) else { die("no file at \(GOG_ARG)") }
         let target = GAME_ARG.isEmpty ? GAME_PERSIST : GAME_ARG
         say("unpacking \(GOG_ARG) into \(target)")
-        if run([inno, "-e", target, GOG_ARG]).code != 0 { die("innoextract failed") }
+        // Output streams: innoextract names every file it extracts, and the window's log pane is
+        // where a multi-minute unpack should be visible (and capture would hold it all in RAM).
+        // -d is innoextract's output directory; -e is its extract action (the shell era passed the
+        // target as a second installer and always failed -- the GOG route had never run).
+        if run([inno, "-e", "-d", target, "-g", GOG_ARG], capture: false).code != 0 { die("innoextract failed") }
         GAME = target
     }
     if (GAME.isEmpty || !fileExists(GAME + "/noita.exe")) && GOG_ARG.isEmpty {
@@ -289,7 +293,7 @@ func stepGame() {
             guard let inno = innoextract() else { die("innoextract missing: run tools/build_innoextract.sh") }
             let pick = pickFile("Choose Noita's GOG offline installer (.exe or .zip)")
             guard fileExists(pick) else { die("no file at '\(pick)'") }
-            if run([inno, "-e", GAME_PERSIST, pick]).code != 0 { die("innoextract failed") }
+            if run([inno, "-e", "-d", GAME_PERSIST, "-g", pick], capture: false).code != 0 { die("innoextract failed") }
             GAME = GAME_PERSIST
         default:
             die("setup stopped: no game source chosen (re-run this app when you are ready)")
@@ -480,6 +484,13 @@ func stepSteam() {
 // ---------- build (last): lift + compile + link the derived core from the user's exe ----------
 func stepBuild() {
     let bin = ROOT + "/build/noitaforge"
+    // The runtime is lifted from a specific noita.exe: switching installs (Steam -> GOG) changes
+    // the exe, and a binary built from the old one must not pass as up to date.
+    let shaNow = run(["/usr/bin/shasum", "-a", "256", GAME_DIR + "/noita.exe"]).out
+        .split(separator: " ").first.map(String.init) ?? ""
+    let keyFile = ROOT + "/build/noita/exe.sha256"
+    let recSha = (try? String(contentsOfFile: keyFile, encoding: .utf8))?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if FileManager.default.isExecutableFile(atPath: bin) {
         // stale when any runtime source is newer than the binary
         let binDate = (try? FileManager.default.attributesOfItem(atPath: bin)[.modificationDate]) as? Date
@@ -490,6 +501,13 @@ func stepBuild() {
                 if let d = (try? FileManager.default.attributesOfItem(atPath: p)[.modificationDate]) as? Date,
                    let bd = binDate, d > bd { stale = p; break }
             }
+        }
+        if stale == nil && !recSha.isEmpty && recSha != shaNow {
+            say("build: noita.exe changed since the last build; rebuilding from it")
+            stale = "exe sha"
+        }
+        if stale == nil && recSha.isEmpty && !shaNow.isEmpty {
+            try? (shaNow + "\n").write(toFile: keyFile, atomically: true, encoding: .utf8)
         }
         if stale == nil {
             say("build: up to date")
@@ -504,11 +522,8 @@ func stepBuild() {
         if NI { die("run: tools/noitaforge.sh build") }
         say("building the runtime from your files (a few minutes; the window stays responsive).")
         // The engine's analysis caches are per noita.exe: drop them when the exe changes.
-        let sha = run(["/usr/bin/shasum", "-a", "256", GAME_DIR + "/noita.exe"]).out
-            .split(separator: " ").first.map(String.init) ?? ""
-        let keyFile = ROOT + "/build/noita/exe.sha256"
-        let old = (try? String(contentsOfFile: keyFile, encoding: .utf8))?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sha = shaNow
+        let old = recSha
         if old != sha {
             try? FileManager.default.removeItem(atPath: ROOT + "/build/noita")
             try? FileManager.default.createDirectory(atPath: ROOT + "/build/noita", withIntermediateDirectories: true)
