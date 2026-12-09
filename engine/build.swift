@@ -174,7 +174,7 @@ func engineBuild(_ args: [String]) {
     var progs: [String: Program] = [:]
     for m in modArgs {
         let prog = Program(m, Dis())
-        prog.isOrdered(prog.tLo)  // run the memory-ordering analysis (or load its cache) before lifting
+        _ = prog.isOrdered(prog.tLo)  // run the memory-ordering analysis (or load its cache) before lifting
         startsByMod.append((m, startsOf(prog)))
         progs[m] = prog
     }
