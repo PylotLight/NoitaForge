@@ -171,4 +171,26 @@ rc=$?
 stop=$(grep -m1 -E '^(unimplemented|unimpl|no function|guest)' "$LOG/launcher.log" || tail -1 "$LOG/launcher.log")
 echo "launcher: exit $rc, $stop"
 
+# Bundle integrity: the shipped product runs no shell scripts. When a bundle exists, its MacOS
+# holds only the native launcher and the setup window, and the pipeline carries the native wizard,
+# the native launcher and the vendored innoextract (zstd dylib beside it).
+APP=build/NoitaForge.app
+if [ -d "$APP" ]; then
+    bad=""
+    for f in "$APP"/Contents/MacOS/*; do
+        b=$(basename "$f")
+        case "$b" in NoitaForge|Setup) ;; *) bad="$bad $b" ;; esac
+        file "$f" | grep -q "Mach-O" || bad="$bad non-native:$b"
+    done
+    for n in wizard Launcher innoextract libzstd.1.dylib; do
+        [ -e "$APP/Contents/Resources/pipeline/build/native/$n" ] || bad="$bad missing:$n"
+    done
+    if [ -n "$bad" ]; then
+        echo "bundle: FAIL ($bad )"
+        status=1
+    else
+        echo "bundle: ok (native only: $(ls "$APP/Contents/MacOS" | tr '\n' ' '))"
+    fi
+fi
+
 exit $status
