@@ -339,8 +339,8 @@ if [ "$build" = steam ] && [ ! -f "$ROOT/build/steam_api/libsteam_api.dylib" ]; 
         progress steam skipped
     else
         dy=$(explain "Set up Steam features now?" \
-            "Optional: achievements, the overlay and cloud saves reach Steam through Steamworks, whose licence blocks us from bundling its Mac library. If you have the Steamworks SDK, choose libsteam_api.dylib from its redistributable_bin/osx folder; skipping plays fully offline." \
-            "https://partner.steamgames.com/downloads" dylib skip)
+            "Optional: achievements, the overlay and cloud saves. You need one file, libsteam_api.dylib. 1) Open the download page -- the public SDK mirror needs no account; or sign in at partner.steamgames.com (free) and download the Steamworks SDK. 2) In the SDK or the mirror, the Mac library sits in redistributable_bin/osx/libsteam_api.dylib. 3) Choose it here. Skipping plays fully offline." \
+            "https://github.com/rlabrecque/SteamworksSDK/tree/main/redistributable_bin/osx" dylib skip)
         if [ -z "$dy" ]; then
             say "steam: offline (add Steam features later from the Steam dylib button under Advanced)"
             progress steam skipped

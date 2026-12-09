@@ -72,7 +72,12 @@ static const char *load(void) {
     if (!lib) return snprintf(err, sizeof err, "%s", dlerror()), err;
 #define SYM(field, name)                                                                                     \
     if (!(*(void **)&S.field = dlsym(lib, name))) return snprintf(err, sizeof err, "%s has no %s", path, name), err;
-    SYM(Init, "SteamAPI_Init")
+    // SDK 1.48+ dropped the plain SteamAPI_Init; InitSafe has the same bool(void) shape, so the
+    // bridge takes either name. Everything else it needs is unchanged across SDK versions.
+    if (!(*(void **)&S.Init = dlsym(lib, "SteamAPI_Init"))) {
+        if (!(*(void **)&S.Init = dlsym(lib, "SteamAPI_InitSafe")))
+            return snprintf(err, sizeof err, "%s has no SteamAPI_Init (or InitSafe)", path), err;
+    }
     SYM(Shutdown, "SteamAPI_Shutdown")
     SYM(GetHSteamUser, "SteamAPI_GetHSteamUser")
     SYM(GetHSteamPipe, "SteamAPI_GetHSteamPipe")
