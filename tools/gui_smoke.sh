@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # gui_smoke.sh: drive the glass setup window by synthetic input, to test the GUI itself without
-# a human. Clicks a real button (Game folder…), verifies the open panel appears as a new window,
-# dismisses it with Escape, and checks the user-folder log got the launch event. Reports what it
-# could and could not do: synthetic input needs Accessibility trust for this shell's host, and
-# the script says so plainly instead of pretending.
+# a human. Clicks the primary button (Set up Noita) with MINA4MAC_NONINTERACTIVE=1: with no game
+# install the wizard exits at the game step, so the proof is that exit event landing in the
+# user-folder log -- button -> wizard wiring, end to end. Also checks the launch event got logged.
+# Reports what it could and could not do: synthetic input needs Accessibility trust for this
+# shell's host, and the script says so plainly instead of pretending.
 #   tools/gui_smoke.sh            repo pipeline
 #   MINA4MAC_PIPELINE=... tools/gui_smoke.sh
 set -uo pipefail
@@ -23,7 +24,7 @@ mkdir -p "$HOME/Library/Logs/mina4mac"
 touch "$HOME/Library/Logs/mina4mac/setup.log"
 before=$(wc -l < "$HOME/Library/Logs/mina4mac/setup.log" | tr -d ' ')
 
-MINA4MAC_PIPELINE="$ROOT" build/gui/Setup >/dev/null 2>&1 &
+MINA4MAC_NONINTERACTIVE=1 MINA4MAC_PIPELINE="$ROOT" build/gui/Setup >/dev/null 2>&1 &
 G=$!
 sleep 4
 kill -0 "$G" 2>/dev/null && ok "setup window process alive" || { bad "setup window died on launch"; exit 1; }
@@ -31,19 +32,17 @@ kill -0 "$G" 2>/dev/null && ok "setup window process alive" || { bad "setup wind
 probe=$(build/uiprobe "$G")
 echo "$probe" | head -3
 TRUSTED=$(echo "$probe" | grep -c "AXIsProcessTrusted: true")
-nwin() { build/winlist "$G" 2>/dev/null | wc -l | tr -d ' '; }
-base=$(nwin)
-
+cx=""; cy=""
 # aim: AX gives exact button frames. SwiftUI exposes no titles on these buttons, so aim by
-# geometry: the wide buttons (traffic lights are 16px) in top-to-bottom order, second of them
-# is "Game folder…". The open panel appearing is the proof the right one was pressed.
+# geometry: the wide buttons (traffic lights are 16px) in top-to-bottom order, first of them is
+# "Set up Noita" -- the only wide button while Advanced stays collapsed.
 if [ "$TRUSTED" = 1 ]; then
     line=$(echo "$probe" | awk '/AXButton/ {split($0, f, "frame="); split(f[2], g, " ");
-                                           if (g[3] + 0 >= 50) print g[1], g[2], g[3], g[4]}' | sed -n 2p)
+                                           if (g[3] + 0 >= 50) print g[1], g[2], g[3], g[4]}' | sed -n 1p)
     if [ -n "$line" ]; then
         read -r bx by bw bh <<<"$line"
         cx=$((bx + bw / 2)); cy=$((by + bh / 2))
-        ok "AX tree reachable: button frames read, aiming at the 2nd wide button"
+        ok "AX tree reachable: button frames read, aiming at the primary button"
     else
         bad "AX trusted but no wide buttons in tree"
     fi
@@ -60,25 +59,19 @@ fi
 
 [ -n "$cx" ] || { bad "no click target"; exit 1; }
 build/uievent click "$cx" "$cy"
-sleep 1.5
-after=$(nwin)
-if [ "$after" -gt "$base" ]; then
-    ok "click on 'Game folder…' opened a panel window ($base -> $after windows)"
-    build/uievent key 53 "$G"   # Escape; synthetic keys may be blocked in this context
-    sleep 0.8
-    gone=$(nwin)
-    if [ "$gone" -le "$base" ]; then
-        ok "Escape dismissed the panel ($after -> $gone)"
-    else
-        build/uiprobe "$G" cancel >/dev/null 2>&1
-        sleep 0.8
-        gone=$(nwin)
-        [ "$gone" -le "$base" ] \
-            && ok "panel dismissed via AX cancel (synthetic keys blocked here, AX works) ($after -> $gone)" \
-            || bad "panel survived both Escape and AX cancel ($gone windows)"
+# The primary button runs the wizard; with MINA4MAC_NONINTERACTIVE=1 and no game install the
+# wizard exits at the game step, so the proof is that exit event landing in the user-folder log.
+exited=""
+for _ in $(seq 1 30); do
+    sleep 1
+    if tail -n +"$((before + 1))" "$HOME/Library/Logs/mina4mac/setup.log" | grep -q "wizard exit"; then
+        exited=1; break
     fi
+done
+if [ -n "$exited" ]; then
+    ok "click on 'Set up Noita' ran the wizard to its expected non-interactive exit"
 else
-    bad "click landed but no new window ($base -> $after): synthetic input likely not trusted"
+    bad "click landed but no 'wizard exit' event within 30s: synthetic input likely not trusted"
 fi
 
 tail -n +"$((before + 1))" "$HOME/Library/Logs/mina4mac/setup.log" | grep -q "setup app launched" \

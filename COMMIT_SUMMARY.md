@@ -8,7 +8,8 @@ removed, and why, so release docs never advertise something that isn't there.
 
 - **Mod management** — `tools/mod-cli.sh`: install/remove/enable/disable/list/save-preset/
   load-preset, operating on the real on-disk format (`save*/mod_config.xml`, `enabled` then
-  `name` attribute order); fixture-tested round-trips.
+  `name` attribute order); round-trips committed as `tools/selftest.sh` (fixtures only: no
+  game install needed — CI lint runs them, check.sh starts with them).
 - **Save snapshots** — `tools/save-snapshot.sh`: save/restore/list/delete, round-trip verified.
 - **Unified entry point** — `tools/mina4mac.sh`: build, run, test, bench, ab, prof, play, mod,
   snapshot, shot, determinism, app, doctor, env. A thin dispatcher; nothing adds behavior of its

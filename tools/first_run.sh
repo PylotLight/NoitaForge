@@ -69,22 +69,39 @@ steam_installed() { [ -d "/Applications/Steam.app" ] || [ -d "$HOME/Library/Appl
 
 steam_download() {  # The user's logged-in Steam client does the download through its console: no
     # steamcmd, no password anywhere in this app. The command goes on the clipboard, the console
-    # opens, and we wait for the depot to land on disk. Sets GAME + DEPOT on success.
+    # opens, and from then on this step only watches: it reports when the download starts and how
+    # big it gets, and finishes when noita.exe lands. Sets GAME + DEPOT on success.
     steam_installed || { say "no Steam install found on this machine"; return 1; }
     printf 'download_depot 881100 881101' | pbcopy
     open "steam://open/console" >/dev/null 2>&1 || say "could not open steam://open/console"
-    say "the command 'download_depot 881100 881101' is on the clipboard: paste it into the"
-    say "Steam console (Cmd+V, Enter) and let it download; waiting up to 10 min for the depot..."
-    local waited=0 d
-    while [ "$waited" -lt 600 ]; do
+    say "Steam's console is open (the CONSOLE tab of the Steam window). The command"
+    say "'download_depot 881100 881101' is on the clipboard: paste it there (Cmd+V, Enter)."
+    say "From now on this step only watches the download -- no further input from you needed."
+    local waited=0 d seen=0 size="" last=""
+    while [ "$waited" -lt 1800 ]; do
         for d in "${STEAM_DEPOT_DIRS[@]}"; do
             [ -f "$d/noita.exe" ] || continue
             say "depot downloaded: $d"
             GAME=$d; DEPOT=1; return 0
         done
+        # download started? (depot dir or its state patch file) -- then report growth so the
+        # wait never looks like a hang, and so a stalled download is visible as one
+        if [ "$seen" = 0 ] && { [ -d "${STEAM_DEPOT_DIRS[0]}" ] || [ -f "${STEAM_DEPOT_DIRS[0]}.patch" ] ||
+                                [ -d "${STEAM_DEPOT_DIRS[1]}" ] || [ -f "${STEAM_DEPOT_DIRS[1]}.patch" ]; }; then
+            seen=1; say "download started -- watching it (progress every minute)"
+        fi
+        if [ "$seen" = 1 ]; then
+            size=$(du -sm "${STEAM_DEPOT_DIRS[0]}" "${STEAM_DEPOT_DIRS[1]}" 2>/dev/null | awk '{s+=$1} END {print s}')
+            [ -n "$size" ] && [ "$size" != "$last" ] && { say "depot so far: ${size} MB"; last=$size; }
+        fi
+        if [ "$seen" = 0 ] && [ "$waited" = 120 ]; then
+            say "nothing has landed in 2 min: did the paste happen? (console = CONSOLE tab of Steam;"
+            say "logged in? download queued under Manage Downloads?)"
+        fi
         sleep 5; waited=$((waited + 5))
     done
-    say "no depot after 10 min: check the Steam console (logged in? did the download start?), then re-run"
+    say "gave up watching after 30 min. The download may still be running in Steam: let it finish"
+    say "and re-run this app -- it finds a finished depot copy on disk and carries on."
     return 1
 }
 
@@ -195,7 +212,11 @@ progress game done
 build=$("$ENGINE" game-build 2>/dev/null) || build=""
 case $build in
     gog|steam) say "game: $GAME (supported $build build, Jan 25 2025)" ;;
-    *) die "$GAME/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam)" ;;
+    *)
+        say "this noita.exe is not one of the two verified builds (Noita, Build Jan 25 2025, GOG or Steam)."
+        say "fix: Steam -> Library -> Noita -> Properties -> Installed Files -> Verify integrity"
+        say "(and leave any beta branch); GOG -> download the current offline installer from gog.com."
+        die "$GAME/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam)" ;;
 esac
 grep -q '^MINA4MAC_GAME_DIR=' "$HOME/.mina4macrc" 2>/dev/null &&
     sed -i '' -E "s|^MINA4MAC_GAME_DIR=.*|MINA4MAC_GAME_DIR=$GAME|" "$HOME/.mina4macrc" ||

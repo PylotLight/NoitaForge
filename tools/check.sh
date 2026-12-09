@@ -29,6 +29,9 @@ step() {  # step <name> <cmd...>: run, log to $LOG/<name>.log, abort on non-zero
     fi
 }
 
+# The game-independent half first: save-side round-trips (mod-cli, save-snapshot) on fixtures.
+step selftest bash tools/selftest.sh
+
 step survey uv run tools/survey.py
 lifted=$(sed -nE 's/^functions lifted ([0-9,]+)\/([0-9,]+).*/\1/p' "$LOG/survey.log" | tr -d ,)
 total=$(sed -nE 's/^functions lifted ([0-9,]+)\/([0-9,]+).*/\2/p' "$LOG/survey.log" | tr -d ,)

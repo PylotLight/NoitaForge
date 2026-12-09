@@ -62,14 +62,15 @@ automates both sides of them.
 3. **CLI guidance path** (no install on disk): 
    `MINA4MAC_NONINTERACTIVE=1 MINA4MAC_GAME_DIR=/tmp/empty tools/first_run.sh`
    prints the exact commands for what is missing and exits 1 — the same guidance the window shows.
-4. **Cold build, end to end** (≈7 min): in the glass window press *Run full setup*, or
+4. **Cold build, end to end** (≈7 min): in the glass window press *Set up Noita*, or
    `MINA4MAC_PIPELINE=$PWD tools/first_run.sh --game-dir ~/Games/Noita --yes`.
 5. **Clean machine**: tag `v*` → CI builds the DMG (your Forcepoint DLP blocks local `hdiutil`);
    install on a Mac without the repo or the game and repeat step 2.
 
 Machine-driven instead of by hand: `tools/gui_smoke.sh` launches the window and drives it with
 synthetic input (`tools/uievent.swift`) plus the accessibility tree (`tools/uiprobe.swift`) —
-click, verify the panel, dismiss, check the log — no human in the loop.
+click the primary button, wait for the wizard's exit event in the user-folder log, check the
+launch event — no human in the loop.
 
 ## Verified vs. open (2026-12-09)
 
@@ -77,12 +78,18 @@ click, verify the panel, dismiss, check the log — no human in the loop.
   to `@loader_path` with dylibs beside the binary, signed, launches to a window; glass window
   renders (system glass, live status), activates from a shell launch and from LaunchServices on a
   fresh bundle; **the whole first-run path end to end**: fresh bundle → glass window → synthetic
-  click on *Run full setup* → cold build inside the bundle → `wizard exit 0` in
+  click on the primary button → cold build inside the bundle → `wizard exit 0` in
   `~/Library/Logs/mina4mac/setup.log` → relaunch → game title screen from the bundle-built binary;
   the TTY-less dialog paths (osascript dialogs, folder picker) driven and dismissed via the
   accessibility tree; steam-depot sha gate rejected a wrong-build depot found on disk; GUI self-test
-  `tools/gui_smoke.sh` (synthetic click opens the file panel, AX dismisses it, log event lands)
-  passes 5/5; mod-cli install/enable/disable/remove cycle leaves no ghosts.
+  `tools/gui_smoke.sh` (synthetic click on the primary button runs the wizard to its
+  non-interactive exit, log events land) passes 4/4; mod-cli install/enable/disable/remove cycle
+  leaves no ghosts; save-side round-trips committed as `tools/selftest.sh` (12/12, fixtures only —
+  also run by CI lint and as check.sh's first step).
+- Wizard UX simplified (2026-12-09): one linear flow (game → build → optional extras), ONE
+  question per decision (the old flow opened the Steam console and a folder picker at once), GUI
+  = one primary button + a collapsed *Advanced* disclosure; the steam step now watches the
+  download (start detection + size progress, resumable 30-min cap) instead of a silent 10-min wait.
 - Open: the Steam-client depot download end to end (needs a logged-in Steam that owns the game;
   this machine's Steam serves a newer build than the pin, which the gate correctly rejects);
   one genuinely clean machine; 120 Hz/uncapped vsync A/B (`VSYNC-AB.md`).
