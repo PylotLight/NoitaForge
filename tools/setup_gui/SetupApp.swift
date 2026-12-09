@@ -399,23 +399,6 @@ struct ContentView: View {
                     ForEach(kSteps) { step in
                         StepRow(step: step, status: s.statuses[step.id] ?? "")
                     }
-                    if s.running && !s.cardPending {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("working…").font(.system(size: 11))
-                            Spacer()
-                            Text(s.elapsedString()).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let bp = s.buildProg, s.running, s.statuses["build"] == "running", !s.cardPending {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ProgressView(value: bp)
-                            Text(s.buildStage)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
                     // Questions and the Steam card sit with the flow they answer; the action
                     // buttons below are pinned. The wizard's osascript dialogs only exist for
                     // terminal and headless runs.
@@ -488,6 +471,26 @@ struct ContentView: View {
             // region scrolls by design. fitWindow sums this with the measured chrome.
             .frame(height: min(s.flowH, s.flowCap))
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.regionH = $0 }
+            // The progress lives in a reserved slot outside the scrolling flow: it never scrolls
+            // away mid-build, and the window's height never jumps when a build starts or ends.
+            VStack(alignment: .leading, spacing: 4) {
+                if s.running && !s.cardPending {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("working…").font(.system(size: 11))
+                        Spacer()
+                        Text(s.elapsedString()).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                    }
+                }
+                if let bp = s.buildProg, s.running, s.statuses["build"] == "running", !s.cardPending {
+                    ProgressView(value: bp)
+                    Text(s.buildStage)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(minHeight: s.cardPending ? 0 : 46, alignment: .top)
             if !s.running {
                 VStack(spacing: 6) {
                     // Once the runtime exists there is nothing to set up: the button would be a
