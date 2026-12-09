@@ -227,9 +227,8 @@ cat >"$C/Info.plist" <<EOF
     <key>CFBundleIdentifier</key><string>local.noitaforge.NoitaForge</string>
     <key>CFBundleName</key><string>NoitaForge</string>
     <key>CFBundleIconFile</key><string>NoitaForge</string>
-    <key>CFBundleDisplayName</key><string>Noita</string>
+    <key>CFBundleDisplayName</key><string>NoitaForge</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleIconFile</key><string>Noita</string>
     <key>CFBundleShortVersionString</key><string>$(git rev-parse --short HEAD)</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
