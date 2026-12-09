@@ -169,14 +169,14 @@ choose_game_route() {  # ONE question with ONE action -- never a folder picker w
     local opts=() routes=() o r i list="" sel=""
     # Steam is always offered: picking it without a Steam install is a clear error (below),
     # not a silently missing option.
-    opts+=("Download via Steam"); routes+=("steam")
-    opts+=("I already have the game files"); routes+=("dir")
-    opts+=("GOG offline installer"); routes+=("gog")
+    opts+=("Download Noita through Steam (I paste one command)"); routes+=("steam")
+    opts+=("Use a Noita folder I already have on this Mac"); routes+=("dir")
+    opts+=("Unpack a GOG offline installer I downloaded from gog.com"); routes+=("gog")
     ROUTE=""
     if [ "$PROTOCOL" = 1 ]; then
         local joined="" sel
         for o in "${opts[@]}"; do joined="$joined||$o"; done
-        printf '@@choice %s||%s\n' "How do you want to get Noita?" "${joined#||}" >&3
+        printf '@@choice %s||%s\n' "How should NoitaForge get Noita for you? Each option leads to its own short steps." "${joined#||}" >&3
         read -r sel || sel=""
         i=1
         for o in "${opts[@]}"; do
@@ -186,7 +186,7 @@ choose_game_route() {  # ONE question with ONE action -- never a folder picker w
         return 0
     fi
     if [ -t 0 ]; then
-        say "How do you want to get Noita?"
+        say "How should NoitaForge get Noita for you? Each option leads to its own short steps."
         i=1
         for o in "${opts[@]}"; do say "  [$i] $o"; i=$((i + 1)); done
         say "  [0] Cancel"
@@ -197,7 +197,7 @@ choose_game_route() {  # ONE question with ONE action -- never a folder picker w
     else
         for o in "${opts[@]}"; do list="$list\"$o\", "; done
         list="[${list%, }]"
-        sel=$(/usr/bin/osascript -e "choose from list $list with prompt \"How do you want to get Noita?\" default items 1" 2>/dev/null) || sel=""
+        sel=$(/usr/bin/osascript -e "choose from list $list with prompt \"How should NoitaForge get Noita for you?\" default items 1" 2>/dev/null) || sel=""
         i=1
         for o in "${opts[@]}"; do
             [ "$o" = "$sel" ] && ROUTE=${routes[$((i - 1))]}
@@ -255,9 +255,10 @@ if { [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; } && [ -z "$GOG_ARG" ]; then
         say "Steam depot copy already on disk at $d"
         # Say what and where: a bare "use this copy?" with no path reads as a trap, and the copy
         # is usually a download from an earlier session still sitting in Steam's content cache.
-        if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "A Noita download from Steam is already on disk here:
+        if [ "$NI" = 1 ] || [ "$YES" = 1 ] || confirm "Steam has already finished downloading Noita on this Mac -- nothing is downloading now.
+The finished files are here:
 $d
-Use it as your Noita game folder? NoitaForge copies it into its own folder and verifies it first."; then GAME=$d; DEPOT=1; fi
+Use them as your Noita game folder? NoitaForge copies them into its own folder and checks they are the supported build before using them."; then GAME=$d; DEPOT=1; fi
         break
     done
     # --steam-depot: the explicit request for the Steam route (the GUI's "Download via Steam").
@@ -322,7 +323,7 @@ if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
         # window stays the only way out.
         while :; do
             dmg=$(explain "Set up sound now?" \
-                "Required: Noita's audio runs through FMOD Studio, and its licence blocks us from bundling the Mac libraries. You need a free FMOD account -- download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg), then choose it here." \
+                "Required: Noita's audio runs through FMOD Studio, and its licence blocks us from bundling the Mac libraries. Nothing has been downloaded for this step yet. Three steps: 1) open the download page and sign in (free account); 2) download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg); 3) choose that file here. The game plays silent until you do." \
                 "https://www.fmod.com/download" dmg keep)
             [ "$dmg" = "__closed__" ] && die "window closed during the sound step"
             [ -z "$dmg" ] && { say "sound is required: choose the FMOD installer when the card is ready"; continue; }
