@@ -16,13 +16,13 @@ ROOT=$(pwd)
 MODULES=("$@")
 [ ${#MODULES[@]} -eq 0 ] && MODULES=(msvcp120 noita)
 
-# The pipeline venv the app bundles, else uv (the repo's own env), else fail.
-if [ -x build/Noita.app/Contents/Resources/pipeline/venv/bin/python ]; then
-    PYRUN=(build/Noita.app/Contents/Resources/pipeline/venv/bin/python)
-elif command -v uv >/dev/null 2>&1; then
+# The repo's own env runs the reference. Never point this at a venv inside a bundle: the bundle is
+# a build artifact that packaging replaces underneath a running harness — that once emptied every
+# reference dump mid-run and the empties masqueraded as parity diffs.
+if command -v uv >/dev/null 2>&1; then
     PYRUN=(uv run)
 else
-    echo "parity: no pipeline venv and no uv — cannot run the Python reference" >&2
+    echo "parity: no uv — cannot run the Python reference" >&2
     exit 2
 fi
 
@@ -79,6 +79,9 @@ EOF
         esac
         if [ ! -s "$REF" ] && [ ! -s "$DUMP" ]; then
             echo "   both empty??"
+            FAIL=1
+        elif [ ! -s "$REF" ]; then
+            echo "   REFERENCE DUMP EMPTY — engine_ref.py failed under '${PYRUN[*]}'; this is NOT a parity verdict"
             FAIL=1
         elif diff -q "$DUMP" "$REF" > /dev/null 2>&1; then
             echo "   IDENTICAL ($(wc -l < "$DUMP" | tr -d ' ') lines)"
