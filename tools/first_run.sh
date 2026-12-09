@@ -39,26 +39,45 @@ while [ $# -gt 0 ]; do
     shift
 done
 
+# The wizard's real stdout, saved at startup: protocol question lines go here and nowhere else.
+# pick_dir/pick_file are called as $(...) captures, so a protocol line printed to the plain
+# stdout would land in the answer variable instead of reaching the GUI (it did, once).
+exec 3>&1
 say()  { echo "first-run: $*"; }
 die()  { echo "first-run: $*" >&2; exit 1; }
 progress() {  # progress <step> <status>: machine-readable twin of say(), for a GUI to tail
     mkdir -p "$ROOT/build"
     printf '%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" >>"$ROOT/build/wizard_progress.tsv"
 }
-ask()  {  # ask <question> -> answer on stdout; TTY prompt, else an osascript dialog
-    if [ -t 0 ]; then read -r -p "first-run: $1 " REPLY; echo "$REPLY"
+# Question channels, in order of preference: the glass GUI speaks a line protocol over our
+# stdin/stdout (it owns both pipes and renders the question natively inside its own window),
+# a TTY prompts on the terminal, and a headless run without either falls back to macOS
+# dialogs. Protocol lines: "@@confirm <q>", "@@text <q>", "@@pickdir <q>", "@@pickfile <q>",
+# "@@choice <prompt>||<option>||<option>..."; the answer comes back one line on stdin.
+PROTOCOL=${MINA4MAC_GUI_PROTOCOL:-0}
+ask()  {  # ask <question> -> answer on stdout
+    if [ "$PROTOCOL" = 1 ]; then
+        printf '@@text %s\n' "$1" >&3; read -r REPLY || REPLY=""; echo "$REPLY"
+    elif [ -t 0 ]; then read -r -p "first-run: $1 " REPLY; echo "$REPLY"
     else /usr/bin/osascript -e "text returned of (display dialog \"$1\" default answer \"\")"; fi
 }
 confirm() {  # confirm <question> -> 0 yes / 1 no
-    if [ -t 0 ]; then read -r -p "first-run: $1 [y/N] " REPLY; case $REPLY in [yY]*) return 0;; *) return 1;; esac
+    if [ "$PROTOCOL" = 1 ]; then
+        printf '@@confirm %s\n' "$1" >&3; read -r REPLY || REPLY=""
+        case $REPLY in [yY]*) return 0;; *) return 1;; esac
+    elif [ -t 0 ]; then read -r -p "first-run: $1 [y/N] " REPLY; case $REPLY in [yY]*) return 0;; *) return 1;; esac
     else /usr/bin/osascript -e "button returned of (display dialog \"$1\" buttons {\"No\",\"Yes\"} default button \"No\")" | grep -q Yes; fi
 }
 pick_dir() {  # pick_dir <question> -> POSIX path
-    if [ -t 0 ]; then ask "$1"; else
+    if [ "$PROTOCOL" = 1 ]; then
+        printf '@@pickdir %s\n' "$1" >&3; read -r REPLY || REPLY=""; echo "$REPLY"
+    elif [ -t 0 ]; then ask "$1"; else
         /usr/bin/osascript -e "POSIX path of (choose folder with prompt \"$1\")"; fi
 }
 pick_file() {  # pick_file <question> -> POSIX path
-    if [ -t 0 ]; then ask "$1"; else
+    if [ "$PROTOCOL" = 1 ]; then
+        printf '@@pickfile %s\n' "$1" >&3; read -r REPLY || REPLY=""; echo "$REPLY"
+    elif [ -t 0 ]; then ask "$1"; else
         /usr/bin/osascript -e "POSIX path of (choose file with prompt \"$1\")"; fi
 }
 
@@ -108,10 +127,24 @@ steam_download() {  # The user's logged-in Steam client does the download throug
 choose_game_route() {  # ONE question with ONE action -- never a folder picker while the console
     # opens (the old flow did both, which read as contradictory). Sets ROUTE: steam|dir|gog|"".
     local opts=() routes=() o r i list="" sel=""
-    steam_installed && { opts+=("Download via Steam"); routes+=("steam"); }
+    # Steam is always offered: picking it without a Steam install is a clear error (below),
+    # not a silently missing option.
+    opts+=("Download via Steam"); routes+=("steam")
     opts+=("I already have the game files"); routes+=("dir")
     opts+=("GOG offline installer"); routes+=("gog")
     ROUTE=""
+    if [ "$PROTOCOL" = 1 ]; then
+        local joined="" sel
+        for o in "${opts[@]}"; do joined="$joined||$o"; done
+        printf '@@choice %s||%s\n' "How do you want to get Noita?" "${joined#||}" >&3
+        read -r sel || sel=""
+        i=1
+        for o in "${opts[@]}"; do
+            [ "$o" = "$sel" ] && ROUTE=${routes[$((i - 1))]}
+            i=$((i + 1))
+        done
+        return 0
+    fi
     if [ -t 0 ]; then
         say "How do you want to get Noita?"
         i=1
@@ -195,7 +228,9 @@ if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
     if [ "$NI" = 1 ]; then die "set MINA4MAC_GAME_DIR, or pass --game-dir DIR / --gog INSTALLER / --steam-depot (see README)"; fi
     choose_game_route
     case ${ROUTE:-} in
-    steam) steam_download || die "Steam download did not complete; re-run this app to try again" ;;
+    steam)
+        steam_installed || die "Steam does not appear to be installed on this Mac: install it from steam.com, or re-run and pick another route"
+        steam_download || die "Steam download did not complete; re-run this app to try again" ;;
     dir)
         GAME=$(pick_dir "Folder holding Noita's Windows files (with noita.exe)")
         [ -f "$GAME/noita.exe" ] || die "no noita.exe in '$GAME'" ;;

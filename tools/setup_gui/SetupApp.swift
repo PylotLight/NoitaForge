@@ -9,6 +9,20 @@ import UniformTypeIdentifiers
 
 struct Step: Identifiable { let id, title: String }
 
+// A question the wizard asked over its stdin/stdout line protocol ("@@choice ...", "@@confirm ...",
+// ...). The window answers it natively -- buttons inside this window, or a native open panel --
+// instead of the wizard popping a separate osascript dialog over the glass.
+enum WizQ {
+    case text(String)
+    case confirm(String)
+    case choice(String, [String])
+    var prompt: String {
+        switch self {
+        case .text(let q), .confirm(let q), .choice(let q, _): return q
+        }
+    }
+}
+
 // The wizard's real execution order, so the checklist lights up in the sequence the user lives it:
 // get the game, build the runtime, then the optional extras.
 let kSteps: [Step] = [
@@ -23,9 +37,12 @@ final class Setup: ObservableObject {
     @Published var statuses: [String: String] = [:]
     @Published var log = ""
     @Published var running = false
+    @Published var question: WizQ? = nil
     let pipeline: String
     private var proc: Process?
     private var timer: Timer?
+    private var wstdin: FileHandle?
+    private var buf = ""
 
     init() {
         let env = ProcessInfo.processInfo.environment
@@ -75,6 +92,47 @@ final class Setup: ObservableObject {
 
     func event(_ s: String) { feed("[\(Self.stamp())] \(s)\n") }
 
+    func consume(_ chunk: String) {  // wizard output in lines: "@@" lines are questions to answer
+        // natively, everything else is log text (the protocol lines themselves are not logged)
+        buf += chunk
+        while let nl = buf.firstIndex(of: "\n") {
+            let line = String(buf[buf.startIndex..<nl])
+            buf.removeSubrange(buf.startIndex...nl)
+            if line.hasPrefix("@@") { handle(line) } else { feed(line + "\n") }
+        }
+    }
+
+    func handle(_ line: String) {
+        let body = line.dropFirst(2)
+        guard let sp = body.firstIndex(of: " ") else { return }
+        let kind = String(body[..<sp])
+        let payload = String(body[body.index(after: sp)...])
+        switch kind {
+        case "choice":
+            let parts = payload.components(separatedBy: "||")
+            guard parts.count > 1 else { return }
+            question = .choice(parts[0], Array(parts.dropFirst()))
+        case "confirm":
+            question = .confirm(payload)
+        case "text":
+            question = .text(payload)
+        case "pickdir":
+            event("choosing: \(payload)")
+            pickDirectories { [weak self] in self?.answer($0) }
+        case "pickfile":
+            event("choosing: \(payload)")
+            pickFiles([]) { [weak self] in self?.answer($0) }
+        default:
+            break
+        }
+    }
+
+    func answer(_ s: String) {  // one line back to the wizard's stdin
+        question = nil
+        guard let w = wstdin, let d = (s + "\n").data(using: .utf8) else { return }
+        w.write(d)
+    }
+
     func poll() {  // tail of the wizard's machine-readable progress
         let tsv = pipeline + "/build/wizard_progress.tsv"
         guard let text = try? String(contentsOfFile: tsv, encoding: .utf8) else { return }
@@ -100,18 +158,22 @@ final class Setup: ObservableObject {
         p.arguments = args
         var e = ProcessInfo.processInfo.environment
         e["MINA4MAC_PIPELINE"] = pipeline
+        e["MINA4MAC_GUI_PROTOCOL"] = "1"  // the window answers the wizard's questions natively
         p.environment = e
         let pipe = Pipe()
-        p.standardOutput = pipe; p.standardError = pipe
+        let inPipe = Pipe()
+        p.standardOutput = pipe; p.standardError = pipe; p.standardInput = inPipe
+        wstdin = inPipe.fileHandleForWriting
+        buf = ""
         pipe.fileHandleForReading.readabilityHandler = { h in
             let d = h.availableData
-            if !d.isEmpty, let s = String(data: d, encoding: .utf8) {
-                Task { @MainActor in self.feed(s) }
-            }
+            guard !d.isEmpty, let s = String(data: d, encoding: .utf8) else { return }
+            Task { @MainActor in self.consume(s) }
         }
         p.terminationHandler = { [weak self] t in
             Task { @MainActor in
                 self?.running = false
+                self?.question = nil
                 self?.event("wizard exit \(t.terminationStatus)")
                 self?.poll()
             }
@@ -178,6 +240,22 @@ struct GlassButton: View {
     }
 }
 
+// The free-text question variant: a field the wizard reads back as one line on stdin.
+// (@StateObject, not @State: this toolchain's CLT swiftc has no SwiftUI macro plugin.)
+final class TextAskModel: ObservableObject { @Published var val = "" }
+struct TextAsk: View {
+    let prompt: String
+    let onSubmit: (String) -> Void
+    @StateObject var m = TextAskModel()
+    var body: some View {
+        VStack(spacing: 6) {
+            TextField("answer", text: $m.val, onCommit: { onSubmit(m.val) })
+                .textFieldStyle(.roundedBorder)
+            GlassButton(title: "Send", system: "paperplane", action: { onSubmit(m.val) })
+        }
+    }
+}
+
 struct ContentView: View {
     @StateObject var s = Setup()
     var body: some View {
@@ -193,8 +271,35 @@ struct ContentView: View {
                 // One obvious action up front; the per-tool buttons live under "Advanced" for when
                 // a single step needs redoing on its own. The wizard asks its own questions in the
                 // only order they make sense (game route first, build second, extras last).
+                // No --yes here on purpose: the wizard asks its one question at each step it
+                // reaches (game route, then the optional FMOD / Steam extras with file pickers).
+                // --yes stays for scripted runs (CLI, CI), where it skips the extras with a note.
+                // While a question is pending it is answered right here in the window -- the
+                // wizard's own osascript dialogs only exist for terminal and headless runs.
+                if let q = s.question {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(q.prompt)
+                            .font(.system(size: 13, weight: .semibold))
+                            .fixedSize(horizontal: false, vertical: true)
+                        switch q {
+                        case .choice(_, let opts):
+                            ForEach(opts, id: \.self) { o in
+                                GlassButton(title: o, system: "arrow.right.circle", action: { s.answer(o) })
+                            }
+                        case .confirm:
+                            HStack(spacing: 6) {
+                                GlassButton(title: "Yes", system: "checkmark", action: { s.answer("y") })
+                                GlassButton(title: "No", system: "xmark", action: { s.answer("n") })
+                            }
+                        case .text(let prompt):
+                            TextAsk(prompt: prompt, onSubmit: { s.answer($0) })
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
                 VStack(spacing: 6) {
-                    GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run(["--yes"]) }, primary: true)
+                    GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run([]) }, primary: true)
                     if s.statuses["game"] == "done" && s.statuses["build"] == "done" {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
@@ -221,6 +326,7 @@ struct ContentView: View {
                     .tint(.secondary)
                     .padding(.top, 2)
                 }
+                }  // closes the else of the pending-question branch
             }
             .padding(.horizontal, 16)
             .padding(.top, 30)   // clear the traffic lights, which float over the glass
