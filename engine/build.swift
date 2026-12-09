@@ -360,7 +360,10 @@ func engineBuild(_ args: [String]) {
     let luaLib = buildLuajit()
     let launcherNames = LAUNCHER + SDL_FILES + LUA_FILES + ["sdl2_gen.c", "gl_gen.c"]
     let onlyStems = Set(["harness", "bench"] + launcherNames.map { stemOf($0) })
-    let common = objs.filter { !onlyStems.contains(stemOf($0)) }
+    // Filter by the SOURCE stem, not the object path: hashed object names carry two dots
+    // (stem.srcsha.flagskey.o), so stemOf(obj) never equals a plain stem and every launcher
+    // object would land in both common and launcherObjs -- 60 duplicate symbols at link.
+    let common = srcs.filter { !onlyStems.contains(stemOf($0)) }.map { objOf($0, flagsKey: flagsKeyFor($0)) }
     var link = ["clang"] + Array(pgoFlags.prefix(1))
     if lto != "off" {
         try? FileManager.default.createDirectory(atPath: ltoCache, withIntermediateDirectories: true)
@@ -388,7 +391,8 @@ func engineBuild(_ args: [String]) {
 
     // ---- the summary line (same shape as build_all.py's) ----
     let srcBytes = chunkSrcs.reduce(0) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1)[.size] as? Int) ?? 0) }
-    let exeSize = (try? FileManager.default.attributesOfItem(atPath: exe)[.size] as? Int) ?? 0
+    let exeSize = (try? FileManager.default.attributesOfItem(atPath: launcher)[.size] as? Int)
+        ?? (try? FileManager.default.attributesOfItem(atPath: exe)[.size] as? Int) ?? 0
     let tso = progs[modArgs.last ?? "noita"]?.tsoMode ?? "?"
     let icDesc = icprof ? "icprof" : "inline caches \(ic.count) sites"
     let storesPer = Double(syncStats[1]) / Double(max(syncStats[0], 1))
