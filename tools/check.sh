@@ -198,6 +198,11 @@ if [ -d "$APP" ]; then
         status=1
     else
         echo "bundle: ok (native only: $(ls "$APP/Contents/MacOS" | tr '\n' ' '))"
+        # Not a failure (dev flows repack after the gate), but a stale engine in the bundle is
+        # exactly the kind of drift that shipped nondeterministic crashes once: say it out loud.
+        if [ -f build/engine ] && ! cmp -s build/engine "$APP/Contents/Resources/pipeline/build/engine"; then
+            echo "bundle: WARNING the bundled engine differs from build/engine -- repack to sync"
+        fi
     fi
 fi
 
