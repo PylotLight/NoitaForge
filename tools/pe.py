@@ -12,9 +12,9 @@ ROOT = Path(__file__).parent.parent
 
 
 def _recorded_game_dir() -> str | None:
-    """The one-line ~/.noitaforge/game-dir the wizard records (a plain path), if it exists."""
+    """The one-line ~/.noitaforge/noita the wizard records (a plain path), if it exists."""
     try:
-        v = (Path.home() / ".noitaforge" / "game-dir").read_text().strip()
+        v = (Path.home() / ".noitaforge" / "noita").read_text().strip()
     except OSError:
         return None
     return v or None
@@ -22,7 +22,7 @@ def _recorded_game_dir() -> str | None:
 
 def game_dir() -> Path:
     """The game install the tools read: env NOITAFORGE_GAME_DIR (or the deprecated NOITA_DIR), then
-    ~/.noitaforge/game-dir, then the default install. A relative value resolves against the repo root, as
+    ~/.noitaforge/noita, then the default install. A relative value resolves against the repo root, as
     in the shell library. tools/noitaforge_env.sh applies the same rules for shell tools."""
     v = os.environ.get("NOITAFORGE_GAME_DIR") or os.environ.get("NOITA_DIR") or _recorded_game_dir()
     p = Path(v) if v else Path.home() / "Library" / "Application Support" / "noitaforge" / "game"

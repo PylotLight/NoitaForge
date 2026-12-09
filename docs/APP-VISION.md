@@ -40,7 +40,7 @@ On a clean Mac (no repo, no game install, no build tools beyond what the wizard 
 2. First launch: the wizard (`tools/first_run.sh`, bundled via
    `package_app.sh --bundle-pipeline`) walks deps → licensed Windows files (Steam console copy
    or GOG offline installer, sha-checked) → optional FMOD → build the runtime from the user's
-   exe → record the game dir in `~/.noitaforge/game-dir`.
+   exe → record the game dir in `~/.noitaforge/noita`.
 3. Play: the game launches; the menu-bar handle reads **Noita**; log rotation works.
 4. The other features are reachable without a clone: mod presets (`mod-cli`), save snapshots,
    `doctor`, benchmarks (`perfbench`, `perfab`, `ab_vsync`), `shot`.
