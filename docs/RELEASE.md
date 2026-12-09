@@ -12,10 +12,14 @@ Developer ID exists), **dependencies self-installed** where possible.
 build pipeline inside it (`Contents/Resources/pipeline`: tools, runtime sources, luajit,
 manifests — no derived artifacts). A clean machine then needs no repo clone:
 
-1. First launch finds no game install or no build → the wrapper runs `tools/first_run.sh`.
-2. The wizard guides: deps → your licensed Windows files (sha-checked against `tools/pe.py`
-   BUILDS) → optional FMOD → build the runtime from your files → game dir recorded in
-   `~/.noitaforgerc` (no hand-edited config, ever).
+1. First launch finds no game install or no build → the wrapper runs the native wizard
+   (`Resources/pipeline/build/native/wizard`) behind the glass window; the shipped product runs
+   no shell scripts at all.
+2. The wizard guides: deps → your licensed Windows files (sha-checked against the engine's pinned
+   builds) → Steam (your logged-in client does the download) or GOG (the app's own vendored
+   innoextract unpacks it) → FMOD → build the runtime from your files → Noita installed as
+   `~/Applications/Noita.app` → game dir recorded in
+   `~/Library/Application Support/noitaforge/noita` (one plain line, never hand-edited).
 3. Later launches exec the game as usual; the wizard skips every step whose precondition holds.
 
 ## The dependency line
@@ -89,6 +93,11 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 - Wizard noninteractive paths verified (empty dir guides and exits 1; configured machine
   completes; `NOITAFORGE_NONINTERACTIVE=1` with no build refuses and prints the exact command,
   by design).
+- **2026-12-10:** the whole product is native (wizard, launcher, installer in Swift; the shell is
+  workshop-only); the verification gate is green after the port; the snowcave benchmark scenes hold
+  a flat 60 fps (PLAN5 Phase 19); PGO measured at -6.8% work_ms on a dev build (PROFILE.md) and
+  stays workshop-only; the guest setjmp/longjmp error path still exits loudly by design (README's
+  honesty section) after a measured attempt to resume it crashed worse.
 - **First-run path verified end to end** (2026-12-09): a freshly packed bundle (no runtime
   inside) opened via LaunchServices showed the glass window; a synthetic click on *Run full
   setup* ran the cold build inside `Resources/pipeline` (100,216 functions, 9 stubbed, ~4 min);

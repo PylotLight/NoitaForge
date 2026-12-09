@@ -283,3 +283,21 @@ Taken 2026-09-29 at c7895d0, `SCENE=jungle NOITAFORGE_JOBLOG=… tools/perfbench
   sends any of it down a serial path.
 - Even a main thread that never waited would gain at most the 2.6 ms off-CPU (−16%), and those waits are the
   critical paths of real jobs. What's left to speed up is the lifted code main runs.
+
+## PGO (validated 2026-12-10, workshop tool)
+
+`tools/pgo.sh` ran end to end on this machine: gen (instrumented build), train (perfbench flood ×2 on a
+throwaway save via `NOITAFORGE_SAVE`), merge, order (15,187 functions), use (45.2 MB binary vs 62.4 MB).
+Interleaved ABBA, flood uncapped, 2 pairs (`tools/perfab.sh`):
+
+| | A median (min-max) | B median (min-max) | B vs A |
+|---|---|---|---|
+| fps | 119.55 (119.45-119.64) | 121.59 (121.34-121.83) | +1.7% |
+| work_ms | 7.21 (7.17-7.25) | 6.72 (6.70-6.75) | **-6.8%** |
+| cpu_ms | 4.04 (3.98-4.11) | 3.88 (3.81-3.96) | -4.0% |
+
+Not a product default, and it cannot be: the runtime is built on each user's own machine from their
+licensed exe, so there is no shipped binary to profile-optimize, and training runs inside first setup
+would multiply setup time for a dev-only win. It stays a workshop tool for benchmarking changes on a
+dev machine -- with one rule learned the hard way: train through an isolated `NOITAFORGE_SAVE`,
+because perfbench deletes the save00 run in progress.

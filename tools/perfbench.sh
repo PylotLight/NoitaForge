@@ -112,21 +112,31 @@ run)
         NOITAFORGE_FRAMELOG="$GAME/perfbench_frames.txt" caffeinate -d -u "${NOITAFORGE_BIN:-build/noitaforge}" "${ARGS[@]}" ${NOITAFORGE_ARGS:-} >"$log" 2>&1 &
         WRAP_PID=$!
         RUN_PID=""
+        GAME_SEEN=0
         # the game is the wrapper's one direct child, and it appears within milliseconds of the launch
         for _ in 1 2 3 4 5 6 7 8 9 10; do
             RUN_PID=$(pgrep -P "$WRAP_PID" | head -1 || true)
-            [ -n "$RUN_PID" ] && break
+            [ -n "$RUN_PID" ] && { GAME_SEEN=1; break; }
             sleep 0.2
         done
         stop() {
             if [ -n "$RUN_PID" ]; then
                 # the game turns SIGTERM into a quit event its loop reads only while it is running, so a stalled
-                # loop survives the TERM: give it a moment, then make sure it is gone (-k's escalation, by hand)
-                kill -TERM "$RUN_PID" 2>/dev/null
+                # loop survives the TERM: give it a moment, then make sure it is gone (-k's escalation, by hand).
+                # A run that ended itself (the mod's noitaforge_exit) leaves the pid already dead: the kills
+                # are allowed to fail, or set -e would kill the script here, silently, before the summary.
+                kill -TERM "$RUN_PID" 2>/dev/null || true
                 for _ in 1 2 3 4 5; do kill -0 "$RUN_PID" 2>/dev/null || break; sleep 0.2; done
-                kill -9 "$RUN_PID" 2>/dev/null
+                kill -9 "$RUN_PID" 2>/dev/null || true
             fi
             if [ -n "$WRAP_PID" ]; then kill -TERM "$WRAP_PID" 2>/dev/null || true; wait "$WRAP_PID" 2>/dev/null || true; fi
+            # A run whose game died before the pgrep loop found it would otherwise leak its
+            # caffeinate wrapper (seen 2026-12-10: an orphan kept the display awake for hours).
+            # Reap wrappers naming this binary only when this run never found its game, so a
+            # concurrent real game session is never touched.
+            if [ "${GAME_SEEN:-1}" = 0 ]; then
+                pkill -f "caffeinate -d -u .*${NOITAFORGE_BIN:-build/noitaforge}" 2>/dev/null || true
+            fi
             RUN_PID=""
         }
     else

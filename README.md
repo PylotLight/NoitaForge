@@ -31,7 +31,10 @@ are never redistributed: nothing here ships a byte of Noita, which is why NoitaF
   Steam for real: achievements, overlay, cloud saves — and the Workshop. Mods you subscribe to
   download through Steam itself and load in the natively compiled game.
 - **Honest about what it can't do.** Nine functions in the whole game use instruction patterns the
-  lifter doesn't translate; they're stubbed and counted, never guessed at.
+  lifter doesn't translate; they're stubbed and counted, never guessed at. Guest `setjmp`/`longjmp`
+  error paths (libpng/libjpeg-style) end the run with a logged message instead of resuming:
+  resuming needs lifter-level support that doesn't exist yet, and a wrong resume crashes worse
+  than the honest exit (measured: both paths of this trade were tried; the exit won).
 
 ## Install
 
