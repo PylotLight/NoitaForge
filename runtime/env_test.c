@@ -353,6 +353,9 @@ static void sdl_main_imports(CPU *cp) {
                                           0xbd, 0x18, 0x16, 0x73, 0x43, 0xc5, 0xaf, 0x16};
     uint32_t guid = heap_alloc(16), out = heap_alloc(4);
     memcpy(P(guid), LOCAL_LOW, 16);
+    // The test owns its environment: an inherited NOITAFORGE_SAVE (the tools export a default)
+    // must not redirect the known folder under the fake HOME below.
+    setenv("NOITAFORGE_SAVE", "", 1);
     uint32_t hr = (call(&c, "SHELL32.dll", "SHGetKnownFolderPath", 4, (uint32_t[]){guid, 0x8000, 0, out}), c.eax);
     snprintf(p, sizeof p, "%s/Library/Application Support/noitaforge/AppData/LocalLow", tmp);
     win_path(p, w, sizeof w);
@@ -363,6 +366,26 @@ static void sdl_main_imports(CPU *cp) {
     wr8(guid, 0);
     CHECK("SHGetKnownFolderPath unknown", (call(&c, "SHELL32.dll", "SHGetKnownFolderPath", 4, (uint32_t[]){guid, 0, 0, out}),
                                            c.eax == 0x80070057 && rd32(out) == 0), 1);
+    // NOITAFORGE_SAVE names the save root; the guest appends Nolla_Games_Noita to LocalLow, so a
+    // matching name resolves LocalLow to its parent, and a wrong name is ignored (loudly).
+    char save2[] = "/tmp/noitaforge_save.XXXXXX";
+    if (mkdtemp(save2)) {
+        snprintf(p, sizeof p, "%s/Nolla_Games_Noita", save2);
+        setenv("NOITAFORGE_SAVE", p, 1);
+        memcpy(P(guid), LOCAL_LOW, 16);
+        hr = (call(&c, "SHELL32.dll", "SHGetKnownFolderPath", 4, (uint32_t[]){guid, 0x8000, 0, out}), c.eax);
+        snprintf(p, sizeof p, "%s", save2);
+        win_path(p, w, sizeof w);
+        struct stat st2;
+        CHECK("SHGetKnownFolderPath NOITAFORGE_SAVE", hr == 0 && gwstreq(rd32(out), w) && !stat(save2, &st2), 1);
+        call(&c, "ole32.dll", "CoTaskMemFree", 1, (uint32_t[]){rd32(out)});
+        setenv("NOITAFORGE_SAVE", "/tmp/wrong_name", 1);
+        hr = (call(&c, "SHELL32.dll", "SHGetKnownFolderPath", 4, (uint32_t[]){guid, 0x8000, 0, out}), c.eax);
+        snprintf(p, sizeof p, "%s/Library/Application Support/noitaforge/AppData/LocalLow", tmp);
+        win_path(p, w, sizeof w);
+        CHECK("SHGetKnownFolderPath bad NOITAFORGE_SAVE", hr == 0 && gwstreq(rd32(out), w), 1);
+        setenv("NOITAFORGE_SAVE", "", 1);
+    }
     snprintf(p, sizeof p, "%s/d/e/f", tmp);
     win_path(p, w, sizeof w);
     uint32_t dw = gws(w);
