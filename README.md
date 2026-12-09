@@ -16,6 +16,18 @@ observed in the binary: the runtime is written against addresses and data layout
 `tools/icall_targets.txt` lists indirect call sites and the targets seen there at run time. The recompiled C is
 generated on your Mac and is never committed or shipped.)
 
+## The published app (no repo clone)
+
+For playing without a repo or a Terminal: `tools/package_app.sh --bundle-pipeline` ships the
+whole build pipeline inside the app bundle. On a machine without a game install or a built
+runtime, the app's first launch runs a guided setup (`tools/first_run.sh`): it asks for your
+own licensed Windows files (Steam console copy or GOG offline installer), checks the build sha,
+optionally sets up FMOD sound, builds the runtime from your files, and records the game dir in
+`~/.mina4macrc`. Command Line Tools (`xcode-select --install`) are the only thing the app cannot
+bundle; the runtime is built locally because lifted game code is derived from your copy and is
+not redistributable. Distribution (DMG, Homebrew cask) and the signing story are in
+docs/RELEASE.md.
+
 ## Install
 
 All commands go in Terminal (Applications → Utilities → Terminal).

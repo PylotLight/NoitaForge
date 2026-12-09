@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Guided first-run setup: the difference between the published app and a repo clone.
+# Idempotent and resumable -- every step skips itself once its precondition holds, so re-running after a
+# failure picks up where it stopped. Steps: deps, game files, sound (optional), build, handoff.
+#
+#   tools/first_run.sh            interactive: prompts on a TTY, macOS dialogs without one
+#   MINA4MAC_NONINTERACTIVE=1     print the exact commands for anything unsatisfied and exit 1
+#
+# The game dir, once found, is written to ~/.mina4macrc (tools/mina4mac_env.sh reads it), so neither the
+# config nor the environment is ever hand-edited. The build step lifts and compiles the derived chunks from
+# the user's licensed noita.exe: that part can never ship prebuilt (derived code is not redistributable),
+# everything else ships inside the app bundle (MINA4MAC_PIPELINE, set by the packaged wrapper).
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+ROOT=$(pwd)
+PIPE=${MINA4MAC_PIPELINE:-$ROOT}
+NI=${MINA4MAC_NONINTERACTIVE:-0}
+
+say()  { echo "first-run: $*"; }
+die()  { echo "first-run: $*" >&2; exit 1; }
+ask()  {  # ask <question> -> answer on stdout; TTY prompt, else an osascript dialog
+    if [ -t 0 ]; then read -r -p "first-run: $1 " REPLY; echo "$REPLY"
+    else /usr/bin/osascript -e "text returned of (display dialog \"$1\" default answer \"\")"; fi
+}
+confirm() {  # confirm <question> -> 0 yes / 1 no
+    if [ -t 0 ]; then read -r -p "first-run: $1 [y/N] " REPLY; case $REPLY in [yY]*) return 0;; *) return 1;; esac
+    else /usr/bin/osascript -e "button returned of (display dialog \"$1\" buttons {\"No\",\"Yes\"} default button \"No\")" | grep -q Yes; fi
+}
+pick_dir() {  # pick_dir <question> -> POSIX path
+    if [ -t 0 ]; then ask "$1"; else
+        /usr/bin/osascript -e "POSIX path of (choose folder with prompt \"$1\")"; fi
+}
+pick_file() {  # pick_file <question> -> POSIX path
+    if [ -t 0 ]; then ask "$1"; else
+        /usr/bin/osascript -e "POSIX path of (choose file with prompt \"$1\")"; fi
+}
+
+# --- 1. deps: clang (the one external ask), and a python that can run the pipeline -------------------
+if ! command -v clang >/dev/null 2>&1; then
+    say "clang missing: Command Line Tools are the one thing this app cannot bundle."
+    if [ "$NI" = 1 ]; then die "run: xcode-select --install"; fi
+    say "opening the Apple installer dialog; finish it, then re-run this app."
+    /usr/bin/xcode-select --install >/dev/null 2>&1 || true
+    /usr/bin/osascript -e 'display dialog "Finish the Command Line Tools installer Apple just opened, then open Noita again." buttons {"OK"}' >/dev/null 2>&1
+    exit 1
+fi
+PY=()  # the command that runs python: uv's project env, a bundled interpreter, or the system one
+if command -v uv >/dev/null 2>&1; then PY=(uv run python)
+elif [ -x "$PIPE/tools/python/bin/python3" ]; then PY=("$PIPE/tools/python/bin/python3")
+elif command -v python3 >/dev/null 2>&1; then PY=(python3)
+else die "no python: install uv (brew install uv) or re-package the app with a bundled interpreter"; fi
+say "deps ok (clang; runner: ${PY[*]})"
+
+# --- 2. game files: the user's own licensed install, pinned-build checked ----------------------------
+. "$PIPE/tools/mina4mac_env.sh" 2>/dev/null || true
+GAME=${MINA4MAC_GAME_DIR:-}
+if [ -z "$GAME" ] || [ ! -f "$GAME/noita.exe" ]; then
+    say "no Noita install found yet. The app uses YOUR licensed copy; nothing is redistributed."
+    if [ "$NI" = 1 ]; then die "set MINA4MAC_GAME_DIR (see README: Steam console copy or GOG offline installer)"; fi
+    say "steam://open/console -> download_app_depots 881100 -> copy depot_881101 out, or unpack the GOG offline"
+    say "installer with innoextract, then point the app at the folder holding noita.exe."
+    GAME=$(pick_dir "Folder holding Noita's Windows files (with noita.exe)")
+    [ -f "$GAME/noita.exe" ] || die "no noita.exe in '$GAME'"
+fi
+build=$("${PY[@]}" -c 'import sys; sys.path.insert(0, sys.argv[1]); import pe; print(pe.game_build())' "$PIPE/tools" 2>/dev/null) || build=""
+case $build in
+    gog|steam) say "game: $GAME (supported $build build, Jan 25 2025)" ;;
+    *) die "$GAME/noita.exe is not a supported build (Noita, Build Jan 25 2025, GOG or Steam; tools/pe.py BUILDS)" ;;
+esac
+grep -q '^MINA4MAC_GAME_DIR=' "$HOME/.mina4macrc" 2>/dev/null &&
+    sed -i '' -E "s|^MINA4MAC_GAME_DIR=.*|MINA4MAC_GAME_DIR=$GAME|" "$HOME/.mina4macrc" ||
+    echo "MINA4MAC_GAME_DIR=$GAME" >>"$HOME/.mina4macrc"
+say "game dir recorded in ~/.mina4macrc"
+
+# --- 3. sound (optional): FMOD dylibs from a user-owned installer -----------------------------------
+if [ ! -f "$ROOT/build/fmod_api/lib/libfmodstudio.dylib" ]; then
+    say "sound is optional (silent stub without it). FMOD needs your own Mac installer from fmood.com."
+    if [ "$NI" != 1 ] && confirm "set up FMOD sound now?"; then
+        dmg=$(pick_file "fmodstudioapi201XXmac-installer.dmg")
+        [ -f "$dmg" ] && "$PIPE/tools/setup_fmod.sh" "$dmg" || say "skipped (no dmg given)"
+    else say "skipped"; fi
+else say "sound: FMOD dylibs present"; fi
+
+# --- 4. build: lift + compile + link the derived core from the user's exe ---------------------------
+if [ -x "$ROOT/build/mina4mac" ]; then
+    newer=$(find "$PIPE/runtime" -name '*.c' -newer "$ROOT/build/mina4mac" 2>/dev/null | head -1)
+    [ -z "$newer" ] && say "build: up to date" || say "build: stale ($newer), rebuilding"
+    if [ -n "$newer" ] && [ "$NI" = 1 ]; then die "run: tools/mina4mac.sh build"; fi
+    if [ -n "$newer" ]; then
+        MINA4MAC_GAME_DIR="$GAME" "${PY[@]}" "$PIPE/tools/build_all.py" || die "build failed"
+    fi
+else
+    [ "$NI" = 1 ] && die "run: tools/mina4mac.sh build"
+    say "building the runtime from your files (a few minutes; the window stays responsive)."
+    MINA4MAC_GAME_DIR="$GAME" "${PY[@]}" "$PIPE/tools/build_all.py" || die "build failed"
+fi
+
+say "setup complete; launching Noita.app again starts the game."

@@ -5,12 +5,16 @@
 # no game files; binaries and data/ are read in place, and logger.txt is written there, as on Windows).
 # Saves live under ~/Library/Application Support/mina4mac/. The launcher log goes to ~/Library/Logs/mina4mac.log
 # (the previous launches' in mina4mac.log.1 to .5, newest first).
-# Usage: tools/package_app.sh [--no-build] [--fps] [--telemetry] [install dir]
+# Usage: tools/package_app.sh [--no-build] [--fps] [--telemetry] [--bundle-pipeline] [install dir]
 #   install: $1, defaulting to the configured game dir (tools/mina4mac_env.sh: env MINA4MAC_GAME_DIR or the
 #     NOITA_DIR alias, then .mina4macrc, then $HOME/Games/Noita)
 #   $MINA4MAC_BUILD_ARGS: extra tools/build_all.py arguments, e.g. "--sync check"
 #   output: $MINA4MAC_APP, default build/Noita.app (gitignored; copy it anywhere, e.g. ~/Applications)
 #   --no-build: reuse the existing build/mina4mac (it must have been built from the same exe)
+#   --bundle-pipeline: ship tools/, runtime/, third_party/luajit and the manifests inside the app
+#     (Resources/pipeline), so a clean machine needs no repo clone: the wrapper runs
+#     tools/first_run.sh (guided deps/game/sound/build) when the install or the build is missing.
+#     Derived artifacts (build/) are never bundled; first_run builds them from the user's own exe.
 #   --fps: the app shows fps and the worst frame time in the window title (MINA4MAC_FPS=1; not in fullscreen)
 #   --telemetry: --fps, plus the playtest mod tools/telemetry, installed into the install's mods/ and enabled in
 #     the app's save, so each [fps] line in the log also names the frame, biome, position and nearby entities
@@ -20,10 +24,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/mina4mac_env.sh
-BUILD=1 FPS= TELEMETRY=0
+BUILD=1 FPS= TELEMETRY=0 BUNDLE=0
 while [ $# -gt 0 ]; do
     case "$1" in
     --no-build) BUILD=0 ;;
+    --bundle-pipeline) BUNDLE=1 ;;
     --fps) FPS='export MINA4MAC_FPS="${MINA4MAC_FPS:-1}"' ;;
     --telemetry) FPS='export MINA4MAC_FPS="${MINA4MAC_FPS:-1}"' TELEMETRY=1 ;;
     *) break ;;
@@ -113,8 +118,19 @@ C="\$(cd "\$(dirname "\$0")/.." && pwd)"
 GAME=$q  # the install this app was built from
 export MINA4MAC_GAME_DIR="\${MINA4MAC_GAME_DIR:-\$GAME}"
 if [ ! -f "\$MINA4MAC_GAME_DIR/noita.exe" ]; then
-    /usr/bin/osascript -e "display alert \"Noita install not found\" message \"No noita.exe in \$MINA4MAC_GAME_DIR. Rebuild the app with tools/package_app.sh.\"" >/dev/null
-    exit 1
+    PIPE="\$C/Resources/pipeline"
+    if [ -x "\$PIPE/tools/first_run.sh" ]; then
+        # Guided first-run setup, the published-app path: deps, game files, sound, build. It records the
+        # game dir in ~/.mina4macrc; re-resolve it here because this launch exported the stale one.
+        MINA4MAC_PIPELINE="\$PIPE" /bin/bash "\$PIPE/tools/first_run.sh" || {
+            /usr/bin/osascript -e "display alert \"Setup incomplete\" message \"Finish the steps the wizard printed, then open Noita again.\"" >/dev/null
+            exit 1; }
+        g=\$(sed -nE 's/^MINA4MAC_GAME_DIR=//p' "\$HOME/.mina4macrc" | tail -1)
+        [ -n "\$g" ] && export MINA4MAC_GAME_DIR="\$g"
+    else
+        /usr/bin/osascript -e "display alert \"Noita install not found\" message \"No noita.exe in \$MINA4MAC_GAME_DIR. Rebuild the app with tools/package_app.sh.\"" >/dev/null
+        exit 1
+    fi
 fi
 [ -f "\$C/Frameworks/libfmodstudio.dylib" ] && export MINA4MAC_FMOD="\${MINA4MAC_FMOD:-\$C/Frameworks}"
 [ -f "\$C/Frameworks/libsteam_api.dylib" ] && export MINA4MAC_STEAM="\${MINA4MAC_STEAM:-\$C/Frameworks}"
@@ -128,6 +144,15 @@ done
 exec /usr/bin/caffeinate -d -u "\$C/MacOS/mina4mac" "\$@" >"\$LOG" 2>&1
 EOF
 chmod +x "$C/MacOS/Noita"
+
+if [ $BUNDLE = 1 ]; then
+    # The pipeline ships inside the app so a clean machine needs no repo clone. Derived artifacts
+    # (build/, caches) are excluded: first_run builds them from the user's own licensed exe.
+    mkdir -p "$C/Resources/pipeline/third_party"
+    rsync -a --exclude build --exclude __pycache__ --exclude .git --exclude '*.pkl' --exclude '*.profraw' \
+        tools runtime docs pyproject.toml uv.lock "$C/Resources/pipeline/"
+    rsync -a --exclude .git third_party/luajit "$C/Resources/pipeline/third_party/"
+fi
 
 cat >"$C/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

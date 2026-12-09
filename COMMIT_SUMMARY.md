@@ -15,7 +15,11 @@ removed, and why, so release docs never advertise something that isn't there.
   own.
 - **App packaging** — `tools/package_app.sh`: wraps `build/mina4mac` in `~/Applications/Noita.app`
   (CFBundleName "Noita", so the macOS menu-bar handle reads Noita when the game is focused; the
-  wrapper execs caffeinate and rotates `~/Library/Logs/mina4mac.log`).
+  wrapper execs caffeinate and rotates `~/Library/Logs/mina4mac.log`). `--bundle-pipeline` ships
+  the pipeline inside the app so a clean machine needs no repo clone.
+- **Guided first-run setup** — `tools/first_run.sh`: deps / game files / sound / build steps,
+  TTY prompts or macOS dialogs, records the game dir in `~/.mina4macrc`; the packaged wrapper
+  runs it when the install or the build is missing. See docs/RELEASE.md for the release plan.
 - **Benchmarking** — `tools/perfbench.sh` (flood/heavy/jungle scenes, Wine comparison, fresh-world
   runs), `tools/perfab.sh` (interleaved ABBA A/B of two binaries), `tools/ab_vsync.sh` (same for
   MINA4MAC_VSYNC via per-side wrappers), `tools/perfprof.sh`/`perfprof.py`, `tools/playprof.sh`.
