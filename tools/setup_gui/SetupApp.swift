@@ -709,6 +709,28 @@ func makeWindowGlass() {
 // leave running), and a relaunch feels broken.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    // The window remembers where the user put it: the frame is stored on move/resize/close and
+    // restored on the next launch, clamped back into the visible frame (screens change).
+    static let frameKey = "NoitaForgeSetupFrame"
+    func applicationDidFinishLaunching(_ note: Notification) {
+        DispatchQueue.main.async {
+            guard let w = NSApp.windows.first(where: { $0.title == "Noita setup" }) else { return }
+            if let s = UserDefaults.standard.string(forKey: AppDelegate.frameKey) {
+                let r = NSRectFromString(s)
+                let vis = NSScreen.main?.visibleFrame ?? w.screen?.visibleFrame ?? w.frame
+                let rr = r.intersection(vis)  // a saved frame from a different screen still lands on-screen
+                if r.width > 100, r.height > 100, rr.width > 100, rr.height > 100 {
+                    w.setFrame(r == rr ? r : rr, display: true)
+                }
+            }
+            for name in [NSWindow.didMoveNotification, NSWindow.didEndLiveResizeNotification, NSWindow.willCloseNotification] {
+                NotificationCenter.default.addObserver(forName: name, object: w, queue: .main) { _ in
+                    UserDefaults.standard.set(NSStringFromRect(w.frame), forKey: AppDelegate.frameKey)
+                }
+            }
+        }
+    }
 }
 
 @main
