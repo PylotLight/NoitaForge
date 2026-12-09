@@ -12,3 +12,12 @@ mkdir -p build/gui
 xcrun swiftc -parse-as-library tools/setup_gui/SetupApp.swift -o build/gui/Setup
 codesign -s - -f build/gui/Setup
 echo "build/gui/Setup ($(du -h build/gui/Setup | cut -f1))"
+# The wizard and the launcher are native too: the shipped product runs no shell scripts.
+mkdir -p build/native
+xcrun swiftc tools/wizard.swift -o build/native/wizard
+codesign -s - -f build/native/wizard
+if [ -f tools/launcher.swift ]; then
+    xcrun swiftc tools/launcher.swift -o build/native/Launcher
+    codesign -s - -f build/native/Launcher
+fi
+echo "build/native/wizard + Launcher"
