@@ -18,15 +18,16 @@ generated on your Mac and is never committed or shipped.)
 
 ## The published app (no repo clone)
 
-For playing without a repo or a Terminal: `tools/package_app.sh --bundle-pipeline` ships the
+For playing without a repo or a Terminal: `tools/package_app.sh --setup-app` ships the
 whole build pipeline inside the app bundle. On a machine without a game install or a built
-runtime, the app's first launch runs a guided setup (`tools/first_run.sh`): it asks for your
-own licensed Windows files (Steam console copy or GOG offline installer), checks the build sha,
+runtime, the app's first launch opens a glass setup window: it finds or fetches your own licensed
+files (your logged-in Steam client's depot, or a GOG offline installer), checks the build sha,
 optionally sets up FMOD sound, builds the runtime from your files, and records the game dir in
-`~/.mina4macrc`. Command Line Tools (`xcode-select --install`) are the only thing the app cannot
-bundle; the runtime is built locally because lifted game code is derived from your copy and is
-not redistributable. Distribution (DMG, Homebrew cask) and the signing story are in
-docs/RELEASE.md.
+`~/.mina4macrc`; every step stays a plain script (`tools/first_run.sh`) you can run without the
+window, and the window's progress and errors land in `~/Library/Logs/mina4mac/setup.log`.
+Command Line Tools (`xcode-select --install`) are the only thing the app cannot bundle; the
+runtime is built locally because lifted game code is derived from your copy and is not
+redistributable. Distribution (DMG, Homebrew cask) and the signing story are in docs/RELEASE.md.
 
 ## Install
 

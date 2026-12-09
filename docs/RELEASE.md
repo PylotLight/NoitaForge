@@ -85,6 +85,19 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 - Post-build repointing verified: the bundle-built binary loads SDL via `@loader_path` with the
   dylibs beside it, ad-hoc signed, and launches to a window.
 - Wizard noninteractive paths verified (empty dir guides and exits 1; configured machine
-  completes). **Still untested:** the interactive dialog paths (need a TTY-less GUI session)
-  and the wrapper's wizard path on a genuinely clean machine (needs a machine without the
-  install). A tagged CI release plus one clean-machine run closes both.
+  completes; `MINA4MAC_NONINTERACTIVE=1` with no build refuses and prints the exact command,
+  by design).
+- **First-run path verified end to end** (2026-12-09): a freshly packed bundle (no runtime
+  inside) opened via LaunchServices showed the glass window; a synthetic click on *Run full
+  setup* ran the cold build inside `Resources/pipeline` (100,216 functions, 9 stubbed, ~4 min);
+  `wizard exit 0` and the wizard's words landed in `~/Library/Logs/mina4mac/setup.log`;
+  relaunching the app went straight to the game title screen from the bundle-built binary.
+- TTY-less dialog paths verified (2026-12-09): osascript Yes/No dialogs and the folder picker
+  render without a TTY and were answered/dismissed through the accessibility tree; the cancel
+  path exits 1 with a clear message.
+- GUI self-test `tools/gui_smoke.sh` passes 5/5; mod-cli install/enable/disable/remove leaves
+  no ghosts in save configs; doctor and the CI lint replica are green.
+- **Still untested:** the wrapper's wizard path on a genuinely clean machine (needs a machine
+  without the install) and a real Steam-client depot download (needs a logged-in Steam; this
+  machine's Steam serves a newer build than the pin, which the sha gate correctly rejects).
+  A tagged CI release plus one clean-machine run closes the first; the second needs your Steam.

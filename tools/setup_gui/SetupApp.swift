@@ -258,8 +258,16 @@ func makeWindowGlass() {
     }
 }
 
+// Closing the setup window quits the app: it is a utility window, not a document. Without this the
+// process lingers window-less after the last window closes (observed: a zombie the user had to
+// leave running), and a relaunch feels broken.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
 @main
 struct SetupApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     var body: some Scene {
         WindowGroup("Noita setup") {
             ContentView()

@@ -94,9 +94,13 @@ python when present and guide when not).
 
 ## Open questions / watch items
 
-- The wrapper's wizard path and the interactive dialog paths are **untested**: they need a
-  machine without the install and a TTY-less GUI session respectively. First real test: a spare
-  Mac or a clean VM.
+- ~~The wrapper's wizard path and the interactive dialog paths are untested~~ — both tested
+  2026-12-09: the bundle's first-run path ran end to end (glass window → synthetic click →
+  cold build inside the bundle → relaunch → game window), and the TTY-less dialog paths
+  (osascript Yes/No dialogs, folder picker) were driven and dismissed via the accessibility
+  tree. Still open: one genuinely clean machine (no install, no repo) and a real Steam-client
+  depot download (needs a logged-in Steam; this machine's Steam serves a newer build than the
+  pin, which the sha gate correctly rejects).
 - Unsigned Gatekeeper flow needs a first-run README inside the DMG (right-click → Open).
 - The 120 Hz / uncapped vsync claim is still open (`docs/VSYNC-AB.md`).
 - Steam API save-sync feasibility: raised early, never investigated — candidate for later.

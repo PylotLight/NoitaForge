@@ -76,9 +76,13 @@ click, verify the panel, dismiss, check the log — no human in the loop.
 - Verified: cold-build simulation inside the bundle (100,216 functions, 9 stubbed); SDL repointed
   to `@loader_path` with dylibs beside the binary, signed, launches to a window; glass window
   renders (system glass, live status), activates from a shell launch and from LaunchServices on a
-  fresh bundle; steam-depot sha gate rejected a wrong-build depot found on disk; GUI self-test
+  fresh bundle; **the whole first-run path end to end**: fresh bundle → glass window → synthetic
+  click on *Run full setup* → cold build inside the bundle → `wizard exit 0` in
+  `~/Library/Logs/mina4mac/setup.log` → relaunch → game title screen from the bundle-built binary;
+  the TTY-less dialog paths (osascript dialogs, folder picker) driven and dismissed via the
+  accessibility tree; steam-depot sha gate rejected a wrong-build depot found on disk; GUI self-test
   `tools/gui_smoke.sh` (synthetic click opens the file panel, AX dismisses it, log event lands)
-  passes 5/5.
-- Open: interactive dialog paths (need a TTY-less GUI session); the Steam-client depot download
-  end to end (needs a logged-in Steam that owns the game); one genuinely clean machine;
-  120 Hz/uncapped vsync A/B (`VSYNC-AB.md`).
+  passes 5/5; mod-cli install/enable/disable/remove cycle leaves no ghosts.
+- Open: the Steam-client depot download end to end (needs a logged-in Steam that owns the game;
+  this machine's Steam serves a newer build than the pin, which the gate correctly rejects);
+  one genuinely clean machine; 120 Hz/uncapped vsync A/B (`VSYNC-AB.md`).
