@@ -293,7 +293,7 @@ if [ -x "$ROOT/build/noitaforge" ]; then
         say "build: stale ($newer), rebuilding"
         if [ "$NI" = 1 ]; then die "run: tools/noitaforge.sh build"; fi
         progress build running
-        NOITAFORGE_GAME_DIR="$GAME" "$ENGINE" build || { progress build failed; die "build failed"; }
+        NOITAFORGE_GAME_DIR="$GAME" "$ENGINE" build --no-harness || { progress build failed; die "build failed"; }
     fi
     progress build done
 else
@@ -307,7 +307,7 @@ else
         mkdir -p "$ROOT/build/noita" && echo "$EXE_SHA" >"$ROOT/build/noita/exe.sha256"
     fi
     progress build running
-    NOITAFORGE_GAME_DIR="$GAME" "$ENGINE" build || { progress build failed; die "build failed"; }
+    NOITAFORGE_GAME_DIR="$GAME" "$ENGINE" build --no-harness || { progress build failed; die "build failed"; }
     progress build done
 fi
 

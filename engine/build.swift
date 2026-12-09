@@ -135,6 +135,7 @@ func engineBuild(_ args: [String]) {
     var slots = ProcessInfo.processInfo.environment["NOITAFORGE_SLOTS"] ?? "off"
     var pgo: String? = nil
     var order = false
+    var noHarness = false
     var i = 0
     while i < args.count {
         let a = args[i]
@@ -161,6 +162,7 @@ func engineBuild(_ args: [String]) {
             pgo = value()
             guard ["gen", "use"].contains(pgo!) else { fail("build: --pgo must be gen or use") }
         case "--order": order = true
+        case "--no-harness": noHarness = true  // product builds ship the launcher only; harness/bench are dev tools
         default:
             if a.hasPrefix("-") { fail("build: unknown argument: \(a)") }
             modArgs.append(a)
@@ -311,7 +313,7 @@ func engineBuild(_ args: [String]) {
     let luaCFlags = ["-I", luaSrc + "/src", "-fexceptions"]
     var srcs = chunkSrcs
     srcs += [genDir + "/table.c", genDir + "/sdl2_gen.c", genDir + "/gl_gen.c"]
-    srcs += ["rt.c", "harness.c", "bench.c"].map { root + "/runtime/" + $0 }
+    srcs += ["rt.c"] + (noHarness ? [] : ["harness.c", "bench.c"]).map { root + "/runtime/" + $0 }
     srcs += LAUNCHER.map { root + "/runtime/" + $0 }
     srcs += SDL_FILES.map { root + "/runtime/" + $0 }
     srcs += LUA_FILES.map { root + "/runtime/" + $0 }
@@ -369,12 +371,14 @@ func engineBuild(_ args: [String]) {
     let bench = root + "/build/bench"
     let launcher = root + "/build/noitaforge"
     let objByStem = Dictionary(srcs.map { (stemOf($0), objOf($0, flagsKey: flagsKeyFor($0))) }, uniquingKeysWith: { $1 })
-    bprog(92, "link", "harness_all")
-    let r1 = runProc(link + common + [objByStem["harness"]!, "-o", exe])
-    guard r1.code == 0 else { fail("link harness_all failed:\n" + String(r1.err.suffix(2000))) }
-    bprog(95, "link", "bench")
-    let r2 = runProc(link + common + [objByStem["bench"]!, "-o", bench])
-    guard r2.code == 0 else { fail("link bench failed:\n" + String(r2.err.suffix(2000))) }
+    if !noHarness {
+        bprog(92, "link", "harness_all")
+        let r1 = runProc(link + common + [objByStem["harness"]!, "-o", exe])
+        guard r1.code == 0 else { fail("link harness_all failed:\n" + String(r1.err.suffix(2000))) }
+        bprog(95, "link", "bench")
+        let r2 = runProc(link + common + [objByStem["bench"]!, "-o", bench])
+        guard r2.code == 0 else { fail("link bench failed:\n" + String(r2.err.suffix(2000))) }
+    }
     bprog(98, "link", "noitaarm")
     let launcherObjs = launcherNames.map { objByStem[stemOf($0)]! }
     let r3 = runProc(link + common + launcherObjs + [luaLib] + sdlConfig("--libs")

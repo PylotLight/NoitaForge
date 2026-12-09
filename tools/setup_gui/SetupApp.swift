@@ -49,6 +49,14 @@ final class Setup: ObservableObject {
     // Live build progress from the engine's @@build lines: 0..1 plus the stage detail.
     @Published var buildProg: Double? = nil
     @Published var buildStage = ""
+    @Published var runStart: Date? = nil
+
+    func elapsedString() -> String {  // m:ss (or h:mm:ss) since the wizard started
+        guard let s = runStart else { return "" }
+        let secs = Int(Date().timeIntervalSince(s))
+        return secs < 3600 ? String(format: "%d:%02d", secs / 60, secs % 60)
+                           : String(format: "%d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60)
+    }
 
     private func fitWindow() {  // animate the window to fit whatever the flow shows right now
         let target: CGFloat = showLog ? 880 : 380
@@ -187,6 +195,7 @@ final class Setup: ObservableObject {
             return
         }
         running = true
+        runStart = Date()
         event("run: first_run.sh \(args.joined(separator: " "))")
         let p = Process()
         p.executableURL = URL(fileURLWithPath: script)
@@ -208,6 +217,7 @@ final class Setup: ObservableObject {
         p.terminationHandler = { [weak self] t in
             Task { @MainActor in
                 self?.running = false
+                self?.runStart = nil
                 self?.question = nil
                 self?.steamCmd = nil
                 if t.terminationStatus != 0 { self?.showLog = true }  // a failure wants its raw output
@@ -303,7 +313,14 @@ struct ContentView: View {
                 ForEach(kSteps) { step in
                     StepRow(step: step, status: s.statuses[step.id] ?? "")
                 }
-                if s.running { HStack { ProgressView().controlSize(.small); Text("working…").font(.system(size: 11)) } }
+                if s.running {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("working…").font(.system(size: 11))
+                        Spacer()
+                        Text(s.elapsedString()).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                    }
+                }
                 if let bp = s.buildProg {
                     VStack(alignment: .leading, spacing: 4) {
                         ProgressView(value: bp)
@@ -379,7 +396,9 @@ struct ContentView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
+                } else if !s.running {
+                // The action buttons live here only between runs: while the wizard works, the
+                // window shows the flow (steps, progress, any question it asks) and nothing else.
                 VStack(spacing: 6) {
                     GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run([]) }, primary: true)
                     if s.statuses["game"] == "done" && s.statuses["build"] == "done" {
