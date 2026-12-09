@@ -87,36 +87,55 @@ STEAM_DEPOT_DIRS=("$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam
 steam_installed() { [ -d "/Applications/Steam.app" ] || [ -d "$HOME/Library/Application Support/Steam" ]; }
 
 steam_download() {  # The user's logged-in Steam client does the download through its console: no
-    # steamcmd, no password anywhere in this app. The command goes on the clipboard, the console
-    # opens, and from then on this step only watches: it reports when the download starts and how
-    # big it gets, and finishes when noita.exe lands. Sets GAME + DEPOT on success.
+    # steamcmd, no password anywhere in this app. The app opens Steam ready, hands the paste
+    # command to the glass window (copy button, live download status, a Continue button), and
+    # from then on only watches: it continues by itself when noita.exe lands. Sets GAME + DEPOT
+    # on success.
     steam_installed || { say "no Steam install found on this machine"; return 1; }
+    pgrep -f "MacOS/steam_osx" >/dev/null 2>&1 || {
+        say "starting Steam (a first launch takes a moment)..."
+        open -a Steam; sleep 12
+    }
     printf 'download_depot 881100 881101' | pbcopy
     open "steam://open/console" >/dev/null 2>&1 || say "could not open steam://open/console"
+    local waited=0 d sig="" size="" last=""
+    if [ "$PROTOCOL" = 1 ]; then
+        printf '@@steam %s\n' "download_depot 881100 881101" >&3
+        printf '@@steamstat %s\n' "waiting for the download to start..." >&3
+        while [ "$waited" -lt 1800 ]; do
+            for d in "${STEAM_DEPOT_DIRS[@]}"; do
+                [ -f "$d/noita.exe" ] || continue
+                say "depot downloaded: $d"
+                printf '@@steamclosed\n' >&3
+                GAME=$d; DEPOT=1; return 0
+            done
+            if [ $((waited % 60)) = 0 ]; then
+                size=$(du -sm "${STEAM_DEPOT_DIRS[0]}" "${STEAM_DEPOT_DIRS[1]}" 2>/dev/null | awk '{s+=$1} END {print s}')
+                sig="watching the download..."
+                [ -n "$size" ] && sig="download in progress: ${size} MB so far"
+                [ "$sig" != "$last" ] && { printf '@@steamstat %s\n' "$sig" >&3; last=$sig; }
+            fi
+            read -r -t 5 sig || sig=""   # doubles as the loop sleep; "done" = the Continue button
+            if [ "$sig" = "done" ]; then
+                printf '@@steamstat %s\n' "continue pressed: no depot on disk yet -- still watching" >&3
+            fi
+            waited=$((waited + 5))
+        done
+        printf '@@steamclosed\n' >&3
+        say "gave up watching after 30 min. The download may still be running in Steam: let it finish"
+        say "and re-run this app -- it finds a finished depot copy on disk and carries on."
+        return 1
+    fi
+    # terminal / headless: the same watch, narrated on stdout
     say "Steam's console is open (the CONSOLE tab of the Steam window). The command"
     say "'download_depot 881100 881101' is on the clipboard: paste it there (Cmd+V, Enter)."
     say "From now on this step only watches the download -- no further input from you needed."
-    local waited=0 d seen=0 size="" last=""
     while [ "$waited" -lt 1800 ]; do
         for d in "${STEAM_DEPOT_DIRS[@]}"; do
             [ -f "$d/noita.exe" ] || continue
             say "depot downloaded: $d"
             GAME=$d; DEPOT=1; return 0
         done
-        # download started? (depot dir or its state patch file) -- then report growth so the
-        # wait never looks like a hang, and so a stalled download is visible as one
-        if [ "$seen" = 0 ] && { [ -d "${STEAM_DEPOT_DIRS[0]}" ] || [ -f "${STEAM_DEPOT_DIRS[0]}.patch" ] ||
-                                [ -d "${STEAM_DEPOT_DIRS[1]}" ] || [ -f "${STEAM_DEPOT_DIRS[1]}.patch" ]; }; then
-            seen=1; say "download started -- watching it (progress every minute)"
-        fi
-        if [ "$seen" = 1 ]; then
-            size=$(du -sm "${STEAM_DEPOT_DIRS[0]}" "${STEAM_DEPOT_DIRS[1]}" 2>/dev/null | awk '{s+=$1} END {print s}')
-            [ -n "$size" ] && [ "$size" != "$last" ] && { say "depot so far: ${size} MB"; last=$size; }
-        fi
-        if [ "$seen" = 0 ] && [ "$waited" = 120 ]; then
-            say "nothing has landed in 2 min: did the paste happen? (console = CONSOLE tab of Steam;"
-            say "logged in? download queued under Manage Downloads?)"
-        fi
         sleep 5; waited=$((waited + 5))
     done
     say "gave up watching after 30 min. The download may still be running in Steam: let it finish"

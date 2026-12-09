@@ -38,6 +38,26 @@ final class Setup: ObservableObject {
     @Published var log = ""
     @Published var running = false
     @Published var question: WizQ? = nil
+    // The raw wizard output is a debug view, not the face of the app: hidden unless asked for,
+    // and shown automatically when the wizard exits non-zero (that is when it is wanted).
+    // The window follows: snug around the card when hidden, wide when the log is beside it.
+    @Published var showLog = false { didSet { fitWindow() } }
+    // The Steam download step, owned by this window: the command to paste, a live status line,
+    // and a Continue button -- set by the wizard's @@steam / @@steamstat / @@steamclosed lines.
+    @Published var steamCmd: String? = nil
+    @Published var steamStat = ""
+
+    private func fitWindow() {  // animate the window to fit whatever the flow shows right now
+        let target: CGFloat = showLog ? 880 : 380
+        DispatchQueue.main.async {
+            for w in NSApp.windows where w.isVisible {
+                var f = w.frame
+                guard abs(f.size.width - target) > 4 else { continue }
+                f.size.width = target
+                w.setFrame(f, display: true, animate: true)
+            }
+        }
+    }
     let pipeline: String
     private var proc: Process?
     private var timer: Timer?
@@ -116,6 +136,13 @@ final class Setup: ObservableObject {
             question = .confirm(payload)
         case "text":
             question = .text(payload)
+        case "steam":
+            steamCmd = payload
+            steamStat = "waiting for the download to start..."
+        case "steamstat":
+            steamStat = payload
+        case "steamclosed":
+            steamCmd = nil
         case "pickdir":
             event("choosing: \(payload)")
             pickDirectories { [weak self] in self?.answer($0) }
@@ -174,6 +201,8 @@ final class Setup: ObservableObject {
             Task { @MainActor in
                 self?.running = false
                 self?.question = nil
+                self?.steamCmd = nil
+                if t.terminationStatus != 0 { self?.showLog = true }  // a failure wants its raw output
                 self?.event("wizard exit \(t.terminationStatus)")
                 self?.poll()
             }
@@ -276,7 +305,43 @@ struct ContentView: View {
                 // --yes stays for scripted runs (CLI, CI), where it skips the extras with a note.
                 // While a question is pending it is answered right here in the window -- the
                 // wizard's own osascript dialogs only exist for terminal and headless runs.
-                if let q = s.question {
+                if let cmd = s.steamCmd {
+                    // The Steam download, entirely app-managed: Steam is open and ready, the
+                    // paste command is here with a copy button, the download status updates
+                    // live, and Continue lets the user say they are done. The wizard also
+                    // continues by itself the moment the depot lands.
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Download Noita through Steam")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Steam's console is open (the CONSOLE tab). Paste the command below into it (Cmd+V, Enter) and let it download. This window watches the download and continues by itself once it lands -- or press Continue when you are sure it has finished.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 6) {
+                            Text(cmd)
+                                .font(.system(size: 11, design: .monospaced))
+                                .textSelection(.enabled)
+                                .padding(6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(cmd, forType: .string)
+                            } label: {
+                                Label("Copy", systemImage: "doc.on.doc").font(.system(size: 11))
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                        }
+                        Text(s.steamStat)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        GlassButton(title: "I'm done — continue", system: "checkmark.circle", action: { s.answer("done") })
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else if let q = s.question {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(q.prompt)
                             .font(.system(size: 13, weight: .semibold))
@@ -327,6 +392,16 @@ struct ContentView: View {
                     .padding(.top, 2)
                 }
                 }  // closes the else of the pending-question branch
+                HStack {
+                    Spacer()
+                    Button(action: { s.showLog.toggle() }) {
+                        Label(s.showLog ? "Hide logs" : "Logs", systemImage: s.showLog ? "chevron.down.square" : "chevron.up.square")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help("Debug view: the wizard's raw output")
+                }
             }
             .padding(.horizontal, 16)
             .padding(.top, 30)   // clear the traffic lights, which float over the glass
@@ -334,21 +409,39 @@ struct ContentView: View {
             .frame(width: 340)
             .glassEffect(in: .rect(cornerRadius: 22))
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("output").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                ScrollView {
-                    Text(s.log)
-                        .font(.system(size: 10, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            if s.showLog {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("output").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(action: { s.showLog = false }) {
+                            Image(systemName: "chevron.down.square").font(.system(size: 11))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Hide the debug output")
+                    }
+                    ScrollView {
+                        Text(s.log)
+                            .font(.system(size: 10, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(14)
+                // A ScrollView's ideal width is its content's ideal width -- an unbounded
+                // monospace log line would let the pane demand the window's width and center
+                // the overflow, clipping the setup card off the left edge. An ideal width
+                // bounds the HStack's ideal so the window never overflows.
+                .frame(minWidth: 240, idealWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+                .glassEffect(in: .rect(cornerRadius: 22))
             }
-            .padding(14)
-            .glassEffect(in: .rect(cornerRadius: 22))
         }
         .padding(16)
-        .frame(minWidth: 860, minHeight: 540)
+        // The content's minimum tracks what is on screen: snug around the card with the log
+        // hidden, room for both panes with it shown. fitWindow() animates the actual resize.
+        .frame(minWidth: s.showLog ? 640 : 380, minHeight: 540)
         .onAppear {
             // A raw binary launched from a shell is not a registered foreground app; claim it so the
             // window is actually visible and activatable (bundled launches get this from Info.plist).
