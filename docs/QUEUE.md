@@ -43,6 +43,12 @@ corrections are in ROADMAP's hard-audio section. Live game tests as needed: audi
 the real game, not just in nfplay. Multi-session by nature (the POC scoped the full engine at
 3-6+ months); each run reports what it achieved. Inputs: poc/fmod-engine/FINDINGS.md,
 docs/ROADMAP.md.
+Status 2026-12-11: pass 1 done (7 commits on poc/audio, pushed): DLL deserializers read, exact
+layouts byte-exact across all 25 banks, EVIS resolved for all 76, beat sync verified live (menu
+122 BPM, oracle 110 BPM), oracle dumps 987 events, env-gated session tracing live. Blocker:
+scripted clicks do not leave the menu on the host-GL build; click delivery goes to the engine lane
+(feat/engine-fixes). Pass 2 running: TRNB/TRNS + TLNB arrays 1-2, CTRL/CURV modulators, BEFB type
+27 mapping, bus-handle decision, resolver prototype vs oracle, beat engine.
 
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
