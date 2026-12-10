@@ -44,6 +44,7 @@ unchanged by the guard.
 | Per-texture sampler params | Addendum 14: game sets tex5-9 wrap=REPEAT+LINEAR finally on unit0 while sampling happened from unit2 whose per-unit state stayed init CLAMP/NEAREST, flattening negative-U regions (slate band, black slab); sampler params now live on Tex with per-unit fallback; menu matches GL reference (left slope streaks, centre rounded hills, right peaks, no band/slab) |
 | Encoder batching across same-target draws | Addendum 16: consecutive same-target draws reuse one encoder when no pending clear; NOITAFORGE_NOBATCH A/B switch; menu fps 31.9 to 59.0, passes/frame 782 to 1, enc_ms median 17.1 to 14.3; world passes -93%, enc_ms 1.5 vs the 8.33 ms budget; census family and dumps identical, both menu arms 34/34 + 24/24 full |
 | Zero used uniform blob + hoisted attribute setup | Addendum 17: zero_blob clears the used prefix (invariant from gltrans.c:1147-1165); attr_setup hoists draw-invariant per-attribute setup out of the staging loop; STGVERIFY 15,360 draws byte-identical incl. VBO-offset batches; menu enc tail -39% max, staging -37% menu / -59% mean world; NOUNI0/NOHOIST A/B switches; dumps byte-identical |
+| Uncapped bench A/B (flood, 1800 frames) | 2026-12-11, vsync off: Metal 116.6 fps (work 8.34, cpu 4.75, swap 0.03); GL 117.4 fps (work 7.30, cpu 3.99, swap 0.86); both plateau ~120; parity within noise on this scene, Metal swap ~free vs GL ~0.9 ms |
 
 ## Open defects (graded by evidence state)
 
