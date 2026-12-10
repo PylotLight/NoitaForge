@@ -130,7 +130,15 @@ class Program:
         return m == "call" and o in self.noreturn_ops
 
     def decode(self, addr):
-        return next(self.md.disasm(self.img.read(addr, 16), addr, 1))
+        data = self.img.read(addr, 16)
+        it = self.md.disasm(data, addr, 1)
+        try:
+            return next(it)
+        except StopIteration:
+            # The GOG exe carries a few function bodies whose bytes capstone will not decode;
+            # the native engine stubs those functions, so the reference counts them as fails
+            # too instead of crashing the whole survey on the first one.
+            raise Unsupported(f"undecoded {addr:#x}")
 
     def is_func(self, a):
         return a in self.direct_calls or a in self.all_starts
