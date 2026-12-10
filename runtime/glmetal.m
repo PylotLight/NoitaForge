@@ -301,6 +301,7 @@ typedef struct {
     int blend_on, tex2d_on;
     GLenum sf, df, sb, db;
     GLenum eq_rgb, eq_alpha;  // glBlendEquation state
+    GLint unpack_align, unpack_rowlen, unpack_skip_px, unpack_skip_rows;  // glPixelStorei (UNPACK_*)
     GLfloat bcol[4];          // glBlendColor constant
     GLfloat clr[4];
     GLint vp[4];
@@ -490,10 +491,11 @@ static id<MTLRenderPipelineState> pso_for(Prog *p, MTLPixelFormat fmt) {
 static void read_attr(const Arr *a, GLuint buf, GLsizei i, float *d4) {
     d4[0] = d4[1] = d4[2] = 0, d4[3] = 1;
     if (!a->on || a->size < 2) return;
-    const uint8_t *v = (const uint8_t *)a->ptr + (size_t)i * a->stride;
+    GLsizei stride = a->stride ? a->stride : (GLsizei)(a->size * (a->type == GL_UNSIGNED_BYTE ? 1 : 4));  // stride 0 = tightly packed
+    const uint8_t *v = (const uint8_t *)a->ptr + (size_t)i * stride;
     if ((uintptr_t)a->ptr < 0x100000000ull && buf) {
         Buf *b = buf_of(buf);
-        if (b) v = (const uint8_t *)b->b.contents + (uintptr_t)a->ptr + (size_t)i * a->stride;
+        if (b) v = (const uint8_t *)b->b.contents + (uintptr_t)a->ptr + (size_t)i * stride;
     }
     switch (a->size) {
     case 2:
@@ -611,6 +613,9 @@ static void set_viewport(void) {
     [ST.enc setScissorRect:sr];
 }
 
+static int tcprobe_on(void);  // EMBER-TCSTATE probe (defined near glBindTexture)
+static void tc_dump(void);
+
 // H3 fix helpers. Invariant: a slot's staging memory is only reset (used=0, extras dropped)
 // after the CB recorded for that slot has completed. Slots rotate once per frame (ST.cb==nil
 // marks the first draw of a frame, since begin_pass creates the CB and present nils it), so
@@ -661,8 +666,79 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         float *d = st + (size_t)i * 16;
         read_attr(&ST.vao, ST.arr_buf, first + i, d);
         read_attr(&ST.ca, ST.arr_buf, first + i, d + 4);
-        read_attr(&ST.tc[0], ST.arr_buf, first + i, d + 8);
+        // FF (prog 0) texcoords come from the client-active unit's array when enabled (GL fixed-function
+        // generation); translated shaders use units 0/1 strictly. (fg287: tc0/tc1 both off at draw in our
+        // state while GL clearly enabled one — active-unit selection is the divergence.)
+        read_attr(!p && ST.tc[ST.cur_client].on ? &ST.tc[ST.cur_client] : &ST.tc[0], ST.arr_buf, first + i, d + 8);
         read_attr(&ST.tc[1], ST.arr_buf, first + i, d + 12);
+    }
+    if (GLTRACE && ft && ST.cur_fbo == 287) {  // EMBER-FG287 probe: why do draws to fg287 land nothing?
+        static int f4;
+        if ((f4++ % 37) == 0 || count > 1000) {
+            if (count > 1000 && tcprobe_on()) {  // EMBER-TCSTATE: dump ring before big batches (throttled)
+                static int d287;
+                if ((d287++ % 20) == 0) {
+                    fprintf(stderr, "glmetal: tcdump before big fg287 draw n=%d\n", count);
+                    tc_dump();
+                }
+            }
+            fprintf(stderr,
+                    "glmetal: fg287 prog=%u mode=%#x n=%d arr_buf=%u vao(on=%d ptr=%p str=%d) ca(on=%d ptr=%p) "
+                    "tc0(on=%d ptr=%p) tc1(on=%d ptr=%p) sc_on=%d sc=%d,%d,%d,%d mid=(%.1f,%.1f) last=(%.1f,%.1f)\n",
+                    ST.cur_prog, mode, count, ST.arr_buf, ST.vao.on, ST.vao.ptr, ST.vao.stride, ST.ca.on, ST.ca.ptr,
+                    ST.tc[0].on, ST.tc[0].ptr, ST.tc[1].on, ST.tc[1].ptr, ST.sc_on, ST.sc[0], ST.sc[1], ST.sc[2], ST.sc[3],
+                    count > 2 ? st[(size_t)(count / 2) * 16] : 0, count > 2 ? st[(size_t)(count / 2) * 16 + 1] : 0,
+                    count > 3 ? st[(size_t)(count - 4) * 16] : 0, count > 3 ? st[(size_t)(count - 4) * 16 + 1] : 0);
+            if (p)
+                for (int i = 0; i < p->ir.n_uniforms; i++)
+                    if (p->ir.uniforms[i].type == TY_SAMP) {
+                        GLuint bt = ST.tex_bind[p->usamp[p->ir.uniforms[i].loc]];
+                        Tex *tt = tex_of(bt);
+                        fprintf(stderr, "glmetal: fg287 samp slot=%d unit=%d texid=%u rec=%dx%d\n",
+                                p->ir.uniforms[i].slot, p->usamp[p->ir.uniforms[i].loc], bt, tt ? tt->w : 0,
+                                tt ? tt->h : 0);
+                    }
+            else
+                fprintf(stderr, "glmetal: fg287 FF unit0tex=%u cur_bind=%u curtex=%u\n", ST.tex_bind[0], ST.cur_bind,
+                        ST.tex_bind[ST.cur_bind]);
+        }
+    }
+    if (GLTRACE && p && p->id == 24) {  // EMBER-TCSTATE probe: prog24 layer draws (stars/parallax) — UV range + tc state + blend
+        static int p24n;
+        if ((p24n++ % 37) == 0) {
+            float umin0 = 1e30f, umax0 = -1e30f, umin1 = 1e30f, umax1 = -1e30f, camin = 1e30f, camax = -1e30f;
+            for (GLsizei i = 0; i < count; i++) {
+                float u0 = st[(size_t)i * 16 + 8], v0 = st[(size_t)i * 16 + 9];
+                if (u0 < umin0) umin0 = u0;
+                if (u0 > umax0) umax0 = u0;
+                if (v0 < umin1) umin1 = v0;
+                if (v0 > umax1) umax1 = v0;
+                float ca = st[(size_t)i * 16 + 7];
+                if (ca < camin) camin = ca;
+                if (ca > camax) camax = ca;
+            }
+            const char *snm = "?";
+            GLuint stx = 0;
+            int sunit = -1;
+            for (int i = 0; i < p->ir.n_uniforms; i++)
+                if (p->ir.uniforms[i].type == TY_SAMP) {
+                    snm = p->ir.uniforms[i].name;
+                    sunit = p->usamp[p->ir.uniforms[i].loc];
+                    stx = ST.tex_bind[sunit];
+                    break;
+                }
+            Tex *stt = tex_of(stx);
+            fprintf(stderr,
+                    "glmetal: prog24layer fbo=%u n=%d samp=%s unit=%d texid=%u rec=%dx%d uv0=[%.3f..%.3f]x[%.3f..%.3f] "
+                    "tc0.on=%d tc1.on=%d cur_client=%d blend_on=%d sf=%#x df=%#x sb=%#x db=%#x eq=%#x/%#x "
+                    "sampstate(min=%#x mag=%#x ws=%#x wt=%#x) colA=[%.3f..%.3f]\n",
+                    ST.cur_fbo, count, snm, sunit, stx, stt ? stt->w : 0, stt ? stt->h : 0, umin0, umax0, umin1, umax1,
+                    ST.tc[0].on, ST.tc[1].on, ST.cur_client, ST.blend_on, ST.sf, ST.df, ST.sb, ST.db, ST.eq_rgb, ST.eq_alpha,
+                    sunit >= 0 ? ST.minf[sunit] : 0, sunit >= 0 ? ST.magf[sunit] : 0, sunit >= 0 ? ST.ws[sunit] : 0,
+                    sunit >= 0 ? ST.wt[sunit] : 0, camin, camax);
+            static int p24d;
+            if (tcprobe_on() && p24d++ < 3) tc_dump();
+        }
     }
     static int dn;
     if (GLTRACE && (dn++ % 499) == 0) {  // EMBER-FIX probe: sampled trace (was first-24-ever, expires long before menu)
@@ -708,12 +784,16 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         }
         memcpy((char *)vb + p->ir.off_proj, ST.proj, 64);
         memcpy((char *)vb + p->ir.off_mv, ST.mv, 64);
-        // (No proj row-1 flip: set_viewport's Y conversion + Metal's viewport transform already
-        // map GL NDC y-up onto the framebuffer; flipping here double-flipped translated draws
-        // vertically vs the FF path — verified by the ember-flip acceptance probe.)
+        // FBO targets only: flip proj row-1 at write time so framebuffer storage is GL-ordered
+        // (memory row 0 = image bottom). Render-target textures then sample correctly with
+        // unchanged GL UVs at every hop (prog204/mids/FF composite); drawable draws and uploaded
+        // textures are unaffected. (Former unconditional flip here was wrong: it flipped those too.)
+        if (ft)
+            for (int c = 0; c < 4; c++) *(float *)((char *)vb + p->ir.off_proj + c * 16 + 4) *= -1;
     } else {
         memcpy(vb, ST.proj, 64);
         memcpy(vb + 16, ST.mv, 64);  // vb is float*: +16 floats = 64 bytes = offsetof(u_mv). Correct as-is (unlike the IR byte-offset H1 above).
+        if (ft) vb[1] = -vb[1], vb[5] = -vb[5], vb[9] = -vb[9], vb[13] = -vb[13];  // FBO write flip, as above
     }
     [ST.enc setVertexBytes:vb length:vsz atIndex:1];
     set_viewport();
@@ -786,7 +866,7 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
             if (ST.tex_bind[0])
                 for (int i = 0; i < TSLOTS; i++)
                     if (TB.fbo[i].id && TB.fbo[i].tex == ST.tex_bind[0]) { isfbo = TB.fbo[i].id; break; }
-            if (GLTRACE && (isfbo || ST.tex_bind[ST.cur_bind] != ST.tex_bind[0]) && (ffn++ % 97) == 0)
+            if (GLTRACE && (isfbo || ST.tex_bind[ST.cur_bind] != ST.tex_bind[0] || ST.cur_fbo == 287) && (ffn++ % 37) == 0)
                 fprintf(stderr, "glmetal: ffsamp cur_bind=%d unit0tex=%u unitcurtex=%u fbo0=%d target_fbo=%u\n",
                         ST.cur_bind, ST.tex_bind[0], ST.tex_bind[ST.cur_bind], isfbo, ST.cur_fbo);
         }
@@ -899,6 +979,7 @@ int gl_metal_init(void) {
     for (int i = 0; i < MAXUNITS; i++) ST.minf[i] = ST.magf[i] = GL_NEAREST, ST.ws[i] = ST.wt[i] = GL_CLAMP_TO_EDGE;
     ST.sf = GL_ONE, ST.df = GL_ZERO, ST.sb = GL_ONE, ST.db = GL_ZERO;
     ST.eq_rgb = ST.eq_alpha = GL_FUNC_ADD;  // bcol zero-initialised (static ST)
+    ST.unpack_align = 4;                    // GL defaults: alignment 4, row_length/skip 0
     ST.clr[0] = ST.clr[1] = ST.clr[2] = 0, ST.clr[3] = 1;
     ST.vp[2] = ST.vp[3] = 0;
     ST.sc[2] = 1280, ST.sc[3] = 720;  // GL default scissor box; unused while sc_on=0
@@ -959,7 +1040,8 @@ void gl_metal_present(void) {
         static const char *ddir;
         static int dcount;
         if (!ddir) ddir = getenv("NOITAFORGE_FBODUMP");
-        if (ddir && gl_probe_fbo_draws >= 2000 && dcount < 12) {
+        static int pcnt;  // EMBER-POSTCHAIN probe ext: also dump on a present-count cadence (menu-only runs may have <2000 FBO draws)
+        if (ddir && (gl_probe_fbo_draws >= 2000 || (pcnt++ % 600) == 0) && dcount < 12) {
             gl_probe_fbo_draws = 0;
             [ST.cb waitUntilCompleted];
             for (int i = 0; i < TSLOTS; i++) {
@@ -972,11 +1054,13 @@ void gl_metal_present(void) {
                 uint8_t *buf = malloc(tw * th * 4);
                 if (!buf) continue;
                 [t->t getBytes:buf bytesPerRow:tw * 4 fromRegion:MTLRegionMake2D(0, 0, tw, th) mipmapLevel:0];
-                double mean = 0;
-                long nz = 0, tot = 0;
+                double mean = 0, meanA = 0;
+                long nz = 0, nzA = 0, tot = 0;
                 for (NSUInteger k = 0; k < tw * th; k += 16) {
                     mean += buf[k * 4];
+                    meanA += buf[k * 4 + 3];
                     if (buf[k * 4] || buf[k * 4 + 1] || buf[k * 4 + 2]) nz++;
+                    if (buf[k * 4 + 3]) nzA++;
                     tot++;
                 }
                 char path[1024];
@@ -991,9 +1075,42 @@ void gl_metal_present(void) {
                     fclose(pf);
                 }
                 fprintf(stderr,
-                        "glmetal: fbodump d%d fbo=%u tex=%u rec=%dx%d actual=%lux%lu meanR=%.1f nzfrac=%.3f\n",
+                        "glmetal: fbodump d%d fbo=%u tex=%u rec=%dx%d actual=%lux%lu meanR=%.1f nzfrac=%.3f meanA=%.1f nzfracA=%.3f\n",
                         dcount, f->id, f->tex, t->w, t->h, (unsigned long)tw, (unsigned long)th, tot ? mean / tot : 0,
-                        tot ? (double)nz / tot : 0);
+                        tot ? (double)nz / tot : 0, tot ? meanA / tot : 0, tot ? (double)nzA / tot : 0);
+                free(buf);
+            }
+            for (int i = 0; i < TSLOTS; i++) {  // EMBER-POSTCHAIN probe ext: dump large regular textures (star layers)
+                Tex *t = &TB.tex[i];
+                if (!t->id || !t->t || t->w < 800 || t->h < 256) continue;
+                NSUInteger tw = t->t.width, th = t->t.height;
+                if (!tw || !th || tw > 2048 || th > 2048) continue;
+                uint8_t *buf = malloc(tw * th * 4);
+                if (!buf) continue;
+                [t->t getBytes:buf bytesPerRow:tw * 4 fromRegion:MTLRegionMake2D(0, 0, tw, th) mipmapLevel:0];
+                double meanR = 0, meanA = 0;
+                long nzR = 0, nzA = 0, tot = 0;
+                for (NSUInteger k = 0; k < tw * th; k += 16) {
+                    meanR += buf[k * 4];
+                    meanA += buf[k * 4 + 3];
+                    if (buf[k * 4] || buf[k * 4 + 1] || buf[k * 4 + 2]) nzR++;
+                    if (buf[k * 4 + 3]) nzA++;
+                    tot++;
+                }
+                char path[1024];
+                snprintf(path, sizeof path, "%s/tex%u_d%d.ppm", ddir, t->id, dcount);
+                FILE *pf = fopen(path, "wb");
+                if (pf) {
+                    fprintf(pf, "P6\n%lu %lu\n255\n", (unsigned long)tw, (unsigned long)th);
+                    for (NSUInteger k = 0; k < tw * th; k++) {
+                        uint8_t rgb[3] = {buf[k * 4], buf[k * 4 + 1], buf[k * 4 + 2]};
+                        fwrite(rgb, 1, 3, pf);
+                    }
+                    fclose(pf);
+                }
+                fprintf(stderr, "glmetal: texdump d%d tex=%u rec=%dx%d actual=%lux%lu meanR=%.1f nzRGB=%.3f meanA=%.1f nzA=%.3f\n",
+                        dcount, t->id, t->w, t->h, (unsigned long)tw, (unsigned long)th, tot ? meanR / tot : 0,
+                        tot ? (double)nzR / tot : 0, tot ? meanA / tot : 0, tot ? (double)nzA / tot : 0);
                 free(buf);
             }
             dcount++;
@@ -1119,6 +1236,23 @@ static void tex_upload(Tex *t, GLsizei w, GLsizei h, const uint8_t *px, GLint xo
     uint8_t *flip = malloc((size_t)w * h * 4);
     if (!flip) return;
     if (px) {
+        static int upn;  // EMBER-POSTCHAIN probe: per-channel upload stats (incl. alpha) for large textures
+        if (GLTRACE && w >= 256 && upn++ < 200) {
+            double m[4] = {0};
+            long nzc[4] = {0};
+            long tot = 0;
+            for (size_t k = 0; k < (size_t)w * h; k += 64) {
+                for (int c = 0; c < 4; c++)
+                    m[c] += px[k * 4 + c], nzc[c] += px[k * 4 + c] != 0;
+                tot++;
+            }
+            fprintf(stderr,
+                    "glmetal: texupload %dx%d sub=%d align=%d rowlen=%d skippx=%d skiprows=%d "
+                    "mean=%.1f,%.1f,%.1f,%.1f nzfrac=%.3f,%.3f,%.3f,%.3f\n",
+                    w, h, sub, ST.unpack_align, ST.unpack_rowlen, ST.unpack_skip_px, ST.unpack_skip_rows, tot ? m[0] / tot : 0,
+                    tot ? m[1] / tot : 0, tot ? m[2] / tot : 0, tot ? m[3] / tot : 0, tot ? (double)nzc[0] / tot : 0,
+                    tot ? (double)nzc[1] / tot : 0, tot ? (double)nzc[2] / tot : 0, tot ? (double)nzc[3] / tot : 0);
+        }
         // No row flip (ember-texflip A/B): shaders pass GL UVs unchanged to Metal samplers, where
         // v=1 is the last memory row — so memory row 0 must hold GL data row 0. Flipping here made
         // sampled content upside-down within correctly placed quads (logo/buttons/text).
@@ -1205,9 +1339,41 @@ void glDisable(GLenum c) {
     }
     p_glDisable(c);
 }
+// EMBER-TCSTATE probe: ring buffer of client-state calls, dumped around big fg287 batches.
+// Kinds: 0 enableClient(a=cap) 1 disableClient(a) 2 clientActive(a=resolved cur) 3 texCoordPtr(a=unit,b=stride,p=ptr)
+//        4 vertexPtr(a=size,b=stride,p) 5 colorPtr 6 bindTexture(a=unit,b=id) 7 activeTexture(a=resolved cur_bind)
+static int tcprobe_on(void) {
+    static int v = -1;
+    if (v < 0) v = getenv("NOITAFORGE_TCLOG") != NULL;
+    return v;
+}
+typedef struct {
+    int seq, kind, a, b;
+    const void *p;
+    int cur, tc0, tc1, vao, ca;
+    unsigned bind;
+} TcEv;
+static TcEv tc_ring[4096];
+static int tc_seq, tc_head;
+static void tc_log(int kind, int a, int b, const void *p) {
+    if (!tcprobe_on()) return;
+    TcEv *e = &tc_ring[tc_head & 4095];
+    tc_head++;
+    *e = (TcEv){tc_seq++, kind, a, b, p, ST.cur_client, ST.tc[0].on, ST.tc[1].on, ST.vao.on, ST.ca.on, ST.arr_buf};
+}
+static void tc_dump(void) {
+    int n = tc_head < 4096 ? tc_head : 4096;
+    for (int i = tc_head - n; i < tc_head; i++) {
+        TcEv *e = &tc_ring[i & 4095];
+        fprintf(stderr, "glmetal: tcev seq=%d kind=%d a=%d b=%d p=%p cur=%d tc=%d,%d vao=%d ca=%d bind=%u\n", e->seq,
+                e->kind, e->a, e->b, e->p, e->cur, e->tc0, e->tc1, e->vao, e->ca, e->bind);
+    }
+}
+
 void glBindTexture(GLenum t, GLuint id) {
     if (gl_backend_metal) {
         ST.tex_bind[ST.cur_bind] = id;
+        tc_log(6, ST.cur_bind, (int)id, NULL);
         return;
     }
     p_glBindTexture(t, id);
@@ -1281,6 +1447,7 @@ void glDeleteTextures(GLsizei n, const GLuint *ids) {
 void glActiveTexture(GLenum u) {
     if (gl_backend_metal) {
         ST.cur_bind = (GLenum)(u - GL_TEXTURE0) < MAXUNITS ? u - GL_TEXTURE0 : 0;
+        tc_log(7, ST.cur_bind, 0, NULL);
         return;
     }
     p_glActiveTexture(u);
@@ -1288,6 +1455,11 @@ void glActiveTexture(GLenum u) {
 void glClientActiveTexture(GLenum u) {
     if (gl_backend_metal) {
         ST.cur_client = u - GL_TEXTURE0 < MAXUNITS ? u - GL_TEXTURE0 : 0;
+        tc_log(2, ST.cur_client, 0, NULL);
+        static int cc;  // EMBER-FG287 probe: client-state call sequence (sampled)
+        if (GLTRACE && (cc++ % 37) == 0)
+            fprintf(stderr, "glmetal: clientActive u=%#x -> cur=%d tc0.on=%d tc1.on=%d\n", u, ST.cur_client, ST.tc[0].on,
+                    ST.tc[1].on);
         return;
     }
     p_glClientActiveTexture(u);
@@ -1297,6 +1469,11 @@ void glEnableClientState(GLenum a) {
         if (a == GL_VERTEX_ARRAY) ST.vao.on = 1;
         else if (a == GL_COLOR_ARRAY) ST.ca.on = 1;
         else if (a == GL_TEXTURE_COORD_ARRAY) ST.tc[ST.cur_client].on = 1;
+        tc_log(0, (int)a, 0, NULL);
+        static int ec;  // EMBER-FG287 probe
+        if (GLTRACE && (ec++ % 37) == 0)
+            fprintf(stderr, "glmetal: enableClient %#x cur=%d tc0.on=%d tc1.on=%d vao=%d ca=%d\n", a, ST.cur_client,
+                    ST.tc[0].on, ST.tc[1].on, ST.vao.on, ST.ca.on);
         return;
     }
     p_glEnableClientState(a);
@@ -1306,6 +1483,11 @@ void glDisableClientState(GLenum a) {
         if (a == GL_VERTEX_ARRAY) ST.vao.on = 0;
         else if (a == GL_COLOR_ARRAY) ST.ca.on = 0;
         else if (a == GL_TEXTURE_COORD_ARRAY) ST.tc[ST.cur_client].on = 0;
+        tc_log(1, (int)a, 0, NULL);
+        static int dc;  // EMBER-FG287 probe
+        if (GLTRACE && (dc++ % 37) == 0)
+            fprintf(stderr, "glmetal: disableClient %#x cur=%d tc0.on=%d tc1.on=%d vao=%d ca=%d\n", a, ST.cur_client,
+                    ST.tc[0].on, ST.tc[1].on, ST.vao.on, ST.ca.on);
         return;
     }
     p_glDisableClientState(a);
@@ -1313,6 +1495,10 @@ void glDisableClientState(GLenum a) {
 void glVertexPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
     if (gl_backend_metal) {
         ST.vao = (Arr){s, ty, st, p, ST.vao.on};
+        tc_log(4, s, st, p);
+        static int pv;  // EMBER-FG287 probe: spec-time binding snapshot (sampled)
+        if (GLTRACE && (pv++ % 997) == 0)
+            fprintf(stderr, "glmetal: ptrspec vertex size=%d ty=%#x stride=%d ptr=%p bind=%u\n", s, ty, st, p, ST.arr_buf);
         return;
     }
     p_glVertexPointer(s, ty, st, p);
@@ -1320,6 +1506,10 @@ void glVertexPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
 void glColorPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
     if (gl_backend_metal) {
         ST.ca = (Arr){s, ty, st, p, ST.ca.on};
+        tc_log(5, s, st, p);
+        static int pc;  // EMBER-FG287 probe
+        if (GLTRACE && (pc++ % 997) == 0)
+            fprintf(stderr, "glmetal: ptrspec color size=%d ty=%#x stride=%d ptr=%p bind=%u\n", s, ty, st, p, ST.arr_buf);
         return;
     }
     p_glColorPointer(s, ty, st, p);
@@ -1327,6 +1517,11 @@ void glColorPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
 void glTexCoordPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
     if (gl_backend_metal) {
         ST.tc[ST.cur_client] = (Arr){s, ty, st, p, ST.tc[ST.cur_client].on};
+        tc_log(3, ST.cur_client, st, p);
+        static int pt;  // EMBER-FG287 probe
+        if (GLTRACE && (pt++ % 997) == 0)
+            fprintf(stderr, "glmetal: ptrspec tc%u size=%d ty=%#x stride=%d ptr=%p bind=%u\n", ST.cur_client, s, ty, st, p,
+                    ST.arr_buf);
         return;
     }
     p_glTexCoordPointer(s, ty, st, p);
@@ -1848,7 +2043,18 @@ void glGetPointerv(GLenum pn, void **out) {
     p_glGetPointerv(pn, out);
 }
 void glPixelStorei(GLenum pn, GLint v) {
-    if (gl_backend_metal) { STUB_LOG(glPixelStorei); return; }
+    if (gl_backend_metal) {
+        switch (pn) {  // EMBER-POSTCHAIN: track unpack state (applied in tex_upload when proven needed)
+        case GL_UNPACK_ALIGNMENT: ST.unpack_align = v; break;
+        case GL_UNPACK_ROW_LENGTH: ST.unpack_rowlen = v; break;
+        case GL_UNPACK_SKIP_PIXELS: ST.unpack_skip_px = v; break;
+        case GL_UNPACK_SKIP_ROWS: ST.unpack_skip_rows = v; break;
+        default: STUB_LOG(glPixelStorei); return;
+        }
+        static int psn;
+        if (GLTRACE && psn++ < 200) fprintf(stderr, "glmetal: glPixelStorei pn=%#x v=%d align=%d rowlen=%d skippx=%d skiprows=%d\n", pn, v, ST.unpack_align, ST.unpack_rowlen, ST.unpack_skip_px, ST.unpack_skip_rows);
+        return;
+    }
     p_glPixelStorei(pn, v);
 }
 void glPixelStoref(GLenum pn, GLfloat v) {
