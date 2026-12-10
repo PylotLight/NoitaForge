@@ -347,3 +347,14 @@ Interleaved A/B, Steam exe, same runtime, n=2-3: flood and heavy work/fps flat
 to +0.2%. One heavy session showed cpu -3.4% with clean ranges; a fresh n=3
 reproduction did not (both sides ~6.2 ms, overlapping) -- a session outlier, not
 a win. Roundrobin stays the default; `--chunking contiguous` stays available.
+
+## Coverage split: the parity reference covers the Steam image (2026-12-10)
+
+The Python parity reference (tools/survey.py, lift.py) lifts the GOG exe to 5.8%
+(mostly "jump outside body": the reference's body walker and image mapping do not
+match the GOG layout), while the native engine lifts both images fully (100,216
+Steam / 100,129 GOG functions). The gate -- survey and difftest are reference-based
+-- therefore runs against the Steam install; the GOG route is verified end to end
+on its own: innoextract unpack, pinned check, rebuild from the GOG exe, launch to
+the menu, and a 1800-frame perfbench run. If GOG parity ever matters, the fix
+belongs in the reference's image mapping, not in the engine.
