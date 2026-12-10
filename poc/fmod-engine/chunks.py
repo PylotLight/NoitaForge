@@ -312,6 +312,38 @@ def parse_prmb(body):
             'f5': floats[5]}
 
 
+def parse_trnb(body):
+    """TRNB body (DLL reader 0x100863e0, fmt 135): track GUID, segment marker
+    GUID, two u32s (both zero on parameter-gated segment tracks, both equal
+    to the segment end sample on the long track), tagged tail (parameter
+    condition on gated tracks: tag 17 parameter GUID, then tag&0xff == 32
+    float range), enum<=2 plus u32, f32 (100.0 in every Noita track), and a
+    version-gated u32 (>=0x7f). The sibling TRTL chunk is always empty in
+    Noita (541/541), so this parser covers the 60- and 92-byte bodies."""
+    o = 0
+    r = {}
+    r['own_guid'], o = guid16(body, o)            # 0x00 track GUID
+    r['marker_guid'], o = guid16(body, o)         # 0x10 segment-start marker
+    r['u_a'], o = u32(body, o)                    # 0x20
+    r['u_b'], o = u32(body, o)                    # 0x24
+    r['tail'], o = parse_tagged(body, o)          # 0x28 tagged condition
+    r['enum'], o = u32(body, o)                   # <=2 (validated 0x100820e0)
+    r['u_next'], o = u32(body, o)
+    r['f'], o = f32(body, o)
+    r['u_gated'], o = u32(body, o)                # >=0x7f (0x1008e3c0)
+    if o != len(body):
+        raise ValueError('TRNB misaligned: consumed %d of %d' % (o, len(body)))
+    return r
+
+
+def parse_trtl(body):
+    """TRTL body: always empty in Noita (the DLL reader only parses its
+    sub-object when the chunk is nonempty or fmt < 0x44)."""
+    if body:
+        raise ValueError('TRTL nonempty: %d bytes' % len(body))
+    return []
+
+
 def _lists(data, bank, section, list_type):
     """Yield (offset, {fourcc: [body,...]}) for LIST<list_type> items."""
     for p0, sz0 in bank['sections'].get(section, []):
@@ -359,8 +391,21 @@ def cmd_check(args):
                 note('PMEF', path, lambda ch=ch: parse_pmef(ch[b'PMEF'][0]))
         for _, ch in _lists(data, bank, 'LISTPRMS', b'PARM'):
             note('PRMB', path, lambda ch=ch: parse_prmb(ch[b'PRMB'][0]))
+        for p0, sz0 in bank['sections'].get('LISTTLNS', []):
+            for p, cid, s, typ in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+                if cid != b'LIST' or typ != b'TMLN':
+                    continue
+                for q, c2, s2, t2 in fsb5lib.walk_chunks(data, p + 12, p + 8 + s):
+                    if c2 == b'LIST' and t2 == b'TRNS':
+                        for q3, c3, s3, t3 in fsb5lib.walk_chunks(data, q + 12, q + 8 + s2):
+                            if c3 == b'LIST' and t3 == b'TRAN':
+                                for q4, c4, s4, _ in fsb5lib.walk_chunks(data, q3 + 12, q3 + 8 + s3):
+                                    if c4 == b'TRNB':
+                                        note('TRNB', path, lambda b=data[q4 + 8:q4 + 8 + s4]: parse_trnb(b))
+                                    elif c4 == b'TRTL':
+                                        note('TRTL', path, lambda b=data[q4 + 8:q4 + 8 + s4]: parse_trtl(b))
     for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB',
-                 'PMLB', 'CTRO', 'BEFB', 'PMEF', 'PRMB'):
+                 'PMLB', 'CTRO', 'BEFB', 'PMEF', 'PRMB', 'TRNB', 'TRTL'):
         print('%-10s ok=%-6d err=%d' % (kind, stats[(kind, 'ok')],
                                         stats[(kind, 'err')]))
     for b in bad:
