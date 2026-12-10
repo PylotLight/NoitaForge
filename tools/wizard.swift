@@ -350,16 +350,19 @@ func installFmod(_ dmg: String) -> Bool {
     }
     let hdr = (try? String(contentsOfFile: DST + "/inc/fmod_common.h", encoding: .utf8)) ?? ""
     var version = ""
-    for line in hdr.split(separator: "\n") where line.hasPrefix("#define FMOD_VERSION 0x") {
-        version = String(line.dropFirst("#define FMOD_VERSION 0x".count)).trimmingCharacters(in: .whitespaces)
+    // the header pads the value with spaces and trails a comment; take the hex token, not a fixed prefix
+    for line in hdr.split(separator: "\n") where line.hasPrefix("#define FMOD_VERSION") {
+        let toks = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard let v = toks.first(where: { $0.hasPrefix("0x") }) else { continue }
+        version = String(v.dropFirst(2).prefix { $0.isHexDigit })
     }
-    guard version.count == 6, version.hasPrefix("000201") else {
+    guard version.count == 8, version.hasPrefix("000201") else {
         say("FMOD_VERSION 0x\(version): expected 2.01.x (0x000201xx)")
         return false
     }
     for lib in ["libfmod.dylib", "libfmodstudio.dylib"] {
         let arch = run(["/usr/bin/lipo", "-archs", DST + "/lib/" + lib]).out
-        guard arch.split(separator: " ").contains("arm64") else { say("\(lib) has no arm64 slice"); return false }
+        guard arch.split(whereSeparator: { $0.isWhitespace }).contains("arm64") else { say("\(lib) has no arm64 slice"); return false }
     }
     say("FMOD 0x\(version): \(dmg) -> \(DST)")
     return true
