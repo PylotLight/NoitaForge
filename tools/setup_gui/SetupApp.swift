@@ -470,17 +470,9 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.flowH = $0 }
             }
-            .frame(height: min(s.flowH, s.flowCap))
+            .frame(minHeight: 80, maxHeight: min(s.flowH, s.flowCap))
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.regionH = $0 }
             VStack(alignment: .leading, spacing: 4) {
-                if s.running && !s.cardPending {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text("working…").font(.system(size: 11))
-                        Spacer()
-                        Text(s.elapsedString()).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
-                    }
-                }
                 if let bp = s.buildProg, s.running, s.statuses["build"] == "running", !s.cardPending {
                     ProgressView(value: bp)
                     Text(s.buildStage)
@@ -489,7 +481,8 @@ struct ContentView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(minHeight: s.cardPending ? 0 : 46, alignment: .top)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: s.cardPending ? 0 : 28, alignment: .top)
             if !s.running {
                 VStack(spacing: 6) {
                     if s.setupComplete {
@@ -529,9 +522,14 @@ struct ContentView: View {
                 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.pinnedH = $0 }
             }
-            HStack {
+            HStack(spacing: 8) {
                 if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
-                    Text("v\(v)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+                    Text(build.isEmpty || build == "1" || build == v ? "v\(v)" : "v\(v) · \(build)")
+                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
+                }
+                if s.running && !s.elapsedString().isEmpty {
+                    Text(s.elapsedString()).font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
                 }
                 Spacer()
                 Button(action: { s.showLog.toggle() }) {

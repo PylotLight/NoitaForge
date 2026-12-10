@@ -178,6 +178,11 @@ if [ $SETUP = 1 ]; then
     fi
 fi
 
+# the setup window's footer shows this: release tag as the version, commit as the build
+TAG=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')
+[ -n "$TAG" ] || TAG=0
+COMMIT=$(git rev-parse --short HEAD)
+
 cat >"$C/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -189,8 +194,8 @@ cat >"$C/Info.plist" <<EOF
     <key>CFBundleIconFile</key><string>NoitaForge</string>
     <key>CFBundleDisplayName</key><string>NoitaForge</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>$(git rev-parse --short HEAD)</string>
-    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>$TAG</string>
+    <key>CFBundleVersion</key><string>$COMMIT</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.games</string>
     <key>NSHighResolutionCapable</key><true/>
