@@ -1608,3 +1608,226 @@ permanently); no consumer hunt was run.
    send-level oracle check (audio-domain probe with a loud
    music event).
 
+## Pass 8 (2026-12-11, poc/audio)
+
+Step 0 merged `origin/main` (411d235: scripted-click parse fix,
+engine crash/thunk/msvcr120 fixes, docs) as 6e10f8c. One conflict,
+`tools/build_all.py`: union of the LAUNCHER lists (`crash.c` from
+main plus `fmod_native`/`fmodbank`/`fsb5`/`stb_vorbis` from
+poc/audio); `engine/build.swift` auto-merged the same union and
+`tools/check.sh` took main's click-delivery gate assertion.
+Click verification on a started-once scratch save (host-GL build,
+canonical `20:639,352;27:445,250`): `[input] guest polled press`
+for both clicks and the trace leaves the menu within seconds
+(`ui/button_click`, `music/menu/loading04`, ambience, materials,
+player events; 312k trace lines in 70 s vs 43k menu-only) - the
+pass-1 click blockage is gone.
+
+Commits this pass: f771b22 (callbacks), e50f6b6 (GBUS AHDSR),
+98c7a5d (release sound-stopped), 9581a6c (duck send dB),
+e69e287 (marker-param starts), 1c191dd (pitch/rate resampling),
+c5af449 (snapshot DSP stage). nativetest 59/59 in banks and table
+modes (ASan/UBSan clean), fmodtest 50/50 in FMOD_REAL_HEADERS
+mode, parser parity 23,577 records / 0 mismatches, engine build
+100,216 functions link clean.
+
+### 1. Live scenarios 2-5 (native vs fmod)
+
+Scripted sessions on fresh copies of a started-once scratch save,
+same click scripts per pair, `pgrep -x noitaforge` checked before
+every run (stood down twice for other lanes). Two environment
+notes: the machine slept through one pair (monotonic/SDL clocks
+pause during sleep while the wall timeout kept running -
+`caffeinate -i` wrapped thereafter), and the owner's real mouse
+appears in the `[input]` logs (motions, occasional presses) -
+scripted pushes are logged separately and are unaffected.
+
+Scenario 3 (cast clicks every 6 s in-game, 110 s): the cleanest
+pair. FMOD: 49 events started-ok, 43 distinct started, 16 params,
+52 beats, markers 2. Native: 55 / 49 / 17 / 52 / 0-at-the-time
+(marker start landed later this pass, section 2 note). Native's
+started set is a superset (only-native: miner death, glass_potion
+destroy, jetpack, jump/land gravel, game_paused; only-FMOD: none);
+the runs diverge stochastically (different seeds), so this is an
+exercised-subset comparison, not a diff. Params exercised are
+nearly identical (intensity, lowpass, heavy_intensity, speed,
+hills/temple/desert/cave, altitude_normalized, rain(_pan),
+sky_light, size, intensity2, liquid_amount; startN differs by
+timing). Beats: 52 = 52 with 42 common (event, position) pairs -
+the menu segment beat-for-beat identical, in-game divergence
+after. Callbacks in the native cast trace: CREATED 320,
+STARTING/STARTED 320/320, STOPPED 258, DESTROYED 258,
+SOUND_PLAYED 353, SOUND_STOPPED 214 (FMOD: 236/233/233/208/211,
+1789/1742, plus START_FAILED x3 native never emits). The native
+sound-callback shortfall tracks the 64-voice cap (most concurrent
+material/explosion voices never spawn) plus pos-vs-render clock
+drift; callback *kinds* now match at every site exercised.
+
+Scenario 2+5 (spawn idle, quit at 200 game-seconds): FMOD run
+577k lines (144 s game span; sleep-interrupted, still valid game
+time), native 469k lines clean. Exercised union is the published
+corpus: 101 FMOD events-ok / 60 native (different in-game
+trajectories - the FMOD run's player fell into post-spawn terrain
+with new_biome/pickup/wand/jetpack/damage events the idle native
+run never reached), 17/16 params with near-identical ranges
+(intensity to 2.84, speed to 3.08, size to 40, energy to 0.38 in
+the FMOD run's longer music segment), menu beats again the 42
+common pairs. Neither run activated underwater (scenario 4 stays
+unexercised: clicks alone cannot walk/dive - `sdl2.c` scripts
+mouse only, no keyboard - so swimming is unreachable scripted;
+fx_underwater as an instance and its intensity seeks are
+exercised at spawn). Music transitions beyond the menu->mountain
+segment (51 beats on mountain/enter in the FMOD idle run) were
+not reached in either run; idle-in-first-biome bounds scenario 5
+to that segment plus menu/loading beats.
+
+### 2. CREATED / SOUND_PLAYED / SOUND_STOPPED (item 2 of the brief)
+
+Bridge struct verified against the oracle first: a C probe
+against real FMOD 2.01.05 (NOSOUND_NRT and NOSOUND) shows the
+SOUND_PLAYED/SOUND_STOPPED parameters do not match the public
+`FMOD_STUDIO_SOUND_INFO` layout at the base offset (vtable-like
+garbage under SDK offsets, `cbsize` nonsense, name pointing into
+code), and the guest demonstrably ignores the fields - it ran
+live for many sessions receiving NULL from the bridge. The bridge
+therefore passes a valid zeroed 156-byte guest-layout struct
+(name = interned string, mode, zeroed exinfo, subsoundindex), and
+marshals the native backend's fields field-by-field (`intern()`).
+
+Native backend: CREATED fires at the first Update after a
+callback is registered (oracle-probed order: create, setCallback,
+update -> CREATED; live trace agrees). Per voice, SOUND_PLAYED
+fires when the timeline position crosses the clip start
+(between STARTING and STARTED for pos-0 clips, oracle order) with
+the FSB sample name, CREATESAMPLE mode and subsoundindex = sample
+index; SOUND_STOPPED fires at clip end, instance stop, AHDSR
+release completion, restart, and - oracle-probed last pass item -
+on Release mid-playback (per sounding clip, before DESTROYED, no
+STOPPED). Flags mark before firing (reentrancy-safe). Clips
+already past their window at a forward seek stay silent.
+Harness: button_click lifecycle counts exact (created/played/
+stopped/destroyed, stop- and release-mid-clip, mask filtering),
+soundinfo `button_click_soft / 0x100 / 19`.
+
+Marker gap from section 1 closed here too: oracle probe pinned
+that a marker-named parameter at maximum *before* Start sets the
+initial timeline position (post-start sets do not seek; 0.5 does
+not). `ei_start` now applies it (cursor resync keeps the marker
+itself firing, voice windows shift by the initial position).
+Loading04 start2 in the harness: marker at 13400 ms, first beat
+bar 4 beat 2 at 13666 ms - identical to the live FMOD trace.
+
+### 3. Pitch (key 4) and rate/seek-speed (key 1) (item 3)
+
+Bank census (TSV): key 1 has 858 PROP records (697 MODB type-1,
+180 with CTRLs of which 157 param-linked, curves output [-1, 1]);
+key 4 has 224 (all CTRL, 184 param-linked, curves [0, 1], identity
+MAP). Voices now carry a fractional source position with linear
+interpolation (rate 1 reproduces the pass-5 1:1 copy bit-exactly).
+Factors follow the pass-7 dispatcher pin: pitch multiplies
+controller values (combine 4, MAP scale 1 on the identity MAP);
+rate adds controller deltas minus MAP-forward(0) plus MODB type-1
+values scaled by MAP range/100 (2/100 on the rate MAP). Parameter
+factors compute per Update into per-clip arrays; timeline-input
+factors evaluate per render block like key-0 timeline gains.
+Seeks adjust the fractional position (forward: by delta*rate;
+backward: producer resync as before).
+
+Proof: `animals/boss_centipede/open_mouth` (single clip, MODB
+float 20.0 -> predicted rate 1.4) renders with correlation 1.000
+against the direct decode interpolated at 1.4x source positions
+vs -0.05 at 1.0x. Potion-drink timeline pitch sweep falls
+(zero-crossings 366 -> 135 first-to-last audible window,
+matching the stock WAV trajectory shape 1625 -> 530 Hz).
+
+Honest limits: MODB type-1 applies its file float as the
+steady-state interp output - the 0x10010aa0 ramp (fraction
+advance) is not modelled, so rate settles instantly instead of
+slewing. Pitch uses the multiply-raw dispatcher formula; the
+exact pitch base was not oracle-isolated (no single-clip
+param-linked pitch event exists - all small-event key-4 ctrls
+are timeline sweeps), so a systematic base error would show as a
+constant ratio on those layers. Seek positions under rate != 1
+are first-order approximations.
+
+### 4. Effect-chain sends beyond lowpass (item 4)
+
+Census of snapshot u>=1000 entries: SFXREVERB on bus:/reverb and
+bus:/distant_reverb returns (hills/snowcave/vault/cave second
+bodies), ECHO/FLANGE/CHORUS (drugged), MULTIBAND_EQ (cave, on
+game_sfx/music_reverb chains), LOWPASS type 3 (teleport_nearby,
+850 Hz on bus:/music). Three fixes landed on the way: disk type
+3 is LOWPASS (2-param PMEF census; the old filter accepted
+nonexistent type 2 and skipped type 3), BEFBUS carries PMEF
+values in both emitters, and BEFBUS prefers the owner's own
+named bus path over the nested parent (reverb returns resolved
+to bus:/reverb not bus:/; parity rechecked 23,577/0).
+
+Implemented: snapshot DSP resolves to per-effect definitions
+(BEFB base params overlaid with entry params) and a master stage
+applies SFXREVERB (Schroeder combs/allpasses, decay from
+DecayTime with a measured damping compensation), ECHO,
+FLANGE/CHORUS modulated delays and (master-only) MULTIBAND_EQ
+biquads to the summed mix, wet scaled by the snapshot envelope.
+Named return buses add wet in parallel fed by the full mix.
+Harness: teleport HF energy 5.12 -> 0.65, hills reverb tail
+0 -> 3.2e-04 RMS, drugged echo tail 0 -> 0.016. ASan caught a
+mod-delay/echo ring indexing overflow (frame vs float index),
+fixed and re-verified clean.
+
+Scoped honestly, not implemented: static bank bus chains beyond
+snapshot overrides (PAN position/distance beyond min/max,
+serial bus EQ/compression/limiters) need a per-bus summing stage
+the per-voice mixer does not have; per-voice SEFB send routing
+into returns (the stage feeds returns from the full mix);
+MULTIBAND_EQ on non-master buses; reverb early/late/HF-shelf
+params; snapshot DSP param *interpolation* between base and
+snapshot values (values apply at snapshot envelope weight only).
+
+### 5. GBUS AHDSR and the music_duck send (item 5)
+
+GBUS pin (was: attachment unknown for the 10 type-0 bodies):
+each GBUS-owned type-0 MODB's owner GBUS nests under exactly one
+event's slot-4 MBUS (teleport/runestone/wall/bullet_disc loops,
+verified by bank walk: IBSB-nested and BUS-array routes reach
+none of them, slot-4 nesting reaches exactly one event each).
+New GBUSNEST records (1,467 GBUS own -> nested guid) in both
+emitters; the runtime resolves MBUS+GBUS PROP entries per event
+through the nesting match. Harness: teleport_loop attacks from
+1.9e-06 to 0.0217 RMS across its 300 ms GBUS attack. Side effect
+recorded: blindness/create lowpass=0 RMS drops 0.055 -> 0.015
+because its GBUS child carries a second key-0 controller
+(distinct curve; bus-chain order application).
+
+music_duck oracle check (WAV renders of coalmine/03, duck from
+6 s): pre-duck windows identical (0.08707 both), post-duck ratio
+0.00303 = -50.4 dB. Entry f is a direct dB level, not a
+MAP-inverse input (which clamped -50 to the -80 floor at
+db2lin = 1e-4). Fixed to direct dB (all bank send values lie in
+[-80, 0]); harness ratio on mountain/enter 0.00405.
+
+## Ranked next steps for pass 9
+
+1. Live scenarios with the pass-8 backend (marker starts,
+   pitch/rate, DSP stage landed offline): rerun the cast/idle
+   pair native-vs-fmod and publish the diff - especially
+   cb_sound counts under the voice cap and marker delivery on
+   loading/music instances (expected to close the 2-vs-0 gap).
+2. Per-voice send routing into return buses (SEFB sends from
+   buses into reverb/echo returns) replacing the full-mix feed;
+   then static bus chains (PAN 3D position/gain, serial EQ/
+   compression on named buses) behind a per-bus summing stage.
+3. MODB type-1 interp ramp (0x10010aa0 fraction advance) for
+   rate seek-speed smoothing; oracle-isolate the pitch base
+   with a param-linked pitch event render (ambience layers).
+4. Voice-cap policy under load (cap 64 binds hard in combat;
+   consider stealing / virtual voices with silent sound
+   callbacks) and START_FAILED emission parity (FMOD x3 in the
+   cast trace, native never).
+5. Water scenario needs scripted keyboard (sdl2.c click-only
+   today) - a bridge-lane item; until then scenario 4 stays
+   unexercised beyond fx_underwater instance traffic.
+6. Snapshot DSP param interpolation (base -> snapshot values
+   over the snapshot envelope attack) and MULTIBAND_EQ on
+   non-master buses once (2) lands a per-bus stage.
+
