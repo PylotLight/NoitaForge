@@ -69,9 +69,9 @@ int main(int argc, char **argv) {
            stats.clips_cond, stats.playlist_clips, stats.nestedclips, stats.nsegs, stats.props_f,
            stats.props_s, stats.clip_unresolved, stats.nested_dropped,
            stats.clip_gated_drop);
-    printf("eventmbus=%d modbs=%d props=%d ctrls=%d curvs=%d maps=%d sefbs=%d snabs=%d ctros=%d\n",
+    printf("eventmbus=%d modbs=%d props=%d ctrls=%d curvs=%d maps=%d sefbs=%d snabs=%d ctros=%d strguids=%d befbs=%d\n",
            stats.eventmbus, stats.modbs, stats.props, stats.ctrls, stats.curvs,
-           stats.maps, stats.sefbs, stats.snabs, stats.ctros);
+           stats.maps, stats.sefbs, stats.snabs, stats.ctros, stats.strguids, stats.befbs);
     nf_banks_free(db);
     return counts.errors ? 1 : 0;
 }

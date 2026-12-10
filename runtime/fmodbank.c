@@ -2244,6 +2244,66 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
         }
     }
     sortrec_flush(out, arr, n);
+    arr = NULL, n = cap = 0;
+    /* STRGUID: bus:/ strings GUIDs (dedup first-wins, sorted by guid). */
+    for (int i = 0; i < db->nstrings; i++) {
+        StrEnt *se = &db->strings[i];
+        if (strncmp(se->path, "bus:/", 5)) continue;
+        char *ls = NULL;
+        size_t lcap = 0;
+        FILE *ms = open_memstream(&ls, &lcap);
+        if (!ms) continue;
+        guid_hex(se->guid, hex);
+        fprintf(ms, "STRGUID\t%s\t%s\n", hex, se->path);
+        fclose(ms);
+        sortrec_add(&arr, &n, &cap, xasprintf_key("%s", hex), ls);
+        stats->strguids++;
+    }
+    sortrec_flush(out, arr, n);
+    arr = NULL, n = cap = 0;
+    /* BEFBUS: BEFB guid -> owning named bus (first-wins by befb guid,
+     * mirroring gen_native_table.py). */
+    for (int i = 0; i < db->nbefb; i++) {
+        BefbRec *fx = &db->befb[i];
+        const char *buspath = NULL;
+        for (int j = 0; j < db->nbus && !buspath; j++) {
+            BusRec *br = &db->bus[j];
+            Guid *arrs[3] = {br->a1, br->a2, br->a3};
+            int ns_[3] = {br->n1, br->n2, br->n3};
+            int hit = 0;
+            for (int a = 0; a < 3 && !hit; a++)
+                for (int k = 0; k < ns_[a]; k++)
+                    if (!memcmp(arrs[a][k], fx->own, 16)) { hit = 1; break; }
+            if (!hit) continue;
+            SbRec *sb = find_sb(db, br->own);
+            if (!sb) continue;
+            if (sb->kind == SB_MB) {
+                for (int e2 = 0; e2 < db->nevtb && !buspath; e2++) {
+                    Evtb *ev = &db->evtb[e2];
+                    if (memcmp(ev->guids[4], br->own, 16)) continue;
+                    SbRec *ib = find_sb(db, ev->guids[3]);
+                    if (ib && ib->kind == SB_IB) {
+                        const char *bp = path_of(db, ib->nested);
+                        if (*bp) buspath = bp;
+                    }
+                }
+            } else {
+                const char *bp = path_of(db, sb->nested);
+                if (*bp) buspath = bp;
+            }
+        }
+        if (!buspath) continue;
+        char *ls = NULL;
+        size_t lcap = 0;
+        FILE *ms = open_memstream(&ls, &lcap);
+        if (!ms) continue;
+        guid_hex(fx->own, hex);
+        fprintf(ms, "BEFBUS\t%s\t%u\t%s\n", hex, fx->type, buspath);
+        fclose(ms);
+        sortrec_add(&arr, &n, &cap, xasprintf_key("%s", hex), ls);
+        stats->befbs++;
+    }
+    sortrec_flush(out, arr, n);
     (void)hex2;
 }
 

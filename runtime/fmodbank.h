@@ -37,6 +37,7 @@ typedef struct {
     int paramid_checked, paramid_ok;
     /* pass 7 modulator-graph records */
     int eventmbus, modbs, props, ctrls, curvs, maps, sefbs, snabs, ctros;
+    int strguids, befbs;
 } NfTableStats;
 
 /*

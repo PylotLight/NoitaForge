@@ -223,7 +223,7 @@ def _props_in_list(body):
     return out
 
 
-def collect_raw(banks, lines, stats):
+def collect_raw(banks, r, lines, stats):
     """Pass 7 tail: raw MODB/PROP/CTRL/CURV/MAP/SEFB/SNAB/CTRO records.
 
     Mirrors runtime/fmodbank.c's stored records (every body occurrence,
@@ -341,7 +341,50 @@ def collect_raw(banks, lines, stats):
                             pr['guid'].hex(), a1, a2)
                         add('prop', (owner.hex(), pr['key']), line)
                         stats['props'] += 1
-    for kind in ('modb', 'prop', 'ctrl', 'curv', 'map', 'sefb', 'snab', 'ctro'):
+    # Pass 7: bus-string GUIDs and BEFB -> owning named bus (runtime
+    # snapshot-send resolution). Dedup first-wins by GUID.
+    seen_str = set()
+    for g, p in sorted(r.path_by_guid.items()):
+        if p.startswith('bus:/') and g not in seen_str:
+            seen_str.add(g)
+            add('strguid', (g.hex(),), 'STRGUID\t%s\t%s' % (g.hex(), p))
+    stats['strguids'] = len(seen_str)
+    befb_bus = {}
+    for path in banks:
+        data = open(path, 'rb').read()
+        bank = fsb5lib.parse_fev(data)
+        for sec, lt, sbk in (('LISTGBSS', b'GBUS', b'GBSB'), ('LISTMBSS', b'MBUS', b'MBSB'),
+                             ('LISTRBSS', b'RBUS', b'RBSB'), ('LISTIBSS', b'IBUS', b'IBSB')):
+            for ch in resolver._lists(data, bank, sec, lt):
+                if sbk not in ch or b'BUS ' not in ch:
+                    continue
+                sb = chunks.parse_gbsb(ch[sbk][0])
+                bus = chunks.parse_bus(ch[b'BUS '][0])
+                own = sb['own_guid']
+                for arr in (bus['a1'], bus['a2'], bus['a3']):
+                    for bg in arr:
+                        if bg in r.befb_by_guid and bg not in befb_bus:
+                            befb_bus[bg] = (own, sb['nested_guid'], sec)
+    ev_by_mbus = {}
+    for guid, pth in r.path_by_guid.items():
+        ev = r.evtb_by_guid.get(guid)
+        if ev:
+            ev_by_mbus.setdefault(ev['guids'][4], pth)
+    for bg, (own, nested, sec) in sorted(befb_bus.items()):
+        buspath = ''
+        if sec == 'LISTMBSS':
+            ep = ev_by_mbus.get(own)
+            if ep:
+                ev = r.evtb_by_guid.get(r.guid_by_path[ep])
+                if ev and any(ev['guids'][3]) and ev['guids'][3] in r.ibsb_nested:
+                    buspath = r.path_by_guid.get(r.ibsb_nested[ev['guids'][3]], '')
+        else:
+            buspath = r.path_by_guid.get(nested, '')
+        if buspath:
+            add('befb', (bg.hex(),), 'BEFBUS\t%s\t%d\t%s' % (
+                bg.hex(), r.befb_by_guid[bg][0], buspath))
+            stats['befbs'] += 1
+    for kind in ('modb', 'prop', 'ctrl', 'curv', 'map', 'sefb', 'snab', 'ctro', 'strguid', 'befb'):
         for _key, line in sorted(recs[kind], key=lambda kv: kv[0]):
             lines.append(line)
 
@@ -507,7 +550,7 @@ def main(argv):
                 path, name.decode('utf-8', 'replace'),
                 val.decode('utf-8', 'replace')))
             stats['props_s'] += 1
-    collect_raw(banks, lines, stats)
+    collect_raw(banks, r, lines, stats)
     with open(out_path, 'w') as f:
         f.write('# noitaforge native resolver table (generated, do not commit)\n')
         f.write('\n'.join(lines))
