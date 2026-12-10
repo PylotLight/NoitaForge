@@ -386,6 +386,178 @@ def parse_curv(body):
     return {'guid': g1, 'owner_guid': g2, 'knots': knots}
 
 
+def _sb_nested(body, o):
+    """*SB nested block shared by GBSB/MBSB (DLL 0x10085460 via the GBUS
+    handler at 0x10083de3): u16 bound, GUID, u32, u32; seek to start+bound.
+    In GBSB the nested GUID varies per bus; in MBSB it is all zero."""
+    bound, o = u16(body, o)
+    start = o
+    g, o = guid16(body, o)
+    e, o = u32(body, o)
+    v, o = u32(body, o)
+    return (g, e, v), start + bound
+
+
+def parse_gbsb(body):
+    """GBSB/MBSB/RBSB/IBSB body (42 bytes in all Noita banks): own GUID plus
+    the nested bounded block (GUID, u32, u32)."""
+    o = 0
+    own, o = guid16(body, o)
+    (ng, ne, nv), o = _sb_nested(body, o)
+    if o != len(body):
+        raise ValueError('*SB misaligned: consumed %d of %d' % (o, len(body)))
+    return {'own_guid': own, 'nested_guid': ng, 'nested_enum': ne,
+            'nested_u32': nv}
+
+
+def parse_bus(body):
+    """BUS body (DLL reader 0x10083e71 in the GBUS handler, fmt 135): u8
+    flag, u32 enum (reader 0x100977a0, direct u32 at fmt>=0x3b), GUID array
+    a1 (reader 0x1008c170), GUID array a2, bounded float pair (sub-reader
+    0x10084760: u16 bound, two f32, seek to start+bound), GUID array a3
+    (reader 0x1008c950, fmt>=0x6c), two gated u32s (0x1008e340 @0x42), two
+    u32 arrays (reader 0x1008abd0, fmt>=0x5b), gated u32 (0x1008e340 @0x6f).
+    For MBUS the a1 array is the effect chain (BEFB GUIDs; the PAN effect
+    carries the event 3D min/max distance at PMEF indices 12/13)."""
+    o = 0
+    r = {}
+    r['flag'] = body[o]
+    o += 1
+    r['enum'], o = u32(body, o)
+    r['a1'], o = read_array(body, o, _guid_only)
+    r['a2'], o = read_array(body, o, _guid_only)
+    bound, o = u16(body, o)
+    start = o
+    r['pair_a'], o = f32(body, o)
+    r['pair_b'], o = f32(body, o)
+    o = start + bound
+    r['a3'], o = read_array(body, o, _guid_only)
+    r['gate42_a'], o = u32(body, o)
+    r['gate42_b'], o = u32(body, o)
+    r['u32s_a'], o = read_array(body, o, lambda b, oo: u32(b, oo))
+    r['u32s_b'], o = read_array(body, o, lambda b, oo: u32(b, oo))
+    r['gate6f'], o = u32(body, o)
+    if o != len(body):
+        raise ValueError('BUS misaligned: consumed %d of %d' % (o, len(body)))
+    return r
+
+
+def parse_modb(body):
+    """MODB body (DLL reader 0x1008a4e0, fmt 135): u16 bound, GUID g1,
+    GUID g2, u32 ua, u32 type, gated u32 uc (fmt>=0x55), seek to
+    start+bound (the bound covers the 44 fixed bytes after it), then a
+    type switch on the second u32 (jump table at 0x1008a7d4):
+    type 0: 10 floats + gated float (0x1008e480 @0x74) - 44 bytes;
+    type 1: one float - 4 bytes;
+    type 2: 5 floats + gated bool byte (0x1008e620 @0x7d) - 21 bytes
+    (unobserved in Noita: only types 0 (127) and 1 (829) occur);
+    type 3: u32, u32, 4 floats - 24 bytes (also unobserved).
+    Bodies are 50 (type 1) or 90 (type 0) bytes in Noita's banks."""
+    o = 0
+    bound, o = u16(body, o)
+    start = o
+    g1, o = guid16(body, o)
+    g2, o = guid16(body, o)
+    ua, o = u32(body, o)
+    typ, o = u32(body, o)
+    uc, o = u32(body, o)
+    o = start + bound
+    r = {'bound': bound, 'g1': g1, 'g2': g2, 'ua': ua, 'type': typ, 'uc': uc}
+    if typ == 0:
+        vals = []
+        for _ in range(10):
+            v, o = f32(body, o)
+            vals.append(v)
+        gated, o = f32(body, o)
+        r['floats'], r['gated'] = vals, gated
+    elif typ == 1:
+        v, o = f32(body, o)
+        r['f'] = v
+    elif typ == 2:
+        vals = []
+        for _ in range(5):
+            v, o = f32(body, o)
+            vals.append(v)
+        r['floats'] = vals
+        r['flag'] = body[o]
+        o += 1
+    elif typ == 3:
+        r['u_pair'] = []
+        for _ in range(2):
+            v, o = u32(body, o)
+            r['u_pair'].append(v)
+        vals = []
+        for _ in range(4):
+            v, o = f32(body, o)
+            vals.append(v)
+        r['floats'] = vals
+    else:
+        raise ValueError('MODB bad type %d' % typ)
+    if o != len(body):
+        raise ValueError('MODB misaligned: consumed %d of %d' % (o, len(body)))
+    return r
+
+
+def parse_prop(body):
+    """PROP body (DLL reader 0x100852d0 in the GBUS handler, fmt 135; the
+    PRPS list reader): u32 key (lookup id for the property object), u16,
+    u16, GUID, GUID array (reader 0x1008c050), GUID array (reader
+    0x1008c5f0). PROP bodies occur only inside GBUS PRPS lists in Noita
+    (527); MODU PRPS lists are always empty."""
+    o = 0
+    key, o = u32(body, o)
+    h1, o = u16(body, o)
+    h2, o = u16(body, o)
+    g, o = guid16(body, o)
+    a1, o = read_array(body, o, _guid_only)
+    a2, o = read_array(body, o, _guid_only)
+    if o != len(body):
+        raise ValueError('PROP misaligned: consumed %d of %d' % (o, len(body)))
+    return {'key': key, 'h1': h1, 'h2': h2, 'guid': g, 'a1': a1, 'a2': a2}
+
+
+def parse_spib(body):
+    """SPIB body (scatterer instrument, DLL reader 0x10085cb0, fmt 135):
+    GUID, u32, u32, float pair (reader 0x10081f70: two f32), gated u32
+    (0x1008e340 @0x39), gated f32 (0x1008e440 @0x5e), enum pair
+    (0x100820e0: u32 validated <=2, then u32; fmt>=0x85). 48 bytes in all
+    16 Noita bodies. The fmt<0x68 branch (two legacy f32 reads into stack
+    slots) is skipped at fmt>=0x68."""
+    o = 0
+    r = {}
+    r['own_guid'], o = guid16(body, o)
+    r['u_a'], o = u32(body, o)
+    r['u_b'], o = u32(body, o)
+    r['pair_a'], o = f32(body, o)
+    r['pair_b'], o = f32(body, o)
+    r['gate39'], o = u32(body, o)
+    r['gate5e'], o = f32(body, o)
+    r['enum'], o = u32(body, o)
+    r['u_next'], o = u32(body, o)
+    if o != len(body):
+        raise ValueError('SPIB misaligned: consumed %d of %d' % (o, len(body)))
+    return r
+
+
+def _plst_elem(body, o):
+    g, o = guid16(body, o)
+    f, o = f32(body, o)
+    return (g, f), o
+
+
+def parse_plst(body):
+    """PLST body (playlist, DLL reader 0x10084fa0, fmt 135): u32 validated
+    <=4, u32 validated <=2, bounded array of {GUID, f32} items (20-byte
+    elements). A trailing bool is read only at fmt 0x65..0x67."""
+    o = 0
+    a, o = u32(body, o)
+    b, o = u32(body, o)
+    items, o = read_array(body, o, _plst_elem)
+    if o != len(body):
+        raise ValueError('PLST misaligned: consumed %d of %d' % (o, len(body)))
+    return {'ua': a, 'ub': b, 'items': items}
+
+
 def _str_bytes(body, o):
     w, o = events.read_varint(body, o)
     return body[o:o + w], o + w
@@ -540,9 +712,37 @@ def cmd_check(args):
                         note(kind, path, lambda b=data[p + 8:p + 8 + s]: fn(b))
         for _, ch in _lists(data, bank, 'LISTEVTS', b'EVNT'):
             note('EVTB', path, lambda ch=ch: parse_evtb(ch[b'EVTB'][0]))
+        # bus sections: *SB + BUS + PRPS/PROP (GBUS/MBUS/RBUS/IBUS share the
+        # BUS body reader; *SB bodies share the GBSB layout)
+        for sec, lt, sbk in (('LISTGBSS', b'GBUS', b'GBSB'),
+                             ('LISTMBSS', b'MBUS', b'MBSB'),
+                             ('LISTRBSS', b'RBUS', b'RBSB'),
+                             ('LISTIBSS', b'IBUS', b'IBSB')):
+            for p0, sz0 in bank['sections'].get(sec, []):
+                for p, cid, s, typ in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+                    if cid != b'LIST' or typ != lt:
+                        continue
+                    for q, c2, s2, t2 in fsb5lib.walk_chunks(data, p + 12, p + 8 + s):
+                        if c2 == sbk:
+                            note('*SB', path, lambda b=data[q + 8:q + 8 + s2]: parse_gbsb(b))
+                        elif c2 == b'BUS ':
+                            note('BUS', path, lambda b=data[q + 8:q + 8 + s2]: parse_bus(b))
+                        elif c2 == b'LIST' and t2 == b'PRPS':
+                            for q3, c3, s3, _ in fsb5lib.walk_chunks(data, q + 12, q + 8 + s2):
+                                if c3 == b'PROP':
+                                    note('PROP', path, lambda b=data[q3 + 8:q3 + 8 + s3]: parse_prop(b))
+        for _, ch in _lists(data, bank, 'LISTMODS', b'MODU'):
+            note('MODB', path, lambda ch=ch: parse_modb(ch[b'MODB'][0]))
+        for _, ch in _lists(data, bank, 'LISTSPIS', b'SPIT'):
+            note('SPIB', path, lambda ch=ch: parse_spib(ch[b'SPIB'][0]))
+            if b'PLST' in ch:
+                note('PLST', path, lambda ch=ch: parse_plst(ch[b'PLST'][0]))
+        for _, ch in _lists(data, bank, 'LISTMUIS', b'MUIT'):
+            if b'PLST' in ch:
+                note('PLST', path, lambda ch=ch: parse_plst(ch[b'PLST'][0]))
     for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB',
                  'PMLB', 'CTRO', 'BEFB', 'BEFB-DSP', 'PMEF', 'PRMB', 'TRNB', 'TRTL',
-                 'CTRL', 'CURV', 'EVTB'):
+                 'CTRL', 'CURV', 'EVTB', '*SB', 'BUS', 'PROP', 'MODB', 'SPIB', 'PLST'):
         print('%-10s ok=%-6d err=%d' % (kind, stats[(kind, 'ok')],
                                         stats[(kind, 'err')]))
     for b in bad:
