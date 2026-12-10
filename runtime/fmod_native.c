@@ -765,7 +765,19 @@ static void *voice_producer(void *arg) {
                 v->eof = 1;
                 pthread_cond_broadcast(&v->cond);
                 pthread_mutex_unlock(&v->lock);
-                break;
+                /* wait for a backward-seek resync or stop */
+                pthread_mutex_lock(&v->lock);
+                while (!v->stop && !v->resync_pending) {
+                    struct timespec ts;
+                    clock_gettime(CLOCK_REALTIME, &ts);
+                    ts.tv_nsec += 20000000L;
+                    if (ts.tv_nsec >= 1000000000L) ts.tv_sec++, ts.tv_nsec -= 1000000000L;
+                    pthread_cond_timedwait(&v->cond, &v->lock, &ts);
+                }
+                int stopped = v->stop;
+                pthread_mutex_unlock(&v->lock);
+                if (stopped) break;
+                continue;
             }
             long left = skip;
             int bad = 0, stopped = 0;
@@ -786,7 +798,21 @@ static void *voice_producer(void *arg) {
             pthread_cond_broadcast(&v->cond);
             pthread_mutex_unlock(&v->lock);
             if (stopped) break;
-            if (bad) break;
+            if (bad) {
+                /* decoder exhausted mid-skip: idle-wait like EOF */
+                pthread_mutex_lock(&v->lock);
+                while (!v->stop && !v->resync_pending) {
+                    struct timespec ts;
+                    clock_gettime(CLOCK_REALTIME, &ts);
+                    ts.tv_nsec += 20000000L;
+                    if (ts.tv_nsec >= 1000000000L) ts.tv_sec++, ts.tv_nsec -= 1000000000L;
+                    pthread_cond_timedwait(&v->cond, &v->lock, &ts);
+                }
+                stopped = v->stop;
+                pthread_mutex_unlock(&v->lock);
+                if (stopped) break;
+                continue;
+            }
             if (g2 != gen) continue; /* a newer seek landed mid-skip */
             continue;
         }
@@ -800,7 +826,20 @@ static void *voice_producer(void *arg) {
             v->eof = 1;
             pthread_cond_broadcast(&v->cond);
             pthread_mutex_unlock(&v->lock);
-            break;
+            /* Idle at EOF until a backward seek resyncs or we stop:
+             * the thread must survive EOF for resync to work. */
+            pthread_mutex_lock(&v->lock);
+            while (!v->stop && !v->resync_pending) {
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_nsec += 20000000L;
+                if (ts.tv_nsec >= 1000000000L) ts.tv_sec++, ts.tv_nsec -= 1000000000L;
+                pthread_cond_timedwait(&v->cond, &v->lock, &ts);
+            }
+            int stopped = v->stop;
+            pthread_mutex_unlock(&v->lock);
+            if (stopped) break;
+            continue;
         }
         pthread_mutex_lock(&v->lock);
         while (!v->stop && !v->resync_pending && v->ring_write - v->ring_read + r > v->ring_cap) {
@@ -906,7 +945,7 @@ static void voices_start(Obj *inst) {
     long m0 = MIX_FRAMES;
     pthread_mutex_unlock(&VOICE_LOCK);
     for (int i = 0; i < r->nclips; i++) {
-        if (!chosen[i]) continue;
+        if (chosen[i] != 1) continue;
         Clip *c = &r->clips[i];
         int pass = 1;
         for (int k = 0; k < 2 && pass; k++) {
