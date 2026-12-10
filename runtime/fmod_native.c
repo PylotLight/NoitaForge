@@ -1709,6 +1709,12 @@ static void fire_sound_played_crossed(Obj *inst) {
     for (int ci = 0; ci < inst->rec->nclips; ci++) {
         Voice *v = voice_for_clip(inst, ci);
         if (v && !v->played_fired && inst->pos >= (double)v->start_pos) {
+            if (inst->pos >= (double)(v->start_pos + v->len)) {
+                /* Window already passed (forward seek / marker start):
+                 * the clip never sounds, no callbacks (pass 8). */
+                v->played_fired = v->stopped_fired = 1;
+                continue;
+            }
             v->played_fired = 1;
             fire_sound(inst, v, FM_EVENT_CALLBACK_SOUND_PLAYED);
         }
@@ -2583,6 +2589,29 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     Obj *o = O(i);
     build_events(o);
     o->pos = 0;
+    /* Marker-named parameter at maximum before Start sets the initial
+     * timeline position (oracle probe pass 8: start2=1 -> start at the
+     * start2 marker, marker fires on the first update; post-start sets
+     * do not seek). Resync the callback cursor so events before the
+     * marker are skipped but the marker itself still fires. */
+    {
+        EventRec *r0 = o->rec;
+        long initpos = 0;
+        if (r0 && o->values) {
+            for (int k = 0; k < r0->nmarkers; k++) {
+                if (!r0->markers[k].name[0]) continue;
+                int idx = param_index_by_name(r0, r0->markers[k].name);
+                if (idx >= 0 && o->values[idx] >= r0->params[idx].maximum &&
+                    r0->params[idx].maximum > r0->params[idx].minimum)
+                    initpos = r0->markers[k].pos;
+            }
+        }
+        if (initpos > 0) {
+            o->pos = (double)initpos;
+            o->next_ev = 0;
+            while (o->next_ev < o->nevents && o->events[o->next_ev].pos < o->pos) o->next_ev++;
+        }
+    }
     o->playing = 1;
     o->releasing = 0;
     o->mod_clock = 0;
@@ -2616,6 +2645,13 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     snap_register(o);
     out_ensure();
     voices_start(o);
+    if (o->pos > 0) {
+        /* Marker start: shift voice windows so the render clock lines up
+         * with the initial timeline position (pass 8). */
+        pthread_mutex_lock(&VOICE_LOCK);
+        for (Voice *v = (Voice *)o->voices; v; v = v->inext) v->mix0 -= (long)o->pos;
+        pthread_mutex_unlock(&VOICE_LOCK);
+    }
     fire(o, FM_EVENT_CALLBACK_STARTING, NULL);
     fire_sound_played_crossed(o); /* pos-0 clips; oracle order (pass 8) */
     fire(o, FM_EVENT_CALLBACK_STARTED, NULL);

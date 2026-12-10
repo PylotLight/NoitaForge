@@ -50,6 +50,9 @@ static int CB_PLAYED_F, CB_SOUNDSTOPPED_F;
 static char CB_SOUND_NAME[96];
 static unsigned int CB_SOUND_MODE;
 static int CB_SOUND_SUB;
+static int CB_MARKER_F, CB_BEAT_F;
+static char CB_LAST_MARKER[32];
+static int CB_LAST_MARKER_POS, CB_LAST_BEAT_POS, CB_LAST_BAR, CB_LAST_BEAT;
 static FMOD_RESULT test_cb(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE *ev, void *params) {
     if (ev != CB_INST) return FM_OK;
     switch (type) {
@@ -69,6 +72,23 @@ static FMOD_RESULT test_cb(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVE
         }
         break;
     }
+    case FM_EVENT_CALLBACK_TIMELINE_MARKER: {
+        const FMOD_STUDIO_TIMELINE_MARKER_PROPERTIES *m = params;
+        CB_MARKER_F++;
+        if (m) {
+            snprintf(CB_LAST_MARKER, sizeof CB_LAST_MARKER, "%s", m->name ? m->name : "?");
+            CB_LAST_MARKER_POS = m->position;
+        }
+        break;
+    }
+    case FM_EVENT_CALLBACK_TIMELINE_BEAT: {
+        const struct { int bar, beat, position; float tempo; int upper, lower; } *b = params;
+        CB_BEAT_F++;
+        if (b) {
+            CB_LAST_BAR = b->bar, CB_LAST_BEAT = b->beat, CB_LAST_BEAT_POS = b->position;
+        }
+        break;
+    }
     default: break;
     }
     return FM_OK;
@@ -80,6 +100,9 @@ static void cb_reset(FMOD_STUDIO_EVENTINSTANCE *inst) {
     CB_SOUND_NAME[0] = 0;
     CB_SOUND_MODE = 0;
     CB_SOUND_SUB = -1;
+    CB_MARKER_F = CB_BEAT_F = 0;
+    CB_LAST_MARKER[0] = 0;
+    CB_LAST_MARKER_POS = CB_LAST_BEAT_POS = CB_LAST_BAR = CB_LAST_BEAT = -1;
 }
 
 static FMOD_STUDIO_EVENTDESCRIPTION *get_event(const char *path, FMOD_RESULT *rc) {
@@ -514,6 +537,42 @@ int main(int argc, char **argv) {
         CHECK(CB_CREATED_F == 1 && CB_STARTING_F == 0 && CB_PLAYED_F == 0,
               "mask-created-only created=%d starting=%d played=%d", CB_CREATED_F, CB_STARTING_F, CB_PLAYED_F);
         API->Studio_EventInstance_Release(ki3);
+    }
+
+    /* Pass 8: marker-named parameter at max before Start sets the initial
+     * timeline position (loading04 start2=1 -> start at 13400 ms, marker
+     * fires on first update, beats continue bar 4; oracle probe). */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *ld = NULL;
+        rc = 0;
+        ld = get_event("event:/music/menu/loading04", &rc);
+        CHECK(rc == 0 && ld, "loading04 rc=%d", rc);
+        if (ld) {
+            FMOD_STUDIO_EVENTINSTANCE *li = NULL;
+            API->Studio_EventDescription_CreateInstance(ld, &li);
+            cb_reset(li);
+            API->Studio_EventInstance_SetCallback(li, test_cb, 0xffffffffu);
+            API->Studio_EventInstance_SetParameterByName(li, "start2", 1.0f, 0);
+            API->Studio_EventInstance_Start(li);
+            API->Studio_System_Update(SYS);
+            int tlpos = -1;
+            API->Studio_EventInstance_GetTimelinePosition(li, &tlpos);
+            printf("marker-start marker=%s pos=%d tlpos=%d beats=%d\n",
+                   CB_LAST_MARKER, CB_LAST_MARKER_POS, tlpos, CB_BEAT_F);
+            CHECK(CB_MARKER_F == 1 && !strcmp(CB_LAST_MARKER, "start2") && CB_LAST_MARKER_POS == 13400 &&
+                  tlpos >= 13400 && tlpos < 14000,
+                  "marker start2 fired=%d name=%s pos=%d tlpos=%d",
+                  CB_MARKER_F, CB_LAST_MARKER, CB_LAST_MARKER_POS, tlpos);
+            for (int w = 0; w < 12; w++) {
+                API->Studio_System_Update(SYS);
+                usleep(50000);
+            }
+            printf("marker-start beats last bar=%d beat=%d pos=%d count=%d\n",
+                   CB_LAST_BAR, CB_LAST_BEAT, CB_LAST_BEAT_POS, CB_BEAT_F);
+            CHECK(CB_BEAT_F >= 1 && CB_LAST_BEAT_POS >= 13666 && CB_LAST_BAR >= 4,
+                  "beats after marker bar=%d pos=%d count=%d", CB_LAST_BAR, CB_LAST_BEAT_POS, CB_BEAT_F);
+            API->Studio_EventInstance_Release(li);
+        }
     }
 
     free(pcm);
