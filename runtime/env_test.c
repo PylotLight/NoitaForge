@@ -843,6 +843,20 @@ int main(int argc, char **argv) {
     if (wtf2) fclose(wtf2);
     CHECK("FindNextChangeNotificationW consumes the wait's finding", K32("FindNextChangeNotificationW", wwh), 1);
     K32("FindCloseChangeNotificationW", wwh);
+    // The game imports the no-suffix legacy alias, not the W name: the watch loop's resume call
+    // must resolve to the same handler (an unregistered name exits the engine, rt.c exit(4)).
+    CHECK("FindNextChangeNotification (alias, dead handle)", K32("FindNextChangeNotification", 0x12345678), 0);
+    uint32_t ahw = K32("FindFirstChangeNotificationW", gws(wdir), 0, 1);
+    char wfile3[512];
+    snprintf(wfile3, sizeof wfile3, "%s/z", wdir);
+    remove(wfile3);  // a stale entry from a crashed run would hide the next change
+    FILE *atf = fopen(wfile3, "w");  // a NEW entry: the watch stats the directory's mtime, which
+    int awrote = atf != NULL;        // truncating an existing file does not move
+    if (atf) fclose(atf);
+    CHECK("FindNextChangeNotification (alias) reports a real change",
+          awrote && ahw != 0xffffffff && K32("FindNextChangeNotification", ahw), 1);
+    K32("FindCloseChangeNotificationW", ahw);
+    remove(wfile3);
     remove(wfile);
     remove(wfile2);
     rmdir(wdir);
