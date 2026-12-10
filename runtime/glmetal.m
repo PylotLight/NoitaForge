@@ -17,149 +17,172 @@
 #include "opengl32.h"
 
 // ---- framework forwarding (GL mode) ----------------------------------------
+// Flint ship-safety decoupling: the default GL path (NOITAFORGE_GL unset or =gl) must never run
+// load-time Metal/framework binding nor exit(2). The constructor binds eagerly only under
+// NOITAFORGE_GL=metal; GL-mode forwarding resolves the framework lazily on first use (glw_bind)
+// and degrades to log-once dropped calls if the framework or a name is unavailable. Metal init
+// failure still resets to GL in main.c; the lazy path keeps forwarding alive after that reset.
 static void *GGL;
+static int GGL_STATE;  // 0 unbound, 1 bound, 2 unavailable
+static void glw_bind(void);
 #define GLSYM(ret, name, args) static ret (*p_##name) args;
+#define GLSYMV(ret, name, args) static ret (*p_##name) args;
+// Void/value forwarders: lazy-bind then forward; a name the framework lacks degrades to a capped
+// log + no-op instead of a null-pointer call (host GL path must never crash at startup).
+static void glw_miss(const char *name) {
+    static int n;
+    if (n++ < 8)
+        fprintf(stderr, "glmetal: %s unavailable on host GL path; call dropped\n", name);
+}
+#define GLFv(name, fn, call)                                                                            \
+    do {                                                                                                \
+        glw_bind();                                                                                     \
+        if (fn)                                                                                         \
+            fn call;                                                                                    \
+        else                                                                                            \
+            glw_miss(#name);                                                                            \
+    } while (0)
+#define GLFx(name, fn, call, nil) (glw_bind(), (fn) ? fn call : (glw_miss(#name), nil))
+#define GLSYMX(ret, name, args) static ret (*p_##name) args;
 #define GLBIND(name)                                                                                   \
     if (!p_##name) {                                                                                   \
         *(void **)&p_##name = dlsym(GGL, #name);                                                       \
-        if (!p_##name) {                                                                               \
-            fprintf(stderr, "glmetal: OpenGL framework has no %s\n", #name);                            \
-            exit(2);                                                                                    \
-        }                                                                                              \
     }
 
-GLSYM(void, glClear, (GLbitfield))
-GLSYM(void, glClearColor, (GLfloat, GLfloat, GLfloat, GLfloat))
-GLSYM(void, glEnable, (GLenum))
-GLSYM(void, glDisable, (GLenum))
-GLSYM(void, glBindTexture, (GLenum, GLuint))
-GLSYM(void, glTexParameteri, (GLenum, GLenum, GLint))
-GLSYM(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *))
-GLSYM(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *))
-GLSYM(void, glGenTextures, (GLsizei, GLuint *))
-GLSYM(void, glDeleteTextures, (GLsizei, const GLuint *))
-GLSYM(void, glActiveTexture, (GLenum))
-GLSYM(void, glClientActiveTexture, (GLenum))
-GLSYM(void, glEnableClientState, (GLenum))
-GLSYM(void, glDisableClientState, (GLenum))
-GLSYM(void, glVertexPointer, (GLint, GLenum, GLsizei, const void *))
-GLSYM(void, glColorPointer, (GLint, GLenum, GLsizei, const void *))
-GLSYM(void, glTexCoordPointer, (GLint, GLenum, GLsizei, const void *))
-GLSYM(void, glBlendFunc, (GLenum, GLenum))
-GLSYM(void, glBlendFuncSeparate, (GLenum, GLenum, GLenum, GLenum))
-GLSYM(void, glDrawArrays, (GLenum, GLint, GLsizei))
-GLSYM(void, glUseProgram, (GLuint))
-GLSYM(GLuint, glCreateShader, (GLenum))
-GLSYM(void, glShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *))
-GLSYM(void, glCompileShader, (GLuint))
-GLSYM(void, glGetShaderiv, (GLuint, GLenum, GLint *))
-GLSYM(void, glDeleteShader, (GLuint))
-GLSYM(void, glAttachShader, (GLuint, GLuint))
-GLSYM(GLuint, glCreateProgram, (void))
-GLSYM(void, glLinkProgram, (GLuint))
-GLSYM(void, glGetProgramiv, (GLuint, GLenum, GLint *))
-GLSYM(void, glDeleteProgram, (GLuint))
-GLSYM(GLint, glGetUniformLocation, (GLuint, const GLchar *))
-GLSYM(void, glUniform1i, (GLint, GLint))
-GLSYM(void, glUniform1f, (GLint, GLfloat))
-GLSYM(void, glUniform2f, (GLint, GLfloat, GLfloat))
-GLSYM(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat))
-GLSYM(void, glUniform4fv, (GLint, GLsizei, const GLfloat *))
-GLSYM(void, glBindFramebuffer, (GLenum, GLuint))
-GLSYM(void, glGenFramebuffers, (GLsizei, GLuint *))
-GLSYM(GLenum, glCheckFramebufferStatus, (GLenum))
-GLSYM(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint))
-GLSYM(void, glBindBuffer, (GLenum, GLuint))
-GLSYM(void, glGenBuffers, (GLsizei, GLuint *))
-GLSYM(void, glBufferData, (GLenum, GLintptr, const void *, GLenum))
-GLSYM(void *, glMapBuffer, (GLenum, GLenum))
-GLSYM(GLboolean, glUnmapBuffer, (GLenum))
-GLSYM(void, glGetBufferPointerv, (GLenum, GLenum, void **))
-GLSYM(void, glMultiDrawElements, (GLenum, const GLsizei *, GLenum, const void *const *, GLsizei))
-GLSYM(void, glMultiDrawElementsBaseVertex, (GLenum, const GLsizei *, GLenum, const void *const *, GLsizei,
+GLSYMV(void, glClear, (GLbitfield))
+GLSYMV(void, glClearColor, (GLfloat, GLfloat, GLfloat, GLfloat))
+GLSYMV(void, glEnable, (GLenum))
+GLSYMV(void, glDisable, (GLenum))
+GLSYMV(void, glBindTexture, (GLenum, GLuint))
+GLSYMV(void, glTexParameteri, (GLenum, GLenum, GLint))
+GLSYMV(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *))
+GLSYMV(void, glTexSubImage2D, (GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const void *))
+GLSYMV(void, glGenTextures, (GLsizei, GLuint *))
+GLSYMV(void, glDeleteTextures, (GLsizei, const GLuint *))
+GLSYMV(void, glActiveTexture, (GLenum))
+GLSYMV(void, glClientActiveTexture, (GLenum))
+GLSYMV(void, glEnableClientState, (GLenum))
+GLSYMV(void, glDisableClientState, (GLenum))
+GLSYMV(void, glVertexPointer, (GLint, GLenum, GLsizei, const void *))
+GLSYMV(void, glColorPointer, (GLint, GLenum, GLsizei, const void *))
+GLSYMV(void, glTexCoordPointer, (GLint, GLenum, GLsizei, const void *))
+GLSYMV(void, glBlendFunc, (GLenum, GLenum))
+GLSYMV(void, glBlendFuncSeparate, (GLenum, GLenum, GLenum, GLenum))
+GLSYMV(void, glDrawArrays, (GLenum, GLint, GLsizei))
+GLSYMV(void, glUseProgram, (GLuint))
+GLSYMX(GLuint, glCreateShader, (GLenum))
+GLSYMV(void, glShaderSource, (GLuint, GLsizei, const GLchar *const *, const GLint *))
+GLSYMV(void, glCompileShader, (GLuint))
+GLSYMV(void, glGetShaderiv, (GLuint, GLenum, GLint *))
+GLSYMV(void, glDeleteShader, (GLuint))
+GLSYMV(void, glAttachShader, (GLuint, GLuint))
+GLSYMX(GLuint, glCreateProgram, (void))
+GLSYMV(void, glLinkProgram, (GLuint))
+GLSYMV(void, glGetProgramiv, (GLuint, GLenum, GLint *))
+GLSYMV(void, glDeleteProgram, (GLuint))
+GLSYMX(GLint, glGetUniformLocation, (GLuint, const GLchar *))
+GLSYMV(void, glUniform1i, (GLint, GLint))
+GLSYMV(void, glUniform1f, (GLint, GLfloat))
+GLSYMV(void, glUniform2f, (GLint, GLfloat, GLfloat))
+GLSYMV(void, glUniform4f, (GLint, GLfloat, GLfloat, GLfloat, GLfloat))
+GLSYMV(void, glUniform4fv, (GLint, GLsizei, const GLfloat *))
+GLSYMV(void, glBindFramebuffer, (GLenum, GLuint))
+GLSYMV(void, glGenFramebuffers, (GLsizei, GLuint *))
+GLSYMX(GLenum, glCheckFramebufferStatus, (GLenum))
+GLSYMV(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint))
+GLSYMV(void, glBindBuffer, (GLenum, GLuint))
+GLSYMV(void, glGenBuffers, (GLsizei, GLuint *))
+GLSYMV(void, glBufferData, (GLenum, GLintptr, const void *, GLenum))
+GLSYMX(void *, glMapBuffer, (GLenum, GLenum))
+GLSYMX(GLboolean, glUnmapBuffer, (GLenum))
+GLSYMV(void, glGetBufferPointerv, (GLenum, GLenum, void **))
+GLSYMV(void, glMultiDrawElements, (GLenum, const GLsizei *, GLenum, const void *const *, GLsizei))
+GLSYMV(void, glMultiDrawElementsBaseVertex, (GLenum, const GLsizei *, GLenum, const void *const *, GLsizei,
                                             const GLint *))
-GLSYM(void, glViewport, (GLint, GLint, GLsizei, GLsizei))
-GLSYM(void, glPushAttrib, (GLbitfield))
-GLSYM(void, glPopAttrib, (void))
-GLSYM(void, glMatrixMode, (GLenum))
-GLSYM(void, glLoadIdentity, (void))
-GLSYM(void, glOrtho, (GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble))
-GLSYM(void, glScalef, (GLfloat, GLfloat, GLfloat))
-GLSYM(const GLubyte *, glGetString, (GLenum))
-GLSYM(GLsync, glFenceSync, (GLenum, GLbitfield))
-GLSYM(GLenum, glClientWaitSync, (GLsync, GLbitfield, GLuint64))
-GLSYM(GLboolean, glIsSync, (GLsync))
-GLSYM(void, glDeleteSync, (GLsync))
-GLSYM(void, glGetIntegerv, (GLenum, GLint *))
-GLSYM(void, glGetBufferParameteriv, (GLenum, GLenum, GLint *))
-GLSYM(void, glScissor, (GLint, GLint, GLsizei, GLsizei))
-GLSYM(void, glGetBooleanv, (GLenum, GLboolean *))
-GLSYM(void, glGetFloatv, (GLenum, GLfloat *))
-GLSYM(void, glGetDoublev, (GLenum, GLdouble *))
-GLSYM(GLboolean, glIsEnabled, (GLenum))
-GLSYM(GLboolean, glIsTexture, (GLuint))
-GLSYM(GLboolean, glIsBuffer, (GLuint))
-GLSYM(GLboolean, glIsFramebuffer, (GLuint))
-GLSYM(GLboolean, glIsProgram, (GLuint))
-GLSYM(GLboolean, glIsShader, (GLuint))
-GLSYM(GLenum, glGetError, (void))
-GLSYM(void, glGetPointerv, (GLenum, void **))
-GLSYM(void, glPixelStorei, (GLenum, GLint))
-GLSYM(void, glPixelStoref, (GLenum, GLfloat))
-GLSYM(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean))
-GLSYM(void, glDepthFunc, (GLenum))
-GLSYM(void, glDepthMask, (GLboolean))
-GLSYM(void, glDepthRange, (GLclampd, GLclampd))
-GLSYM(void, glClearDepth, (GLclampd))
-GLSYM(void, glClearStencil, (GLint))
-GLSYM(void, glStencilFunc, (GLenum, GLint, GLuint))
-GLSYM(void, glStencilMask, (GLuint))
-GLSYM(void, glStencilOp, (GLenum, GLenum, GLenum))
-GLSYM(void, glAlphaFunc, (GLenum, GLclampf))
-GLSYM(void, glFrontFace, (GLenum))
-GLSYM(void, glCullFace, (GLenum))
-GLSYM(void, glPolygonMode, (GLenum, GLenum))
-GLSYM(void, glLineWidth, (GLfloat))
-GLSYM(void, glPointSize, (GLfloat))
-GLSYM(void, glHint, (GLenum, GLenum))
-GLSYM(void, glLogicOp, (GLenum))
-GLSYM(void, glShadeModel, (GLenum))
-GLSYM(void, glDrawBuffer, (GLenum))
-GLSYM(void, glReadBuffer, (GLenum))
-GLSYM(void, glFinish, (void))
-GLSYM(void, glFlush, (void))
-GLSYM(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))
-GLSYM(void, glGetTexParameteriv, (GLenum, GLenum, GLint *))
-GLSYM(void, glGetTexParameterfv, (GLenum, GLenum, GLfloat *))
-GLSYM(void, glGetTexLevelParameteriv, (GLenum, GLint, GLenum, GLint *))
-GLSYM(void, glGetTexLevelParameterfv, (GLenum, GLint, GLenum, GLfloat *))
-GLSYM(void, glGetBufferSubData, (GLenum, GLintptr, GLsizeiptr, void *))
-GLSYM(void, glDrawElements, (GLenum, GLsizei, GLenum, const void *))
-GLSYM(void, glDeleteBuffers, (GLsizei, const GLuint *))
-GLSYM(void, glDeleteFramebuffers, (GLsizei, const GLuint *))
-GLSYM(void, glDeleteRenderbuffers, (GLsizei, const GLuint *))
-GLSYM(void, glGenRenderbuffers, (GLsizei, GLuint *))
-GLSYM(void, glBindRenderbuffer, (GLenum, GLuint))
-GLSYM(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei))
-GLSYM(GLboolean, glIsRenderbuffer, (GLuint))
-GLSYM(void, glGetRenderbufferParameteriv, (GLenum, GLenum, GLint *))
-GLSYM(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint))
-GLSYM(void, glGenerateMipmap, (GLenum))
-GLSYM(void, glDeleteQueries, (GLsizei, const GLuint *))
-GLSYM(void, glGenQueries, (GLsizei, GLuint *))
-GLSYM(void, glBindAttribLocation, (GLuint, GLuint, const GLchar *))
-GLSYM(GLuint, glGenLists, (GLsizei))
-GLSYM(void, glDeleteLists, (GLuint, GLsizei))
-GLSYM(void, glBlendEquation, (GLenum))
-GLSYM(void, glBlendEquationSeparate, (GLenum, GLenum))
-GLSYM(void, glBlendColor, (GLclampf, GLclampf, GLclampf, GLclampf))
-GLSYM(void, glBufferSubData, (GLenum, GLintptr, GLsizeiptr, const void *))
+GLSYMV(void, glViewport, (GLint, GLint, GLsizei, GLsizei))
+GLSYMV(void, glPushAttrib, (GLbitfield))
+GLSYMV(void, glPopAttrib, (void))
+GLSYMV(void, glMatrixMode, (GLenum))
+GLSYMV(void, glLoadIdentity, (void))
+GLSYMV(void, glOrtho, (GLdouble, GLdouble, GLdouble, GLdouble, GLdouble, GLdouble))
+GLSYMV(void, glScalef, (GLfloat, GLfloat, GLfloat))
+GLSYMX(const GLubyte *, glGetString, (GLenum))
+GLSYMX(GLsync, glFenceSync, (GLenum, GLbitfield))
+GLSYMX(GLenum, glClientWaitSync, (GLsync, GLbitfield, GLuint64))
+GLSYMX(GLboolean, glIsSync, (GLsync))
+GLSYMV(void, glDeleteSync, (GLsync))
+GLSYMV(void, glGetIntegerv, (GLenum, GLint *))
+GLSYMV(void, glGetBufferParameteriv, (GLenum, GLenum, GLint *))
+GLSYMV(void, glScissor, (GLint, GLint, GLsizei, GLsizei))
+GLSYMV(void, glGetBooleanv, (GLenum, GLboolean *))
+GLSYMV(void, glGetFloatv, (GLenum, GLfloat *))
+GLSYMV(void, glGetDoublev, (GLenum, GLdouble *))
+GLSYMX(GLboolean, glIsEnabled, (GLenum))
+GLSYMX(GLboolean, glIsTexture, (GLuint))
+GLSYMX(GLboolean, glIsBuffer, (GLuint))
+GLSYMX(GLboolean, glIsFramebuffer, (GLuint))
+GLSYMX(GLboolean, glIsProgram, (GLuint))
+GLSYMX(GLboolean, glIsShader, (GLuint))
+GLSYMX(GLenum, glGetError, (void))
+GLSYMV(void, glGetPointerv, (GLenum, void **))
+GLSYMV(void, glPixelStorei, (GLenum, GLint))
+GLSYMV(void, glPixelStoref, (GLenum, GLfloat))
+GLSYMV(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean))
+GLSYMV(void, glDepthFunc, (GLenum))
+GLSYMV(void, glDepthMask, (GLboolean))
+GLSYMV(void, glDepthRange, (GLclampd, GLclampd))
+GLSYMV(void, glClearDepth, (GLclampd))
+GLSYMV(void, glClearStencil, (GLint))
+GLSYMV(void, glStencilFunc, (GLenum, GLint, GLuint))
+GLSYMV(void, glStencilMask, (GLuint))
+GLSYMV(void, glStencilOp, (GLenum, GLenum, GLenum))
+GLSYMV(void, glAlphaFunc, (GLenum, GLclampf))
+GLSYMV(void, glFrontFace, (GLenum))
+GLSYMV(void, glCullFace, (GLenum))
+GLSYMV(void, glPolygonMode, (GLenum, GLenum))
+GLSYMV(void, glLineWidth, (GLfloat))
+GLSYMV(void, glPointSize, (GLfloat))
+GLSYMV(void, glHint, (GLenum, GLenum))
+GLSYMV(void, glLogicOp, (GLenum))
+GLSYMV(void, glShadeModel, (GLenum))
+GLSYMV(void, glDrawBuffer, (GLenum))
+GLSYMV(void, glReadBuffer, (GLenum))
+GLSYMV(void, glFinish, (void))
+GLSYMV(void, glFlush, (void))
+GLSYMV(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))
+GLSYMV(void, glGetTexParameteriv, (GLenum, GLenum, GLint *))
+GLSYMV(void, glGetTexParameterfv, (GLenum, GLenum, GLfloat *))
+GLSYMV(void, glGetTexLevelParameteriv, (GLenum, GLint, GLenum, GLint *))
+GLSYMV(void, glGetTexLevelParameterfv, (GLenum, GLint, GLenum, GLfloat *))
+GLSYMV(void, glGetBufferSubData, (GLenum, GLintptr, GLsizeiptr, void *))
+GLSYMV(void, glDrawElements, (GLenum, GLsizei, GLenum, const void *))
+GLSYMV(void, glDeleteBuffers, (GLsizei, const GLuint *))
+GLSYMV(void, glDeleteFramebuffers, (GLsizei, const GLuint *))
+GLSYMV(void, glDeleteRenderbuffers, (GLsizei, const GLuint *))
+GLSYMV(void, glGenRenderbuffers, (GLsizei, GLuint *))
+GLSYMV(void, glBindRenderbuffer, (GLenum, GLuint))
+GLSYMV(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei))
+GLSYMX(GLboolean, glIsRenderbuffer, (GLuint))
+GLSYMV(void, glGetRenderbufferParameteriv, (GLenum, GLenum, GLint *))
+GLSYMV(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint))
+GLSYMV(void, glGenerateMipmap, (GLenum))
+GLSYMV(void, glDeleteQueries, (GLsizei, const GLuint *))
+GLSYMV(void, glGenQueries, (GLsizei, GLuint *))
+GLSYMV(void, glBindAttribLocation, (GLuint, GLuint, const GLchar *))
+GLSYMX(GLuint, glGenLists, (GLsizei))
+GLSYMV(void, glDeleteLists, (GLuint, GLsizei))
+GLSYMV(void, glBlendEquation, (GLenum))
+GLSYMV(void, glBlendEquationSeparate, (GLenum, GLenum))
+GLSYMV(void, glBlendColor, (GLclampf, GLclampf, GLclampf, GLclampf))
+GLSYMV(void, glBufferSubData, (GLenum, GLintptr, GLsizeiptr, const void *))
 
-__attribute__((constructor)) static void glmetal_bind(void) {
-    GGL = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_NOW);
+static void glmetal_bind_all(void) {
     if (!GGL) {
-        fprintf(stderr, "glmetal: cannot open OpenGL.framework: %s\n", dlerror());
-        exit(2);
+        GGL = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_NOW);
+        if (!GGL) {
+            fprintf(stderr, "glmetal: cannot open OpenGL.framework: %s\n", dlerror());
+            return;
+        }
     }
     GLBIND(glClear) GLBIND(glClearColor) GLBIND(glEnable) GLBIND(glDisable) GLBIND(glBindTexture)
     GLBIND(glTexParameteri) GLBIND(glTexImage2D) GLBIND(glTexSubImage2D) GLBIND(glGenTextures)
@@ -192,6 +215,23 @@ __attribute__((constructor)) static void glmetal_bind(void) {
     GLBIND(glDeleteQueries) GLBIND(glGenQueries) GLBIND(glBindAttribLocation) GLBIND(glGenLists)
     GLBIND(glDeleteLists) GLBIND(glBlendEquation) GLBIND(glBlendEquationSeparate) GLBIND(glBlendColor)
     GLBIND(glBufferSubData)
+}
+
+// Lazy, non-fatal bind for the host GL path: resolves the framework and every name on the first
+// forwarded call; a name the framework lacks is handled per-call by the glw_* wrappers.
+static void glw_bind(void) {
+    if (GGL_STATE) return;
+    GGL_STATE = 2;
+    glmetal_bind_all();
+    if (GGL) GGL_STATE = 1;
+}
+
+// Only NOITAFORGE_GL=metal binds at load time; the default GL path does nothing here (no dlopen,
+// no exit(2)) and binds lazily through glw_bind on the first forwarded call.
+__attribute__((constructor)) static void glmetal_bind(void) {
+    const char *e = getenv("NOITAFORGE_GL");
+    if (!e || strcmp(e, "metal")) return;
+    glw_bind();
 }
 
 // ---- objects ------------------------------------------------------------------
@@ -340,6 +380,8 @@ static int gl_dbg_noblend;
 long gl_dbg_ndraw, gl_dbg_npso;
 long gl_probe_fbo_draws;  // EMBER-POSTCHAIN probe: FBO-target draw counter for dump triggering
 static int gl_dbg_err;
+int gl_dbg_flk;           // QWEN-FLK probe: per-draw present/clear forensics (NOITAFORGE_FLK)
+long gl_dbg_flk_ddraw, gl_dbg_flk_dverts;  // drawable-target draw/vert counters, reset per present
 static GLuint new_id(void) { return ++ST.next_id; }
 
 static int GLTRACE;
@@ -589,6 +631,9 @@ static void begin_pass(id<MTLTexture> target) {
     }
     ST.enc = [ST.cb renderCommandEncoderWithDescriptor:pd];
     ST.frame_draws++;
+    if (gl_dbg_flk)  // QWEN-FLK: pass structure per frame (target + clear consumption)
+        fprintf(stderr, "glmetal: flk pass f=%ld tex=%p clear=%d dwnull=%d\n", ST.present_n,
+                (void *)pd.colorAttachments[0].texture, clear, (int)(pd.colorAttachments[0].texture == nil));
     static int bp;
     if (GLTRACE && bp++ < 40) TRACE("begin_pass target=%p clear=%d", target, clear);
 }
@@ -695,13 +740,29 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
     Prog *p = prog_of(ST.cur_prog);
     Tex *ft = cur_target();
     id<MTLRenderPipelineState> pso = pso_for(p, ft ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm);
-    if (!pso) return;
+    if (!pso) {  // QWEN-FLK: silent draw drop would leave recycled drawable content on screen
+        static int pn_;
+        if (gl_dbg_flk && pn_++ < 20)
+            fprintf(stderr, "glmetal: flk NOPSO frame=%ld prog=%u n=%d fbo=%u\n", ST.present_n, ST.cur_prog, count,
+                    ST.cur_fbo);
+        return;
+    }
     GLsizei need = count * 16;
     arena_begin_frame();  // H3: first draw of a frame selects+fences an arena slot; later draws suballocate
     NSUInteger voff = 0;
     id<MTLBuffer> vbuf = arena_alloc((NSUInteger)need * sizeof(float), &voff);
     float *st = (float *)((char *)vbuf.contents + voff);
     int ffU = ff_unit();  // EMBER-FRESH1: single enabled-texture-unit selection (see ff_unit)
+    if (gl_dbg_flk && !ft && !gl_dbg_rt) {  // QWEN-FLK: per drawable draw, full clip/blend/texture state
+        gl_dbg_flk_ddraw++;
+        gl_dbg_flk_dverts += count;
+        fprintf(stderr,
+                "glmetal: flk draw f=%ld prog=%u mode=%#x first=%d n=%d vp=%d,%d,%d,%d sc=%d %d,%d,%d,%d "
+                "bl=%d sf=%#x df=%#x sb=%#x db=%#x mask=%#x tex=%u\n",
+                ST.present_n, ST.cur_prog, mode, first, count, ST.vp[0], ST.vp[1], ST.vp[2], ST.vp[3], ST.sc_on,
+                ST.sc[0], ST.sc[1], ST.sc[2], ST.sc[3], ST.blend_on, ST.sf, ST.df, ST.sb, ST.db, ff_unit_mask(),
+                ST.tex_bind[ffU]);
+    }
     for (GLsizei i = 0; i < count; i++) {
         float *d = st + (size_t)i * 16;
         read_attr(&ST.vao, ST.arr_buf, first + i, d);
@@ -1072,7 +1133,10 @@ int gl_metal_init(void) {
     TB.buf = calloc(TSLOTS, sizeof(Buf));
     TB.sh = calloc(TSLOTS, sizeof(Shader));
     TB.prog = calloc(TSLOTS, sizeof(Prog));
-    if (!TB.tex || !TB.fbo || !TB.buf || !TB.sh || !TB.prog) exit(2);
+    if (!TB.tex || !TB.fbo || !TB.buf || !TB.sh || !TB.prog) {
+        fprintf(stderr, "glmetal: object tables allocation failed\n");
+        return 0;  // main.c resets gl_backend_metal and falls back to host GL
+    }
     ST.dev = MTLCreateSystemDefaultDevice();
     if (!ST.dev) {
         fprintf(stderr, "glmetal: no Metal device\n");
@@ -1081,6 +1145,7 @@ int gl_metal_init(void) {
     ST.queue = [ST.dev newCommandQueue];
     gl_dbg_noblend = getenv("NOITAFORGE_GLNOBLEND") != NULL;
     gl_dbg_err = getenv("NOITAFORGE_GLERR") != NULL;
+    gl_dbg_flk = getenv("NOITAFORGE_FLK") != NULL;
     if (getenv("NOITAFORGE_GLRT")) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                      width:1280
@@ -1144,6 +1209,12 @@ void gl_metal_destroy_context(void) {
 
 void gl_metal_present(void) {
     ST.present_n++;  // EMBER-FRESH1 probe frame counter
+    if (gl_dbg_flk) {  // QWEN-FLK: frame boundary + what the frame carried to the drawable
+        fprintf(stderr, "glmetal: flk present f=%ld ts=%.6f fd=%d ddraw=%ld dverts=%ld drawable=%p cb=%p\n",
+                ST.present_n, [NSDate date].timeIntervalSince1970, ST.frame_draws, gl_dbg_flk_ddraw,
+                gl_dbg_flk_dverts, (void *)ST.drawable, (void *)ST.cb);
+        gl_dbg_flk_ddraw = gl_dbg_flk_dverts = 0;
+    }
     static int pn;
     if (GLTRACE && pn++ < 40)
         TRACE("present frame_draws=%d cb=%p layer=%p draws=%ld psos=%ld", ST.frame_draws, ST.cb, ST.layer,
@@ -1166,7 +1237,16 @@ void gl_metal_present(void) {
         static int dcount;
         if (!ddir) ddir = getenv("NOITAFORGE_FBODUMP");
         static int pcnt;  // EMBER-POSTCHAIN probe ext: also dump on a present-count cadence (menu-only runs may have <2000 FBO draws)
-        if (ddir && (gl_probe_fbo_draws >= 2000 || (pcnt++ % 600) == 0) && dcount < 12) {
+        // QWEN-FLK ext: NOITAFORGE_FBODUMP_START gates the block on a present index so dumps can
+        // be aimed late in a run (e.g. around in-world wand fire); default behaviour unchanged.
+        static long dstart = -2;
+        if (dstart == -2) {
+            const char *ds = getenv("NOITAFORGE_FBODUMP_START");
+            dstart = ds && *ds ? atol(ds) : -1;
+        }
+        if (ddir && (dstart < 0 || ST.present_n >= dstart) && dcount < 12 &&
+            (dstart >= 0 ? (pcnt++ % 200) == 0
+                         : (gl_probe_fbo_draws >= 2000 || (pcnt++ % 600) == 0))) {
             gl_probe_fbo_draws = 0;
             [ST.cb waitUntilCompleted];
             for (int i = 0; i < TSLOTS; i++) {
@@ -1244,6 +1324,45 @@ void gl_metal_present(void) {
     if (gl_dbg_err) {
         [ST.cb waitUntilCompleted];
         if (ST.cb.error) fprintf(stderr, "glmetal: cb error: %s\n", [[ST.cb.error localizedDescription] UTF8String]);
+    }
+    if (gl_dbg_flk && ST.drawable) {  // QWEN-FLK ext: dump the PRESENTED drawable texture (ground
+                                       // truth for "did our frame carry the full dialog text")
+        static long d0 = -2;
+        static int dc;
+        static long dstride = 30;
+        if (d0 == -2) {
+            const char *s = getenv("NOITAFORGE_FLKDRAW");
+            d0 = s && *s ? atol(s) : -1;
+            const char *st = getenv("NOITAFORGE_FLKDRAWSTRIDE");
+            if (st && *st) dstride = atol(st);
+        }
+        if (d0 >= 0 && ST.present_n >= d0 && (ST.present_n - d0) % dstride == 0 && dc < 24) {
+            id<MTLTexture> dt = ST.drawable.texture;
+            NSUInteger tw = dt.width, th = dt.height;
+            if (tw && th && tw <= 4096 && th <= 4096) {
+                uint8_t *buf = malloc(tw * th * 4);
+                if (buf) {
+                    [ST.cb waitUntilCompleted];  // drawable contents valid only after the CB runs
+                    [dt getBytes:buf bytesPerRow:tw * 4 fromRegion:MTLRegionMake2D(0, 0, tw, th) mipmapLevel:0];
+                    char path[1024];
+                    snprintf(path, sizeof path, "%s/flkdraw_d%d_p%ld.ppm", getenv("NOITAFORGE_FBODUMP") ?: ".", dc,
+                             ST.present_n);
+                    FILE *pf = fopen(path, "wb");
+                    if (pf) {
+                        fprintf(pf, "P6\n%lu %lu\n255\n", (unsigned long)tw, (unsigned long)th);
+                        for (NSUInteger k = 0; k < tw * th; k++) {
+                            uint8_t rgb[3] = {buf[k * 4 + 2], buf[k * 4 + 1], buf[k * 4]};
+                            fwrite(rgb, 1, 3, pf);
+                        }
+                        fclose(pf);
+                        fprintf(stderr, "glmetal: flkdraw d%d p=%ld %lux%lu\n", dc, ST.present_n, (unsigned long)tw,
+                                (unsigned long)th);
+                    }
+                    free(buf);
+                }
+            }
+            dc++;
+        }
     }
     if (gl_dbg_rt) {
         static int rn;
@@ -1437,14 +1556,14 @@ void glClear(GLbitfield m) {
         }
         return;
     }
-    p_glClear(m);
+    GLFv(glClear, p_glClear, (m));
 }
 void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
     if (gl_backend_metal) {
         ST.clr[0] = r, ST.clr[1] = g, ST.clr[2] = b, ST.clr[3] = a;
         return;
     }
-    p_glClearColor(r, g, b, a);
+    GLFv(glClearColor, p_glClearColor, (r, g, b, a));
 }
 void glEnable(GLenum c) {
     if (gl_backend_metal) {
@@ -1456,7 +1575,7 @@ void glEnable(GLenum c) {
                     ST.tex_bind[0], ST.tex_bind[1], ST.tex_bind[2]);
         return;
     }
-    p_glEnable(c);
+    GLFv(glEnable, p_glEnable, (c));
 }
 void glDisable(GLenum c) {
     if (gl_backend_metal) {
@@ -1468,7 +1587,7 @@ void glDisable(GLenum c) {
                     ST.tex_bind[0], ST.tex_bind[1], ST.tex_bind[2]);
         return;
     }
-    p_glDisable(c);
+    GLFv(glDisable, p_glDisable, (c));
 }
 // EMBER-TCSTATE probe: ring buffer of client-state calls, dumped around big fg287 batches.
 // Kinds: 0 enableClient(a=cap) 1 disableClient(a) 2 clientActive(a=resolved cur) 3 texCoordPtr(a=unit,b=stride,p=ptr)
@@ -1514,7 +1633,7 @@ void glBindTexture(GLenum t, GLuint id) {
             fprintf(stderr, "glmetal: bindtex frame=%ld unit=%u id=%u target=%#x\n", ST.present_n, ST.cur_bind, id, t);
         return;
     }
-    p_glBindTexture(t, id);
+    GLFv(glBindTexture, p_glBindTexture, (t, id));
 }
 void glTexParameteri(GLenum t, GLenum pn, GLint v) {
     if (gl_backend_metal) {
@@ -1537,7 +1656,7 @@ void glTexParameteri(GLenum t, GLenum pn, GLint v) {
                     ST.tex_bind[u], pn, v);
         return;
     }
-    p_glTexParameteri(t, pn, v);
+    GLFv(glTexParameteri, p_glTexParameteri, (t, pn, v));
 }
 void glTexImage2D(GLenum t, GLint lv, GLint ifmt, GLsizei w, GLsizei h, GLint bd, GLenum fmt, GLenum ty,
                   const void *px) {
@@ -1562,7 +1681,7 @@ void glTexImage2D(GLenum t, GLint lv, GLint ifmt, GLsizei w, GLsizei h, GLint bd
         free(exp);
         return;
     }
-    p_glTexImage2D(t, lv, ifmt, w, h, bd, fmt, ty, px);
+    GLFv(glTexImage2D, p_glTexImage2D, (t, lv, ifmt, w, h, bd, fmt, ty, px));
 }
 void glTexSubImage2D(GLenum t, GLint lv, GLint xo, GLint yo, GLsizei w, GLsizei h, GLenum fmt, GLenum ty,
                      const void *px) {
@@ -1575,14 +1694,14 @@ void glTexSubImage2D(GLenum t, GLint lv, GLint xo, GLint yo, GLsizei w, GLsizei 
         free(exp);
         return;
     }
-    p_glTexSubImage2D(t, lv, xo, yo, w, h, fmt, ty, px);
+    GLFv(glTexSubImage2D, p_glTexSubImage2D, (t, lv, xo, yo, w, h, fmt, ty, px));
 }
 void glGenTextures(GLsizei n, GLuint *ids) {
     if (gl_backend_metal) {
         for (GLsizei i = 0; i < n; i++) ids[i] = new_id();
         return;
     }
-    p_glGenTextures(n, ids);
+    GLFv(glGenTextures, p_glGenTextures, (n, ids));
 }
 void glDeleteTextures(GLsizei n, const GLuint *ids) {
     if (gl_backend_metal) {
@@ -1592,7 +1711,7 @@ void glDeleteTextures(GLsizei n, const GLuint *ids) {
         }
         return;
     }
-    p_glDeleteTextures(n, ids);
+    GLFv(glDeleteTextures, p_glDeleteTextures, (n, ids));
 }
 void glActiveTexture(GLenum u) {
     if (gl_backend_metal) {
@@ -1601,7 +1720,7 @@ void glActiveTexture(GLenum u) {
         if (fflog_on()) fprintf(stderr, "glmetal: activetex frame=%ld unit=%u\n", ST.present_n, ST.cur_bind);
         return;
     }
-    p_glActiveTexture(u);
+    GLFv(glActiveTexture, p_glActiveTexture, (u));
 }
 void glClientActiveTexture(GLenum u) {
     if (gl_backend_metal) {
@@ -1613,7 +1732,7 @@ void glClientActiveTexture(GLenum u) {
                     ST.tc[1].on);
         return;
     }
-    p_glClientActiveTexture(u);
+    GLFv(glClientActiveTexture, p_glClientActiveTexture, (u));
 }
 void glEnableClientState(GLenum a) {
     if (gl_backend_metal) {
@@ -1627,7 +1746,7 @@ void glEnableClientState(GLenum a) {
                     ST.tc[0].on, ST.tc[1].on, ST.vao.on, ST.ca.on);
         return;
     }
-    p_glEnableClientState(a);
+    GLFv(glEnableClientState, p_glEnableClientState, (a));
 }
 void glDisableClientState(GLenum a) {
     if (gl_backend_metal) {
@@ -1641,7 +1760,7 @@ void glDisableClientState(GLenum a) {
                     ST.tc[0].on, ST.tc[1].on, ST.vao.on, ST.ca.on);
         return;
     }
-    p_glDisableClientState(a);
+    GLFv(glDisableClientState, p_glDisableClientState, (a));
 }
 void glVertexPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
     if (gl_backend_metal) {
@@ -1652,7 +1771,7 @@ void glVertexPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
             fprintf(stderr, "glmetal: ptrspec vertex size=%d ty=%#x stride=%d ptr=%p bind=%u\n", s, ty, st, p, ST.arr_buf);
         return;
     }
-    p_glVertexPointer(s, ty, st, p);
+    GLFv(glVertexPointer, p_glVertexPointer, (s, ty, st, p));
 }
 void glColorPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
     if (gl_backend_metal) {
@@ -1663,7 +1782,7 @@ void glColorPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
             fprintf(stderr, "glmetal: ptrspec color size=%d ty=%#x stride=%d ptr=%p bind=%u\n", s, ty, st, p, ST.arr_buf);
         return;
     }
-    p_glColorPointer(s, ty, st, p);
+    GLFv(glColorPointer, p_glColorPointer, (s, ty, st, p));
 }
 void glTexCoordPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
     if (gl_backend_metal) {
@@ -1675,21 +1794,21 @@ void glTexCoordPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
                     ST.arr_buf);
         return;
     }
-    p_glTexCoordPointer(s, ty, st, p);
+    GLFv(glTexCoordPointer, p_glTexCoordPointer, (s, ty, st, p));
 }
 void glBlendFunc(GLenum a, GLenum b) {
     if (gl_backend_metal) {
         ST.sf = a, ST.df = b, ST.sb = a, ST.db = b;
         return;
     }
-    p_glBlendFunc(a, b);
+    GLFv(glBlendFunc, p_glBlendFunc, (a, b));
 }
 void glBlendFuncSeparate(GLenum a, GLenum b, GLenum c, GLenum d) {
     if (gl_backend_metal) {
         ST.sf = a, ST.df = b, ST.sb = c, ST.db = d;
         return;
     }
-    p_glBlendFuncSeparate(a, b, c, d);
+    GLFv(glBlendFuncSeparate, p_glBlendFuncSeparate, (a, b, c, d));
 }
 void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
     if (gl_backend_metal) {
@@ -1698,14 +1817,14 @@ void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
         draw_prims(mode, first, count);
         return;
     }
-    p_glDrawArrays(mode, first, count);
+    GLFv(glDrawArrays, p_glDrawArrays, (mode, first, count));
 }
 void glUseProgram(GLuint p) {
     if (gl_backend_metal) {
         ST.cur_prog = p;
         return;
     }
-    p_glUseProgram(p);
+    GLFv(glUseProgram, p_glUseProgram, (p));
 }
 GLuint glCreateShader(GLenum t) {
     if (gl_backend_metal) {
@@ -1714,7 +1833,7 @@ GLuint glCreateShader(GLenum t) {
         TRACE("glCreateShader type=%#x -> %u", t, s->id);
         return s->id;
     }
-    return p_glCreateShader(t);
+    return GLFx(glCreateShader, p_glCreateShader, (t), 0);
 }
 void glShaderSource(GLuint sh, GLsizei n, const GLchar *const *v, const GLint *len) {
     if (gl_backend_metal) {
@@ -1737,14 +1856,14 @@ void glShaderSource(GLuint sh, GLsizei n, const GLchar *const *v, const GLint *l
         TRACE("glShaderSource sh=%u len=%zu head='%.40s'", sh, off, buf);
         return;
     }
-    p_glShaderSource(sh, n, v, len);
+    GLFv(glShaderSource, p_glShaderSource, (sh, n, v, len));
 }
 void glCompileShader(GLuint sh) {
     if (gl_backend_metal) {
         TRACE("glCompileShader sh=%u src=%s", sh, sh_of(sh) && sh_of(sh)->src ? "yes" : "NO");
         return;  // validated at link
     }
-    p_glCompileShader(sh);
+    GLFv(glCompileShader, p_glCompileShader, (sh));
 }
 void glGetShaderiv(GLuint sh, GLenum pn, GLint *out) {
     if (gl_backend_metal) {
@@ -1753,7 +1872,7 @@ void glGetShaderiv(GLuint sh, GLenum pn, GLint *out) {
         TRACE("glGetShaderiv sh=%u pn=%#x -> %d", sh, pn, *out);
         return;
     }
-    p_glGetShaderiv(sh, pn, out);
+    GLFv(glGetShaderiv, p_glGetShaderiv, (sh, pn, out));
 }
 void glDeleteShader(GLuint sh) {
     if (gl_backend_metal) {
@@ -1761,7 +1880,7 @@ void glDeleteShader(GLuint sh) {
         if (s) free(s->src), s->src = NULL;
         return;
     }
-    p_glDeleteShader(sh);
+    GLFv(glDeleteShader, p_glDeleteShader, (sh));
 }
 void glAttachShader(GLuint pr, GLuint sh) {
     if (gl_backend_metal) {
@@ -1773,7 +1892,7 @@ void glAttachShader(GLuint pr, GLuint sh) {
         else p->fs = sh;
         return;
     }
-    p_glAttachShader(pr, sh);
+    GLFv(glAttachShader, p_glAttachShader, (pr, sh));
 }
 GLuint glCreateProgram(void) {
     if (gl_backend_metal) {
@@ -1783,7 +1902,7 @@ GLuint glCreateProgram(void) {
         TRACE("glCreateProgram -> %u", p->id);
         return p->id;
     }
-    return p_glCreateProgram();
+    return GLFx(glCreateProgram, p_glCreateProgram, (), 0);
 }
 void glLinkProgram(GLuint pr) {
     if (gl_backend_metal) {
@@ -1856,7 +1975,7 @@ void glLinkProgram(GLuint pr) {
         TRACE("glLinkProgram pr=%u linked OK", pr);
         return;
     }
-    p_glLinkProgram(pr);
+    GLFv(glLinkProgram, p_glLinkProgram, (pr));
 }
 void glGetProgramiv(GLuint pr, GLenum pn, GLint *out) {
     if (gl_backend_metal) {
@@ -1866,7 +1985,7 @@ void glGetProgramiv(GLuint pr, GLenum pn, GLint *out) {
         TRACE("glGetProgramiv pr=%u pn=%#x -> %d", pr, pn, *out);
         return;
     }
-    p_glGetProgramiv(pr, pn, out);
+    GLFv(glGetProgramiv, p_glGetProgramiv, (pr, pn, out));
 }
 void glDeleteProgram(GLuint pr) {
     if (gl_backend_metal) {
@@ -1877,7 +1996,7 @@ void glDeleteProgram(GLuint pr) {
         p->psos = NULL, p->npso = p->caps = 0;
         return;
     }
-    p_glDeleteProgram(pr);
+    GLFv(glDeleteProgram, p_glDeleteProgram, (pr));
 }
 GLint glGetUniformLocation(GLuint pr, const GLchar *name) {
     if (gl_backend_metal) {
@@ -1887,7 +2006,7 @@ GLint glGetUniformLocation(GLuint pr, const GLchar *name) {
             if (!strcmp(p->ir.uniforms[i].name, name)) return p->ir.uniforms[i].loc;
         return -1;
     }
-    return p_glGetUniformLocation(pr, name);
+    return GLFx(glGetUniformLocation, p_glGetUniformLocation, (pr, name), 0);
 }
 void glUniform1i(GLint loc, GLint v) {
     if (gl_backend_metal) {
@@ -1901,7 +2020,7 @@ void glUniform1i(GLint loc, GLint v) {
         p->uval[loc][0] = (float)v;
         return;
     }
-    p_glUniform1i(loc, v);
+    GLFv(glUniform1i, p_glUniform1i, (loc, v));
 }
 void glUniform1f(GLint loc, GLfloat v) {
     if (gl_backend_metal) {
@@ -1909,7 +2028,7 @@ void glUniform1f(GLint loc, GLfloat v) {
         if (p && loc >= 0 && loc < 64) p->uval[loc][0] = v;
         return;
     }
-    p_glUniform1f(loc, v);
+    GLFv(glUniform1f, p_glUniform1f, (loc, v));
 }
 void glUniform2f(GLint loc, GLfloat x, GLfloat y) {
     if (gl_backend_metal) {
@@ -1917,7 +2036,7 @@ void glUniform2f(GLint loc, GLfloat x, GLfloat y) {
         if (p && loc >= 0 && loc < 64) p->uval[loc][0] = x, p->uval[loc][1] = y;
         return;
     }
-    p_glUniform2f(loc, x, y);
+    GLFv(glUniform2f, p_glUniform2f, (loc, x, y));
 }
 void glUniform4f(GLint loc, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
     if (gl_backend_metal) {
@@ -1926,7 +2045,7 @@ void glUniform4f(GLint loc, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
                                   p->uval[loc][3] = w;
         return;
     }
-    p_glUniform4f(loc, x, y, z, w);
+    GLFv(glUniform4f, p_glUniform4f, (loc, x, y, z, w));
 }
 void glUniform4fv(GLint loc, GLsizei n, const GLfloat *v) {
     if (gl_backend_metal) {
@@ -1934,14 +2053,14 @@ void glUniform4fv(GLint loc, GLsizei n, const GLfloat *v) {
         if (p && loc >= 0 && loc < 64 && n >= 1) memcpy(p->uval[loc], v, 16);  // one vec4 (16B); was n*4B — truncated components 1..3 (post_final white-out)
         return;
     }
-    p_glUniform4fv(loc, n, v);
+    GLFv(glUniform4fv, p_glUniform4fv, (loc, n, v));
 }
 void glBindFramebuffer(GLenum t, GLuint id) {
     if (gl_backend_metal) {
         ST.cur_fbo = id;
         return;
     }
-    p_glBindFramebuffer(t, id);
+    GLFv(glBindFramebuffer, p_glBindFramebuffer, (t, id));
 }
 void glGenFramebuffers(GLsizei n, GLuint *ids) {
     if (gl_backend_metal) {
@@ -1951,14 +2070,14 @@ void glGenFramebuffers(GLsizei n, GLuint *ids) {
         }
         return;
     }
-    p_glGenFramebuffers(n, ids);
+    GLFv(glGenFramebuffers, p_glGenFramebuffers, (n, ids));
 }
 GLenum glCheckFramebufferStatus(GLenum t) {
     if (gl_backend_metal) {
         Fbo *f = fbo_of(ST.cur_fbo);
         return f && f->tex ? GL_FRAMEBUFFER_COMPLETE : GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
     }
-    return p_glCheckFramebufferStatus(t);
+    return GLFx(glCheckFramebufferStatus, p_glCheckFramebufferStatus, (t), 0);
 }
 void glFramebufferTexture2D(GLenum t, GLenum at, GLenum tt, GLuint tex, GLint lv) {
     if (gl_backend_metal) {
@@ -1966,7 +2085,7 @@ void glFramebufferTexture2D(GLenum t, GLenum at, GLenum tt, GLuint tex, GLint lv
         if (f) f->tex = tex;
         return;
     }
-    p_glFramebufferTexture2D(t, at, tt, tex, lv);
+    GLFv(glFramebufferTexture2D, p_glFramebufferTexture2D, (t, at, tt, tex, lv));
 }
 void glBindBuffer(GLenum t, GLuint id) {
     if (gl_backend_metal) {
@@ -1976,7 +2095,7 @@ void glBindBuffer(GLenum t, GLuint id) {
         else if (t == GL_PIXEL_PACK_BUFFER) ST.pack_buf = id;
         return;
     }
-    p_glBindBuffer(t, id);
+    GLFv(glBindBuffer, p_glBindBuffer, (t, id));
 }
 void glGenBuffers(GLsizei n, GLuint *ids) {
     if (gl_backend_metal) {
@@ -1986,7 +2105,7 @@ void glGenBuffers(GLsizei n, GLuint *ids) {
         }
         return;
     }
-    p_glGenBuffers(n, ids);
+    GLFv(glGenBuffers, p_glGenBuffers, (n, ids));
 }
 static GLuint bound_buffer(GLenum t) {
     if (t == GL_ARRAY_BUFFER) return ST.arr_buf;
@@ -2010,7 +2129,7 @@ void glGetIntegerv(GLenum pn, GLint *out) {
         else *out = 0;
         return;
     }
-    p_glGetIntegerv(pn, out);
+    GLFv(glGetIntegerv, p_glGetIntegerv, (pn, out));
 }
 void glGetBufferParameteriv(GLenum t, GLenum pn, GLint *out) {
     if (gl_backend_metal) {
@@ -2019,7 +2138,7 @@ void glGetBufferParameteriv(GLenum t, GLenum pn, GLint *out) {
         *out = pn == GL_BUFFER_SIZE && b ? b->size : 0;
         return;
     }
-    p_glGetBufferParameteriv(t, pn, out);
+    GLFv(glGetBufferParameteriv, p_glGetBufferParameteriv, (t, pn, out));
 }
 void glBufferData(GLenum t, GLintptr size, const void *data, GLenum usage) {
     if (gl_backend_metal) {
@@ -2032,14 +2151,14 @@ void glBufferData(GLenum t, GLintptr size, const void *data, GLenum usage) {
         if (data && size > 0) memcpy(b->b.contents, data, (size_t)size);
         return;
     }
-    p_glBufferData(t, size, data, usage);
+    GLFv(glBufferData, p_glBufferData, (t, size, data, usage));
 }
 void *glMapBuffer(GLenum t, GLenum access) {
     if (gl_backend_metal) {
         Buf *b = buf_of(bound_buffer(t));
         return b ? b->b.contents : NULL;
     }
-    return p_glMapBuffer(t, access);
+    return GLFx(glMapBuffer, p_glMapBuffer, (t, access), NULL);
 }
 GLboolean glUnmapBuffer(GLenum t) {
     if (gl_backend_metal) {
@@ -2047,21 +2166,21 @@ GLboolean glUnmapBuffer(GLenum t) {
         if (b) [b->b didModifyRange:NSMakeRange(0, b->size)];
         return GL_TRUE;
     }
-    return p_glUnmapBuffer(t);
+    return GLFx(glUnmapBuffer, p_glUnmapBuffer, (t), 0);
 }
 void glGetBufferPointerv(GLenum t, GLenum pn, void **out) {
     if (gl_backend_metal) {
         *out = glMapBuffer(t, GL_READ_WRITE);
         return;
     }
-    p_glGetBufferPointerv(t, pn, out);
+    GLFv(glGetBufferPointerv, p_glGetBufferPointerv, (t, pn, out));
 }
 void glMultiDrawElements(GLenum mode, const GLsizei *counts, GLenum type, const void *const *idx, GLsizei n) {
     if (gl_backend_metal) {
         for (GLsizei i = 0; i < n; i++) draw_elements(mode, counts[i], type, idx[i], 0);
         return;
     }
-    p_glMultiDrawElements(mode, counts, type, idx, n);
+    GLFv(glMultiDrawElements, p_glMultiDrawElements, (mode, counts, type, idx, n));
 }
 void glMultiDrawElementsBaseVertex(GLenum mode, const GLsizei *counts, GLenum type, const void *const *idx,
                                    GLsizei n, const GLint *base) {
@@ -2070,7 +2189,7 @@ void glMultiDrawElementsBaseVertex(GLenum mode, const GLsizei *counts, GLenum ty
         for (GLsizei i = 0; i < n; i++) draw_elements(mode, counts[i], type, idx[i], base ? base[i] : 0);
         return;
     }
-    p_glMultiDrawElementsBaseVertex(mode, counts, type, idx, n, base);
+    GLFv(glMultiDrawElementsBaseVertex, p_glMultiDrawElementsBaseVertex, (mode, counts, type, idx, n, base));
 }
 // ---- scissor + fallthrough guard stubs ----
 // Entries with no glmetal definition resolve straight to libGL and crash on a null CGL context in
@@ -2101,7 +2220,7 @@ void glScissor(GLint x, GLint y, GLsizei w, GLsizei h) {
         ST.sc[0] = x, ST.sc[1] = y, ST.sc[2] = w, ST.sc[3] = h;
         return;
     }
-    p_glScissor(x, y, w, h);
+    GLFv(glScissor, p_glScissor, (x, y, w, h));
 }
 void glGetBooleanv(GLenum pn, GLboolean *out) {
     if (gl_backend_metal) {
@@ -2112,7 +2231,7 @@ void glGetBooleanv(GLenum pn, GLboolean *out) {
         for (int i = 0; i < (n ? n : 4); i++) out[i] = v[i] ? GL_TRUE : GL_FALSE;
         return;
     }
-    p_glGetBooleanv(pn, out);
+    GLFv(glGetBooleanv, p_glGetBooleanv, (pn, out));
 }
 void glGetFloatv(GLenum pn, GLfloat *out) {
     if (gl_backend_metal) {
@@ -2123,7 +2242,7 @@ void glGetFloatv(GLenum pn, GLfloat *out) {
         for (int i = 0; i < (n ? n : 4); i++) out[i] = (GLfloat)v[i];
         return;
     }
-    p_glGetFloatv(pn, out);
+    GLFv(glGetFloatv, p_glGetFloatv, (pn, out));
 }
 void glGetDoublev(GLenum pn, GLdouble *out) {
     if (gl_backend_metal) {
@@ -2134,7 +2253,7 @@ void glGetDoublev(GLenum pn, GLdouble *out) {
         for (int i = 0; i < (n ? n : 4); i++) out[i] = (GLdouble)v[i];
         return;
     }
-    p_glGetDoublev(pn, out);
+    GLFv(glGetDoublev, p_glGetDoublev, (pn, out));
 }
 GLboolean glIsEnabled(GLenum c) {
     if (gl_backend_metal) {
@@ -2143,43 +2262,43 @@ GLboolean glIsEnabled(GLenum c) {
         STUB_LOG(glIsEnabled);
         return GL_FALSE;
     }
-    return p_glIsEnabled(c);
+    return GLFx(glIsEnabled, p_glIsEnabled, (c), 0);
 }
 GLboolean glIsTexture(GLuint id) {
     if (gl_backend_metal) {
         Tex *t = tex_of(id);
         return t && t->t ? GL_TRUE : GL_FALSE;
     }
-    return p_glIsTexture(id);
+    return GLFx(glIsTexture, p_glIsTexture, (id), 0);
 }
 GLboolean glIsBuffer(GLuint id) {
     if (gl_backend_metal) {
         Buf *b = buf_of(id);
         return b && b->b ? GL_TRUE : GL_FALSE;
     }
-    return p_glIsBuffer(id);
+    return GLFx(glIsBuffer, p_glIsBuffer, (id), 0);
 }
 GLboolean glIsFramebuffer(GLuint id) {
     if (gl_backend_metal) {
         Fbo *f = fbo_of(id);
         return f && f->tex ? GL_TRUE : GL_FALSE;
     }
-    return p_glIsFramebuffer(id);
+    return GLFx(glIsFramebuffer, p_glIsFramebuffer, (id), 0);
 }
 GLboolean glIsProgram(GLuint id) {
     if (gl_backend_metal) return prog_of(id) ? GL_TRUE : GL_FALSE;
-    return p_glIsProgram(id);
+    return GLFx(glIsProgram, p_glIsProgram, (id), 0);
 }
 GLboolean glIsShader(GLuint id) {
     if (gl_backend_metal) {
         Shader *s = sh_of(id);
         return s && s->src ? GL_TRUE : GL_FALSE;
     }
-    return p_glIsShader(id);
+    return GLFx(glIsShader, p_glIsShader, (id), 0);
 }
 GLenum glGetError(void) {
     if (gl_backend_metal) return GL_NO_ERROR;
-    return p_glGetError();
+    return GLFx(glGetError, p_glGetError, (), 0);
 }
 void glGetPointerv(GLenum pn, void **out) {
     if (gl_backend_metal) {
@@ -2191,7 +2310,7 @@ void glGetPointerv(GLenum pn, void **out) {
         default: STUB_LOG(glGetPointerv); *out = NULL; return;
         }
     }
-    p_glGetPointerv(pn, out);
+    GLFv(glGetPointerv, p_glGetPointerv, (pn, out));
 }
 void glPixelStorei(GLenum pn, GLint v) {
     if (gl_backend_metal) {
@@ -2206,99 +2325,99 @@ void glPixelStorei(GLenum pn, GLint v) {
         if (GLTRACE && psn++ < 200) fprintf(stderr, "glmetal: glPixelStorei pn=%#x v=%d align=%d rowlen=%d skippx=%d skiprows=%d\n", pn, v, ST.unpack_align, ST.unpack_rowlen, ST.unpack_skip_px, ST.unpack_skip_rows);
         return;
     }
-    p_glPixelStorei(pn, v);
+    GLFv(glPixelStorei, p_glPixelStorei, (pn, v));
 }
 void glPixelStoref(GLenum pn, GLfloat v) {
     if (gl_backend_metal) { STUB_LOG(glPixelStoref); return; }
-    p_glPixelStoref(pn, v);
+    GLFv(glPixelStoref, p_glPixelStoref, (pn, v));
 }
 void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
     if (gl_backend_metal) { STUB_LOG(glColorMask); return; }
-    p_glColorMask(r, g, b, a);
+    GLFv(glColorMask, p_glColorMask, (r, g, b, a));
 }
 void glDepthFunc(GLenum f) {
     if (gl_backend_metal) { STUB_LOG(glDepthFunc); return; }
-    p_glDepthFunc(f);
+    GLFv(glDepthFunc, p_glDepthFunc, (f));
 }
 void glDepthMask(GLboolean f) {
     if (gl_backend_metal) { STUB_LOG(glDepthMask); return; }
-    p_glDepthMask(f);
+    GLFv(glDepthMask, p_glDepthMask, (f));
 }
 void glDepthRange(GLclampd zn, GLclampd zf) {
     if (gl_backend_metal) { STUB_LOG(glDepthRange); return; }
-    p_glDepthRange(zn, zf);
+    GLFv(glDepthRange, p_glDepthRange, (zn, zf));
 }
 void glClearDepth(GLclampd d) {
     if (gl_backend_metal) { STUB_LOG(glClearDepth); return; }
-    p_glClearDepth(d);
+    GLFv(glClearDepth, p_glClearDepth, (d));
 }
 void glClearStencil(GLint s) {
     if (gl_backend_metal) { STUB_LOG(glClearStencil); return; }
-    p_glClearStencil(s);
+    GLFv(glClearStencil, p_glClearStencil, (s));
 }
 void glStencilFunc(GLenum f, GLint r, GLuint m) {
     if (gl_backend_metal) { STUB_LOG(glStencilFunc); return; }
-    p_glStencilFunc(f, r, m);
+    GLFv(glStencilFunc, p_glStencilFunc, (f, r, m));
 }
 void glStencilMask(GLuint m) {
     if (gl_backend_metal) { STUB_LOG(glStencilMask); return; }
-    p_glStencilMask(m);
+    GLFv(glStencilMask, p_glStencilMask, (m));
 }
 void glStencilOp(GLenum f, GLenum z, GLenum p) {
     if (gl_backend_metal) { STUB_LOG(glStencilOp); return; }
-    p_glStencilOp(f, z, p);
+    GLFv(glStencilOp, p_glStencilOp, (f, z, p));
 }
 void glAlphaFunc(GLenum f, GLclampf r) {
     if (gl_backend_metal) { STUB_LOG(glAlphaFunc); return; }
-    p_glAlphaFunc(f, r);
+    GLFv(glAlphaFunc, p_glAlphaFunc, (f, r));
 }
 void glFrontFace(GLenum m) {
     if (gl_backend_metal) { STUB_LOG(glFrontFace); return; }
-    p_glFrontFace(m);
+    GLFv(glFrontFace, p_glFrontFace, (m));
 }
 void glCullFace(GLenum m) {
     if (gl_backend_metal) { STUB_LOG(glCullFace); return; }
-    p_glCullFace(m);
+    GLFv(glCullFace, p_glCullFace, (m));
 }
 void glPolygonMode(GLenum f, GLenum m) {
     if (gl_backend_metal) { STUB_LOG(glPolygonMode); return; }
-    p_glPolygonMode(f, m);
+    GLFv(glPolygonMode, p_glPolygonMode, (f, m));
 }
 void glLineWidth(GLfloat w) {
     if (gl_backend_metal) { STUB_LOG(glLineWidth); return; }
-    p_glLineWidth(w);
+    GLFv(glLineWidth, p_glLineWidth, (w));
 }
 void glPointSize(GLfloat s) {
     if (gl_backend_metal) { STUB_LOG(glPointSize); return; }
-    p_glPointSize(s);
+    GLFv(glPointSize, p_glPointSize, (s));
 }
 void glHint(GLenum t, GLenum h) {
     if (gl_backend_metal) { STUB_LOG(glHint); return; }
-    p_glHint(t, h);
+    GLFv(glHint, p_glHint, (t, h));
 }
 void glLogicOp(GLenum op) {
     if (gl_backend_metal) { STUB_LOG(glLogicOp); return; }
-    p_glLogicOp(op);
+    GLFv(glLogicOp, p_glLogicOp, (op));
 }
 void glShadeModel(GLenum m) {
     if (gl_backend_metal) { STUB_LOG(glShadeModel); return; }
-    p_glShadeModel(m);
+    GLFv(glShadeModel, p_glShadeModel, (m));
 }
 void glDrawBuffer(GLenum m) {
     if (gl_backend_metal) { STUB_LOG(glDrawBuffer); return; }
-    p_glDrawBuffer(m);
+    GLFv(glDrawBuffer, p_glDrawBuffer, (m));
 }
 void glReadBuffer(GLenum m) {
     if (gl_backend_metal) { STUB_LOG(glReadBuffer); return; }
-    p_glReadBuffer(m);
+    GLFv(glReadBuffer, p_glReadBuffer, (m));
 }
 void glFinish(void) {
     if (gl_backend_metal) return;  // Metal command buffers are implicitly ordered; nothing to flush to
-    p_glFinish();
+    GLFv(glFinish, p_glFinish, ());
 }
 void glFlush(void) {
     if (gl_backend_metal) return;
-    p_glFlush();
+    GLFv(glFlush, p_glFlush, ());
 }
 void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum ty, void *pixels) {
     if (gl_backend_metal) {
@@ -2309,7 +2428,7 @@ void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum ty,
         }
         return;
     }
-    p_glReadPixels(x, y, w, h, fmt, ty, pixels);
+    GLFv(glReadPixels, p_glReadPixels, (x, y, w, h, fmt, ty, pixels));
 }
 void glGetTexParameteriv(GLenum t, GLenum pn, GLint *out) {
     if (gl_backend_metal) {
@@ -2317,7 +2436,7 @@ void glGetTexParameteriv(GLenum t, GLenum pn, GLint *out) {
         STUB_LOG(glGetTexParameteriv);
         return;
     }
-    p_glGetTexParameteriv(t, pn, out);
+    GLFv(glGetTexParameteriv, p_glGetTexParameteriv, (t, pn, out));
 }
 void glGetTexParameterfv(GLenum t, GLenum pn, GLfloat *out) {
     if (gl_backend_metal) {
@@ -2325,7 +2444,7 @@ void glGetTexParameterfv(GLenum t, GLenum pn, GLfloat *out) {
         STUB_LOG(glGetTexParameterfv);
         return;
     }
-    p_glGetTexParameterfv(t, pn, out);
+    GLFv(glGetTexParameterfv, p_glGetTexParameterfv, (t, pn, out));
 }
 void glGetTexLevelParameteriv(GLenum t, GLint lv, GLenum pn, GLint *out) {
     if (gl_backend_metal) {
@@ -2333,7 +2452,7 @@ void glGetTexLevelParameteriv(GLenum t, GLint lv, GLenum pn, GLint *out) {
         STUB_LOG(glGetTexLevelParameteriv);
         return;
     }
-    p_glGetTexLevelParameteriv(t, lv, pn, out);
+    GLFv(glGetTexLevelParameteriv, p_glGetTexLevelParameteriv, (t, lv, pn, out));
 }
 void glGetTexLevelParameterfv(GLenum t, GLint lv, GLenum pn, GLfloat *out) {
     if (gl_backend_metal) {
@@ -2341,7 +2460,7 @@ void glGetTexLevelParameterfv(GLenum t, GLint lv, GLenum pn, GLfloat *out) {
         STUB_LOG(glGetTexLevelParameterfv);
         return;
     }
-    p_glGetTexLevelParameterfv(t, lv, pn, out);
+    GLFv(glGetTexLevelParameterfv, p_glGetTexLevelParameterfv, (t, lv, pn, out));
 }
 void glGetBufferSubData(GLenum t, GLintptr off, GLsizeiptr size, void *out) {
     if (gl_backend_metal) {
@@ -2352,28 +2471,28 @@ void glGetBufferSubData(GLenum t, GLintptr off, GLsizeiptr size, void *out) {
         memcpy(out, (const char *)b->b.contents + off, n);
         return;
     }
-    p_glGetBufferSubData(t, off, size, out);
+    GLFv(glGetBufferSubData, p_glGetBufferSubData, (t, off, size, out));
 }
 void glBlendEquation(GLenum m) {
     if (gl_backend_metal) {
         ST.eq_rgb = ST.eq_alpha = m;
         return;
     }
-    p_glBlendEquation(m);
+    GLFv(glBlendEquation, p_glBlendEquation, (m));
 }
 void glBlendEquationSeparate(GLenum rgb, GLenum alpha) {
     if (gl_backend_metal) {
         ST.eq_rgb = rgb, ST.eq_alpha = alpha;
         return;
     }
-    p_glBlendEquationSeparate(rgb, alpha);
+    GLFv(glBlendEquationSeparate, p_glBlendEquationSeparate, (rgb, alpha));
 }
 void glBlendColor(GLclampf r, GLclampf g, GLclampf b, GLclampf a) {
     if (gl_backend_metal) {
         ST.bcol[0] = r, ST.bcol[1] = g, ST.bcol[2] = b, ST.bcol[3] = a;
         return;
     }
-    p_glBlendColor(r, g, b, a);
+    GLFv(glBlendColor, p_glBlendColor, (r, g, b, a));
 }
 void glBufferSubData(GLenum t, GLintptr off, GLsizeiptr size, const void *data) {
     if (gl_backend_metal) {
@@ -2384,14 +2503,14 @@ void glBufferSubData(GLenum t, GLintptr off, GLsizeiptr size, const void *data) 
         memcpy((char *)b->b.contents + off, data, n);
         return;
     }
-    p_glBufferSubData(t, off, size, data);
+    GLFv(glBufferSubData, p_glBufferSubData, (t, off, size, data));
 }
 void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
     if (gl_backend_metal) {
         draw_elements(mode, count, type, indices, 0);  // indexed path (vertex staging gap noted in audit)
         return;
     }
-    p_glDrawElements(mode, count, type, indices);
+    GLFv(glDrawElements, p_glDrawElements, (mode, count, type, indices));
 }
 
 void glDeleteBuffers(GLsizei n, const GLuint *ids) {
@@ -2406,7 +2525,7 @@ void glDeleteBuffers(GLsizei n, const GLuint *ids) {
         }
         return;
     }
-    p_glDeleteBuffers(n, ids);
+    GLFv(glDeleteBuffers, p_glDeleteBuffers, (n, ids));
 }
 void glDeleteFramebuffers(GLsizei n, const GLuint *ids) {
     if (gl_backend_metal) {
@@ -2416,11 +2535,11 @@ void glDeleteFramebuffers(GLsizei n, const GLuint *ids) {
         }
         return;
     }
-    p_glDeleteFramebuffers(n, ids);
+    GLFv(glDeleteFramebuffers, p_glDeleteFramebuffers, (n, ids));
 }
 void glDeleteRenderbuffers(GLsizei n, const GLuint *ids) {
     if (gl_backend_metal) { STUB_LOG(glDeleteRenderbuffers); return; }  // no renderbuffers modelled (measured surface: none)
-    p_glDeleteRenderbuffers(n, ids);
+    GLFv(glDeleteRenderbuffers, p_glDeleteRenderbuffers, (n, ids));
 }
 void glGenRenderbuffers(GLsizei n, GLuint *ids) {
     if (gl_backend_metal) {
@@ -2428,19 +2547,19 @@ void glGenRenderbuffers(GLsizei n, GLuint *ids) {
         for (GLsizei i = 0; i < n; i++) ids[i] = new_id();
         return;
     }
-    p_glGenRenderbuffers(n, ids);
+    GLFv(glGenRenderbuffers, p_glGenRenderbuffers, (n, ids));
 }
 void glBindRenderbuffer(GLenum t, GLuint id) {
     if (gl_backend_metal) { STUB_LOG(glBindRenderbuffer); return; }
-    p_glBindRenderbuffer(t, id);
+    GLFv(glBindRenderbuffer, p_glBindRenderbuffer, (t, id));
 }
 void glRenderbufferStorage(GLenum t, GLenum fmt, GLsizei w, GLsizei h) {
     if (gl_backend_metal) { STUB_LOG(glRenderbufferStorage); return; }
-    p_glRenderbufferStorage(t, fmt, w, h);
+    GLFv(glRenderbufferStorage, p_glRenderbufferStorage, (t, fmt, w, h));
 }
 GLboolean glIsRenderbuffer(GLuint id) {
     if (gl_backend_metal) return GL_FALSE;  // none modelled
-    return p_glIsRenderbuffer(id);
+    return GLFx(glIsRenderbuffer, p_glIsRenderbuffer, (id), 0);
 }
 void glGetRenderbufferParameteriv(GLenum t, GLenum pn, GLint *out) {
     if (gl_backend_metal) {
@@ -2448,19 +2567,19 @@ void glGetRenderbufferParameteriv(GLenum t, GLenum pn, GLint *out) {
         STUB_LOG(glGetRenderbufferParameteriv);
         return;
     }
-    p_glGetRenderbufferParameteriv(t, pn, out);
+    GLFv(glGetRenderbufferParameteriv, p_glGetRenderbufferParameteriv, (t, pn, out));
 }
 void glFramebufferRenderbuffer(GLenum tg, GLenum at, GLenum rt, GLuint rb) {
     if (gl_backend_metal) { STUB_LOG(glFramebufferRenderbuffer); return; }
-    p_glFramebufferRenderbuffer(tg, at, rt, rb);
+    GLFv(glFramebufferRenderbuffer, p_glFramebufferRenderbuffer, (tg, at, rt, rb));
 }
 void glGenerateMipmap(GLenum t) {
     if (gl_backend_metal) { STUB_LOG(glGenerateMipmap); return; }  // textures are mipmapped:NO
-    p_glGenerateMipmap(t);
+    GLFv(glGenerateMipmap, p_glGenerateMipmap, (t));
 }
 void glDeleteQueries(GLsizei n, const GLuint *ids) {
     if (gl_backend_metal) { STUB_LOG(glDeleteQueries); return; }
-    p_glDeleteQueries(n, ids);
+    GLFv(glDeleteQueries, p_glDeleteQueries, (n, ids));
 }
 void glGenQueries(GLsizei n, GLuint *ids) {
     if (gl_backend_metal) {
@@ -2468,22 +2587,22 @@ void glGenQueries(GLsizei n, GLuint *ids) {
         for (GLsizei i = 0; i < n; i++) ids[i] = new_id();
         return;
     }
-    p_glGenQueries(n, ids);
+    GLFv(glGenQueries, p_glGenQueries, (n, ids));
 }
 void glBindAttribLocation(GLuint p, GLuint idx, const GLchar *name) {
     if (gl_backend_metal) { STUB_LOG(glBindAttribLocation); return; }  // translator fixes attribute indices
-    p_glBindAttribLocation(p, idx, name);
+    GLFv(glBindAttribLocation, p_glBindAttribLocation, (p, idx, name));
 }
 GLuint glGenLists(GLsizei n) {
     if (gl_backend_metal) {
         STUB_LOG(glGenLists);
         return new_id();
     }
-    return p_glGenLists(n);
+    return GLFx(glGenLists, p_glGenLists, (n), 0);
 }
 void glDeleteLists(GLuint list, GLsizei n) {
     if (gl_backend_metal) { STUB_LOG(glDeleteLists); return; }
-    p_glDeleteLists(list, n);
+    GLFv(glDeleteLists, p_glDeleteLists, (list, n));
 }
 
 void glViewport(GLint x, GLint y, GLsizei w, GLsizei h) {
@@ -2491,7 +2610,7 @@ void glViewport(GLint x, GLint y, GLsizei w, GLsizei h) {
         ST.vp[0] = x, ST.vp[1] = y, ST.vp[2] = w, ST.vp[3] = h;
         return;
     }
-    p_glViewport(x, y, w, h);
+    GLFv(glViewport, p_glViewport, (x, y, w, h));
 }
 void glPushAttrib(GLbitfield m) {
     if (gl_backend_metal) {
@@ -2508,7 +2627,7 @@ void glPushAttrib(GLbitfield m) {
         if ((m & GL_TEXTURE_BIT) && ST.attrib_tex_sp < 16) ST.attrib_tex[ST.attrib_tex_sp++] = ff_unit_mask();
         return;
     }
-    p_glPushAttrib(m);
+    GLFv(glPushAttrib, p_glPushAttrib, (m));
 }
 void glPopAttrib(void) {
     if (gl_backend_metal) {
@@ -2528,7 +2647,7 @@ void glPopAttrib(void) {
         }
         return;
     }
-    p_glPopAttrib();
+    GLFv(glPopAttrib, p_glPopAttrib, ());
 }
 void glMatrixMode(GLenum m) {
     if (gl_backend_metal) {
@@ -2537,7 +2656,7 @@ void glMatrixMode(GLenum m) {
         ST.matrix_mode = m;
         return;
     }
-    p_glMatrixMode(m);
+    GLFv(glMatrixMode, p_glMatrixMode, (m));
 }
 void glLoadIdentity(void) {
     if (gl_backend_metal) {
@@ -2546,7 +2665,7 @@ void glLoadIdentity(void) {
         mat_ident(ST.matrix_mode == GL_PROJECTION ? ST.proj : ST.mv);
         return;
     }
-    p_glLoadIdentity();
+    GLFv(glLoadIdentity, p_glLoadIdentity, ());
 }
 void glOrtho(GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdouble n, GLdouble f) {
     if (gl_backend_metal) {
@@ -2567,7 +2686,7 @@ void glOrtho(GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdouble n, GLdoubl
         memcpy(m, res, 64);
         return;
     }
-    p_glOrtho(l, r, b, t, n, f);
+    GLFv(glOrtho, p_glOrtho, (l, r, b, t, n, f));
 }
 void glScalef(GLfloat x, GLfloat y, GLfloat z) {
     if (gl_backend_metal) {
@@ -2581,7 +2700,7 @@ void glScalef(GLfloat x, GLfloat y, GLfloat z) {
         memcpy(m, res, 64);
         return;
     }
-    p_glScalef(x, y, z);
+    GLFv(glScalef, p_glScalef, (x, y, z));
 }
 const GLubyte *glGetString(GLenum name) {
     if (gl_backend_metal) {
@@ -2595,30 +2714,30 @@ const GLubyte *glGetString(GLenum name) {
         }
         return NULL;
     }
-    return p_glGetString(name);
+    return GLFx(glGetString, p_glGetString, (name), NULL);
 }
 GLsync glFenceSync(GLenum c, GLbitfield f) {
     if (gl_backend_metal) {
         (void)c, (void)f;
         return (GLsync)0x1;  // never waited on in any measured session
     }
-    return p_glFenceSync(c, f);
+    return GLFx(glFenceSync, p_glFenceSync, (c, f), NULL);
 }
 GLenum glClientWaitSync(GLsync s, GLbitfield f, GLuint64 t) {
     if (gl_backend_metal) {
         (void)f, (void)t;
         return s ? GL_ALREADY_SIGNALED : GL_CONDITION_SATISFIED;
     }
-    return p_glClientWaitSync(s, f, t);
+    return GLFx(glClientWaitSync, p_glClientWaitSync, (s, f, t), 0);
 }
 GLboolean glIsSync(GLsync s) {
     if (gl_backend_metal) return s ? GL_TRUE : GL_FALSE;
-    return p_glIsSync(s);
+    return GLFx(glIsSync, p_glIsSync, (s), 0);
 }
 void glDeleteSync(GLsync s) {
     if (gl_backend_metal) {
         (void)s;
         return;
     }
-    p_glDeleteSync(s);
+    GLFv(glDeleteSync, p_glDeleteSync, (s));
 }
