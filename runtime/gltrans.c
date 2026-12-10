@@ -239,7 +239,7 @@ static int tk_id(Tok *t, const char *s) { return t->kind == TK_ID && !strcmp(t->
 // ---- AST --------------------------------------------------------------------
 enum {
     E_NUM, E_ID, E_CALL, E_BIN, E_UN, E_TERN, E_SWIZ, E_ASSIGN,
-    S_BLOCK, S_IF, S_FOR, S_RETURN, S_DECL, S_EXPR, S_BREAK, S_EMPTY
+    S_BLOCK, S_IF, S_FOR, S_RETURN, S_DECL, S_EXPR, S_BREAK, S_CONTINUE, S_EMPTY
 };
 
 typedef struct Expr Expr;
@@ -255,7 +255,10 @@ typedef struct Stmt Stmt;
 struct Stmt {
     int kind;
     Expr *e;
-    Stmt *a, *b, *body;
+    // a/b/body carry per-kind meaning (S_IF: a=else; S_FOR: a=init, b=increment;
+    // S_DECL: b=next comma declarator). `next` is the block statement chain only —
+    // kept separate so the chain never collides with an if's else or a for's init.
+    Stmt *a, *b, *body, *next;
     char *name, *type;
 };
 typedef struct {
@@ -317,6 +320,25 @@ static const char *msl_type(int ty) {
     case TY_VOID: return "void";
     }
     return "?";
+}
+
+// MSL struct layout for a uniform, verified at runtime (qwen-subq/runtime_layout.m): each member
+// takes the MSL size, aligned to the MSL alignment, so the blob offsets equal the UV/UF struct
+// offsetof. float 4/4, vec2 8/8, vec3 16/16, vec4 16/16, int 4/4, bool 1/1, mat2 16/8,
+// mat3 48/16, mat4 64/16. (float3 is 16 B in MSL, not 12; int/bool are not 16.)
+static void uniform_layout(int ty, int *sz, int *al) {
+    switch (ty) {
+    case TY_FLOAT: *sz = 4;  *al = 4;  break;
+    case TY_VEC2:  *sz = 8;  *al = 8;  break;
+    case TY_VEC3:  *sz = 16; *al = 16; break;
+    case TY_VEC4:  *sz = 16; *al = 16; break;
+    case TY_INT:   *sz = 4;  *al = 4;  break;
+    case TY_BOOL:  *sz = 1;  *al = 1;  break;
+    case TY_MAT2:  *sz = 16; *al = 8;  break;
+    case TY_MAT3:  *sz = 48; *al = 16; break;
+    case TY_MAT4:  *sz = 64; *al = 16; break;
+    default:       *sz = 16; *al = 16; break;  // sampler (never in blob) / void / unknown
+    }
 }
 
 static Expr *parse_expr(Parse *p, Toks *tk);
@@ -511,8 +533,8 @@ static Stmt *parse_stmt(Parse *p, Toks *tk) {
             Stmt *st = parse_stmt(p, tk);
             if (s->body) {
                 Stmt *b = s->body;
-                while (b->a) b = b->a;
-                b->a = st;
+                while (b->next) b = b->next;
+                b->next = st;
             } else {
                 s->body = st;
             }
@@ -578,9 +600,11 @@ static Stmt *parse_stmt(Parse *p, Toks *tk) {
         return s;
     }
     if (tk_id(t, "break") || tk_id(t, "continue")) {
+        int is_continue = tk_id(t, "continue");
         tk_next(tk);
         if (tk_is(tk_peek(tk), ";")) tk_next(tk);
-        return stmt_new(S_BREAK);
+        Stmt *s = stmt_new(is_continue ? S_CONTINUE : S_BREAK);
+        return s;
     }
     if (t->kind == TK_ID && (tk_id(t, "const") || tk_id(t, "uniform") || tk_id(t, "varying") ||
                              tk_id(t, "attribute"))) {
@@ -664,7 +688,7 @@ static void pass_calls(Expr *x, Func *list, int n, Func *caller) {
 }
 
 static void pass_stmt_calls(Stmt *s, Func *list, int n, Func *caller) {
-    for (; s; s = s->a) {
+    for (; s; s = s->next) {
         switch (s->kind) {
         case S_BLOCK: pass_stmt_calls(s->body, list, n, caller); break;
         case S_IF: pass_calls(s->e, list, n, caller), pass_stmt_calls(s->body, list, n, caller),
@@ -682,7 +706,7 @@ static void pass_samps(Func *list, int n) {
 }
 
 static void walk_stmt_samp(Stmt *s, GlUniform *un, int nun, Func *f) {
-    for (; s; s = s->a) {
+    for (; s; s = s->next) {
         switch (s->kind) {
         case S_BLOCK: walk_stmt_samp(s->body, un, nun, f); break;
         case S_IF: walk_samp(s->e, un, nun, f), walk_stmt_samp(s->body, un, nun, f), walk_stmt_samp(s->a, un, nun, f); break;
@@ -761,6 +785,43 @@ static Funcs parse_program(Parse *p, Toks *tk) {
 }
 
 // ---- emission -----------------------------------------------------------------
+// Local/parameter name scopes. GLSL resolves a name to the innermost declaration, so a local or
+// parameter shadows a same-named uniform/varying; the emitter must check the scope stack BEFORE
+// the uniform/varying tables or `float time` (local) silently reads `uniform float time`.
+typedef struct Scope {
+    char **names;
+    int n, cap;
+    struct Scope *parent;
+} Scope;
+
+static Scope *scope_push(Scope *parent) {
+    Scope *s = xmalloc(sizeof *s);
+    s->parent = parent;
+    return s;
+}
+static void scope_add(Scope *s, const char *name) {
+    if (!s) return;
+    if (s->n == s->cap) {
+        s->cap = s->cap ? s->cap * 2 : 8;
+        s->names = realloc(s->names, (size_t)s->cap * sizeof *s->names);
+    }
+    s->names[s->n++] = xstrdup(name);
+}
+static int scope_find(Scope *s, const char *name) {
+    for (; s; s = s->parent)
+        for (int i = 0; i < s->n; i++)
+            if (!strcmp(s->names[i], name)) return 1;
+    return 0;
+}
+static Scope *scope_pop(Scope *s) {  // free one scope, return its parent
+    if (!s) return NULL;
+    Scope *p = s->parent;
+    for (int i = 0; i < s->n; i++) free(s->names[i]);
+    free(s->names);
+    free(s);
+    return p;
+}
+
 typedef struct {
     int vert;  // 1 vertex, 2 fragment
     Parse *p;
@@ -770,6 +831,7 @@ typedef struct {
     GlVary *vy;
     int nv;
     Funcs fs;
+    Scope *scope;  // innermost local/parameter scope during emission (NULL at global scope)
 } Emit;
 
 static GlUniform *un_find(Emit *e, const char *n) {
@@ -850,6 +912,9 @@ static void emit_expr(Emit *e, Expr *x, Str *o) {
         if (!strcmp(x->text, "gl_MultiTexCoord1")) { str_str(o, "in.uv1"); return; }
         if (!strcmp(x->text, "gl_ProjectionMatrix")) { str_str(o, "U.u_proj"); return; }
         if (!strcmp(x->text, "gl_ModelViewMatrix")) { str_str(o, "U.u_mv"); return; }
+        // gl_ModelViewProjectionMatrix = projection * modelview (vertex-only; in a fragment stage
+        // U.u_proj/u_mv do not exist, so MSL fails the link loudly, matching GLSL).
+        if (!strcmp(x->text, "gl_ModelViewProjectionMatrix")) { str_str(o, "(U.u_proj * U.u_mv)"); return; }
         if (!strcmp(x->text, "gl_FragColor")) { str_str(o, "nf_out.color"); return; }
         int is_tc = 0;
         int u = builtin_vary_user(x->text, &is_tc);
@@ -861,6 +926,8 @@ static void emit_expr(Emit *e, Expr *x, Str *o) {
             str_str(o, e->vert == 1 ? "nf_out.vcol" : "in.vcol");
             return;
         }
+        // A local/parameter shadows a same-named uniform/varying: check the scope stack first.
+        if (scope_find(e->scope, x->text)) { str_str(o, x->text); return; }
         GlUniform *un = un_find(e, x->text);
         if (un) {
             if (un->type == TY_SAMP) str_fmt(o, "st_%d", un->slot);
@@ -916,6 +983,16 @@ static void emit_expr(Emit *e, Expr *x, Str *o) {
                 p_fail(e->p, "texture2D on non-sampler");
                 return;
             }
+            // Only the 2-arg form maps. The 3-arg GLSL form texture2D(s, uv, bias) adds `bias` to
+            // the computed LOD; MSL exposes LOD bias as sampler state / lod_options, and the
+            // per-call sample(s, uv, float) overload is not a verified GLSL-bias equivalent, so
+            // passing it through could compile to the wrong LOD. Fail loudly rather than silently
+            // drop the bias (the old behaviour) or emit unverified semantics. Also guards <2 args.
+            if (x->nargs != 2) {
+                p_fail(e->p, "texture2D with %d args: only texture2D(sampler, coord) is supported "
+                             "(bias form unsupported)", x->nargs);
+                return;
+            }
             str_fmt(o, "st_%d.sample(sm_%d, (", un->slot, un->slot);
             emit_expr(e, x->args[1], o);
             str_str(o, ").xy)");
@@ -956,9 +1033,12 @@ static void emit_expr(Emit *e, Expr *x, Str *o) {
         for (int i = 0; i < x->nargs; i++) {
             if (i) str_str(o, ", ");
             emit_expr(e, x->args[i], o);
-            // a uniform is a float4 slot; narrow it to the parameter's width (MSL: no implicit conversion)
+            // a uniform is a float4 slot; narrow it to the parameter's width (MSL: no implicit
+            // conversion). A local/parameter shadowing the uniform name is not a uniform slot.
             if (cf && i < cf->np && x->args[i]->kind == E_ID) {
-                GlUniform *un = un_find(e, x->args[i]->text);
+                GlUniform *un = scope_find(e->scope, x->args[i]->text)
+                                   ? NULL
+                                   : un_find(e, x->args[i]->text);
                 int pt = type_from_name(cf->ptypes[i]);
                 if (un && un->type != TY_SAMP) {
                     int uw = un->type == TY_FLOAT ? 1 : un->type == TY_VEC2 ? 2 : un->type == TY_VEC3 ? 3 : 4;
@@ -983,9 +1063,12 @@ static void emit_stmt(Emit *e, Stmt *s, Str *o) {
     case S_EMPTY:
         return;
     case S_BLOCK: {
+        Scope *saved = e->scope;
+        e->scope = scope_push(saved);
         str_str(o, "{\n");
-        for (Stmt *b = s->body; b && !e->p->fail; b = b->a) emit_stmt(e, b, o);
+        for (Stmt *b = s->body; b && !e->p->fail; b = b->next) emit_stmt(e, b, o);
         str_str(o, "}\n");
+        e->scope = scope_pop(e->scope);
         return;
     }
     case S_IF:
@@ -998,7 +1081,9 @@ static void emit_stmt(Emit *e, Stmt *s, Str *o) {
             emit_stmt(e, s->a, o);
         }
         return;
-    case S_FOR:
+    case S_FOR: {
+        Scope *saved = e->scope;
+        e->scope = scope_push(saved);  // the init declarator is scoped to the loop
         str_str(o, "for (");
         if (s->a->kind == S_DECL) {
             str_fmt(o, "%s %s", msl_type(type_from_name(s->a->type)), s->a->name);
@@ -1006,6 +1091,7 @@ static void emit_stmt(Emit *e, Stmt *s, Str *o) {
                 str_str(o, " = ");
                 emit_expr(e, s->a->e, o);
             }
+            scope_add(e->scope, s->a->name);
         } else if (s->a->e) {
             emit_expr(e, s->a->e, o);
         }
@@ -1015,7 +1101,9 @@ static void emit_stmt(Emit *e, Stmt *s, Str *o) {
         if (s->b && s->b->e) emit_expr(e, s->b->e, o);
         str_str(o, ") ");
         emit_stmt(e, s->body, o);
+        e->scope = scope_pop(e->scope);
         return;
+    }
     case S_RETURN:
         str_str(o, "return");
         if (s->e) {
@@ -1027,6 +1115,9 @@ static void emit_stmt(Emit *e, Stmt *s, Str *o) {
     case S_BREAK:
         str_str(o, "break;\n");
         return;
+    case S_CONTINUE:
+        str_str(o, "continue;\n");
+        return;
     case S_DECL:
         for (Stmt *d = s; d; d = d->b) {
             str_fmt(o, "%s %s", msl_type(type_from_name(d->type)), d->name);
@@ -1035,6 +1126,7 @@ static void emit_stmt(Emit *e, Stmt *s, Str *o) {
                 emit_expr(e, d->e, o);
             }
             str_str(o, ";\n");
+            scope_add(e->scope, d->name);  // in scope from here on (initializer saw the outer name)
         }
         return;
     case S_EXPR:
@@ -1151,8 +1243,8 @@ int gltrans_translate(const char *vert_src, const char *frag_src, char **msl_ver
             GlUniform *u = &un[i];
             u->off[st] = -1;
             if (!(u->stage & (1 << st)) || u->type == TY_SAMP) continue;
-            int sz = u->type == TY_FLOAT ? 4 : u->type == TY_VEC2 ? 8 : u->type == TY_VEC3 ? 12 : 16;
-            int al = sz == 12 ? 16 : sz;
+            int sz, al;
+            uniform_layout(u->type, &sz, &al);
             off = (off + al - 1) / al * al;
             u->off[st] = off;
             off += sz;
@@ -1254,15 +1346,22 @@ int gltrans_translate(const char *vert_src, const char *frag_src, char **msl_ver
                 str_fmt(&o, ", texture2d<float> st_%d, sampler sm_%d", samp_slot(&e, f->samp[k]),
                         samp_slot(&e, f->samp[k]));
             str_fmt(&o, "%sconstant U%s& U) {\n", (f->np + f->nsamp) ? ", " : "", e.vert == 1 ? "V" : "F");
+            Scope *ps = scope_push(e.scope);  // parameters shadow same-named globals inside the body
+            for (int k = 0; k < f->np; k++) scope_add(ps, f->pnames[k]);
+            e.scope = ps;
             for (Stmt *s = f->body; s; s = s->a) emit_stmt(&e, s, &o);
+            e.scope = scope_pop(e.scope);
             str_str(&o, "}\n");
         }
-        // the vertex main pre-initializes the fixed-function varyings so stage_in always has one
+        // the vertex main pre-initializes the fixed-function varyings so stage_in always has one.
+        // GL initializes gl_TexCoord[i] from gl_MultiTexCoord[i], so seed from the attribute inputs
+        // (gl_TexCoord[0]<-uv0, [1]<-uv1, color<-col); a shader that reads a builtin before writing
+        // it then sees the inputs instead of zeros. vtex_2/3 have no attribute input and stay 0.
         if (e.vert == 1)
             str_str(&o, "vertex VOut nf_main(VIn in [[stage_in]], constant UV& U [[buffer(1)]]) {\n"
                         "  VOut nf_out;\n"
-                        "  nf_out.vtex_0 = float4(0); nf_out.vtex_1 = float4(0); nf_out.vtex_2 = float4(0);\n"
-                        "  nf_out.vtex_3 = float4(0); nf_out.vcol = float4(0);\n");
+                        "  nf_out.vtex_0 = in.uv0; nf_out.vtex_1 = in.uv1; nf_out.vtex_2 = float4(0);\n"
+                        "  nf_out.vtex_3 = float4(0); nf_out.vcol = in.col;\n");
         else {
             str_str(&o, "fragment FOut nf_main(FIn in [[stage_in]]");
             for (int i = 0; i < nun; i++)

@@ -298,6 +298,33 @@ void rt_gl_survey(const char *path) {
     atexit(survey_write);
 }
 
+// TEMPORARY diagnostic for the intermittent worldgen death (hunt lane, 2026-12-11): env-gated
+// (NOITAFORGE_DEATH=1) guest-state dump at the two call_thunk death paths. The raw stack dump is
+// the primary evidence (return addresses nameable with tools/fninfo.py); the ebp walk is a
+// best-effort frame chain since the lifted code keeps frame pointers. Remove before merge.
+static void death_dump(CPU *c) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NOITAFORGE_DEATH");
+        on = e && *e && strcmp(e, "0");
+    }
+    if (!on) return;
+    fprintf(stderr, "[death] regs eax=%#x ecx=%#x edx=%#x ebx=%#x esp=%#x ebp=%#x esi=%#x edi=%#x\n", c->eax, c->ecx,
+            c->edx, c->ebx, c->esp, c->ebp, c->esi, c->edi);
+    fprintf(stderr, "[death] stack@%#x:", c->esp);
+    for (int i = 0; i < 24; i++) fprintf(stderr, " %#x", rd32(c->esp + 4 * i));
+    fputc('\n', stderr);
+    uint32_t fp = c->ebp;
+    for (int i = 0; i < 16; i++) {
+        if (fp < 0x10000u || fp > 0xfffefffcu || (fp & 3)) break;
+        fprintf(stderr, "[death] frame%d fp=%#x ret=%#x\n", i, fp, rd32(fp + 4));
+        uint32_t next = rd32(fp);
+        if (next >= fp || next < 0x10000u || next > 0xfffefffcu || (next & 3)) break;
+        fp = next;
+    }
+    fflush(stderr);
+}
+
 static void trace_call(CPU *c, HostFn *t, GuestFn f) {
     uint32_t sp = c->esp;
     fprintf(stderr, "[import] %s!%s(%#x, %#x, %#x, %#x) from %#x\n", t->dll, t->name, rd32(sp + 4), rd32(sp + 8),
@@ -310,7 +337,10 @@ static void trace_call(CPU *c, HostFn *t, GuestFn f) {
 static __attribute__((noinline)) void call_thunk(CPU *c, uint32_t target) {
     uint32_t i = (target - THUNK_BASE) / THUNK_STRIDE;
     if (target < THUNK_BASE || (target - THUNK_BASE) % THUNK_STRIDE || i >= (uint32_t)__atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE)) {
-        fprintf(stderr, "no function at %#x\n", target);
+        fprintf(stderr, "no function at %#x (thunk range %#x..%#x, %d thunks)\n", target, THUNK_BASE,
+                THUNK_BASE + THUNK_STRIDE * __atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE),
+                __atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE));
+        death_dump(c);
         exit(5);
     }
     HostFn *t = &THUNKS[i];
@@ -322,6 +352,7 @@ static __attribute__((noinline)) void call_thunk(CPU *c, uint32_t target) {
         if (!f) {
             if (t->traced) trace_call(c, t, NULL);
             fprintf(stderr, "unimplemented import %s!%s (called from %#x)\n", t->dll, t->name, rd32(c->esp));
+            death_dump(c);
             exit(4);
         }
         __atomic_store_n(&t->fn, f, __ATOMIC_RELEASE);

@@ -384,6 +384,9 @@ long gl_probe_fbo_draws;  // EMBER-POSTCHAIN probe: FBO-target draw counter for 
 static int gl_dbg_err;
 int gl_dbg_flk;           // QWEN-FLK probe: per-draw present/clear forensics (NOITAFORGE_FLK)
 long gl_dbg_flk_ddraw, gl_dbg_flk_dverts;  // drawable-target draw/vert counters, reset per present
+static int gl_dbg_flkcen; // EMBER-FLICKER probe: per-present staged-state hash census (NOITAFORGE_FLKCEN)
+static long gl_dbg_flkcen_ndraw, gl_dbg_flkcen_dlg_n, gl_dbg_flkcen_alpha0;
+static unsigned long long gl_dbg_flkcen_hash;
 int gl_dbg_dtrace;         // QWEN-FLICKER2 probe: full per-draw census, all targets (NOITAFORGE_DTRACE)
 static int gl_dbg_ptime;   // QWEN-PERF1 probe: encode-phase span per frame (NOITAFORGE_PTIME)
 static int gl_dbg_nobatch; // QWEN-PERF1 A/B switch: NOITAFORGE_NOBATCH restores encoder-per-draw
@@ -396,10 +399,12 @@ static int gl_dbg_stgver;  // probe: NOITAFORGE_STGVERIFY dual-path (hoisted vs 
 static int gl_dbg_sampzero;// probe: NOITAFORGE_SAMPZERO unbound-sampler census on prog paths
 static int gl_dbg_ffmulti; // probe: NOITAFORGE_FFMULTI multi-unit GL_TEXTURE_2D enable census
 static int gl_dbg_h5;      // probe: NOITAFORGE_H5PROBE VBO-offset draw exposure (spec vs draw buffer)
+static int gl_dbg_subimg;  // probe: NOITAFORGE_SUBIMG tex_upload sub-dimension census (Stage 2 latent)
 static double g_ptime_stg, g_ptime_idx; // QWEN-PERF2: last frame's staging / index-build time (PTIME)
 static long g_sz_binds, g_sz_unbound;   // SAMPZERO: prog-path sampler binds / binds with no texture
 static long g_fm_multi;                 // FFMULTI: multi-unit enable events
 static long g_h5_off, g_h5_mis;        // H5PROBE: offset-pointer array-draws / spec!=draw-buffer pairs
+static long g_subimg_total, g_subimg_shrink, g_subimg_offreg; // SUBIMG: sub-image calls / sub-dim (shrink) / offset region
 static GLuint new_id(void) { return ++ST.next_id; }
 
 static int GLTRACE;
@@ -809,11 +814,23 @@ static Tex *cur_target(void) {
     return f ? tex_of(f->tex) : NULL;
 }
 
+// Bytes copied from uval[loc] into the uniform blob for each type. Matches the MSL member sizes
+// in gltrans.c uniform_layout(): the meaningful data width (vec3 copies its 3 floats; the 4th
+// blob byte is zero padding). int/bool are stored as int bit patterns by glUniform1i (see below),
+// so int copies 4 B and bool copies its 1 byte. mat2 fits a uval row; mat3/mat4 exceed it and are
+// never written (glUniformMatrix* are guard stubs), so the blob slot stays zeroed — the copy loop
+// caps at the uval row to keep the read in bounds.
 static GLsizei vec_bytes(int ty) {
     switch (ty) {
     case TY_FLOAT: return 4;
     case TY_VEC2: return 8;
     case TY_VEC3: return 12;
+    case TY_VEC4: return 16;
+    case TY_INT: return 4;
+    case TY_BOOL: return 1;
+    case TY_MAT2: return 16;
+    case TY_MAT3: return 48;
+    case TY_MAT4: return 64;
     default: return 16;
     }
 }
@@ -1153,6 +1170,51 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
               ST.vp[3], ST.arr_buf, cp[0] / (cp[3] ? cp[3] : 1), cp[1] / (cp[3] ? cp[3] : 1),
               cp[2] / (cp[3] ? cp[3] : 1), cp[3]);  // EMBER-FIX probe: vp/first/v1v2 fields added
     }
+    if (gl_dbg_flkcen && !ft && !gl_dbg_rt) {  // EMBER-FLICKER: staged-state census, dialog-glyph family
+        gl_dbg_flkcen_ndraw++;               // (prog0 draws under dialog scissor 76,80,1136,569). No readback/stall.
+        if (!p && ST.sc_on && ST.sc[0] == 76 && ST.sc[1] == 80 && ST.sc[2] == 1136 && ST.sc[3] == 569) {
+            gl_dbg_flkcen_dlg_n++;
+            int cffwhite = !ff_unit_mask() || ST.tex_bind[ffU] == 0;
+            Tex *ct = cffwhite ? NULL : tex_of(ST.tex_bind[ffU]);
+            unsigned long long h = gl_dbg_flkcen_hash;
+            unsigned long long mix = (unsigned long long)(mode * 31u + first * 7u + count) * 1099511628211ull;
+            mix ^= (unsigned long long)ffU * 31u + (unsigned long long)ff_unit_mask() * 17u +
+                   (unsigned long long)ST.tex_bind[ffU] * 13u + (unsigned long long)(uintptr_t)(ct && ct->t ? ct->t : nil) +
+                   (unsigned long long)(uintptr_t)sampler_for(ct, ffU) * 3u +
+                   (unsigned long long)(uintptr_t)pso * 7u +
+                   (unsigned long long)ST.sf * 5u + (unsigned long long)ST.df * 7u + (unsigned long long)ST.sb * 11u +
+                   (unsigned long long)ST.db * 13u + (unsigned long long)(ST.blend_on ? 1 : 0) * 19u +
+                   (unsigned long long)ST.eq_rgb * 23u + (unsigned long long)ST.eq_alpha * 29u +
+                   (unsigned long long)(ST.vp[0] * 31 + ST.vp[1] * 7 + ST.vp[2] * 13 + ST.vp[3] * 17) +
+                   (unsigned long long)(ST.sc_on * 3 + ST.sc[0] * 5 + ST.sc[1] * 11 + ST.sc[2] * 7 + ST.sc[3] * 13);
+            h ^= mix + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            for (int k = 0; k < 16; k++) {  // proj/mv state at draw time (not in staged verts)
+                uint32_t bits;
+                float fv[2] = {ST.proj[k], ST.mv[k]};
+                for (int q = 0; q < 2; q++) {
+                    memcpy(&bits, &fv[q], 4);
+                    h ^= (unsigned long long)bits + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+                }
+            }
+            for (int k = 0; k < 4; k++) {  // blend colour constant
+                uint32_t bits;
+                memcpy(&bits, &ST.bcol[k], 4);
+                h ^= (unsigned long long)bits + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+            }
+            float amax = -1e30f;
+            for (GLsizei i = 0; i < count; i++) {
+                float *d = st + (size_t)i * 16;
+                if (d[7] > amax) amax = d[7];
+                for (int k = 0; k < 16; k++) {
+                    uint32_t bits;
+                    memcpy(&bits, &d[k], 4);
+                    h ^= (unsigned long long)bits + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+                }
+            }
+            if (amax <= 0.01f) gl_dbg_flkcen_alpha0++;
+            gl_dbg_flkcen_hash = h;
+        }
+    }
     begin_pass(ft ? ft->t : nil);
     [ST.enc setRenderPipelineState:pso];
     [ST.enc setBlendColorRed:ST.bcol[0] green:ST.bcol[1] blue:ST.bcol[2] alpha:ST.bcol[3]];  // glBlendColor constant
@@ -1165,7 +1227,9 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         for (int i = 0; i < p->ir.n_uniforms; i++) {
             GlUniform *u = &p->ir.uniforms[i];
             if (u->off[0] < 0) continue;
-            memcpy((char *)vb + u->off[0], p->uval[u->loc], vec_bytes(u->type));
+            GLsizei nb = vec_bytes(u->type);
+            if (nb > (GLsizei)sizeof(p->uval[0])) nb = (GLsizei)sizeof(p->uval[0]);  // never read past the uval row (mat3/mat4)
+            memcpy((char *)vb + u->off[0], p->uval[u->loc], nb);
         }
         memcpy((char *)vb + p->ir.off_proj, ST.proj, 64);
         memcpy((char *)vb + p->ir.off_mv, ST.mv, 64);
@@ -1189,7 +1253,9 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         for (int i = 0; i < p->ir.n_uniforms; i++) {
             GlUniform *u = &p->ir.uniforms[i];
             if (u->off[1] < 0) continue;
-            memcpy((char *)fb + u->off[1], p->uval[u->loc], vec_bytes(u->type));
+            GLsizei nb = vec_bytes(u->type);
+            if (nb > (GLsizei)sizeof(p->uval[0])) nb = (GLsizei)sizeof(p->uval[0]);  // never read past the uval row (mat3/mat4)
+            memcpy((char *)fb + u->off[1], p->uval[u->loc], nb);
         }
         [ST.enc setFragmentBytes:fb length:fsz atIndex:1];
         if (GLTRACE && p->id == 204) {  // EMBER-POSTCHAIN probe: prog204 uniform values + blob slots
@@ -1401,6 +1467,7 @@ int gl_metal_init(void) {
     gl_dbg_noblend = getenv("NOITAFORGE_GLNOBLEND") != NULL;
     gl_dbg_err = getenv("NOITAFORGE_GLERR") != NULL;
     gl_dbg_flk = getenv("NOITAFORGE_FLK") != NULL;
+    gl_dbg_flkcen = getenv("NOITAFORGE_FLKCEN") != NULL;
     gl_dbg_dtrace = getenv("NOITAFORGE_DTRACE") != NULL;
     gl_dbg_ptime = getenv("NOITAFORGE_PTIME") != NULL;
     gl_dbg_nobatch = getenv("NOITAFORGE_NOBATCH") != NULL;
@@ -1410,6 +1477,7 @@ int gl_metal_init(void) {
     gl_dbg_sampzero = getenv("NOITAFORGE_SAMPZERO") != NULL; // QWEN-PERF2 probe: prog unbound-sampler census
     gl_dbg_ffmulti = getenv("NOITAFORGE_FFMULTI") != NULL;   // QWEN-PERF2 probe: multi-unit enable census
     gl_dbg_h5 = getenv("NOITAFORGE_H5PROBE") != NULL;       // QWEN-PERF2 probe: VBO-offset exposure census
+    gl_dbg_subimg = getenv("NOITAFORGE_SUBIMG") != NULL;    // qwen-subq Stage 2: tex_upload sub-dim census
     if (getenv("NOITAFORGE_GLRT")) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                      width:1280
@@ -1479,6 +1547,13 @@ void gl_metal_present(void) {
                 gl_dbg_flk_dverts, (void *)ST.drawable, (void *)ST.cb);
         gl_dbg_flk_ddraw = gl_dbg_flk_dverts = 0;
     }
+    if (gl_dbg_flkcen) {  // EMBER-FLICKER: per-present census line (also on early-return presents)
+        fprintf(stderr, "glmetal: flkcen f=%ld ts=%.6f ndraw=%ld dlg_n=%ld dlg_hash=%016llx dlg_alpha0=%ld\n",
+                ST.present_n, [NSDate date].timeIntervalSince1970, gl_dbg_flkcen_ndraw, gl_dbg_flkcen_dlg_n,
+                gl_dbg_flkcen_hash, gl_dbg_flkcen_alpha0);
+        gl_dbg_flkcen_ndraw = gl_dbg_flkcen_dlg_n = gl_dbg_flkcen_alpha0 = 0;
+        gl_dbg_flkcen_hash = 0;
+    }
     static int pn;
     if (GLTRACE && pn++ < 40)
         TRACE("present frame_draws=%d cb=%p layer=%p draws=%ld psos=%ld", ST.frame_draws, ST.cb, ST.layer,
@@ -1498,11 +1573,14 @@ void gl_metal_present(void) {
                 g_ptime_idx * 1000.0);  // QWEN-PERF2: last frame's staging / index-build spans
     {  // QWEN-PERF2 carryover census summaries (every 600th present; probes only)
         static long perf2_n;
-        if ((gl_dbg_sampzero || gl_dbg_ffmulti || gl_dbg_h5) && (++perf2_n % 600) == 0) {
+        if ((gl_dbg_sampzero || gl_dbg_ffmulti || gl_dbg_h5 || gl_dbg_subimg) && (++perf2_n % 600) == 0) {
             if (gl_dbg_sampzero)
                 fprintf(stderr, "glmetal: sampzero_sum binds=%ld unbound=%ld\n", g_sz_binds, g_sz_unbound);
             if (gl_dbg_ffmulti) fprintf(stderr, "glmetal: ffmulti_sum events=%ld\n", g_fm_multi);
             if (gl_dbg_h5) fprintf(stderr, "glmetal: h5_sum off=%ld mismatched=%ld\n", g_h5_off, g_h5_mis);
+            if (gl_dbg_subimg)
+                fprintf(stderr, "glmetal: subimg_sum total=%ld offreg=%ld shrink=%ld\n", g_subimg_total,
+                        g_subimg_offreg, g_subimg_shrink);
         }
     }
     [ST.cb commit];
@@ -1608,13 +1686,16 @@ void gl_metal_present(void) {
         static long d0 = -2;
         static int dc;
         static long dstride = 30;
+        static long dcmax = 24;  // EMBER-FLICKER: NOITAFORGE_FLKDRAWMAX raises the 24-dump cap (-1 = unlimited)
         if (d0 == -2) {
             const char *s = getenv("NOITAFORGE_FLKDRAW");
             d0 = s && *s ? atol(s) : -1;
             const char *st = getenv("NOITAFORGE_FLKDRAWSTRIDE");
             if (st && *st) dstride = atol(st);
+            const char *mx = getenv("NOITAFORGE_FLKDRAWMAX");
+            if (mx && *mx) dcmax = atol(mx);
         }
-        if (d0 >= 0 && ST.present_n >= d0 && (ST.present_n - d0) % dstride == 0 && dc < 24) {
+        if (d0 >= 0 && ST.present_n >= d0 && (ST.present_n - d0) % dstride == 0 && (dcmax < 0 || dc < dcmax)) {
             id<MTLTexture> dt = ST.drawable.texture;
             NSUInteger tw = dt.width, th = dt.height;
             if (tw && th && tw <= 4096 && th <= 4096) {
@@ -1979,6 +2060,21 @@ void glTexSubImage2D(GLenum t, GLint lv, GLint xo, GLint yo, GLsizei w, GLsizei 
         uint8_t *exp = px_expand(src, fmt, w, h);
         if (!exp && fmt != GL_RGBA) return;
         Tex *e = ST.tex_bind[ST.cur_bind] ? tab_find(TB.tex, sizeof(Tex), ST.tex_bind[ST.cur_bind], 1) : NULL;
+        if (gl_dbg_subimg) {  // qwen-subq Stage 2: exposure census for the tex_upload sub-dim latent
+            g_subimg_total++;
+            if (e) {
+                int shrink = (w < e->w || h < e->h);                    // would overwrite t->w/t->h smaller
+                int offreg = (xo != 0 || yo != 0 || shrink);            // partial (non full-size, non-origin) region
+                if (offreg) g_subimg_offreg++;
+                if (shrink) {
+                    g_subimg_shrink++;
+                    static int sin_shown;
+                    if (sin_shown++ < 40)
+                        fprintf(stderr, "glmetal: subimg SHRINK tex=%u cur=%dx%d sub=%dx%d off=%d,%d\n",
+                                ST.tex_bind[ST.cur_bind], e->w, e->h, w, h, xo, yo);
+                }
+            }
+        }
         if (e) tex_upload(e, w, h, exp ? exp : src, xo, yo, 1);
         free(exp);
         return;
@@ -2301,11 +2397,26 @@ void glUniform1i(GLint loc, GLint v) {
     if (gl_backend_metal) {
         Prog *p = prog_of(ST.cur_prog);
         if (!p || loc < 0 || loc >= 64) return;
-        for (int i = 0; i < p->ir.n_uniforms; i++)
-            if (p->ir.uniforms[i].loc == loc && p->ir.uniforms[i].type == TY_SAMP) {
+        for (int i = 0; i < p->ir.n_uniforms; i++) {
+            GlUniform *u = &p->ir.uniforms[i];
+            if (u->loc != loc) continue;
+            if (u->type == TY_SAMP) {
                 p->usamp[loc] = v < MAXUNITS ? v : 0;
                 return;
             }
+            // int/bool uniforms are declared int/bool in MSL, so the blob must hold the integer
+            // bit pattern (vec_bytes copies 4 B for int, 1 B for bool), not a float conversion.
+            if (u->type == TY_INT) {
+                memcpy(&p->uval[loc][0], &v, 4);
+                return;
+            }
+            if (u->type == TY_BOOL) {
+                GLint b = v ? 1 : 0;
+                memcpy(&p->uval[loc][0], &b, 4);
+                return;
+            }
+            break;  // float (or other): store as float below
+        }
         p->uval[loc][0] = (float)v;
         return;
     }
