@@ -1,0 +1,273 @@
+/*
+ * nativetest.c - direct-host smoke harness for runtime/fmod_native.c.
+ *
+ *     nativetest banks BANKDIR FMODDLL
+ *     nativetest table TABLETSV FMODDLL   (BANKDIR from $NF_BANKDIR)
+ *
+ * Drives FMOD_NATIVE_SKELETON through the FmodApi table the way the
+ * bridge does, with the resolver table loaded either from the TSV
+ * cache or by parsing the banks natively (pass 6: banks mode is the
+ * point - the TSV must agree). Checks event metadata, parameter
+ * descriptions/sets, and rendered audio against a direct fsb5 decode.
+ * Definition of pass/fail counts is printed at the end; exit status
+ * is nonzero on any failure.
+ *
+ * Build (host typedefs, no FMOD_REAL_HEADERS):
+ *   clang -O1 -I runtime -o nativetest poc/fmod-engine/nativetest.c \
+ *       runtime/fmod_native.c runtime/fmodbank.c runtime/fsb5.c \
+ *       runtime/stb_vorbis.c -lm
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "fmod.h"
+#include "fsb5.h"
+
+int fmod_native_render(float *out, int frames);
+long fmod_native_mix_frames(void);
+int fmod_native_active_voices(void);
+int fmod_native_voice_info(int idx, char *bankbuf, size_t bankcap, int *fsb, int *sample);
+
+static const FmodApi *API = &FMOD_NATIVE_SKELETON;
+static int NPASS, NFAIL;
+static const char *BANKDIR;
+
+#define CHECK(cond, ...)                                                     \
+    do {                                                                     \
+        if (cond) { NPASS++; }                                               \
+        else { NFAIL++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); putchar('\n'); } \
+    } while (0)
+
+static FMOD_STUDIO_SYSTEM *SYS;
+
+static FMOD_STUDIO_EVENTDESCRIPTION *get_event(const char *path, FMOD_RESULT *rc) {
+    FMOD_STUDIO_EVENTDESCRIPTION *d = NULL;
+    *rc = API->Studio_System_GetEvent(SYS, path, &d);
+    return d;
+}
+
+static int desc_len(FMOD_STUDIO_EVENTDESCRIPTION *d) {
+    int n = -1;
+    API->Studio_EventDescription_GetLength(d, &n);
+    return n;
+}
+
+static double render_event_rms(FMOD_STUDIO_EVENTDESCRIPTION *d, long frames, float *capture) {
+    FMOD_STUDIO_EVENTINSTANCE *inst = NULL;
+    API->Studio_EventDescription_CreateInstance(d, &inst);
+    API->Studio_EventInstance_Start(inst);
+    /* let the producer thread fill the ring before consuming */
+    usleep(400000);
+    long done = 0;
+    double acc = 0;
+    float *buf = malloc(sizeof(float) * 4096 * 2);
+    while (done < frames) {
+        int want = frames - done > 4096 ? 4096 : (int)(frames - done);
+        fmod_native_render(buf, want);
+        if (capture) memcpy(capture + done * 2, buf, sizeof(float) * (size_t)want * 2);
+        for (int i = 0; i < want * 2; i++) acc += (double)buf[i] * buf[i];
+        done += want;
+    }
+    free(buf);
+    API->Studio_EventInstance_Release(inst);
+    return frames ? sqrt(acc / (double)(frames * 2)) : 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) {
+        fprintf(stderr, "usage: nativetest banks BANKDIR FMODDLL | nativetest table TSV FMODDLL\n");
+        return 2;
+    }
+    const char *mode = argv[1], *src = argv[2], *dll = argv[3];
+    unsetenv("NOITAFORGE_NATIVE_TABLE");
+    unsetenv("NOITAFORGE_NATIVE_BANKS");
+    unsetenv("NOITAFORGE_NATIVE_AUDIO_OUT");
+    if (!strcmp(mode, "banks")) {
+        setenv("NOITAFORGE_NATIVE_BANKS", src, 1);
+        BANKDIR = src;
+    } else if (!strcmp(mode, "table")) {
+        setenv("NOITAFORGE_NATIVE_TABLE", src, 1);
+        BANKDIR = getenv("NF_BANKDIR");
+        if (!BANKDIR) { fprintf(stderr, "table mode needs NF_BANKDIR\n"); return 2; }
+        setenv("NOITAFORGE_NATIVE_BANKS", BANKDIR, 1);
+    } else {
+        fprintf(stderr, "mode must be banks or table\n");
+        return 2;
+    }
+    setenv("NOITAFORGE_NATIVE_FMOD_DLL", dll, 1);
+    setenv("NOITAFORGE_NATIVE_PLAYLIST_SEED", "12345", 1);
+
+    FMOD_RESULT rc = API->Studio_System_Create(&SYS, 0x00020105);
+    CHECK(rc == FM_OK, "create rc=%d", rc);
+    rc = API->Studio_System_Initialize(SYS, 512, 0, 0, NULL);
+    CHECK(rc == FM_OK, "init rc=%d", rc);
+
+    FMOD_STUDIO_EVENTDESCRIPTION *menu, *click, *boom, *coal;
+    rc = 0; menu = get_event("event:/music/menu/main", &rc);
+    CHECK(rc == 0 && menu && desc_len(menu) == 457482, "menu/main len rc=%d len=%d", rc, menu ? desc_len(menu) : -1);
+    rc = 0; click = get_event("event:/ui/button_click", &rc);
+    CHECK(rc == 0 && click && desc_len(click) == 594, "button_click len rc=%d", rc);
+    rc = 0; boom = get_event("event:/explosion", &rc);
+    CHECK(rc == 0 && boom && desc_len(boom) == 0, "explosion len rc=%d", rc);
+    float mn = 0, mx = 0;
+    if (boom) {
+        API->Studio_EventDescription_GetMinimumDistance(boom, &mn);
+        API->Studio_EventDescription_GetMaximumDistance(boom, &mx);
+    }
+    CHECK(mn == 100.0f && mx == 650.0f, "explosion dist %g/%g", mn, mx);
+    int pc = -1;
+    if (boom) API->Studio_EventDescription_GetParameterDescriptionCount(boom, &pc);
+    CHECK(pc == 3, "explosion paramcount=%d", pc);
+    rc = 0; coal = get_event("event:/music/coalmine/03", &rc);
+    CHECK(rc == 0 && coal && desc_len(coal) == 68272, "coalmine/03 len rc=%d len=%d", rc, coal ? desc_len(coal) : -1);
+
+    FMOD_STUDIO_PARAMETER_DESCRIPTION pd;
+    memset(&pd, 0, sizeof pd);
+    rc = coal ? API->Studio_EventDescription_GetParameterDescriptionByName(coal, "energy", &pd) : -1;
+    CHECK(rc == 0 && pd.id.data1 == 0x06effbf2u && pd.id.data2 == 0xafd9e0a2u,
+          "energy id rc=%d %08x/%08x", rc, pd.id.data1, pd.id.data2);
+    CHECK(pd.minimum == 0.0f && pd.maximum == 1.0f && pd.type == 0, "energy desc range/type");
+
+    FMOD_STUDIO_EVENTINSTANCE *ci = NULL;
+    if (coal) API->Studio_EventDescription_CreateInstance(coal, &ci);
+    float v = -1, fv = -1;
+    rc = ci ? API->Studio_EventInstance_SetParameterByName(ci, "energy", 2.0f, 1) : -1;
+    CHECK(rc == 0, "set energy rc=%d", rc);
+    rc = ci ? API->Studio_EventInstance_GetParameterByName(ci, "energy", &v, &fv) : -1;
+    CHECK(rc == 0 && v == 1.0f && fv == 1.0f, "energy clamp v=%g fv=%g rc=%d", v, fv, rc);
+    if (ci) API->Studio_EventInstance_Release(ci);
+
+    /* automatic Distance: set rejected (31), desc flags 3 */
+    FMOD_STUDIO_PARAMETER_DESCRIPTION dd;
+    memset(&dd, 0, sizeof dd);
+    rc = boom ? API->Studio_EventDescription_GetParameterDescriptionByName(boom, "Distance", &dd) : -1;
+    CHECK(rc == 0 && dd.type == 1 && dd.flags == 3, "distance desc rc=%d type=%d flags=%u", rc, dd.type, dd.flags);
+    FMOD_STUDIO_EVENTINSTANCE *bi = NULL;
+    if (boom) API->Studio_EventDescription_CreateInstance(boom, &bi);
+    rc = bi ? API->Studio_EventInstance_SetParameterByName(bi, "Distance", 5.0f, 1) : -1;
+    CHECK(rc == FM_ERR_INVALID_PARAM, "set Distance rc=%d (want 31)", rc);
+    if (bi) API->Studio_EventInstance_Release(bi);
+
+    FMOD_STUDIO_EVENTDESCRIPTION *nope = NULL;
+    rc = API->Studio_System_GetEvent(SYS, "event:/no/such/event", &nope);
+    CHECK(rc == FM_ERR_EVENT_NOTFOUND, "unknown event rc=%d (want 74)", rc);
+
+    /* Per-event bus gain (pass 6): button_click routes to bus:/Ui;
+     * the guest fetches it as "bus:/ui" (case-insensitive resolve). */
+    FMOD_STUDIO_BUS *bus = NULL;
+    rc = API->Studio_System_GetBus(SYS, "bus:/ui", &bus);
+    CHECK(rc == 0 && bus, "getbus bus:/ui rc=%d", rc);
+    if (bus && click) {
+        API->Studio_Bus_SetVolume(bus, 0.25f);
+        double rmsq = render_event_rms(click, 28540, NULL);
+        API->Studio_Bus_SetVolume(bus, 1.0f);
+        double rmsf = render_event_rms(click, 28540, NULL);
+        CHECK(rmsf > 0.01 && rmsq > rmsf * 0.15 && rmsq < rmsf * 0.35,
+              "bus gain quarter rmsf=%g rmsq=%g", rmsf, rmsq);
+        API->Studio_Bus_SetPaused(bus, 1);
+        double rmsp = render_event_rms(click, 28540, NULL);
+        CHECK(rmsp < 1e-6, "bus paused rms=%g", rmsp);
+        API->Studio_Bus_SetPaused(bus, 0);
+    }
+
+    /* rendered click vs direct fsb5 decode (ui.bank fsb0 sample19) */
+    float *capture = malloc(sizeof(float) * 28540 * 2);
+    double rms = click ? render_event_rms(click, 28540, capture) : 0;
+    CHECK(rms > 0.01, "click render rms=%g", rms);
+    char path[1024];
+    snprintf(path, sizeof path, "%s/ui.bank", BANKDIR);
+    char err[128] = {0};
+    Fsb5Bank *bank = fsb5_open(path, err, sizeof err);
+    CHECK(bank != NULL, "open ui.bank: %s", err);
+    float *pcm = NULL;
+    unsigned frames = 0;
+    if (bank) {
+        int crc = fsb5_decode_all(bank, 0, 19, dll, &pcm, &frames, err, sizeof err);
+        CHECK(crc == 0, "decode click: %s", err);
+    }
+    if (pcm && capture) {
+        double maxdiff = 0;
+        unsigned n = frames < 28540 ? frames : 28540;
+        for (unsigned i = 0; i < n; i++) {
+            double d0 = fabs(capture[i * 2] - pcm[i]);
+            if (d0 > maxdiff) maxdiff = d0;
+        }
+        CHECK(maxdiff < 0.001, "click render maxdiff=%g frames=%u", maxdiff, frames);
+    }
+    /* Backward seek resync (pass 6): seek to 300 ms then back to
+     * 100 ms; the next render must match the direct decode from
+     * frame 4800, not stale ring audio. */
+    if (click && pcm) {
+        FMOD_STUDIO_EVENTINSTANCE *si = NULL;
+        API->Studio_EventDescription_CreateInstance(click, &si);
+        API->Studio_EventInstance_Start(si);
+        usleep(400000);
+        API->Studio_EventInstance_SetTimelinePosition(si, 300);
+        API->Studio_EventInstance_SetTimelinePosition(si, 100);
+        usleep(300000);
+        float *cap2 = malloc(sizeof(float) * 4800 * 2);
+        fmod_native_render(cap2, 4800);
+        double md = 0;
+        for (unsigned i = 0; i < 4800 && 4800 + i < frames; i++) {
+            double d = fabs(cap2[i * 2] - pcm[4800 + i]);
+            if (d > md) md = d;
+        }
+        CHECK(md < 0.001, "backward seek maxdiff=%g", md);
+        free(cap2);
+        API->Studio_EventInstance_Release(si);
+    }
+
+    /* Voice cap + reap-on-release (pass 6): menu/main has more clips
+     * than the cap; releasing without an Update still reaps. */
+    setenv("NOITAFORGE_NATIVE_MAX_VOICES", "2", 1);
+    if (menu) {
+        FMOD_STUDIO_EVENTINSTANCE *mi = NULL;
+        API->Studio_EventDescription_CreateInstance(menu, &mi);
+        API->Studio_EventInstance_Start(mi);
+        CHECK(fmod_native_active_voices() == 2, "voice cap active=%d (want 2)", fmod_native_active_voices());
+        API->Studio_EventInstance_Release(mi);
+        CHECK(fmod_native_active_voices() == 0, "reap on release active=%d", fmod_native_active_voices());
+    }
+    unsetenv("NOITAFORGE_NATIVE_MAX_VOICES");
+
+    /* Weighted playlist pick (pass 6): acidshooter/death is one
+     * 3-candidate equal-weight playlist in animals.bank. */
+    FMOD_STUDIO_EVENTDESCRIPTION *death = NULL;
+    rc = 0; death = get_event("event:/animals/acidshooter/death", &rc);
+    CHECK(rc == 0 && death, "death event rc=%d", rc);
+    if (death) {
+        static const int cand[3] = {300, 482, 138};
+        int tally[3] = {0, 0, 0};
+        int other = 0;
+        for (int it = 0; it < 60; it++) {
+            FMOD_STUDIO_EVENTINSTANCE *di = NULL;
+            API->Studio_EventDescription_CreateInstance(death, &di);
+            API->Studio_EventInstance_Start(di);
+            char bb[128];
+            int fsb = -1, samp = -1;
+            int grc = fmod_native_voice_info(0, bb, sizeof bb, &fsb, &samp);
+            int hit = -1;
+            for (int k = 0; k < 3; k++)
+                if (samp == cand[k]) hit = k;
+            if (grc || hit < 0 || fsb != 0 || strcmp(bb, "animals.bank")) other++;
+            else tally[hit]++;
+            API->Studio_EventInstance_Release(di);
+        }
+        int distinct = (tally[0] > 0) + (tally[1] > 0) + (tally[2] > 0);
+        int maxt = tally[0] > tally[1] ? tally[0] : tally[1];
+        if (tally[2] > maxt) maxt = tally[2];
+        printf("playlist tally: %d/%d/%d (other %d)\n", tally[0], tally[1], tally[2], other);
+        CHECK(other == 0 && distinct >= 2 && maxt <= 48,
+              "playlist picks distinct=%d max=%d other=%d", distinct, maxt, other);
+    }
+
+    free(pcm);
+    free(capture);
+    if (bank) fsb5_close(bank);
+
+    printf("nativetest[%s]: %d passed, %d failed\n", mode, NPASS, NFAIL);
+    return NFAIL ? 1 : 0;
+}
