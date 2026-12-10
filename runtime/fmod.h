@@ -24,6 +24,14 @@ typedef struct {
     union { int intvalue; FMOD_BOOL boolvalue; float floatvalue; const char *stringvalue; };
 } FMOD_STUDIO_USER_PROPERTY;
 typedef struct { const char *name; int position; } FMOD_STUDIO_TIMELINE_MARKER_PROPERTIES;
+typedef struct { unsigned int data1, data2; } FMOD_STUDIO_PARAMETER_ID;
+typedef struct {
+    const char *name;
+    FMOD_STUDIO_PARAMETER_ID id;
+    float minimum, maximum, defaultvalue;
+    int type;
+    unsigned int flags;
+} FMOD_STUDIO_PARAMETER_DESCRIPTION;
 typedef FMOD_RESULT (*FMOD_STUDIO_SYSTEM_CALLBACK)(FMOD_STUDIO_SYSTEM *system, FMOD_STUDIO_SYSTEM_CALLBACK_TYPE type,
                                                    void *commanddata, void *userdata);
 typedef FMOD_RESULT (*FMOD_STUDIO_EVENT_CALLBACK)(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE *event,
@@ -34,6 +42,8 @@ enum {
     FM_OK = 0, FM_ERR_INVALID_HANDLE = 30, FM_ERR_EVENT_NOTFOUND = 74,
     FM_USER_PROPERTY_STRING = 3, FM_OUTPUTTYPE_WAVWRITER = 3,
     FM_SYSTEM_CALLBACK_BANK_UNLOAD = 0x4,
+    FM_EVENT_CALLBACK_CREATED = 0x1, FM_EVENT_CALLBACK_STARTING = 0x4, FM_EVENT_CALLBACK_STARTED = 0x8,
+    FM_EVENT_CALLBACK_STOPPED = 0x20,
     FM_EVENT_CALLBACK_DESTROYED = 0x2, FM_EVENT_CALLBACK_TIMELINE_MARKER = 0x800, FM_EVENT_CALLBACK_TIMELINE_BEAT = 0x1000,
     FM_EVENT_CALLBACK_NESTED_TIMELINE_BEAT = 0x40000,
     FM_THREAD_TYPE_STUDIO_UPDATE = 8, FM_THREAD_TYPE_STUDIO_LOAD_BANK = 9, FM_THREAD_TYPE_STUDIO_LOAD_SAMPLE = 10,
@@ -78,6 +88,13 @@ enum {
     X(FMOD_RESULT, Studio_EventInstance_GetTimelinePosition, (FMOD_STUDIO_EVENTINSTANCE *, int *))                   \
     X(FMOD_RESULT, Studio_EventInstance_Set3DAttributes, (FMOD_STUDIO_EVENTINSTANCE *, FMOD_3D_ATTRIBUTES *))        \
     X(FMOD_RESULT, Studio_EventInstance_SetCallback, (FMOD_STUDIO_EVENTINSTANCE *, FMOD_STUDIO_EVENT_CALLBACK, FMOD_STUDIO_EVENT_CALLBACK_TYPE)) \
+    X(FMOD_RESULT, Studio_EventDescription_GetParameterDescriptionCount, (FMOD_STUDIO_EVENTDESCRIPTION *, int *)) \
+    X(FMOD_RESULT, Studio_EventDescription_GetParameterDescriptionByIndex, (FMOD_STUDIO_EVENTDESCRIPTION *, int, FMOD_STUDIO_PARAMETER_DESCRIPTION *)) \
+    X(FMOD_RESULT, Studio_EventDescription_GetParameterDescriptionByName, (FMOD_STUDIO_EVENTDESCRIPTION *, const char *, FMOD_STUDIO_PARAMETER_DESCRIPTION *)) \
+    X(FMOD_RESULT, Studio_EventDescription_GetParameterDescriptionByID, (FMOD_STUDIO_EVENTDESCRIPTION *, FMOD_STUDIO_PARAMETER_ID, FMOD_STUDIO_PARAMETER_DESCRIPTION *)) \
+    X(FMOD_RESULT, Studio_EventInstance_GetParameterByName, (FMOD_STUDIO_EVENTINSTANCE *, const char *, float *, float *)) \
+    X(FMOD_RESULT, Studio_EventInstance_SetParameterByID, (FMOD_STUDIO_EVENTINSTANCE *, FMOD_STUDIO_PARAMETER_ID, float, FMOD_BOOL)) \
+    X(FMOD_RESULT, Studio_EventInstance_GetParameterByID, (FMOD_STUDIO_EVENTINSTANCE *, FMOD_STUDIO_PARAMETER_ID, float *, float *)) \
     X(FMOD_RESULT, Studio_EventInstance_SetParameterByName, (FMOD_STUDIO_EVENTINSTANCE *, const char *, float, FMOD_BOOL)) \
     X(FMOD_RESULT, Studio_EventInstance_SetPaused, (FMOD_STUDIO_EVENTINSTANCE *, FMOD_BOOL))                        \
     X(FMOD_RESULT, Studio_EventInstance_SetVolume, (FMOD_STUDIO_EVENTINSTANCE *, float))                             \
@@ -93,3 +110,4 @@ typedef struct {
 } FmodApi;
 
 extern const FmodApi FMOD_STUB;
+extern const FmodApi FMOD_NATIVE_SKELETON;

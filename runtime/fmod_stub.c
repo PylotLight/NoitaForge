@@ -169,6 +169,33 @@ static FMOD_RESULT bus_setpaused(FMOD_STUDIO_BUS *b, FMOD_BOOL p) {
     o->paused = p;
     return FM_OK;
 }
+static FMOD_RESULT desc_getparamcount(FMOD_STUDIO_EVENTDESCRIPTION *d, int *n) { (void)d, *n = 0; return FM_OK; }
+static FMOD_RESULT desc_getparambyindex(FMOD_STUDIO_EVENTDESCRIPTION *d, int i, FMOD_STUDIO_PARAMETER_DESCRIPTION *p) {
+    (void)d, (void)i, (void)p;
+    return FM_ERR_EVENT_NOTFOUND;
+}
+static FMOD_RESULT desc_getparambyname(FMOD_STUDIO_EVENTDESCRIPTION *d, const char *n, FMOD_STUDIO_PARAMETER_DESCRIPTION *p) {
+    (void)d, (void)n, (void)p;
+    return FM_ERR_EVENT_NOTFOUND;
+}
+static FMOD_RESULT desc_getparambyid(FMOD_STUDIO_EVENTDESCRIPTION *d, FMOD_STUDIO_PARAMETER_ID id,
+                                     FMOD_STUDIO_PARAMETER_DESCRIPTION *p) {
+    (void)d, (void)id, (void)p;
+    return FM_ERR_EVENT_NOTFOUND;
+}
+static FMOD_RESULT ei_getparameterbyname(FMOD_STUDIO_EVENTINSTANCE *i, const char *n, float *v, float *fv) {
+    (void)i, (void)n, (void)v, (void)fv;
+    return FM_ERR_EVENT_NOTFOUND;
+}
+static FMOD_RESULT ei_setparameterbyid(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_PARAMETER_ID id, float v, FMOD_BOOL s) {
+    (void)i, (void)id, (void)v, (void)s;
+    return FM_ERR_EVENT_NOTFOUND;
+}
+static FMOD_RESULT ei_getparameterbyid(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_PARAMETER_ID id, float *v, float *fv) {
+    (void)i, (void)id, (void)v, (void)fv;
+    return FM_ERR_EVENT_NOTFOUND;
+}
+
 static FMOD_RESULT bus_setvolume(FMOD_STUDIO_BUS *b, float v) {
     Obj *o = O(b);
     if (o->volume == v) return FM_OK;
@@ -213,6 +240,13 @@ const FmodApi FMOD_STUB = {
     .Studio_EventInstance_GetTimelinePosition = ei_gettimelineposition,
     .Studio_EventInstance_Set3DAttributes = ei_set3dattributes,
     .Studio_EventInstance_SetCallback = ei_setcallback,
+    .Studio_EventDescription_GetParameterDescriptionCount = desc_getparamcount,
+    .Studio_EventDescription_GetParameterDescriptionByIndex = desc_getparambyindex,
+    .Studio_EventDescription_GetParameterDescriptionByName = desc_getparambyname,
+    .Studio_EventDescription_GetParameterDescriptionByID = desc_getparambyid,
+    .Studio_EventInstance_GetParameterByName = ei_getparameterbyname,
+    .Studio_EventInstance_SetParameterByID = ei_setparameterbyid,
+    .Studio_EventInstance_GetParameterByID = ei_getparameterbyid,
     .Studio_EventInstance_SetParameterByName = ei_setparameterbyname,
     .Studio_EventInstance_SetPaused = ei_setpaused,
     .Studio_EventInstance_SetVolume = ei_setvolume,
