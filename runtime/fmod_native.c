@@ -12,10 +12,15 @@
  * Event data comes from a resolver table: NOITAFORGE_NATIVE_TABLE names a
  * TSV file produced by poc/fmod-engine/gen_native_table.py (EVENT / PARAM
  * / SEG / MARKER / USERPROP / CLIP / NESTEDCLIP lines, tab-separated,
- * generated offline from the banks). Without a table every event lookup
- * succeeds with an empty description (stub-compatible permissive mode);
- * with one, unknown event paths return FM_ERR_EVENT_NOTFOUND like stock
- * FMOD.
+ * generated offline from the banks). Since pass 6 the C bank parser
+ * (runtime/fmodbank.c, a port of chunks.py + resolver.py + the
+ * generator) can produce the same stream natively from a bank
+ * directory, so the TSV is a cache: with no NOITAFORGE_NATIVE_TABLE,
+ * NOITAFORGE_NATIVE_BANKS (or the directory a LoadBankFile call names)
+ * populates the table by parsing the banks directly. Without any
+ * table every event lookup succeeds with an empty description
+ * (stub-compatible permissive mode); with one, unknown event paths
+ * return FM_ERR_EVENT_NOTFOUND like stock FMOD.
  *
  * Parameter IDs are FMOD_STUDIO_PARAMETER_ID values synthesized from the
  * parameter GUID (chunks.guid_to_param_id, DLL 0x100b7c40); the table
@@ -60,6 +65,7 @@
 #include <time.h>
 
 #include "fmod.h"
+#include "fmodbank.h"
 #include "fsb5.h"
 
 enum { FMOD_VERSION_NATIVE = 0x00020105 };
@@ -222,12 +228,7 @@ static int split_tabs(char *line, char **fields, int maxf) {
         }                                                                         \
     } while (0)
 
-static void table_load(void) {
-    if (TABLE_STATE) return;
-    const char *path = getenv("NOITAFORGE_NATIVE_TABLE");
-    if (!path || !*path) { TABLE_STATE = -1; return; }
-    FILE *f = fopen(path, "r");
-    if (!f) { TABLE_STATE = -1; return; }
+static void table_parse_stream(FILE *f) {
     int cap = 0, n = 0;
     char *line = NULL;
     size_t capline = 0;
@@ -345,9 +346,55 @@ static void table_load(void) {
         }
     }
     free(line);
-    fclose(f);
     NRECS = n;
-    TABLE_STATE = 1;
+}
+
+/* Populate the table by parsing a bank directory natively (pass 6). */
+static char BANK_DIR[1024];
+static int table_load_banks(const char *dir) {
+    if (!dir || !*dir) return 0;
+    NfParseCounts counts;
+    char err[160] = {0};
+    NfBankDb *db = nf_banks_load(dir, &counts, err, sizeof err);
+    if (!db) return 0;
+    FILE *tf = tmpfile();
+    if (!tf) { nf_banks_free(db); return 0; }
+    nf_banks_emit_tsv(db, tf, NULL);
+    nf_banks_free(db);
+    rewind(tf);
+    table_parse_stream(tf);
+    fclose(tf);
+    return NRECS > 0;
+}
+
+static int BANKDIR_TRIED;
+static void table_try_bankdir(void);
+
+static void table_load(void) {
+    if (TABLE_STATE) return;
+    const char *path = getenv("NOITAFORGE_NATIVE_TABLE");
+    if (path && *path) {
+        FILE *f = fopen(path, "r");
+        if (f) {
+            table_parse_stream(f);
+            fclose(f);
+            TABLE_STATE = 1;
+            return;
+        }
+        /* unreadable cache: fall through to native bank parsing */
+    }
+    const char *dir = getenv("NOITAFORGE_NATIVE_BANKS");
+    if (dir && *dir && table_load_banks(dir)) { TABLE_STATE = 1; return; }
+    TABLE_STATE = -1;
+}
+
+/* Lazy retry once a LoadBankFile path reveals the bank directory. */
+static void table_try_bankdir(void) {
+    if (TABLE_STATE != -1 || BANKDIR_TRIED || !BANK_DIR[0]) return;
+    BANKDIR_TRIED = 1;
+    const char *dir = getenv("NOITAFORGE_NATIVE_BANKS");
+    if (dir && *dir) return; /* env dir already failed in table_load */
+    if (table_load_banks(BANK_DIR)) TABLE_STATE = 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -373,7 +420,6 @@ typedef struct GlobalParam {
 static GlobalParam *GLOBALS;
 static float LISTENER_POS[3];
 static float MASTER_VOLUME = 1.0f;
-static char BANK_DIR[1024];
 
 static GlobalParam *global_find(unsigned int id1, unsigned int id2, int create) {
     for (GlobalParam *g = GLOBALS; g; g = g->next)
@@ -992,6 +1038,7 @@ static FMOD_RESULT studio_getbus(FMOD_STUDIO_SYSTEM *s, const char *p, FMOD_STUD
 static FMOD_RESULT studio_getevent(FMOD_STUDIO_SYSTEM *s, const char *p, FMOD_STUDIO_EVENTDESCRIPTION **d) {
     (void)s;
     table_load();
+    table_try_bankdir();
     EventRec *r = p ? rec_find(p) : NULL;
     if (!r && TABLE_STATE == 1) { *d = NULL; return FM_ERR_EVENT_NOTFOUND; }
     Obj *desc = named(K_DESC, p);
@@ -1011,6 +1058,7 @@ static FMOD_RESULT studio_loadbank(FMOD_STUDIO_SYSTEM *s, const char *p, FMOD_ST
             size_t n = (size_t)(slash - p);
             if (n < sizeof BANK_DIR) memcpy(BANK_DIR, p, n), BANK_DIR[n] = 0;
         }
+        table_try_bankdir();
     }
     return FM_OK;
 }
