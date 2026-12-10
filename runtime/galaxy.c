@@ -1,6 +1,3 @@
-// GOG Galaxy SDK (Galaxy.dll) stubbed natively (HLE): the game always runs offline. Init and ProcessData do
-// nothing, and the interface accessors return NULL, which noita.exe checks before every use (it then logs
-// and skips achievements, stats and sign-in).
 #include "host.h"
 
 HOST(Galaxy, Init, "?Init@api@galaxy@@YAXABUInitOptions@12@@Z", 0) {}

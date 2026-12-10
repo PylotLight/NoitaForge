@@ -1,8 +1,3 @@
-// The glass setup app: the face of tools/first_run.sh, not a replacement for it.
-// Every button shells out to the wizard with its documented flags; progress is read back from
-// build/wizard_progress.tsv (the machine-readable twin the wizard writes), so a human watching
-// here sees exactly what the script reports. Kept deliberately small: if the GUI dies, the CLI
-// path still does everything.
 import SwiftUI
 import Darwin
 import AppKit
@@ -10,9 +5,6 @@ import UniformTypeIdentifiers
 
 struct Step: Identifiable { let id, title: String }
 
-// A question the wizard asked over its stdin/stdout line protocol ("@@choice ...", "@@confirm ...",
-// ...). The window answers it natively -- buttons inside this window, or a native open panel --
-// instead of the wizard popping a separate osascript dialog over the glass.
 enum WizQ {
     case text(String)
     case confirm(String)
@@ -24,17 +16,12 @@ enum WizQ {
     }
 }
 
-// An optional extra the user has to download themselves (FMOD, the Steamworks dylib): the card
-// explains what the file is and why it is not bundled, links the download page, and defers the
-// picker until the user is ready -- a bare open panel with no story leaves the user guessing.
 struct Explain: Identifiable {
     let id = UUID()
     let title, body, url, ext: String
     let skip: Bool  // false for required extras: no Skip button, the card waits
 }
 
-// The wizard's real execution order, so the checklist lights up in the sequence the user lives it:
-// get the game, build the runtime, then the optional extras.
 let kSteps: [Step] = [
     Step(id: "game", title: "Get your game files"),
     Step(id: "sound", title: "Sound (FMOD)"),
@@ -50,15 +37,9 @@ final class Setup: ObservableObject {
     @Published var running = false { didSet { fitWindow() } }
     @Published var question: WizQ? = nil { didSet { fitWindow() } }
     @Published var explainQ: Explain? = nil { didSet { fitWindow() } }
-    // The raw wizard output is a debug view, not the face of the app: hidden unless asked for,
-    // and shown automatically when the wizard exits non-zero (that is when it is wanted).
-    // The window follows: snug around the card when hidden, wide when the log is beside it.
     @Published var showLog = false { didSet { fitWindow() } }
-    // The Steam download step, owned by this window: the command to paste, a live status line,
-    // and a Continue button -- set by the wizard's @@steam / @@steamstat / @@steamclosed lines.
     @Published var steamCmd: String? = nil { didSet { fitWindow() } }
     @Published var steamStat = ""
-    // Live build progress from the engine's @@build lines: 0..1 plus the stage detail.
     @Published var buildProg: Double? = nil
     @Published var buildStage = ""
     @Published var runStart: Date? = nil
@@ -72,36 +53,22 @@ final class Setup: ObservableObject {
 
     @Published var advOpen = false { didSet { fitWindow() } }
 
-    // A card on screen means the wizard waits on the user, not on the build: the "working" row
-    // and the progress bar would be lies, and the card needs the window's full height.
     var cardPending: Bool { question != nil || explainQ != nil || steamCmd != nil }
 
-    // The scrolling flow's natural height, measured as it lays out: the ScrollView's ideal size
-    // feeds the window's (.contentSize), and a bare maxHeight cap would instead make the cap the
-    // ideal -- a giant empty window with the content stranded at the top of it.
     @Published var flowH: CGFloat = 0 { didSet { fitWindow() } }
     @Published var pinnedH: CGFloat = 0 { didSet { fitWindow() } }
-    // The card's own laid-out height and the scroll region's current height: their difference IS
-    // the chrome (padding, title, pinned actions) for the content on screen right now. A guessed
-    // constant got it wrong by enough to scroll the step list inside a window that had room.
     @Published var cardH: CGFloat = 0 { didSet { fitWindow() } }
     @Published var regionH: CGFloat = 0 { didSet { fitWindow() } }
     var flowCap: CGFloat { (NSScreen.main?.visibleFrame.height ?? 900) - 160 }
     private var fitWork: DispatchWorkItem?
 
-    // The window is exactly the content: the two measured regions (the scrolling flow, the pinned
-    // actions) plus the card's own chrome. Anything guessed by eye became dead air at some point.
     private func fitWindow() {
-        // Coalesce the burst of measurements one layout change produces.
         fitWork?.cancel()
         let work = DispatchWorkItem {
             let fixed = self.cardH - self.regionH  // chrome + pinned actions, as laid out now
             guard fixed > 0 else { return }
             let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
             let desired = min(self.flowH, max(120, tall - fixed))
-            // +48: the container's 16pt top and bottom padding plus a matching margin under the
-            // glass card -- the measured sum kept leaking the bottom margin, so the card's edge
-            // touched the window's edge. The margin is what the user sees; make it explicit.
             let targetH = min(fixed + desired + 60, tall)
             let targetW: CGFloat = self.showLog ? 1000 : 380
             for w in NSApp.windows where w.isVisible {
@@ -109,8 +76,6 @@ final class Setup: ObservableObject {
                 guard abs(f.size.width - targetW) > 4 || abs(f.size.height - targetH) > 4 else { continue }
                 f.size.width = targetW
                 f.size.height = targetH
-                // A window growing past the screen edge keeps its origin otherwise: pull it back
-                // inside whenever the resize would push it off.
                 let vf = NSScreen.main?.visibleFrame
                 if let vf {
                     if f.maxX > vf.maxX { f.origin.x = vf.maxX - f.size.width }
@@ -133,9 +98,6 @@ final class Setup: ObservableObject {
 
     init() {
         let env = ProcessInfo.processInfo.environment
-        // The pipeline is wherever this binary lives: Setup sits at <Contents>/MacOS/Setup and
-        // the pipeline at <Contents>/Resources/pipeline. The launcher sets the env var too, but
-        // a direct launch must work on any machine, not just the one that packaged it.
         var size = UInt32(0)
         _ = _NSGetExecutablePath(nil, &size)
         var buf = [Int8](repeating: 0, count: Int(size))
@@ -152,17 +114,12 @@ final class Setup: ObservableObject {
         }
     }
 
-    // Logs live in the user folder like any Mac app: everything the wizard prints, plus app
-    // events, is appended to ~/Library/Logs/noitaforge/setup.log so failures stay traceable
-    // after the window is gone.
     static let logURL: URL = {
         let dir = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/noitaforge")
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         return URL(fileURLWithPath: dir + "/setup.log")
     }()
 
-    // Branding in the window: the same mark as the Dock icon. The bundle resource when packaged;
-    // the repo's generated source when the binary runs straight from a build tree.
     static let appIcon: NSImage? = {
         if let u = Bundle.main.url(forResource: "AppIcon", withExtension: "png"),
            let i = NSImage(contentsOf: u) { return i }
@@ -191,7 +148,6 @@ final class Setup: ObservableObject {
         try? h.close()
     }
 
-    // Logs you can scan: failure lines in warm colour, everything else verbatim.
     func attributedLog() -> AttributedString {
         let bad = #"failed|error|has no |no such|cannot|not permitted|abort"#
         var md = ""
@@ -213,7 +169,6 @@ final class Setup: ObservableObject {
     func event(_ s: String) { feed("[\(Self.stamp())] \(s)\n") }
 
     func consume(_ chunk: String) {  // wizard output in lines: "@@" lines are questions to answer
-        // natively, everything else is log text (the protocol lines themselves are not logged)
         buf += chunk
         while let nl = buf.firstIndex(of: "\n") {
             let line = String(buf[buf.startIndex..<nl])
@@ -280,8 +235,6 @@ final class Setup: ObservableObject {
             if f.count >= 3 { s[f[1].description] = f[2].description }
         }
         statuses = s
-        // The bar shows the moment the build step starts, not when the engine's first line lands:
-        // a bare "working…" with no bar for ten seconds reads as stalled.
         if s["build"] == "running", buildProg == nil { buildProg = 0; buildStage = "starting…" }
     }
 
@@ -335,14 +288,10 @@ final class Setup: ObservableObject {
         if let u = URL(string: url) { NSWorkspace.shared.open(u) }
     }
 
-    // Everything the wizard can promise is done: game files, runtime and the installed game app.
     var setupComplete: Bool {
         statuses["game"] == "done" && statuses["build"] == "done" && statuses["install"] == "done"
     }
 
-    // The end-of-setup button: hand the game to LaunchServices. The bundle lives in
-    // ~/Applications so Launchpad/Spotlight/Dock list it; if it is missing (setup died after
-    // the build), say so instead of opening nothing.
     func launchGame() {
         let app = NSHomeDirectory() + "/Applications/Noita.app"
         guard FileManager.default.fileExists(atPath: app) else {
@@ -350,13 +299,9 @@ final class Setup: ObservableObject {
             return
         }
         open("file://" + app)
-        // The Forge's job ends where the game's begins: once Play hands over, close it.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApplication.shared.terminate(nil) }
     }
 
-    // emptyOnCancel: the wizard blocks on our reply, so a cancelled panel must answer with an
-    // empty line (the wizard reads that as "skip") instead of hanging forever. Menu pickers
-    // that merely start a run stay silent on cancel.
     func pickDirectories(message: String = "", emptyOnCancel: Bool = false, _ done: @escaping (String) -> Void) {
         let p = NSOpenPanel()
         p.canChooseDirectories = true; p.canChooseFiles = false; p.allowsMultipleSelection = false; p.canCreateDirectories = true
@@ -414,8 +359,6 @@ struct GlassButton: View {
     }
 }
 
-// The free-text question variant: a field the wizard reads back as one line on stdin.
-// (@StateObject, not @State: this toolchain's CLT swiftc has no SwiftUI macro plugin.)
 final class TextAskModel: ObservableObject { @Published var val = "" }
 struct TextAsk: View {
     let prompt: String
@@ -438,22 +381,15 @@ struct ContentView: View {
             logPane
         }
         .padding(16)
-        // No manual sizing: windowResizability(.contentSize) makes the window exactly the
-        // content's own size, so every state (card, Advanced, log pane) fits without dead space.
         .onAppear {
-            // A raw binary launched from a shell is not a registered foreground app; claim it so the
-            // window is actually visible and activatable (bundled launches get this from Info.plist).
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
             makeWindowGlass()
-            // the window may not exist yet at onAppear; the guard makes repeats safe
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { makeWindowGlass() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { makeWindowGlass() }
         }
     }
 
-    // The setup card: the flow scrolls inside it (tall states never clip the window) and the
-    // action buttons stay pinned at the bottom. Advanced expands into a taller window.
     private var card: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
@@ -470,9 +406,6 @@ struct ContentView: View {
                     ForEach(kSteps) { step in
                         StepRow(step: step, status: s.statuses[step.id] ?? "")
                     }
-                    // Questions and the Steam card sit with the flow they answer; the action
-                    // buttons below are pinned. The wizard's osascript dialogs only exist for
-                    // terminal and headless runs.
                     if let cmd = s.steamCmd {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Download Noita through Steam").font(.system(size: 13, weight: .semibold))
@@ -537,13 +470,8 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.flowH = $0 }
             }
-            // The scroll region is exactly as tall as its content, so nothing inside it ever
-            // clips; the cap engages only when the content exceeds the screen, and then the
-            // region scrolls by design. fitWindow sums this with the measured chrome.
             .frame(height: min(s.flowH, s.flowCap))
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.regionH = $0 }
-            // The progress lives in a reserved slot outside the scrolling flow: it never scrolls
-            // away mid-build, and the window's height never jumps when a build starts or ends.
             VStack(alignment: .leading, spacing: 4) {
                 if s.running && !s.cardPending {
                     HStack(spacing: 6) {
@@ -564,11 +492,6 @@ struct ContentView: View {
             .frame(minHeight: s.cardPending ? 0 : 46, alignment: .top)
             if !s.running {
                 VStack(spacing: 6) {
-                    // Once the runtime exists AND the game app is installed there is nothing to
-                    // set up: the play button + banner below replace the setup button. One
-                    // if/else on a model property so the two branches can never disagree.
-                    // (build_setup_gui.sh compiles this file unoptimized: an -O build once
-                    // dropped button literals from the binary entirely.)
                     if s.setupComplete {
                         GlassButton(title: "Play Noita", system: "play.fill", action: { s.launchGame() }, primary: true)
                         HStack(alignment: .top, spacing: 6) {
@@ -580,10 +503,6 @@ struct ContentView: View {
                     } else {
                         GlassButton(title: "Set up Noita", system: "sparkles", action: { s.run([]) }, primary: true)
                     }
-                    // A real Button, not a DisclosureGroup: SwiftUI's disclosure label never
-                    // appeared in the accessibility tree (unreachable by VoiceOver and by the
-                    // synthetic-input test harness alike), and this way it is an AXButton like
-                    // every other control in the window.
                     Button(action: { s.advOpen.toggle() }) {
                         HStack(spacing: 4) {
                             Image(systemName: s.advOpen ? "chevron.down" : "chevron.right")
@@ -611,7 +530,6 @@ struct ContentView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.pinnedH = $0 }
             }
             HStack {
-                // A small version tag, so a bug report can say which build it came from.
                 if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String, !v.isEmpty {
                     Text("v\(v)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.tertiary)
                 }
@@ -633,7 +551,6 @@ struct ContentView: View {
         .glassEffect(in: .rect(cornerRadius: 22))
     }
 
-    // The debug log: big enough to read, scrolls, and follows the newest line.
     private var logPane: some View {
         Group {
             if s.showLog {
@@ -671,10 +588,6 @@ struct ContentView: View {
                     }
                 }
                 .padding(14)
-                // A ScrollView's ideal width is its content's ideal width -- an unbounded
-                // monospace log line would let the pane demand the window's width and center
-                // the overflow, clipping the setup card off the left edge. An ideal width
-                // bounds the HStack's ideal so the window never overflows.
                 .frame(minWidth: 240, idealWidth: 520, maxWidth: .infinity, idealHeight: 620, maxHeight: .infinity)
                 .glassEffect(in: .rect(cornerRadius: 22))
             }
@@ -682,9 +595,6 @@ struct ContentView: View {
     }
 }
 
-// Real desktop glass: the window's content view becomes a plain container holding a behind-window
-// vibrancy view, with the SwiftUI hosting view re-parented on top of it. Adding the effect view
-// inside the hosting view instead would paint the material over the content (observed: grey box).
 func makeWindowGlass() {
     DispatchQueue.main.async {
         guard let w = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) else { return }
@@ -708,14 +618,9 @@ func makeWindowGlass() {
     }
 }
 
-// Closing the setup window quits the app: it is a utility window, not a document. Without this the
-// process lingers window-less after the last window closes (observed: a zombie the user had to
-// leave running), and a relaunch feels broken.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    // The window remembers where the user put it: the frame is stored on move/resize/close and
-    // restored on the next launch, clamped back into the visible frame (screens change).
     static let frameKey = "NoitaForgeSetupFrame"
     func applicationDidFinishLaunching(_ note: Notification) {
         DispatchQueue.main.async {

@@ -1,6 +1,3 @@
-// Differential-test harness: load a memory/register snapshot, run one recompiled function,
-// write back the resulting registers and memory regions.
-//   harness <snapshot-in> <result-out> [<image.bin> <base-hex>]
 #include <stdio.h>
 #include <stdlib.h>
 

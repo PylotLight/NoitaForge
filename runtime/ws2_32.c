@@ -1,6 +1,3 @@
-// WS2_32, offline: WSAStartup fails (WSASYSNOTREADY), so the game's Socket class (0x4326d0, used by streaming
-// integrations) never gets a socket, and the rest fail with WSANOTINITIALISED. WSAGetLastError is the thread's
-// last error, as on Windows.
 #include "host.h"
 #include "proc.h"
 

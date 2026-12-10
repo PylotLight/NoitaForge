@@ -1,7 +1,3 @@
-// regsum.swift: register-preservation summaries (port of tools/regsum.py). For each function it
-// proves which of ebx/esi/edi/ebp the function returns unchanged and how many argument bytes it
-// pops, from the lifted C's abstract ops; callers use it to skip reloads after a call. Summaries are
-// solved over the call graph (Tarjan SCCs, fixpoint from "never returns").
 import Foundation
 import CommonCrypto
 import capstone
@@ -17,9 +13,6 @@ let HOST_RE = try! NSRegularExpression(pattern:
 
 func importKey(_ dll: String, _ name: String) -> String { "\(dll.lowercased())!\(name)" }
 
-// {"dll!name": argbytes} for every HOST declaration in the runtime and generated bridges. A host
-// function returns with esp popping its return address plus argbytes and never touches the saved
-// registers. Names declared twice with different argbytes are left out.
 func hostImports(root: String) -> [String: Int] {
     var out: [String: Int] = [:]
     var bad = Set<String>()
@@ -58,14 +51,11 @@ func externSummaries(_ module: String, _ dis: Dis, cache: [String: [String: Regs
     let img = loadImage(module)
     let host = hostImports(root: engRoot)
     var out: [String: RegsumSummary] = [:]
-    // The sibling's summaries and image are the same for every import of that dll: load once,
-    // not once per import line.
     var sumsByModule: [String: [String: RegsumSummary]] = [:]
     var imgByModule: [String: Image] = [:]
     for (_, (dll, name)) in img.imports {
         let key = importKey(dll, name)
         if let other = RECOMPILED_DLLS[dll.lowercased()], other != module {
-            // Python: sums = load(other) or {} — the sibling module's cached summaries (msvcp120 first).
             let sums: [String: RegsumSummary]
             if let c = cache[other], !c.isEmpty {
                 sums = c
@@ -87,7 +77,6 @@ func externSummaries(_ module: String, _ dis: Dis, cache: [String: [String: Regs
     return out
 }
 
-// ---- facts: abstract ops for one instruction, from its capstone operands and lifted C ----------
 func regsumInsnOps(_ lifter: FnLifter, _ ip: UnsafeMutablePointer<cs_insn>, _ lines: [String],
                    tailEnd: UInt32?) -> [RegsumOp] {
     let x = ip.pointee
@@ -149,8 +138,6 @@ func regsumInsnOps(_ lifter: FnLifter, _ ip: UnsafeMutablePointer<cs_insn>, _ li
         if let b, GPR.contains(b) { out.append(.lea(lifter.regName(ops[0].reg), b, disp)) }
         else { out.append(.kill([lifter.regName(ops[0].reg)])) }
     } else {
-        // A memory operand at a known frame offset may be written (reads too; killing a slot is
-        // always safe), then the registers the C assigns become unknown.
         for o in ops where o.type == X86_OP_MEM {
             let mm = o.mem
             if mm.segment != X86_REG_FS && mm.base != X86_REG_INVALID && mm.index == X86_REG_INVALID &&
@@ -166,7 +153,6 @@ func regsumInsnOps(_ lifter: FnLifter, _ ip: UnsafeMutablePointer<cs_insn>, _ li
     return out
 }
 
-// ---- the abstract interpretation ---------------------------------------------------------------
 enum RegVal: Equatable { case e(String); case s(Int); case lost; case ra }
 struct AbsState: Equatable {
     var regs: [String: RegVal?]
@@ -209,9 +195,6 @@ func combineSummaries(_ s: RegsumSummary?, _ t: RegsumSummary) -> RegsumSummary 
     return .ok(preserved: ps.intersection(pt), popped: pn == tn ? pn : nil)
 }
 
-// {insn: the esp offset it must start at for a later ret to find the return address}, by walking back
-// from the returns. Where esp is lost going forward (a vcall popped an unknown amount), this recovers it:
-// if esp were anything else there, the original program couldn't return. None where unknown/inconsistent.
 func regsumRequired(_ insns: [UInt32: ([RegsumOp], Set<UInt32>)],
                     _ summaries: [String: RegsumSummary]) -> [UInt32: Int?] {
     let anySentinel = Int.min   // ANY: no requirement (no return reachable)
@@ -304,7 +287,6 @@ func regsumAnalyze(_ fn: RegsumFacts, _ summaries: [String: RegsumSummary], limi
         let (ops, succs) = insns[a]!
         var live = true
         forOp: for op in ops {
-            // esp only counts as a frame when it is ("S", k); LOST stays in regs but not in the local.
             var esp: RegVal? = regs["esp"] ?? nil
             if let e = esp {
                 if case .s = e {} else {
@@ -350,8 +332,6 @@ func regsumAnalyze(_ fn: RegsumFacts, _ summaries: [String: RegsumSummary], limi
                     killRange(&slots, ek - 4, 4)
                     if let n { killRange(&slots, ek, n) }
                 }
-                // Only a call whose target isn't known (a vcall) loses esp recoverably: a known callee
-                // whose pops the analysis couldn't prove may be a stack-moving helper like __SEH_prolog4.
                 if n == nil {
                     regs["esp"] = (key == nil && (esp != nil || regs["esp"] == .lost)) ? .lost : nil
                 } else if let n, let e = esp, case let .s(ek) = e {
@@ -401,7 +381,6 @@ func regsumAnalyze(_ fn: RegsumFacts, _ summaries: [String: RegsumSummary], limi
     return result
 }
 
-// Tarjan's SCCs, iterative, callees before callers.
 func tarjanSCCs(_ nodes: [UInt32], _ edges: [UInt32: Set<UInt32>]) -> [[UInt32]] {
     var index: [UInt32: Int] = [:]
     var low: [UInt32: Int] = [:]

@@ -1,6 +1,3 @@
-// The SDL2 bridge's runtime half (sdl2.h): handles, surface mirrors, returned strings, and the imports
-// that don't fit tools/gen_sdl.py's generated thunks (SDL_PollEvent, SDL_FreeSurface, SDL_GL_SwapWindow,
-// SDL_GL_SetSwapInterval).
 #include "sdl2.h"
 
 #include <CoreVideo/CoreVideo.h>
@@ -20,13 +17,11 @@
 #include "hle.h"
 #include "joblog.h"
 
-// Handle block header (guest memory, just below the handle): magic, kind, host pointer.
 enum { HDR = 16, MAGIC = 0x484c4453 /* "SDLH" */ };
 enum { K_OPAQUE, K_SURFACE, K_FORMAT, K_PALETTE };
 
 static os_unfair_lock LOCK = OS_UNFAIR_LOCK_INIT;
 
-// host pointer -> handle; open addressing, linear probing. A removed entry keeps its key with value 0.
 typedef struct { uintptr_t key; uint32_t val; } Slot;
 static Slot *MAP;
 static size_t MAP_CAP, MAP_USED;
@@ -64,7 +59,6 @@ static void map_put(uintptr_t key, uint32_t val) {
     *s = (Slot){key, val};
 }
 
-// The handle for h, allocating a `size`-byte zeroed block of `kind` if there is none. *made: new block.
 static uint32_t handle_of(void *h, int kind, uint32_t size, int *made) {
     if (!h) return 0;
     os_unfair_lock_lock(&LOCK);
@@ -110,7 +104,6 @@ static uint32_t gaddr(const void *p) {  // guest address of a host pointer into 
 }
 static int in_guest(const void *p) { return (const uint8_t *)p >= MEM && (const uint8_t *)p < MEM + (1ull << 32); }
 
-// Palettes and formats are shared and refcounted by SDL; their mirrors live as long as the process.
 static uint32_t palette_guest(SDL_Palette *p) {
     int made;
     uint32_t g = handle_of(p, K_PALETTE, G_SDL_Palette_SIZE, &made);
@@ -132,7 +125,6 @@ static uint32_t format_guest(SDL_PixelFormat *f) {
     if (!g) return 0;
     wr32(g + G_SDL_PixelFormat_format, f->format);
     wr32(g + G_SDL_PixelFormat_palette, palette_guest(f->palette));
-    // BitsPerPixel .. Ashift: 28 bytes of Uint8/Uint32 fields, laid out identically on both sides.
     _Static_assert(G_SDL_PixelFormat_refcount - G_SDL_PixelFormat_BitsPerPixel ==
                    offsetof(SDL_PixelFormat, refcount) - offsetof(SDL_PixelFormat, BitsPerPixel), "SDL_PixelFormat");
     memcpy(P(g + G_SDL_PixelFormat_BitsPerPixel), &f->BitsPerPixel,
@@ -156,8 +148,6 @@ void sdl_surface_sync(SDL_Surface *s) {
     wr32(g + G_SDL_Surface_refcount, s->refcount);
 }
 
-// An equivalent of s whose pixels are in the guest heap (s itself if they already are in guest memory).
-// The new surface's host userdata holds the guest pixel block, which SDL_FreeSurface frees.
 static SDL_Surface *to_guest_pixels(SDL_Surface *s) {
     if (!s->pixels || in_guest(s->pixels)) return s;
     uint32_t n = (uint32_t)s->pitch * s->h, px = heap_alloc(n);
@@ -213,28 +203,11 @@ HOST_CDECL(SDL2, SDL_FreeSurface) {  // void SDL_FreeSurface(SDL_Surface *surfac
     heap_free(px);
 }
 
-// Fullscreen as on Windows: the game leaves fullscreen with SDL_SetWindowSize then SDL_SetWindowFullscreen(0)
-// and sets its GL viewport right away. A macOS fullscreen Space leaves asynchronously and then restores its
-// own (screen-sized) frame, so the game drew 1280x720 into the corner of a huge window. Without Spaces,
-// SDL switches synchronously and restores the size the game asked for.
-//
-// Press-and-hold off, as on SDL2: Homebrew's SDL2 is sdl2-compat (the SDL2 ABI over SDL3), which starts text
-// input for new windows like SDL2 did but doesn't also disable macOS press-and-hold like SDL2 did
-// (libsdl-org/sdl2-compat#620). Holding a key with accented variants (a, d) then opens the accent menu, which
-// swallows key presses (TAB included) and withholds repeats until it closes a second later. The hint is SDL3's
-// name, which the compat passes through; SDL_HINT_DEFAULT, so an explicit SDL_MAC_PRESS_AND_HOLD still wins.
 __attribute__((constructor)) static void sdl_hints(void) {
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0", SDL_HINT_DEFAULT);
     SDL_SetHintWithPriority("SDL_MAC_PRESS_AND_HOLD", "0", SDL_HINT_DEFAULT);
 }
 
-// The game's "real" fullscreen (SDL_WINDOW_FULLSCREEN) asks for the desktop size, then sets its viewport from that
-// size and never reads the window's back. On a Retina display the mode switch gives a window in pixels
-// (3024x1964 for a 1800x1169 point desktop), so the game drew in its corner and mapped the mouse wrong (issue #5).
-// A mode switch buys nothing on macOS: both fullscreen modes are a desktop-sized borderless window.
-// The size it asks for is the desktop size of the display picked in its options ("Display number"), read at
-// startup and when that option changes. SDL goes fullscreen on the window's current display, so after a drag to
-// another display the game drew for the wrong size (issue #5): move the window back to the display of that size.
 HOST_CDECL(SDL2, SDL_SetWindowFullscreen) {  // int SDL_SetWindowFullscreen(SDL_Window *window, Uint32 flags)
     SDL_Window *w = sdl_host(ARG(0));
     uint32_t flags = ARG(1);
@@ -253,9 +226,6 @@ HOST_CDECL(SDL2, SDL_SetWindowFullscreen) {  // int SDL_SetWindowFullscreen(SDL_
     ret_i32(c, (uint32_t)SDL_SetWindowFullscreen(w, flags));
 }
 
-// The game offers every display mode as a window size. On a Retina display SDL also lists pixel-sized modes
-// (3024x1964, 2560x1600, ... for an 1800x1169 point desktop), and those windows ran off the screen (issue #5).
-// The guest sees only the modes that fit the desktop; index i is the i-th of them.
 static int fitting_mode(int display, int i, SDL_DisplayMode *out) {  // host index of guest mode i, or -1
     SDL_DisplayMode desk, m;
     if (SDL_GetDesktopDisplayMode(display, &desk) < 0) return SDL_GetDisplayMode(display, i, out) < 0 ? -1 : i;
@@ -289,13 +259,10 @@ HOST_CDECL(SDL2, SDL_GetDisplayMode) {  // int SDL_GetDisplayMode(int displayInd
     ret_i32(c, 0);
 }
 
-// SDL_Event is 56 bytes on both sides and most members are laid out identically; tools/gen_sdl.py checks
-// that the ones below are the only exceptions (they hold pointers).
 static void event_to_guest(SDL_Event *e, uint32_t g) {
     memcpy(P(g), e, G_SDL_Event_SIZE);
     switch (e->type) {
     case SDL_DROPFILE: case SDL_DROPTEXT: case SDL_DROPBEGIN: case SDL_DROPCOMPLETE:
-        // The guest frees the file with SDL_free (sdl2_stdlib.c: the guest heap).
         wr32(g + G_SDL_DropEvent_file, e->drop.file ? guest_strdup(e->drop.file) : 0);
         wr32(g + G_SDL_DropEvent_windowID, e->drop.windowID);
         SDL_free(e->drop.file);
@@ -319,11 +286,6 @@ static void event_to_guest(SDL_Event *e, uint32_t g) {
     }
 }
 
-// Scripted input for driving the game without a person (the game reads the mouse only through events):
-// NOITAFORGE_CLICKS="t:action[;t:action...]" acts t seconds after the first SDL_PollEvent. An action is
-// "x,y" (left-click at window point (x, y): the pointer moves there, the button goes down 100 ms later and
-// comes up 100 ms after that) or "quit" (push SDL_QUIT, so the game exits through its own event loop instead
-// of waiting for a watchdog to kill it). A quit ends the script; later entries never fire.
 static void scripted_input(void) {
     static const char *next;
     static uint32_t t0, up;  // up: when a pending click's release is due
@@ -356,8 +318,6 @@ static void scripted_input(void) {
     char action[16];
     if (!next || !*next || sscanf(next, "%lf:%15[A-Za-z_,]%*[A-Za-z_,]", &t, action) < 1) return;
     if (SDL_GetTicks() - t0 < t * 1000) return;
-    // consume the entry: the action ran, or it was malformed (a stray character, a bad coordinate) and the
-    // rest of the script still gets its chance
     next = strchr(next, ';') ? strchr(next, ';') + 1 : "";
     if (strcmp(action, "quit") == 0) {
         e.type = SDL_QUIT;
@@ -370,8 +330,6 @@ static void scripted_input(void) {
     down = SDL_GetTicks() + 100;  // some widgets (dialog buttons) only take a press they were hovered before
 }
 
-// NOITAFORGE_TRACE=...,SDL_WINDOWEVENT logs the window events the game receives, with the window's size,
-// drawable size and flags at that moment.
 static void trace_window_event(const SDL_Event *e) {
     SDL_Window *w = SDL_GetWindowFromID(e->window.windowID);
     int ww = 0, wh = 0, dw = 0, dh = 0;
@@ -398,11 +356,6 @@ HOST_CDECL(SDL2, SDL_PollEvent) {  // int SDL_PollEvent(SDL_Event *event)
     ret_i32(c, r);
 }
 
-// NOITAFORGE_FPS=1 counts frames at the swap: once a second, the frame rate and the average and worst frame
-// time (swap to swap, so vsync caps it at the display's refresh rate), on stderr and in the window title. The
-// stderr line also has the main thread's average work and cpu per frame (as NOITAFORGE_FRAMELOG measures them:
-// cpu close to work means main's own work, cpu well below it means main waits for the job workers) and ends with
-// the playtest mod's latest telemetry (lua_telemetry), if it runs.
 static int fps_on(void) {
     static int on = -1;
     if (on < 0) on = getenv("NOITAFORGE_FPS") && strcmp(getenv("NOITAFORGE_FPS"), "0");
@@ -444,25 +397,12 @@ static void count_frame(SDL_Window *w, double work, double cpu) {
     t0 = now, frames = 0, worst = work_sum = cpu_sum = 0;
 }
 
-// NOITAFORGE_FRAMELOG=<file> appends one line per frame, "f <work ms> <cpu ms> <swap ms>": work is the main thread's
-// wall time from the previous swap's return to this swap (the frame's CPU side, including waits for job workers,
-// excluding swap and vsync), cpu its thread CPU time over the same span, swap the time inside SDL_GL_SwapWindow.
-// O_APPEND, one write per line, so other writers of the file (perfbench's start/end marks) interleave in order.
 static double now_ms(clockid_t id) {
     struct timespec ts;
     clock_gettime(id, &ts);
     return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
-// NOITAFORGE_VSYNC picks how the game's vsync (interval 1) is done. SDL's Cocoa backend paces swaps itself from a
-// display-link callback, and with interval 1 every swap waits for the next tick, even when one has passed since
-// the last swap, so a frame that runs a little over a refresh interval waits for a whole extra one.
-//   late (default): late swap, paced here: SDL's pacing off (0), our own display link counts ticks, and a swap
-//         waits only if no tick has passed since the last one, and never longer than 3 refresh periods (SDL's
-//         waits have no timeout, and a display link that stops hangs the game inside SDL's swap). A window is
-//         composited, so it doesn't tear. Jungle and heavy run 14-43% faster than with sdl.
-//   sdl: the game's interval, as is (the old behavior).
-// An unknown value warns and means late. Interval 0 (vsync off in the game's settings) is passed through in both.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"  // CVDisplayLink (deprecated in macOS 15; SDL uses it)
 static struct {
@@ -487,7 +427,6 @@ static CVReturn pace_tick(CVDisplayLinkRef l, const CVTimeStamp *now, const CVTi
     return kCVReturnSuccess;
 }
 
-// Point the link at the current GL context's display and read its refresh period.
 static void pace_follow(void) {
     CGLContextObj ctx = CGLGetCurrentContext();
     if (ctx) CVDisplayLinkSetCurrentCGDisplayFromOpenGLContext(PACE.link, ctx, CGLGetPixelFormat(ctx));
@@ -513,8 +452,6 @@ static int pace_start(void) {
     return 0;
 }
 
-// Before a swap: wait for a tick unless one has passed since the last swap, at most 3 refresh periods. After a
-// timeout, swaps go unpaced (the game's own frame limit still holds 60) until the link ticks again.
 static void pace_wait(SDL_Window *w) {
     if ((++PACE.swaps & 63) == 0) {  // the window may have moved to another display
         int d = SDL_GetWindowDisplayIndex(w);
@@ -579,7 +516,6 @@ HOST_CDECL(SDL2, SDL_GL_SwapWindow) {  // void SDL_GL_SwapWindow(SDL_Window *win
     if (joblog_on) joblog_frame(j0, joblog_now());
     if (!timed) return;
     double after = now_ms(CLOCK_MONOTONIC_RAW), after_cpu = now_ms(CLOCK_THREAD_CPUTIME_ID);
-    // both clocks read before count_frame: its once-a-second title and telemetry count in the next frame's work
     count_frame(w, wall0 ? wall - wall0 : 0, wall0 ? cpu - cpu0 : 0);
     if (fd >= 0 && wall0) {
         char line[64];

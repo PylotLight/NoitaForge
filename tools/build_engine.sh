@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# build_engine.sh: build the native engine: vendored capstone (static, arm64) then the Swift sources
-# in engine/, ad-hoc signed. The engine is the recompiler and its tooling in native code (the Python
-# pipeline in tools/ is the reference implementation the engine is parity-checked against).
-#   tools/build_engine.sh            build build/engine
-#   tools/build_engine.sh --clean    drop the capstone build first
+# Builds the native engine (vendored capstone + engine/ Swift), ad-hoc signed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)

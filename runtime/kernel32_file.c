@@ -1,5 +1,3 @@
-// KERNEL32 file-system functions implemented natively (HLE). Paths are Windows paths (hle.h host_path);
-// the host file system is case-insensitive (APFS default), as the game expects.
 #include <dirent.h>
 #include <errno.h>
 #include <fnmatch.h>
@@ -35,7 +33,6 @@ static uint32_t win_error(int e) {  // host errno -> Windows error code
     }
 }
 
-// Guest path argument (UTF-16 or ANSI, taken as UTF-8) to a host path. 0 if it doesn't fit.
 static int path_w(uint32_t ws, char *host, size_t n) {
     char win[4096];
     return ws && utf16_to_utf8(ws, win, sizeof win) && host_path(win, host, n);
@@ -52,11 +49,8 @@ static uint64_t filetime(struct timespec t) {  // 100 ns units since 1601
     return ((uint64_t)t.tv_sec + 11644473600u) * 10000000 + t.tv_nsec / 100;
 }
 
-// FindFirstFileW/FindNextFileW: a directory stream and the pattern (last path component, matched
-// case-insensitively). "." and ".." are reported like on Windows.
 typedef struct { DIR *dir; char path[4096], pattern[1024]; } Find;
 
-// Fill WIN32_FIND_DATAW (592 bytes) at `fd` with the next match; 0 at the end of the directory.
 static int find_next(Find *f, uint32_t fd) {
     for (struct dirent *e; (e = readdir(f->dir));) {
         if (fnmatch(f->pattern, e->d_name, FNM_CASEFOLD)) continue;
@@ -85,7 +79,6 @@ static uint32_t find_first(CPU *c, const char *host, uint32_t fd) {
         if (!f->path[0]) strcpy(f->path, "/");
     } else strcpy(f->path, ".");
     snprintf(f->pattern, sizeof f->pattern, "%s", slash ? slash + 1 : host);
-    // Windows' "*.*" matches every name, with or without a dot.
     if (!strcmp(f->pattern, "*.*")) strcpy(f->pattern, "*");
     uint32_t h;
     if (!(f->dir = opendir(f->path))) set_error(c, errno == ENOENT ? ERROR_PATH_NOT_FOUND : win_error(errno)), h = 0;
@@ -103,8 +96,6 @@ HOST_STDCALL(kernel32, FindFirstFileW, 8) {  // (pattern, WIN32_FIND_DATAW *)
     ret_i32(c, find_first(c, host, ARG(1)));
 }
 
-// FindFirstFileExW(pattern, info level, WIN32_FIND_DATAW *, search op, filter, flags): the basic and
-// standard info levels fill the same fields (the basic one leaves cAlternateFileName empty, as we do).
 HOST_STDCALL(kernel32, FindFirstFileExW, 24) {
     char host[4096];
     if (!path_w(ARG(0), host, sizeof host)) return set_error(c, ERROR_PATH_NOT_FOUND), ret_i32(c, INVALID_HANDLE);
@@ -143,7 +134,6 @@ HOST_STDCALL(kernel32, GetFileAttributesW, 4) {
     ret_i32(c, get_attributes(c, host));
 }
 
-// Returns BOOL, setting the last error from errno on failure.
 static uint32_t check(CPU *c, int failed) {
     if (failed) set_error(c, win_error(errno));
     return !failed;
@@ -166,7 +156,6 @@ HOST_STDCALL(kernel32, DeleteFileW, 4) {
     ret_i32(c, check(c, unlink(host) != 0));
 }
 
-// MoveFileExW(from, to, flags): rename, failing if `to` exists unless MOVEFILE_REPLACE_EXISTING.
 HOST_STDCALL(kernel32, MoveFileExW, 12) {
     char from[4096], to[4096];
     struct stat st;
@@ -176,7 +165,6 @@ HOST_STDCALL(kernel32, MoveFileExW, 12) {
     ret_i32(c, check(c, rename(from, to) != 0));
 }
 
-// CopyFileA(from, to, fail if exists).
 static uint32_t copy_file(CPU *c, const char *from, const char *to, int fail_if_exists) {
     FILE *in = fopen(from, "rb");
     if (!in) return check(c, 1);
@@ -207,6 +195,3 @@ HOST_STDCALL(kernel32, CopyFileW, 12) {
     if (!path_w(ARG(0), from, sizeof from) || !path_w(ARG(1), to, sizeof to)) return set_error(c, ERROR_PATH_NOT_FOUND), ret_i32(c, 0);
     ret_i32(c, copy_file(c, from, to, ARG(2)));
 }
-
-// Directory change notifications and the event/wait primitives the game's mod watcher
-// needs live in thread.c with the rest of the waitable handles.

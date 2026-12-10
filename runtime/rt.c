@@ -1,5 +1,3 @@
-// Shared runtime: guest memory setup, image loading, guest function lookup and the guest_* hooks
-// called by recompiled code.
 #include "rt.h"
 
 #include <pthread.h>
@@ -10,7 +8,6 @@
 #include <sys/mman.h>
 
 void rt_init(void) {
-    // A hint, not MAP_FIXED (which would silently replace whatever is there): check we got the address.
     void *m = mmap(MEM, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (m == MAP_FAILED) { perror("mmap"); exit(2); }
     if (m != MEM) { fprintf(stderr, "guest memory mapped at %p, not %p\n", m, (void *)MEM); exit(2); }
@@ -66,8 +63,6 @@ uint32_t rt_map_pe(const char *path, uint32_t base) {
     return base + entry;
 }
 
-// Function lookup. Pages are built lazily (~2.5k of them cover noita.exe at 32 KB each, so building
-// all up front would cost ~80 MB) and published with a CAS, so concurrent first lookups are safe.
 enum { PAGE_BITS = 12, PAGE_FNS = 1 << PAGE_BITS, NPAGES = 1 << (32 - PAGE_BITS) };
 static GuestFn *PAGES[NPAGES];
 static GuestFn EMPTY_PAGE[PAGE_FNS];  // shared by every page without functions; never written
@@ -105,8 +100,6 @@ GuestFn rt_lookup(uint32_t a) {
     return p[a & (PAGE_FNS - 1)];
 }
 
-// Targets that lifted call sites call directly when the target matches (build_all.py --ic), bypassing rt_lookup.
-// build_all.py's table.c overrides these; test programs have none.
 __attribute__((weak)) const uint32_t IC_TARGETS[1];
 __attribute__((weak)) const int IC_TARGET_COUNT;
 
@@ -123,8 +116,6 @@ GuestFn rt_hook(uint32_t a, GuestFn fn) {
     return old;
 }
 
-// Import thunks. Thunks are created while binding (single-threaded startup); a host implementation is
-// looked up in the registry on a thunk's first call and cached.
 enum { MAX_THUNKS = 1 << 16, MAX_HOST_FNS = 1 << 12 };
 typedef struct { const char *dll, *name; GuestFn fn; int traced; } HostFn;  // traced: thunks only
 static HostFn THUNKS[MAX_THUNKS];
@@ -145,8 +136,6 @@ void rt_register_import(const char *dll, const char *name, GuestFn fn) {
     HOST_FNS[NHOST_FNS++] = (HostFn){dll, name, fn, 0};
 }
 
-// Thunks may also be created later, by GetProcAddress on any thread: creation is serialised, and a new
-// entry is filled in before NTHUNKS (read unlocked by call_thunk) covers it.
 static pthread_mutex_t THUNKS_LOCK = PTHREAD_MUTEX_INITIALIZER;
 
 uint32_t rt_thunk(const char *dll, const char *name) {
@@ -232,7 +221,6 @@ int rt_traced(const char *dll, const char *name) {
     return 0;
 }
 
-// Per-thunk call counts, kept only after rt_count_imports; written as "calls<TAB>dll!name" lines at exit.
 static uint64_t CALLS[MAX_THUNKS];
 static const char *COUNT_PATH;
 
@@ -287,8 +275,6 @@ void guest_call(CPU *c, uint32_t target) {
     else f(c);
 }
 
-// Indirect-call site profile (build_all.py --icprof): the lifter calls guest_call_site with the call's address.
-// Counts per (site, target) pair live in an open-addressing table; written as "site<TAB>target<TAB>calls" lines.
 enum { ICPROF_SLOTS = 1 << 20 };
 static uint64_t ICPROF_KEY[ICPROF_SLOTS], ICPROF_N[ICPROF_SLOTS];
 static const char *ICPROF_PATH;
@@ -305,8 +291,6 @@ void guest_call_site(CPU *c, uint32_t target, uint32_t site) {
     guest_call(c, target);
 }
 
-// Register syncs around calls (--icprof builds): [stores, reloads] x [syncs, registers]. Each thread adds into its own
-// counters and flushes them every 2^16 syncs, so a thread's last partial batch is lost (a rounding error).
 static uint64_t SYNC_TOTAL[2][2];
 static _Thread_local uint64_t SYNC_ACC[2][2];
 

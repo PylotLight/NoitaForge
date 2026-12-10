@@ -1,4 +1,3 @@
-// SHELL32 and ole32 implemented natively (HLE).
 #include <errno.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -18,7 +17,6 @@ extern char **environ;
 enum { S_OK = 0, E_FAIL = 0x80004005, E_INVALIDARG = 0x80070057, KF_FLAG_CREATE = 0x8000 };
 enum { ERROR_SUCCESS = 0, ERROR_PATH_NOT_FOUND = 3, ERROR_FILE_EXISTS = 80, ERROR_ALREADY_EXISTS = 183 };
 
-// mkdir -p. Returns a Windows error code (SHCreateDirectoryEx's convention).
 static uint32_t mkdirs(const char *host) {
     struct stat st;
     if (!stat(host, &st)) return S_ISDIR(st.st_mode) ? ERROR_ALREADY_EXISTS : ERROR_FILE_EXISTS;
@@ -33,14 +31,10 @@ static uint32_t mkdirs(const char *host) {
     return mkdir(p, 0755) && errno != EEXIST ? ERROR_PATH_NOT_FOUND : ERROR_SUCCESS;
 }
 
-// Known folders live under ~/Library/Application Support/noitaforge/, laid out like a Windows profile. Noita
-// only asks for LocalLow (its saves go in LocalLow\Nolla_Games_Noita).
 static const struct { uint8_t guid[16]; const char *dir; } KNOWN[] = {
-    // FOLDERID_LocalAppDataLow {A520A1A4-1780-4FF6-BD18-167343C5AF16}
     {{0xa4, 0xa1, 0x20, 0xa5, 0x80, 0x17, 0xf6, 0x4f, 0xbd, 0x18, 0x16, 0x73, 0x43, 0xc5, 0xaf, 0x16}, "AppData/LocalLow"},
 };
 
-// SHGetKnownFolderPath(rfid, flags, token, &path): *path is a CoTaskMemAlloc'd (guest heap) wide string.
 HOST_STDCALL(shell32, SHGetKnownFolderPath, 16) {
     uint32_t out = ARG(3);
     wr32(out, 0);
@@ -53,9 +47,6 @@ HOST_STDCALL(shell32, SHGetKnownFolderPath, 16) {
         snprintf(old, sizeof old, "%s/Library/Application Support/noitamac", home ? home : "");
         if (access(base, F_OK) && !access(old, F_OK)) rename(old, base);  // the project's old name: keep its saves
         snprintf(host, sizeof host, "%s/%s", base, KNOWN[i].dir);
-        // NOITAFORGE_SAVE names the save root (the dir holding save00, as the tools and the README
-        // treat it). The guest appends Nolla_Games_Noita under LocalLow, so hand back the parent
-        // when the name matches; anything else is a contract violation, said out loud, never silent.
         const char *sav = getenv("NOITAFORGE_SAVE");
         if (sav && *sav) {
             const char *slash = strrchr(sav, '/');
@@ -77,7 +68,6 @@ HOST_STDCALL(shell32, SHGetKnownFolderPath, 16) {
     ret_i32(c, E_INVALIDARG);
 }
 
-// SHCreateDirectoryExW(hwnd, path, security): creates intermediate directories too.
 HOST_STDCALL(shell32, SHCreateDirectoryExW, 12) {
     char win[4096], host[4096];
     if (!utf16_to_utf8(ARG(1), win, sizeof win) || !host_path(win, host, sizeof host)) return ret_i32(c, ERROR_PATH_NOT_FOUND);
@@ -86,9 +76,6 @@ HOST_STDCALL(shell32, SHCreateDirectoryExW, 12) {
 
 HOST_STDCALL(ole32, CoTaskMemFree, 4) { heap_free(ARG(0)); }
 
-// ShellExecuteA(hwnd, verb, file, params, dir, show): the game opens web pages (release notes, mod sites) and
-// folders with the default verb. Both go to macOS `open`; a file path is translated first. Returns a value
-// > 32 on success, SE_ERR_FNF otherwise.
 HOST_STDCALL(shell32, ShellExecuteA, 24) {
     enum { SE_ERR_FNF = 2, SE_ERR_NOASSOC = 31, OK = 42 };
     const char *verb = ARG_STR(1), *file = ARG_STR(2);

@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
-# selftest.sh: the game-independent half of the verification suite — round-trips for the save-side
-# tools (mod-cli, save-snapshot) against a throwaway fixture tree: a fake game dir, fake save slots
-# in the exact on-disk format the game writes (enabled flag first, then name), and a fake HOME so
-# presets and snapshots stay inside the temp dir. Nothing here touches a real install or a real
-# save, so it runs anywhere, including CI.
-#   tools/selftest.sh
+# The game-independent half of the suite: save-side round-trips on a throwaway fixture tree.
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 ROOT=$(pwd)

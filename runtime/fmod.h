@@ -1,8 +1,3 @@
-// The part of the FMOD Studio/Core C API (2.01) the FMOD bridge (fmod.c) calls, as a table of function
-// pointers filled from the native macOS dylibs (dlsym) or by the silent stub (fmod_stub.c). The types are
-// declared here, so the launcher builds without the FMOD SDK. Compiled with FMOD_REAL_HEADERS and the SDK's
-// inc/ on the include path (fmodtest in tools/check.sh), fmod.c instead checks every entry against the SDK's
-// prototypes.
 #pragma once
 #include <stdint.h>
 
@@ -35,7 +30,6 @@ typedef FMOD_RESULT (*FMOD_STUDIO_EVENT_CALLBACK)(FMOD_STUDIO_EVENT_CALLBACK_TYP
                                                   void *parameters);
 #endif
 
-// Values shared by the 32-bit Windows and the macOS builds (same enums, same header version scheme).
 enum {
     FM_OK = 0, FM_ERR_INVALID_HANDLE = 30, FM_ERR_EVENT_NOTFOUND = 74,
     FM_USER_PROPERTY_STRING = 3, FM_OUTPUTTYPE_WAVWRITER = 3,
@@ -47,7 +41,6 @@ enum {
 };
 #define FM_THREAD_AFFINITY_GROUP_DEFAULT 0x8000000000000000ull
 
-// X(return type, name without the FMOD_ prefix, parameter list)
 #define FMOD_API(X)                                                                                                    \
     X(FMOD_RESULT, Thread_SetAttributes, (FMOD_THREAD_TYPE, FMOD_THREAD_AFFINITY, FMOD_THREAD_PRIORITY, FMOD_THREAD_STACK_SIZE)) \
     X(FMOD_RESULT, System_GetMasterChannelGroup, (FMOD_SYSTEM *, FMOD_CHANNELGROUP **))                             \
@@ -99,6 +92,4 @@ typedef struct {
 #undef FMOD_API_FIELD
 } FmodApi;
 
-// The silent backend (fmod_stub.c): every call succeeds, banks hold no events, the only callback it
-// makes is DESTROYED when an instance is released.
 extern const FmodApi FMOD_STUB;

@@ -1,11 +1,9 @@
-// Microbenchmarks: recompiled guest functions vs hand-written native equivalents.
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
 #include "rt.h"
 
-// The pre-page-table lookup, kept as the dispatch benchmark's reference.
 __attribute__((noinline)) static GuestFn bsearch_fn(uint32_t a) {
     for (int lo = 0, hi = FN_COUNT - 1; lo <= hi;) {
         int mid = (lo + hi) / 2;
@@ -17,7 +15,6 @@ __attribute__((noinline)) static GuestFn bsearch_fn(uint32_t a) {
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 
-// Hand-written equivalent of guest 0xdda6b0 (Park-Miller RNG step on a double seed).
 __attribute__((noinline)) static double rng_native(double *seed) {
     int32_t s = (int32_t)*seed;
     int32_t hi = s / 127773, lo = s % 127773;   // what the compiler's magic-number division computes
@@ -38,7 +35,6 @@ int main(int argc, char **argv) {
     GuestFn rng = rt_lookup(0xdda6b0);
     const int N = 50000000;
 
-    // Recompiled: call it the way a guest caller would (push return address, ecx = &seed).
     wrf64(SEED, 12345.0);
     double t0 = now();
     double acc = 0;
@@ -54,7 +50,6 @@ int main(int argc, char **argv) {
     printf("rng recompiled %.2f ns/call, native %.2f ns/call (sum %.6f vs %.6f, seeds %.0f vs %.0f)\n",
            (t1 - t0) / N * 1e9, (t2 - t1) / N * 1e9, acc, acc2, rdf64(SEED), s);
 
-    // Noise function 0xc3ef20 (float-heavy, calls helpers): recompiled cost per call.
     GuestFn noise = rt_lookup(0xc3ef20);
     const uint32_t OBJ = 0x10001000;
     for (int i = 0; i < 64; i++) wrf32(OBJ + 4 * i, 1.5f + i);
@@ -68,8 +63,6 @@ int main(int argc, char **argv) {
     t1 = now();
     printf("noise recompiled %.2f ns/call (out %f)\n", (t1 - t0) / M * 1e9, rdf32(OBJ + 0x80));
 
-    // guest_call dispatch: rt_lookup (page table) vs the old binary search over FN_TABLE, on random
-    // function addresses (after one warm-up pass so every page is built).
     enum { K = 1 << 16 };
     static uint32_t targets[K];
     srand(1);

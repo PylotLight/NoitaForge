@@ -1,4 +1,3 @@
-// Helpers shared by the HLE files (hle.h).
 #include "hle.h"
 
 #include <errno.h>
@@ -35,7 +34,6 @@ int win_path(const char *host, char *out, size_t n) {
 }
 
 void crt_set_errno(CPU *c, int e) {
-    // Windows' errno values match the host's up to ERANGE (34), except EAGAIN (11 there, 35 here).
     wr32(c->fs_base + TEB_CRT_ERRNO, e == EAGAIN ? 11 : e <= 34 ? e : 22);
 }
 

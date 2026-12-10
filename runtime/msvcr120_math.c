@@ -1,10 +1,3 @@
-// MSVCR120 math implemented natively (HLE) with the host libm. sqrt, floor, ceil, round, fmod, ldexp and
-// fmin are exact everywhere; sin/cos/tan/acos/atan2/log/log10/log2/pow may differ from Windows' libm in
-// the last bit, which matters if the game's determinism (world generation) depends on them.
-//
-// Calling conventions: plain functions (floor, log, ...) are cdecl with arguments on the stack and the
-// result in x87 st0; _CI* take their operands on the x87 stack (st0, st1: f(st1, st0) for two) and replace
-// them with the result; _libm_sse2_* take xmm0 (and xmm1) and return in xmm0.
 #include <math.h>
 
 #include "host.h"

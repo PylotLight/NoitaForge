@@ -1,11 +1,7 @@
-// SHLWAPI implemented natively (HLE).
 #include "host.h"
 
 enum { MAX_PATH = 260 };
 
-// PathAppendW(path[MAX_PATH], more): strip more's leading backslashes, join with one backslash, then
-// canonicalise like PathCanonicalize ("." components dropped, ".." removes the previous one). As in
-// Windows (PathCombine), a UNC path ("\\server\share") or one with a drive ("X:...") replaces path.
 HOST_STDCALL(shlwapi, PathAppendW, 8) {
     uint32_t path = ARG(0), more = ARG(1);
     uint16_t buf[2 * MAX_PATH + 2];
@@ -17,7 +13,6 @@ HOST_STDCALL(shlwapi, PathAppendW, 8) {
     if (n && buf[n - 1] != '\\' && rd16(more)) buf[n++] = '\\';
     for (; rd16(more) && n < 2 * MAX_PATH; more += 2) buf[n++] = rd16(more);
     buf[n] = 0;
-    // Canonicalise in place, component by component.
     uint32_t o = 0;
     for (uint32_t i = 0; i < n;) {
         uint32_t j = i;

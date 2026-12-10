@@ -1,7 +1,3 @@
-// memorder.swift: memory-ordering audit (port of tools/memorder.py). x86 keeps loads/stores in
-// order; ARM64 does not. Functions that take part in lock-free synchronisation (locked
-// instructions, yield/spin loops, globals touched by locked ops) get acquire loads and release
-// stores so the compiled runtime cannot reorder a lock-free protocol into breaking it.
 import Foundation
 import capstone
 
@@ -62,8 +58,6 @@ func memSuccessors(_ p: Program, _ a: UInt32, _ bset: Set<UInt32>) -> [UInt32] {
     return out.filter { bset.contains($0) }
 }
 
-// Natural-loop-like cycles: for every back edge a -> t (t <= a), the instructions on some path
-// t -> ... -> a.
 func memLoops(_ p: Program, _ body: [UInt32]) -> [(UInt32, [UInt32])] {
     let bset = Set(body)
     var succ: [UInt32: [UInt32]] = [:]
@@ -105,8 +99,6 @@ func regsAccess(_ dis: Dis, _ ip: UnsafeMutablePointer<cs_insn>) -> (read: [UInt
 }
 
 func memSpinLoop(_ p: Program, _ dis: Dis, _ header: UInt32, _ region: [UInt32]) -> Bool {
-    // No stores, no calls, no register carried from one iteration to the next, and a non-stack
-    // load: every iteration is identical, so only another thread's store can end it.
     for x in region {
         let (_, m, o) = p.insns[x]!
         if memWritesMemory(m, o) { return false }
@@ -164,7 +156,6 @@ func memAnalyse(_ p: Program, _ dis: Dis) -> (Set<UInt32>, Set<String>) {
             if reMatch(HEX_RE, inner) {
                 lockedGlobals.insert(UInt32(inner.dropFirst(2), radix: 16) ?? 0)
             } else if reMatch(REG16_RE, inner) {
-                // `mov ecx, <global>; xchg [ecx], eax`
                 let i = index[a] ?? 0
                 let lo = max(0, i - 6)
                 var b = i - 1
@@ -218,7 +209,6 @@ func memAnalyse(_ p: Program, _ dis: Dis) -> (Set<UInt32>, Set<String>) {
     return (ordered, [])
 }
 
-// (reasons, ordered) with the native cache build/<module>/memorder.json keyed by discover mtime.
 func memOrderOrdered(_ p: Program) -> Set<UInt32> {
     let cachePath = buildDir(p.module) + "/memorder.json"
     let stamp = discoverMtime(p.module)

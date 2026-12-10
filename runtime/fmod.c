@@ -1,27 +1,3 @@
-// FMOD Studio 2.01 (fmodstudio.dll, fmod.dll) bridged to the native macOS FMOD Engine. The 42 imports are
-// C++ member functions with __stdcall, so `this` is the first stack argument. Each one calls the matching
-// C API function through a backend table (fmod.h):
-//   - NOITAFORGE_AUDIO=fmod: the native libfmod/libfmodstudio dylibs, dlopened from $NOITAFORGE_FMOD or
-//     <launcher dir>/fmod_api/lib (the wizard's sound step installs them there). Exits if they don't load.
-//   - NOITAFORGE_AUDIO=stub: the silent backend (fmod_stub.c).
-//   - unset: the dylibs if they load, otherwise the stub.
-// NOITAFORGE_AUDIO_WAV=<file> records the mix to a WAV file (FMOD's WAV writer output) instead of playing it.
-// The game's 2.01.05 banks and header version work with the 2.01.23 runtime.
-//
-// Handles. The guest sees 32-bit handles {generation:8, slot:20, kind:4} into a host table holding the host
-// object, so a stale handle (a destroyed instance) is invalid rather than aliasing a new one. Every host
-// object but an event instance has one handle for its lifetime (the game keys maps by description handle),
-// found through a host-pointer map. An instance's host user data holds its handle; the guest's user data
-// lives in the table. An instance handle is retired when FMOD destroys the instance (the DESTROYED
-// callback, which the bridge always subscribes to), as a real FMOD handle stops being valid then.
-//
-// Callbacks. FMOD calls the bridge's host callbacks, which call the game's __stdcall callbacks on the
-// calling thread's guest CPU. That is usually FMOD's Studio update thread, which gets a guest thread (stack
-// and TEB) on its first callback, as on Windows, where the game's callbacks also run on FMOD's threads.
-// Studio's threads are given host stacks as big as guest threads' (thread.c). Callback parameters the game
-// can read are copied onto the guest stack: timeline markers (with the name), beats and nested beats; the
-// system callback's BANK_UNLOAD bank becomes its handle. Other types get NULL parameters (the game only
-// reads markers and beats, 0x47d0e0).
 #include <dlfcn.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -48,7 +24,6 @@ enum { HOST_STACK = 64 << 20 };  // as thread.c: recompiled code keeps its C fra
 
 static const FmodApi *F;
 
-// Handle table.
 typedef struct { void *host; uint32_t handle, user, cb, mask, next_free; } Entry;
 static Entry *TAB;
 static uint32_t NEXT_SLOT = 1, FREE_SLOT;
@@ -88,7 +63,6 @@ static void handle_retire(uint32_t h, uint32_t kind) {
     os_unfair_lock_unlock(&LOCK);
 }
 
-// The one handle of a host object that isn't an event instance (0 for NULL).
 typedef struct Wrap { struct Wrap *next; void *host; uint32_t handle; } Wrap;
 static Wrap *WRAPS[4096];
 static os_unfair_lock WRAP_LOCK = OS_UNFAIR_LOCK_INIT;
@@ -106,7 +80,6 @@ static uint32_t wrap(uint32_t kind, void *host) {
     return w->handle;
 }
 
-// A guest copy of a host string, one per distinct string, kept for the process lifetime.
 typedef struct Interned { struct Interned *next; uint32_t g; char s[]; } Interned;
 static Interned *STRS[1024];
 static uint32_t intern(const char *s) {
@@ -126,7 +99,6 @@ static uint32_t intern(const char *s) {
     return n->g;
 }
 
-// Backend selection (at Studio::System::create, the game's first FMOD call).
 static FmodApi NATIVE;
 static const char *load_native(void) {
     static char err[PATH_MAX + 256];
@@ -168,10 +140,8 @@ static void select_backend(void) {
     const char *err = load_native();
     if (!err) {
         F = &NATIVE;
-        // One line per launch: "audio is silent" reports should be diagnosable from the log alone.
         fprintf(stderr, "[noitaforge] audio: native FMOD backend active%s\n",
                 getenv("NOITAFORGE_FMOD") ? " ($NOITAFORGE_FMOD)" : "");
-        // Studio's threads run the game's callbacks (recompiled code), so give them guest-thread-sized stacks.
         for (int t = FM_THREAD_TYPE_STUDIO_UPDATE; t <= FM_THREAD_TYPE_STUDIO_LOAD_SAMPLE; t++)
             F->Thread_SetAttributes(t, FM_THREAD_AFFINITY_GROUP_DEFAULT, FM_THREAD_PRIORITY_DEFAULT, HOST_STACK);
         return;
@@ -181,7 +151,6 @@ static void select_backend(void) {
     F = &FMOD_STUB;
 }
 
-// Callbacks into the guest.
 static CPU *callback_cpu(void) {
     if (!rt_thread_cpu) {  // a host thread of FMOD's: give it a guest thread
         CPU *c = calloc(1, sizeof *c);
@@ -230,7 +199,6 @@ static FMOD_RESULT system_callback(FMOD_STUDIO_SYSTEM *sys, FMOD_STUDIO_SYSTEM_C
     return (FMOD_RESULT)call_guest(callback_cpu(), cb, 4, (uint32_t[]){wrap(K_SYSTEM, sys), type, gdata, 0});
 }
 
-// Import bodies: the host object of argument n (or return FMOD_ERR_INVALID_HANDLE), guest pointers.
 #define OBJ(type, kind, n)                                                  \
     type *o = host_of(ARG(n), kind);                                        \
     if (!o) { ret_i32(c, FM_ERR_INVALID_HANDLE); return; }
@@ -238,7 +206,6 @@ static FMOD_RESULT system_callback(FMOD_STUDIO_SYSTEM *sys, FMOD_STUDIO_SYSTEM_C
 #define RET(call) ret_i32(c, (uint32_t)(call))
 static void out32(uint32_t p, uint32_t v) { if (p) wr32(p, v); }
 
-// Core (fmod.dll).
 HOST(fmod, getMasterChannelGroup, "?getMasterChannelGroup@System@FMOD@@QAG?AW4FMOD_RESULT@@PAPAVChannelGroup@2@@Z", 8) {
     OBJ(FMOD_SYSTEM, K_CORE, 0);
     FMOD_CHANNELGROUP *g = NULL;
@@ -267,7 +234,6 @@ HOST(fmod, cc_setVolume, "?setVolume@ChannelControl@FMOD@@QAG?AW4FMOD_RESULT@@M@
     RET(F->ChannelGroup_SetVolume(o, ARG_F32(1)));
 }
 
-// Studio::System.
 HOST(fmodstudio, create, "?create@System@Studio@FMOD@@SG?AW4FMOD_RESULT@@PAPAV123@I@Z", 8) {
     select_backend();
     FMOD_STUDIO_SYSTEM *s = NULL;
@@ -330,7 +296,6 @@ HOST(fmodstudio, setListenerAttributes, "?setListenerAttributes@System@Studio@FM
     RET(F->Studio_System_SetListenerAttributes(o, (int32_t)ARG(1), GP(2), GP(3)));
 }
 
-// Bank.
 HOST(fmodstudio, getEventCount, "?getEventCount@Bank@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAH@Z", 8) {
     OBJ(FMOD_STUDIO_BANK, K_BANK, 0);
     RET(F->Studio_Bank_GetEventCount(o, GP(1)));
@@ -345,7 +310,6 @@ HOST(fmodstudio, getEventList, "?getEventList@Bank@Studio@FMOD@@QBG?AW4FMOD_RESU
     out32(ARG(3), n), RET(r);
 }
 
-// EventDescription.
 HOST(fmodstudio, createInstance, "?createInstance@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAPAVEventInstance@23@@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
     FMOD_STUDIO_EVENTINSTANCE *i = NULL;
@@ -374,7 +338,6 @@ HOST(fmodstudio, getPath, "?getPath@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RE
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
     RET(F->Studio_EventDescription_GetPath(o, GP(1), (int32_t)ARG(2), GP(3)));
 }
-// The guest's FMOD_STUDIO_USER_PROPERTY is {name, type, value} with 32-bit pointers; strings are interned.
 HOST(fmodstudio, getUserProperty, "?getUserProperty@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAUFMOD_STUDIO_USER_PROPERTY@@@Z", 12) {
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
     FMOD_STUDIO_USER_PROPERTY p = {0};
@@ -399,7 +362,6 @@ HOST(fmodstudio, loadSampleData, "?loadSampleData@EventDescription@Studio@FMOD@@
     RET(F->Studio_EventDescription_LoadSampleData(o));
 }
 
-// EventInstance.
 HOST(fmodstudio, ei_isValid, "?isValid@EventInstance@Studio@FMOD@@QBG_NXZ", 4) {
     void *o = host_of(ARG(0), K_INSTANCE);
     ret_i32(c, o && F->Studio_EventInstance_IsValid(o));
@@ -452,7 +414,6 @@ HOST(fmodstudio, ei_stop, "?stop@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@
     RET(F->Studio_EventInstance_Stop(o, (FMOD_STUDIO_STOP_MODE)ARG(1)));
 }
 
-// Bus.
 HOST(fmodstudio, bus_setPaused, "?setPaused@Bus@Studio@FMOD@@QAG?AW4FMOD_RESULT@@_N@Z", 8) {
     OBJ(FMOD_STUDIO_BUS, K_BUS, 0);
     RET(F->Studio_Bus_SetPaused(o, ARG(1) & 0xff));

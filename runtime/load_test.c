@@ -1,6 +1,3 @@
-// PE loader test (built and run by tools/loadtest.py): map a module with rt_map_pe and compare every byte
-// with the image tools/pe.py produces for the same base (pefile's mapping plus its own relocation pass).
-//   load_test <module file> <base-hex> <expected entry-hex> <pe.py image>
 #include <stdio.h>
 #include <stdlib.h>
 

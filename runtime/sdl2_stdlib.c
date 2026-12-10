@@ -1,6 +1,3 @@
-// SDL2 imports implemented natively (HLE): the C-library-style helpers SDL2main's WinMain (0xdfb400,
-// statically linked into noita.exe) uses to build SDL_main's argv, and SDL_SetMainReady. These never touch
-// host SDL: SDL_malloc/SDL_free are the guest heap, and SDL wchar_t is Windows' 16-bit WCHAR.
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -25,9 +22,6 @@ HOST_CDECL(SDL2, SDL_wcslen) {
     ret_i32(c, n);
 }
 
-// SDL_iconv_string(tocode, fromcode, inbuf, inbytesleft) returns an SDL_malloc'd copy of the input in the
-// target encoding. Only what WinMain needs: UTF-16LE (and UCS-2) to UTF-8, stopping at the input's NUL,
-// which WinMain includes in inbytesleft. Anything else fails with NULL, as SDL does for unknown encodings.
 HOST_CDECL(SDL2, SDL_iconv_string) {
     const char *to = ARG_STR(0), *from = ARG_STR(1);
     char buf[65536];
@@ -39,8 +33,6 @@ HOST_CDECL(SDL2, SDL_iconv_string) {
     ret_i32(c, guest_strdup(buf));
 }
 
-// WinMain calls this just before SDL_main(argc, argv) (0xdfb524), so it marks SDL_main's entry in the
-// trace. argc and argv are in ebx and edi there (the lifted code syncs registers to c around calls).
 HOST_CDECL(SDL2, SDL_SetMainReady) {
     if (!rt_trace) return;
     fprintf(stderr, "[noitaforge] entering SDL_main %#x (argc %u", SDL_MAIN, c->ebx);

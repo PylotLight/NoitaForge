@@ -1,4 +1,3 @@
-// Guest CPU state and memory model shared by recompiled code and the runtime.
 #pragma once
 #include <stdint.h>
 #include <string.h>
@@ -25,10 +24,6 @@ typedef struct CPU {
     uint16_t fpu_sw;   // x87 condition bits C0/C2/C3 from fcom*
 } CPU;
 
-// Guest memory: a 4 GB region; guest address a lives at MEM + a. rt_init maps it at a fixed host address, so MEM is
-// a constant: as a global pointer, every guest store (char/may_alias, so it may alias the pointer) forced a reload.
-// The base is one 16 KB page off a round number on purpose: with the low 32 bits zero, clang builds each address with
-// an ORR immediate plus a separate access, instead of keeping the base in a register for [base, w, uxtw] (9% less code).
 #define MEM_HOST_BASE 0x200000004000ull
 #define MEM ((uint8_t *)MEM_HOST_BASE)
 
@@ -38,7 +33,6 @@ typedef uint64_t __attribute__((aligned(1), may_alias)) u64u;
 typedef float __attribute__((aligned(1), may_alias)) f32u;
 typedef double __attribute__((aligned(1), may_alias)) f64u;
 
-// Segment selector values as seen by a 32-bit process on 64-bit Windows (WoW64).
 #define SEL_CS 0x23
 #define SEL_DS 0x2b
 #define SEL_FS 0x53
@@ -57,10 +51,6 @@ static inline double rdf64(uint32_t a) { return *(f64u *)P(a); }
 static inline void wrf32(uint32_t a, float v) { *(f32u *)P(a) = v; }
 static inline void wrf64(uint32_t a, double v) { *(f64u *)P(a) = v; }
 
-// Ordered accesses for guest code that relies on x86 TSO (chosen by tools/memorder.py): acquire loads
-// and release stores, i.e. LDAPR/STLR, which allow only TSO's reordering (a store, then a load of
-// another address). They also stop clang from hoisting a polled load out of a spin loop. ARM64
-// atomics fault when misaligned, so misaligned accesses are plain, with a fence on the ordering side.
 #define ORDERED_OPS(N, T)                                                                          \
     static inline T rd##N##_acq(uint32_t a) {                                                        \
         if (a & (sizeof(T) - 1)) { T v = rd##N(a); __atomic_thread_fence(__ATOMIC_ACQUIRE); return v; } \
@@ -80,7 +70,6 @@ static inline uint8_t usat8(int16_t v) { return v > 255 ? 255 : v < 0 ? 0 : (uin
 
 static inline int parity8(uint32_t v) { return !__builtin_parity(v & 0xff); }
 
-// x86 cvtt*2si semantics: out-of-range / NaN produce 0x80000000.
 static inline uint32_t cvtt_f32_i32(float f) {
     return (f != f || f >= 2147483648.0f || f < -2147483648.0f) ? 0x80000000u : (uint32_t)(int32_t)f;
 }
@@ -101,7 +90,6 @@ static inline double fpu_round(CPU *c, double v) {
     default: return __builtin_trunc(v);
     }
 }
-// x87 float->int stores: out-of-range / NaN give the "integer indefinite" value.
 static inline int64_t fist64(double v, int bits) {
     double lim = bits == 64 ? 9223372036854775808.0 : bits == 32 ? 2147483648.0 : 32768.0;
     if (v != v || v >= lim || v < -lim) return bits == 64 ? INT64_MIN : bits == 32 ? INT32_MIN : INT16_MIN;
@@ -112,8 +100,6 @@ static inline uint16_t fcom_bits(double a, double b) {
     return a < b ? 0x0100 : a == b ? 0x4000 : 0;
 }
 
-// punpck{l,h}{bw,wd,dq,qdq}: interleave the low (hi=0) or high (hi=1) halves of a and b,
-// element size esz bytes.
 static inline Xmm xmm_unpack(Xmm a, Xmm b, int esz, int hi) {
     Xmm r;
     int off = hi ? 8 : 0;
@@ -124,21 +110,14 @@ static inline Xmm xmm_unpack(Xmm a, Xmm b, int esz, int hi) {
     return r;
 }
 
-// cpuid with fixed answers: a generic SSE2-capable Intel CPU (family 6, "GenuineIntel", max leaf 1).
-// tools/difftest.py hooks Unicorn's cpuid with the same values.
 static inline void cpuid_fixed(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
     switch (leaf) {
     case 0: *a = 1; *b = 0x756e6547; *d = 0x49656e69; *c = 0x6c65746e; break;
-    // FPU TSC CX8 CMOV MMX FXSR SSE SSE2; 64-byte clflush line.
     case 1: *a = 0x000006f6; *b = 0x00000800; *c = 0; *d = 0x07808111; break;
     default: *a = *b = *c = *d = 0; break;
     }
 }
 
-// Locked read-modify-writes (lock-prefixed ops, xchg with memory): seq_cst host atomics on MEM + a.
-// lk_<op>N return the old value; lk_casN returns the old value and stores v only if it equalled e.
-// ARM64 atomics fault on misaligned addresses, so x86 split locks (very rare) fall back to plain,
-// non-atomic accesses.
 #define LOCKED_OPS(N, T)                                                                           \
     static inline int lk_plain##N(uint32_t a) { return (a & (sizeof(T) - 1)) != 0; }                \
     static inline T lk_xchg##N(uint32_t a, T v) {                                                    \
@@ -168,7 +147,6 @@ void guest_call_site(CPU *c, uint32_t target, uint32_t site);  // guest_call, co
 void sync_count(uint32_t reload, uint32_t n);
 void sync_fail(uint32_t site, const char *reg, uint32_t actual, uint32_t expected);  // --sync check: a callee summary was wrong  // --icprof builds: a register sync of n stores (reload 0) or reloads
 void guest_unimpl(CPU *c, uint32_t addr, const char *what);
-// NOITAFORGE_SLOTS=check builds (tools/slots.py): a read of a stack slot kept in a local checks it against memory.
 void slot_fail(uint32_t site, uint32_t addr, uint32_t actual, uint32_t expected);
 void slot_where(uint32_t site, uint32_t addr, uint32_t planned);
 static inline void slot_at(uint32_t a, uint32_t planned, uint32_t site) {  // the access is where the plan put it

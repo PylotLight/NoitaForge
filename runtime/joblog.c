@@ -1,21 +1,3 @@
-// Job system log, NOITAFORGE_JOBLOG=<file> (joblog.h). One line per event, times in µs since the log was opened:
-//   cpus <n>                                   header: the CPU count GetSystemInfo reports
-//   t <slot> <start>                           guest thread <slot> created, entry point <start>
-//   j <slot> <fn> <inner> <t0> <t1> <cpu> <core0> <core1>
-//                                              a std::function call on a guest thread other than main (the job
-//                                              system runs every job through one): its _Do_call <fn>, the first
-//                                              std::function called inside it (<inner>, 0 if none; it tells job
-//                                              types apart, as <fn> is the same packaged task for all), wall
-//                                              interval, thread CPU µs, and the core it started and ended on
-//                                              (pthread_cpu_number_np; on the M1 Max 0-1 are the E-cores).
-//                                              Only the outermost call per thread is logged.
-//   w <slot> <site> <t0> <t1> <polls> <sleep>  a wait loop polling ConcRT's scheduler id (return address <site>;
-//                                              0x726a5e is the chunk-update barrier): first poll to the return
-//                                              of its last yield, the number of polls and the µs spent asleep
-//   c <slot> <t0> <t1>                         a condition-variable wait (workers idle in these)
-//   n <slot> <t> <all>                         a condition-variable notify (one or all)
-//   f <t0> <t1>                                SDL_GL_SwapWindow (the frame boundary)
-// Each thread buffers its lines and appends them in blocks (O_APPEND), so the file is ordered per thread only.
 #include "joblog.h"
 
 #include <fcntl.h>
@@ -84,7 +66,6 @@ void joblog_poll(CPU *c) {
     Local *l = local();
     uint64_t now = joblog_now();
     uint32_t site = rd32(c->esp);
-    // The loop is poll, yield, poll...: a poll long after the last yield returned starts a new wait
     if (l->wait_open && (site != l->wait_site || now - l->wait_last > 20000)) close_wait(l);
     if (!l->wait_open) l->wait_open = 1, l->wait_site = site, l->wait_t0 = now, l->wait_polls = 0, l->wait_sleep = 0;
     l->wait_polls++, l->wait_last = now;
@@ -113,8 +94,6 @@ void joblog_frame(uint64_t t0, uint64_t t1) {
 
 void joblog_thread(int slot, uint32_t start) { emit(local(), "t %d %#x\n", slot, start); }
 
-// Jobs: every std::function _Do_call (slot 2 of a _Func_impl vtable, found through RTTI) is replaced in the
-// indirect-call table by one of the WRAP functions, each of which knows the index of its original in HOOKS.
 enum { NHOOK = 1024 };
 static struct { uint32_t fn; GuestFn orig; } HOOKS[NHOOK];
 static int NHOOKED;

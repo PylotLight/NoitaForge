@@ -1,4 +1,3 @@
-// KERNEL32 implemented natively (HLE). Every heap handle maps to the one guest heap (heap.c).
 #include "kernel32.h"
 
 #include <pthread.h>
@@ -40,7 +39,6 @@ HOST_STDCALL(kernel32, HeapReAlloc, 16) {  // (heap, flags, mem, bytes)
 
 HOST_STDCALL(kernel32, HeapSize, 12) { ret_i32(c, heap_size(ARG(2))); }  // (heap, flags, mem)
 
-// Process and thread identity. Ids match the TEB (proc.c); the pseudo-handles are Windows' own values.
 HOST_STDCALL(kernel32, GetCurrentProcessId, 0) { ret_i32(c, GUEST_PID); }
 HOST_STDCALL(kernel32, GetCurrentThreadId, 0) { ret_i32(c, rd32(c->fs_base + TEB_TID)); }
 HOST_STDCALL(kernel32, IsDebuggerPresent, 0) { ret_i32(c, 0); }
@@ -48,25 +46,21 @@ HOST_STDCALL(kernel32, IsDebuggerPresent, 0) { ret_i32(c, 0); }
 HOST_STDCALL(kernel32, GetLastError, 0) { ret_i32(c, rd32(c->fs_base + TEB_LAST_ERROR)); }
 HOST_STDCALL(kernel32, SetLastError, 4) { wr32(c->fs_base + TEB_LAST_ERROR, ARG(0)); }
 
-// Windows XORs with a per-process secret; the identity is an equally valid encoding.
 HOST_STDCALL(kernel32, EncodePointer, 4) { ret_i32(c, ARG(0)); }
 HOST_STDCALL(kernel32, DecodePointer, 4) { ret_i32(c, ARG(0)); }
 
-// PF_* features of the CPU cpuid_fixed describes: MMX, SSE, SSE2, cmpxchg8b, rdtsc.
 HOST_STDCALL(kernel32, IsProcessorFeaturePresent, 4) {
     enum { PF_COMPARE_EXCHANGE_DOUBLE = 2, PF_MMX = 3, PF_XMMI = 6, PF_RDTSC = 8, PF_XMMI64 = 10 };
     uint32_t f = ARG(0);
     ret_i32(c, f == PF_COMPARE_EXCHANGE_DOUBLE || f == PF_MMX || f == PF_XMMI || f == PF_RDTSC || f == PF_XMMI64);
 }
 
-// Time. FILETIME is 100 ns units since 1601-01-01 UTC; the performance counter ticks in nanoseconds.
 enum { FILETIME_UNIX_EPOCH_SECS = 11644473600u };
 HOST_STDCALL(kernel32, GetSystemTimeAsFileTime, 4) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     wr64(ARG(0), ((uint64_t)ts.tv_sec + FILETIME_UNIX_EPOCH_SECS) * 10000000 + ts.tv_nsec / 100);
 }
-// SYSTEMTIME is 8 WORDs: year, month, day of week, day, hour, minute, second, milliseconds.
 static void wr_systemtime(uint32_t st, const struct tm *tm, uint32_t ms) {
     uint16_t v[8] = {tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_wday, tm->tm_mday, tm->tm_hour, tm->tm_min,
                      tm->tm_sec, ms};
@@ -94,7 +88,6 @@ HOST_STDCALL(kernel32, GetSystemTime, 4) {
     gmtime_r(&ts.tv_sec, &tm);
     wr_systemtime(ARG(0), &tm, ts.tv_nsec / 1000000);
 }
-// Only the host's current time zone (a NULL TIME_ZONE_INFORMATION) is supported.
 HOST_STDCALL(kernel32, SystemTimeToTzSpecificLocalTime, 12) {
     uint32_t u = ARG(1);
     struct tm tm = {.tm_year = rd16(u) - 1900, .tm_mon = rd16(u + 2) - 1, .tm_mday = rd16(u + 6),
@@ -112,12 +105,8 @@ HOST_STDCALL(kernel32, QueryPerformanceFrequency, 4) {
     wr64(ARG(0), 1000000000);
     ret_i32(c, 1);
 }
-// WINMM: the host timer resolution needs no raising; TIMERR_NOERROR.
 HOST_STDCALL(winmm, timeBeginPeriod, 4) { ret_i32(c, 0); }
 
-// Critical sections. A guest CRITICAL_SECTION (24 bytes) is backed by a host sync object (sync.h), whose
-// id is kept in its LockSemaphore field. OwningThread and RecursionCount are kept up to date for guest
-// code that inspects them; LockCount is not.
 enum { CS_RECURSION = 8, CS_OWNER = 12, CS_MUTEX = 16, CS_SPIN = 20 };
 
 void cs_init(uint32_t cs) {
@@ -159,10 +148,8 @@ HOST_STDCALL(kernel32, SetCriticalSectionSpinCount, 8) {
     ret_i32(c, old);
 }
 
-// DllMain is never called for thread attach/detach anyway.
 HOST_STDCALL(kernel32, DisableThreadLibraryCalls, 4) { ret_i32(c, 1); }
 
-// Current directory, as a Z: path (hle.h).
 static int cwd_win(char *out, size_t n) {
     char host[4096];
     return getcwd(host, sizeof host) && win_path(host, out, n);
@@ -181,8 +168,6 @@ HOST_STDCALL(kernel32, GetCurrentDirectoryA, 8) {
     ret_i32(c, n);
 }
 
-// Handles (kernel32.h): index n is handle 4 * (n + 1). Threads are named by guest thread id, processes by
-// guest pid, find handles (kernel32_file.c) by a host pointer.
 enum { MAX_HANDLES = 4096 };
 static struct { enum HandleKind kind; uint64_t data; } HANDLES[MAX_HANDLES];
 static pthread_mutex_t HANDLES_LOCK = PTHREAD_MUTEX_INITIALIZER;
@@ -223,8 +208,6 @@ HOST_STDCALL(kernel32, CloseHandle, 4) {
     ret_i32(c, h == H_CURRENT_PROCESS || h == H_CURRENT_THREAD || handle_close(h));
 }
 
-// DuplicateHandle(src process, src handle, dst process, &dst handle, access, inherit, options). Only
-// within this process, and only thread and process handles (including the pseudo-handles).
 HOST_STDCALL(kernel32, DuplicateHandle, 28) {
     uint32_t src = ARG(1), out = ARG(3);
     uint64_t data;
@@ -237,8 +220,6 @@ HOST_STDCALL(kernel32, DuplicateHandle, 28) {
     ret_i32(c, h != 0);
 }
 
-// SYSTEM_INFO for an x86 (Pentium Pro family) machine with sched_ncpu() processors (at most 32, the width of
-// the affinity mask). The game sizes its job pool from this.
 HOST_STDCALL(kernel32, GetSystemInfo, 4) {
     uint32_t si = ARG(0);
     uint32_t n = sched_ncpu();
@@ -253,7 +234,6 @@ HOST_STDCALL(kernel32, GetSystemInfo, 4) {
     wr16(si + 32, 6);                                         // wProcessorLevel
 }
 
-// GetVersionExA(OSVERSIONINFOA or OSVERSIONINFOEXA): the version in the PEB (proc.c), Windows 7 SP1.
 HOST_STDCALL(kernel32, GetVersionExA, 4) {
     uint32_t vi = ARG(0), size = rd32(vi);
     if (size != 148 && size != 156) return ret_i32(c, 0);
@@ -267,11 +247,6 @@ HOST_STDCALL(kernel32, GetVersionExA, 4) {
     ret_i32(c, 1);
 }
 
-// Dynamic loading. A recompiled module (rt_register_module) is its own handle; the DLLs the runtime
-// stands in for (host implementations) get fake handles in HLE_MODULES_LO + 0x10000 * n, with nothing
-// mapped there. GetProcAddress on those returns the dll!name thunk for any name, like import binding:
-// calling one with no host implementation exits naming it. Except GL functions the bridge doesn't have,
-// which are NULL (gl_proc_address). Other DLLs fail to load.
 enum { HLE_MODULES_LO = 0xE0000000u, ERROR_MOD_NOT_FOUND = 126, ERROR_PROC_NOT_FOUND = 127 };
 static const char *const HLE_DLLS[] = {
     "kernel32.dll", "user32.dll", "gdi32.dll", "opengl32.dll", "shell32.dll", "shlwapi.dll", "ole32.dll",
@@ -293,7 +268,6 @@ HOST_STDCALL(kernel32, LoadLibraryA, 4) {
 
 HOST_STDCALL(kernel32, FreeLibrary, 4) { ret_i32(c, 1); }  // modules stay loaded
 
-// GetProcAddress(module, name or ordinal).
 HOST_STDCALL(kernel32, GetProcAddress, 8) {
     uint32_t mod = ARG(0), sym = ARG(1);
     char name[512];
@@ -307,11 +281,6 @@ HOST_STDCALL(kernel32, GetProcAddress, 8) {
     ret_i32(c, f);
 }
 
-// Virtual memory. Guest memory is always mapped read/write, so VirtualAlloc hands out zeroed,
-// 64 KB-aligned blocks of the guest heap (reserve and commit are the same), and protections are only
-// recorded as far as callers can observe them. The game's code is recompiled, so writes to its code
-// (VirtualProtect then patch, as noita.exe does to LuaJIT functions for its mod sandbox) have no effect
-// on execution; the trace notes them.
 enum { MEM_COMMIT = 0x1000, MEM_RESERVE = 0x2000, MEM_DECOMMIT = 0x4000, MEM_RELEASE = 0x8000 };
 enum { PAGE_READWRITE = 0x04, PAGE_EXECUTE_READ = 0x20, ERROR_INVALID_ADDRESS = 487 };
 enum { MAX_REGIONS = 4096 };
@@ -351,8 +320,6 @@ HOST_STDCALL(kernel32, VirtualFree, 12) {  // (address, size, free type)
     ret_i32(c, ok);
 }
 
-// VirtualProtect(address, size, new protection, &old protection): the old protection reported is
-// execute-read inside a mapped image's code, read-write elsewhere.
 static int in_image_code(uint32_t a) { return rt_lookup(a) != NULL; }
 HOST_STDCALL(kernel32, VirtualProtect, 16) {
     uint32_t addr = ARG(0), old = ARG(3);
@@ -364,9 +331,6 @@ HOST_STDCALL(kernel32, VirtualProtect, 16) {
 
 HOST_STDCALL(kernel32, FlushInstructionCache, 12) { ret_i32(c, 1); }
 
-// MultiByteToWideChar(codepage, flags, src, srclen, dst, dstlen): every code page is taken as UTF-8, as elsewhere
-// (the game converts paths it passes to CreateProcessW). srclen -1 includes the NUL. Returns the units
-// written, or needed if dstlen is 0.
 HOST_STDCALL(kernel32, MultiByteToWideChar, 24) {
     enum { ERROR_INSUFFICIENT_BUFFER = 122, ERROR_INVALID_PARAMETER = 87 };
     int32_t len = (int32_t)ARG(3);
@@ -388,8 +352,6 @@ HOST_STDCALL(kernel32, MultiByteToWideChar, 24) {
     ret_i32(c, units);
 }
 
-// CreateProcessW: the game only starts processes to relaunch itself (after shutting down GOG Galaxy) and in dev tools
-// (ImageMagick). Neither has a macOS equivalent, so it fails as if the program were missing.
 HOST_STDCALL(kernel32, CreateProcessW, 40) {
     char app[4096] = "", cmd[4096] = "";
     if (ARG(0)) utf16_to_utf8(ARG(0), app, sizeof app);

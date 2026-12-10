@@ -1,9 +1,3 @@
-// LuaJIT bridge test (built and run by tools/check.sh as luatest). Drives lua51.c through the import thunks
-// the way guest code does, with "recompiled" guest C functions below: state creation and every luaopen_*
-// library (luaL_openlibs, and the game's pushcclosure(luaopen_* thunk) + lua_call), guest closures with
-// upvalues, errors raised in guest code and caught by lua_pcall nested three deep (and by Lua's pcall), guest
-// register/SEH state after unwinding, userdata round trips, luaL_ref, lua_tonumber in st0, strings and
-// lua_Debug, a JIT-hot loop, a second guest thread, and the mod sandbox.
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +13,6 @@
 enum { GLOBALS = -10002, REGISTRY = -10000 };
 #define UPV(k) ((uint32_t)(GLOBALS - (k)))  // the guest's lua_upvalueindex(k)
 
-// Call lua51!name through its thunk (looked up once per call site, as guest code reads its IAT slot).
 #define LUA(c, name, ...)                                                                             \
     ({                                                                                                \
         static uint32_t thunk_;                                                                       \
@@ -39,10 +32,8 @@ static uint32_t gstr(const char *s) {  // a guest copy of s (kept for the whole 
 static uint32_t dlo(double d) { uint64_t v; memcpy(&v, &d, 8); return (uint32_t)v; }
 static uint32_t dhi(double d) { uint64_t v; memcpy(&v, &d, 8); return v >> 32; }
 
-// "Recompiled" guest lua_CFunctions: int __cdecl f(lua_State *L). Each pops its return address like `ret`.
 enum { G_COUNTER = 0x300000, G_NEST = 0x300010, G_WHERE = 0x300020, G_TID = 0x300030, G_ADD = 0x300040 };
 
-// counter(): upvalue 1 += upvalue 2; returns the new value.
 static void F_counter(CPU *c) {
     uint32_t L = rd32(c->esp + 4);
     int32_t n = (int32_t)LUA(c, "lua_tointeger", L, UPV(1)) + (int32_t)LUA(c, "lua_tointeger", L, UPV(2));
@@ -53,9 +44,6 @@ static void F_counter(CPU *c) {
     c->esp += 4;
 }
 
-// nest(n): like recompiled C++ code, clobbers ebx and registers an SEH frame on its stack first. n == 0
-// raises "boom"; otherwise it lua_pcalls nest(n - 1), checks its own state survived, appends "<n" to the
-// error and re-raises it, except at n == 3, which returns it.
 enum { SEH_OLD = 0xfeedf00d };
 static int NEST_OK[4];
 static void F_nest(CPU *c) {
@@ -83,8 +71,6 @@ static void F_nest(CPU *c) {
     c->esp += 4;
 }
 
-// where(): the caller's currentline and short_src from lua_getstack(1) + lua_getinfo("Sl"), via a guest
-// lua_Debug; returns "<what> <short_src>:<line>".
 static void F_where(CPU *c) {
     uint32_t L = rd32(c->esp + 4), ar = heap_calloc(1, 100);
     uint32_t ok = LUA(c, "lua_getstack", L, 1, ar) && LUA(c, "lua_getinfo", L, gstr("Sl"), ar);
@@ -96,7 +82,6 @@ static void F_where(CPU *c) {
     c->esp += 4;
 }
 
-// tid(): the calling guest thread's id, from its TEB.
 static void F_tid(CPU *c) {
     uint32_t L = rd32(c->esp + 4);
     LUA(c, "lua_pushinteger", L, rd32(c->fs_base + TEB_TID));
@@ -104,7 +89,6 @@ static void F_tid(CPU *c) {
     c->esp += 4;
 }
 
-// add(a, b): a + b, through lua_tonumber (st0) and lua_pushnumber (a double argument).
 static void F_add(CPU *c) {
     uint32_t L = rd32(c->esp + 4);
     LUA(c, "lua_tonumber", L, 1);
@@ -134,7 +118,6 @@ static int fails;
         fails += !ok_;                                                                                \
     } while (0)
 
-// Run a chunk under lua_pcall; returns its first result as a string (a static copy) or the error.
 static const char *run(CPU *c, uint32_t L, const char *code) {
     static char out[256];
     uint32_t st = LUA(c, "luaL_loadstring", L, gstr(code));
@@ -164,8 +147,6 @@ static void *second_thread(void *p) {
 
 static const uint8_t PATCH[10] = {0xc7, 0x05, 0, 0, 0, 0, 0, 0, 0, 0};  // mov dword ptr [0], 0
 
-// In a child process: patch `thunk` like the game's sandbox, run `code` in a state with all libraries, and
-// return the child's exit code (the bridge exits with 10 on a sandboxed call).
 static int sandboxed(CPU *c, const char *thunk, const char *code, int patch_before_openlibs) {
     fflush(stdout);
     pid_t pid = fork();
@@ -187,7 +168,6 @@ int main(void) {
     CPU c = {.fpu_cw = 0x27f};
     rt_thread_init(&c);
 
-    // State creation and all libraries.
     uint32_t L = LUA(&c, "luaL_newstate");
     CHECK("newstate: L in the guest heap", L >= HEAP_LO && L < HEAP_HI, 1);
     LUA(&c, "luaL_openlibs", L);
@@ -199,7 +179,6 @@ int main(void) {
     CHECK_STR("openlibs: io and os work", run(&c, L, "io.write('') return type(os.time())"), "number");
     CHECK_STR("openlibs: jit on", run(&c, L, "return tostring(jit.status()) .. ' ' .. jit.arch"), "true arm64");
 
-    // The game's way: push each luaopen_* thunk as a C function and lua_call it with the library name.
     uint32_t L2 = LUA(&c, "luaL_newstate");
     static const char *LIBS[][2] = {{"", "luaopen_base"}, {"table", "luaopen_table"}, {"string", "luaopen_string"},
                                     {"math", "luaopen_math"}, {"bit", "luaopen_bit"}, {"jit", "luaopen_jit"}};
@@ -214,7 +193,6 @@ int main(void) {
               "functionfunctionfunctionfunctionfunctionfunctionnilnil");
     LUA(&c, "lua_close", L2);
 
-    // Guest closures with upvalues.
     LUA(&c, "lua_pushinteger", L, 10);
     LUA(&c, "lua_pushinteger", L, 5);
     LUA(&c, "lua_pushcclosure", L, G_COUNTER, 2);
@@ -222,7 +200,6 @@ int main(void) {
     CHECK_STR("closure: upvalues", run(&c, L, "counter(); counter(); return counter()"), "25");
     CHECK("closure: stack balanced", LUA(&c, "lua_gettop", L), 0);
 
-    // Errors in guest code: lua_pcall nested three deep, each level through a guest frame.
     setglobal_fn(&c, L, "nest", G_NEST);
     uint32_t esp = c.esp;
     c.ebx = 0x1234;
@@ -231,12 +208,10 @@ int main(void) {
     CHECK("errors: level 2 state restored", NEST_OK[2], 1);
     CHECK("errors: level 3 state restored", NEST_OK[3], 1);
     CHECK("errors: outer ebx/esp/SEH", c.ebx == 0x1234 && c.esp == esp && rd32(c.fs_base) == 0xffffffff, 1);
-    // Caught by Lua's pcall: the guest frames are abandoned inside a successful lua_pcall.
     CHECK_STR("errors: Lua pcall of guest code", run(&c, L, "local ok, e = pcall(nest, 0) return tostring(ok) .. e"), "falseboom");
     CHECK("errors: ebx/esp/SEH after Lua pcall", c.ebx == 0x1234 && c.esp == esp && rd32(c.fs_base) == 0xffffffff, 1);
     CHECK_STR("errors: Lua error in lua_pcall", run(&c, L, "error('x', 0)"), "error: x");
 
-    // Userdata.
     uint32_t u = LUA(&c, "lua_newuserdata", L, 16);
     CHECK("userdata: in the guest heap", u >= HEAP_LO && u < HEAP_HI, 1);
     wr32(u, 0x12345678);
@@ -253,7 +228,6 @@ int main(void) {
     CHECK("light userdata: topointer", LUA(&c, "lua_topointer", L, -1), 0x1234);
     LUA(&c, "lua_settop", L, 0);
 
-    // luaL_ref.
     LUA(&c, "lua_createtable", L, 0, 0);
     uint32_t t = LUA(&c, "lua_topointer", L, -1);
     uint32_t ref = LUA(&c, "luaL_ref", L, REGISTRY);
@@ -263,8 +237,6 @@ int main(void) {
     LUA(&c, "luaL_unref", L, REGISTRY, ref);
     LUA(&c, "lua_settop", L, 0);
 
-    // Numbers: lua_tonumber returns in st0; lua_tointeger is x86 LuaJIT's lj_num2bit (round to nearest even,
-    // wrap modulo 2^32), so RegisterSpawnFunction( 0xff6d934c, ... ) gets its color back.
     LUA(&c, "lua_pushnumber", L, dlo(2.5), dhi(2.5));
     int top = c.st_top;
     LUA(&c, "lua_tonumber", L, -1);
@@ -283,7 +255,6 @@ int main(void) {
     CHECK_STR("guest add via st0", run(&c, L, "return add(1.25, 2)"), "3.25");
     LUA(&c, "lua_settop", L, 0);
 
-    // Strings and the debug interface.
     LUA(&c, "lua_pushlstring", L, gstr("abcdef"), 3);
     uint32_t len = heap_alloc(4), s = LUA(&c, "lua_tolstring", L, -1, len);
     CHECK_STR("tolstring", (const char *)P(s), "abc");
@@ -299,7 +270,6 @@ int main(void) {
     CHECK_STR("getstack/getinfo", (const char *)P(LUA(&c, "lua_tolstring", L, -1, 0)), "1 main test:3");
     LUA(&c, "lua_settop", L, 0);
 
-    // JIT: a hot loop gets compiled (traces exist) and runs fast; also a hot loop calling guest code.
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     CHECK_STR("jit: hot loop", run(&c, L, "local s = 0 for i = 1, 1e8 do s = s + i % 7 end return s"), "299999997");
@@ -313,14 +283,12 @@ int main(void) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     printf("guest call: %.1f ns per call\n", ((t1.tv_sec - t0.tv_sec) * 1e9 + (t1.tv_nsec - t0.tv_nsec)) / 1e6);
 
-    // A second guest thread with its own CPU calls guest code from its own state.
     pthread_t th;
     uint32_t out[2];
     pthread_create(&th, NULL, second_thread, out);
     pthread_join(th, NULL);
     CHECK("thread: guest code on its own CPU", out[0] == out[1] && out[0] != rd32(c.fs_base + TEB_TID), 1);
 
-    // Mod sandbox.
     CHECK("sandbox: unpatched os.time", sandboxed(&c, "luaL_openlibs", "os.time() return 'ok'", 0), 0);
     CHECK("sandbox: os.time while patched", sandboxed(&c, "luaopen_os", "os.time() return 'ok'", 0), 10);
     CHECK("sandbox: file method while patched", sandboxed(&c, "luaopen_io", "io.stdout:write('') return 'ok'", 0), 10);

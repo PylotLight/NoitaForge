@@ -1,23 +1,3 @@
-// Steamworks (steam_api.dll, built against SDK 1.45/1.46) bridged to the native macOS libsteam_api.dylib.
-//
-// Loading. SteamAPI_Init dlopens libsteam_api.dylib from $NOITAFORGE_STEAM (a directory; "off" disables the bridge)
-// or <launcher dir>/steam_api/ (tools/setup_steam.sh installs it there; it must include arm64, so SDK 1.52 or
-// later: 1.57 is tested), sets SteamAppId=881100 and calls the native SteamAPI_Init. If the library is missing or
-// Steam isn't running, Init fails and the game runs offline, as it does with no Steam at all.
-//
-// Interfaces. The game gets each interface through SteamInternal_ContextInit, whose init function (guest code)
-// calls SteamInternal_FindOrCreateUserInterface(user, version). The bridge asks the native library for the same
-// version (the Steam client still serves 2019's interfaces) and hands the game a proxy: a guest object whose
-// vtable holds one thunk per method, in MSVC's slot order (runtime/steam_gen.h, from tools/gen_steam.py). The
-// methods are __thiscall (`this` in ecx, the callee pops the stack arguments). Implemented methods call the
-// native object's method by its declaration index (clang's slot order); calling any other one exits naming it
-// ("unimplemented import steam_api.dll!ISteamUGC::..."), so the log says what to add next.
-//
-// Callbacks. The game registers CCallbackBase objects (vtable, flags byte at +4, callback id at +8; MSVC orders the
-// vtable Run(param, ioFailure, call), Run(param), GetCallbackSizeBytes()). The bridge keeps them in a list and
-// uses the native library's manual dispatch: SteamAPI_RunCallbacks drains the native queue and calls each matching
-// guest Run(param) on the calling thread with the struct converted to the Windows layout (pack 8; macOS packs
-// callbacks to 4). Call results (SteamAPI_RegisterCallResult) aren't imported by the game, so they're dropped.
 #include <dlfcn.h>
 #include <limits.h>
 #include <mach-o/dyld.h>
@@ -72,8 +52,6 @@ static const char *load(void) {
     if (!lib) return snprintf(err, sizeof err, "%s", dlerror()), err;
 #define SYM(field, name)                                                                                     \
     if (!(*(void **)&S.field = dlsym(lib, name))) return snprintf(err, sizeof err, "%s has no %s", path, name), err;
-    // SDK 1.48+ dropped the plain SteamAPI_Init; InitSafe has the same bool(void) shape, so the
-    // bridge takes either name. Everything else it needs is unchanged across SDK versions.
     if (!(*(void **)&S.Init = dlsym(lib, "SteamAPI_Init"))) {
         if (!(*(void **)&S.Init = dlsym(lib, "SteamAPI_InitSafe")))
             return snprintf(err, sizeof err, "%s has no SteamAPI_Init (or InitSafe)", path), err;
@@ -101,7 +79,6 @@ HOST_CDECL(steam_api, SteamAPI_Init) {
         else {
             char id[16];
             snprintf(id, sizeof id, "%d", NOITA_APP_ID);
-            // Overwrite: Steam sets these to a shortcut's own id when it launches the app as a non-Steam game.
             setenv("SteamAppId", id, 1);
             setenv("SteamGameId", id, 1);
             if (!S.Init()) fprintf(stderr, "[steam] offline: SteamAPI_Init failed (is Steam running and logged in?)\n");
@@ -127,9 +104,6 @@ HOST_CDECL(steam_api, SteamAPI_Shutdown) {
 
 HOST_CDECL(steam_api, SteamAPI_GetHSteamUser) { ret_i32(c, ONLINE ? S.GetHSteamUser() : 0); }
 
-// ContextInit(ctx), ctx = {init function, counter, interface pointer}: returns &ctx[2], first running the
-// (cdecl) init function on it if the counter changed since. Offline, the counter is 0, as in a fresh context,
-// so the pointer stays NULL.
 HOST_CDECL(steam_api, SteamInternal_ContextInit) {
     uint32_t ctx = ARG(0);
     if (rd32(ctx + 4) != COUNTER) {
@@ -169,7 +143,6 @@ HOST_CDECL(steam_api, SteamInternal_FindOrCreateUserInterface) {
     ret_i32(c, PROXY[i]);
 }
 
-// Callbacks.
 HOST_CDECL(steam_api, SteamAPI_RegisterCallback) {
     uint32_t cb = ARG(0);
     int32_t id = (int32_t)ARG(1);
@@ -214,8 +187,6 @@ static void dispatch(CPU *c, const CallbackMsg *m) {
     for (int i = 0; i < NCBS; i++) {
         if (CBS[i].id != m->id) continue;
         uint32_t cb = CBS[i].cb;
-        // The game's GetCallbackSizeBytes (vtable slot 2) compiles to `mov eax, sizeof(param); ret`. Its original
-        // x86 bytes are still mapped, so they check both the vtable order and the generated Windows layout.
         uint32_t size_fn = rd32(rd32(cb) + 8);
         if (rd8(size_fn) == 0xb8 && rd8(size_fn + 5) == 0xc3 && rd32(size_fn + 1) != (uint32_t)d->win_size) {
             fprintf(stderr, "[steam] callback %d (%s): the game expects %u bytes, the layout has %d; not delivered\n",
@@ -239,21 +210,16 @@ HOST_CDECL(steam_api, SteamAPI_RunCallbacks) {
     }
 }
 
-// Interface methods. M(iface, method, argbytes) declares the host implementation of the proxy's thunk
-// "steam_api.dll!<class>::<method>"; NATIVE(i, method, type) is the native object's method (call it with
-// HOST_OBJ[i] first).
 #define M(cls, meth, argbytes) HOST(steam_api, cls##_##meth, #cls "::" #meth, argbytes)
 #define NATIVE(i, cls, meth, ret, ...) ((ret(*)(void *, ##__VA_ARGS__))(*(void ***)HOST_OBJ[i])[cls##_##meth])
 #define B(n) ((ARG(n) & 0xff) != 0)  // a bool argument (one stack slot, low byte)
 
-// A string Steam returns, as a guest string. Kept (and reused while unchanged): the game may hold on to it.
 static uint32_t guest_string(uint32_t *cache, const char *s) {
     if (!s) return 0;
     if (!*cache || strcmp((char *)P(*cache), s)) *cache = guest_strdup(s);
     return *cache;
 }
 
-// ISteamUser020
 M(ISteamUser, GetHSteamUser, 0) { ret_i32(c, NATIVE(USER, ISteamUser, GetHSteamUser, int32_t)(HOST_OBJ[USER])); }
 M(ISteamUser, BLoggedOn, 0) { ret_i32(c, NATIVE(USER, ISteamUser, BLoggedOn, bool)(HOST_OBJ[USER])); }
 M(ISteamUser, GetSteamID, 4) {  // returns a class: MSVC passes a hidden result pointer (and returns it)
@@ -264,7 +230,6 @@ M(ISteamUser, GetPlayerSteamLevel, 0) {
     ret_i32(c, NATIVE(USER, ISteamUser, GetPlayerSteamLevel, int32_t)(HOST_OBJ[USER]));
 }
 
-// ISteamFriends017
 M(ISteamFriends, GetPersonaName, 0) {
     static uint32_t s;
     ret_i32(c, guest_string(&s, NATIVE(FRIENDS, ISteamFriends, GetPersonaName, const char *)(HOST_OBJ[FRIENDS])));
@@ -288,7 +253,6 @@ M(ISteamFriends, ClearRichPresence, 0) {
     NATIVE(FRIENDS, ISteamFriends, ClearRichPresence, void)(HOST_OBJ[FRIENDS]);
 }
 
-// ISteamUtils009
 M(ISteamUtils, GetAppID, 0) { ret_i32(c, NATIVE(UTILS, ISteamUtils, GetAppID, uint32_t)(HOST_OBJ[UTILS])); }
 M(ISteamUtils, IsOverlayEnabled, 0) {
     ret_i32(c, NATIVE(UTILS, ISteamUtils, IsOverlayEnabled, bool)(HOST_OBJ[UTILS]));
@@ -313,7 +277,6 @@ M(ISteamUtils, SetOverlayNotificationPosition, 4) {
     NATIVE(UTILS, ISteamUtils, SetOverlayNotificationPosition, void, int32_t)(HOST_OBJ[UTILS], ARG(0));
 }
 
-// ISteamRemoteStorage014: the game only checks and sets whether cloud saves are on (they're Steam Auto-Cloud).
 M(ISteamRemoteStorage, IsCloudEnabledForAccount, 0) {
     ret_i32(c, NATIVE(REMOTE_STORAGE, ISteamRemoteStorage, IsCloudEnabledForAccount, bool)(HOST_OBJ[REMOTE_STORAGE]));
 }
@@ -324,7 +287,6 @@ M(ISteamRemoteStorage, SetCloudEnabledForApp, 4) {
     NATIVE(REMOTE_STORAGE, ISteamRemoteStorage, SetCloudEnabledForApp, void, bool)(HOST_OBJ[REMOTE_STORAGE], B(0));
 }
 
-// ISteamUserStats011. Overloads: _0 is the int32 one, _1 the float one (declaration order).
 M(ISteamUserStats, RequestCurrentStats, 0) {
     ret_i32(c, NATIVE(USER_STATS, ISteamUserStats, RequestCurrentStats, bool)(HOST_OBJ[USER_STATS]));
 }
@@ -369,7 +331,6 @@ M(ISteamUserStats, GetNumAchievements, 0) {
     ret_i32(c, NATIVE(USER_STATS, ISteamUserStats, GetNumAchievements, uint32_t)(HOST_OBJ[USER_STATS]));
 }
 
-// ISteamUGC013: subscribed Workshop items. A PublishedFileId_t argument takes two stack slots.
 M(ISteamUGC, GetNumSubscribedItems, 0) {
     ret_i32(c, NATIVE(UGC, ISteamUGC, GetNumSubscribedItems, uint32_t)(HOST_OBJ[UGC]));
 }
@@ -385,7 +346,6 @@ M(ISteamUGC, GetItemInstallInfo, 24) {  // (id, uint64 *size, char *folder, uint
     uint32_t folder = ARG(3), cap = ARG(4);
     bool ok = NATIVE(UGC, ISteamUGC, GetItemInstallInfo, bool, uint64_t, uint64_t *, char *, uint32_t, uint32_t *)(
         HOST_OBJ[UGC], ARG_I64(0), ARG_PTR(2), host, sizeof host, ARG_PTR(5));
-    // The game opens the folder through the Windows file APIs: give it as a Z: path (hle.h).
     if (ok && folder && cap && !win_path(host, (char *)P(folder), cap)) {
         fprintf(stderr, "[steam] Workshop folder too long for the game's %u-byte buffer: %s\n", cap, host);
         ok = false;

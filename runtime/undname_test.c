@@ -1,4 +1,3 @@
-// Undecorate each line of stdin (tools/undnametest.py): prints the result, or "?" if unsupported.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

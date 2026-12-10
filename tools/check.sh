@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# Full verification sequence: survey, engine build, difftest (default, --x87 and --sse), x87regtest, atomictest, importtest,
-# hosttest, envtest, loadtest, undnametest, sdltest, luatest, gltest, fmodtest (if FMOD is set up), then a launcher run (informational: prints where build/noitaforge stops).
-# Exits non-zero if the lifted count drops below tools/lifted_baseline.txt or any
-# difftest step reports fail/native_err, or x87regtest/atomictest/importtest/hosttest/envtest/loadtest/undnametest/sdltest/luatest/gltest/fmodtest fails. A higher lifted count raises the baseline.
-# Usage: tools/check.sh [seed]   (default: random; printed so a run can be repeated)
+# Full verification gate against a licensed install. Usage: tools/check.sh [seed]
 set -uo pipefail
 cd "$(dirname "$0")/.."
 . tools/noitaforge_env.sh

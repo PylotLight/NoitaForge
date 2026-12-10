@@ -1,8 +1,3 @@
-// lift.swift: the static recompiler (port of tools/lift.py): x86-32 functions -> C, register by
-// register. General-purpose registers, the XMM registers used and flags live in C locals for the
-// body of a function and are synced to the CPU state around calls and at exit, so clang keeps them
-// in host registers. The emitted text is byte-identical to the Python pipeline's (parity-checked by
-// tools/engine_parity.sh): every format string here mirrors an f-string there.
 import Foundation
 import capstone
 
@@ -13,8 +8,6 @@ let R16: [String: String] = ["ax": "eax", "cx": "ecx", "dx": "edx", "bx": "ebx",
                              "sp": "esp", "bp": "ebp", "si": "esi", "di": "edi"]
 let SREG: [String: String] = ["cs": "SEL_CS", "ds": "SEL_DS", "es": "SEL_DS", "ss": "SEL_DS",
                               "gs": "SEL_DS", "fs": "SEL_FS"]
-// Imports that never return: a call through one ends the block, so data placed after it
-// (e.g. a jump table) isn't treated as code.
 let NORETURN_IMPORTS: Set<String> = [
     "?_Xlength_error@std@@YAXPBD@Z", "?_Xout_of_range@std@@YAXPBD@Z", "?_Xbad_alloc@std@@YAXXZ",
     "?_Xinvalid_argument@std@@YAXPBD@Z", "?_Xbad_function_call@std@@YAXXZ",
@@ -39,7 +32,6 @@ func rstripP(_ s: String) -> String { var t = s; while t.hasSuffix("p") { t = St
 struct LiftUnsupported: Error { let why: String }
 func uns(_ w: String) throws -> Never { throw LiftUnsupported(why: w) }
 
-// A lifted line: emitted C, or a sync marker resolved once the whole function is known.
 enum Line {
     case code(String)
     case syncOut
@@ -50,8 +42,6 @@ final class Program {
     let module: String
     let img: Image
     private let ownerDis: Dis
-    // The capstone handle is not thread-safe, and the register-preservation pass lifts across
-    // all cores: the main thread keeps the handle it was given, worker threads get their own.
     var dis: Dis {
         if Thread.isMainThread { return ownerDis }
         if let d = Thread.current.threadDictionary["noitaforge.dis.\(module)"] as? Dis { return d }
@@ -146,7 +136,6 @@ final class Program {
     }
 }
 
-// One function's lift. Mirrors lift.py's FnLifter field for field.
 final class FnLifter {
     let p: Program
     let start: UInt32
@@ -218,8 +207,6 @@ final class FnLifter {
         try uns("operand")
     }
 
-    // `_acq`/`_rel` if this access needs x86 ordering (Program.isOrdered), else "". esp/ebp-based
-    // accesses are taken to be stack locals and stay plain (ebp is the frame pointer in MSVC code).
     func order(_ o: cs_x86_op, _ suffix: String) throws -> String {
         let m = o.mem
         if (m.base == X86_REG_ESP || m.base == X86_REG_EBP) && m.segment != X86_REG_FS { return "" }
@@ -237,7 +224,6 @@ final class FnLifter {
 
     func emit(_ s: String) { lines.append(.code("  " + s)) }
 
-    // ---- flags ----------------------------------------------------------------------------
     func flagsLogic(_ r: String, _ size: Int) {
         let bits = 8 * size
         emit("zf = (\(UT(size)))\(r) == 0; sf = ((uint32_t)\(r) >> \(bits - 1)) & 1; " +
@@ -260,7 +246,6 @@ final class FnLifter {
         emit("of = (((\(a) ^ \(b)) & (\(a) ^ \(r))) >> \(bits - 1)) & 1;")
     }
 
-    // ---- control flow helpers --------------------------------------------------------------
     var curAddr: UInt32 { UInt32(truncatingIfNeeded: cur.address) }
     var curSize: UInt32 { UInt32(cur.size) }
 
@@ -311,7 +296,6 @@ final class FnLifter {
         return "goto L_\(hx8(t));"
     }
 
-    // ---- writes ---------------------------------------------------------------------------
     func wr(_ o: cs_x86_op, _ val: String, size: Int? = nil) throws {
         let sz = size ?? Int(o.size)
         if o.type == X86_OP_REG {
@@ -334,7 +318,6 @@ final class FnLifter {
         }
     }
 
-    // A fake register operand for writing eax/ax/al (cmpxchg's else branch).
     func wrRegNamed(_ name: String, _ size: Int, _ val: String) throws {
         let n = name
         if GPR.contains(n) && size == 4 { emit("\(n) = (uint32_t)(\(val));") }
@@ -349,7 +332,6 @@ final class FnLifter {
         else { try uns("reg \(n)") }
     }
 
-    // ---- instructions ---------------------------------------------------------------------
     func liftInsn(_ i: UnsafeMutablePointer<cs_insn>) throws {
         let x = i.pointee
         var m = fixedStr(x.mnemonic, 32)
@@ -588,7 +570,6 @@ final class FnLifter {
     }
 
     func liftLocked(_ m: String, _ ops: [cs_x86_op]) throws {
-        // Locked read-modify-write on memory, via the lk_* atomic helpers in cpu.h.
         let mem = ops[0].type == X86_OP_MEM ? ops[0] : ops[1]
         let sz = Int(mem.size)
         let a = try addr(mem.mem)
@@ -990,7 +971,6 @@ extension FnLifter {
     }
 }
 
-// ---- shared types (regsum.swift fills in the analysis) -----------------------------------------
 enum RegsumSummary: Equatable {
     case bottom
     case ok(preserved: Set<String>, popped: Int?)
@@ -1067,8 +1047,6 @@ extension FnLifter {
         return out
     }
 
-    // Replace the sync markers: stores of what was assigned since the last sync, reloads of what
-    // each callee's summary doesn't vouch for.
     func finishSyncs(ranges: [UInt32: (Int, Int)], succs: [UInt32: Set<UInt32>], modeOverride: String? = nil) {
         let mode = modeOverride ?? p.syncMode
         var dirtyAt: [Int: Set<String>] = [:]
@@ -1141,7 +1119,6 @@ extension FnLifter {
         }
     }
 
-    // The whole function: label per instruction, gotos across gaps, sync markers resolved at the end.
     func lift(facts: Bool = false) throws -> (String, RegsumFacts?) {
         let body = try p.functionBody(start)
         bodySet = Set(body)

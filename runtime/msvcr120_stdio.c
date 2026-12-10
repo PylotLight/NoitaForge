@@ -1,8 +1,3 @@
-// MSVCR120 stdio implemented natively (HLE). A guest FILE is the CRT's 32-byte struct in guest memory
-// (_iob[0..2] are stdin/stdout/stderr); its _file field indexes FILES, the host FILE * behind it. _cnt
-// stays 0 so any inlined getc/putc macro would fall through to _filbuf/_flsbuf.
-//
-// Text mode does no CR/LF translation: files are read and written as they are on disk.
 #include "msvcr120_stdio.h"
 
 #include <dirent.h>
@@ -47,7 +42,6 @@ static FILE *hf(uint32_t gf) {  // host FILE of a guest FILE
     return FILES[i].f;
 }
 
-// Open: host mode from the CRT's ("r"/"w"/"a", "+", "b"/"t", and flags the host lacks, which are dropped).
 static uint32_t crt_fopen(CPU *c, const char *win, const char *mode) {
     pthread_once(&IOB_ONCE, iob_init);
     char path[4096], hmode[8];
@@ -115,8 +109,6 @@ HOST_CDECL(msvcr120, setvbuf) {  // (FILE *, buf, mode, size): the guest buffer 
 HOST_CDECL(msvcr120, _lock_file) { flockfile(hf(ARG(0))); }
 HOST_CDECL(msvcr120, _unlock_file) { funlockfile(hf(ARG(0))); }
 
-// Wide character I/O: binary streams hold UTF-16 code units; text streams hold bytes (the "C" locale
-// maps them 1:1). WEOF is 0xFFFF.
 HOST_CDECL(msvcr120, fgetwc) {
     uint32_t gf = ARG(0);
     FILE *f = hf(gf);
@@ -142,10 +134,6 @@ HOST_CDECL(msvcr120, ungetwc) {
     ret_i32(c, ok ? ch : 0xffff);
 }
 
-// printf formatting with guest varargs: `va` is the guest address of the first variadic argument.
-// Follows MSVC: "l" is 32-bit, "I64"/"ll" 64-bit, "I"/"I32" 32-bit, %p is 8 upper-case hex digits,
-// %e/%g exponents have at least three digits, %S/%ls take UTF-16 strings. Infinities and NaNs print the
-// host way ("inf"/"nan"), not MSVC's "1.#INF00".
 typedef struct { char *s; size_t len, cap; } Buf;
 static void put(Buf *b, const char *s, size_t n) {
     if (b->len + n + 1 > b->cap) b->s = realloc(b->s, b->cap = 2 * (b->len + n + 1));
@@ -266,8 +254,6 @@ char *crt_vformat(const char *f, uint32_t va, size_t *len) {
     return b.s;
 }
 
-// Write formatted output into guest buffer `buf` of `size` bytes, like _vsnprintf: returns the length,
-// or -1 if it didn't fit (then the buffer holds as much as fits, not NUL-terminated if full).
 static uint32_t vsnprintf_guest(uint32_t buf, uint32_t size, const char *f, uint32_t va) {
     size_t n;
     char *s = crt_vformat(f, va, &n);
@@ -297,7 +283,6 @@ HOST_CDECL(msvcr120, sprintf_s) {  // (buf, size, fmt, ...): on overflow, an emp
     ret_i32(c, r);
 }
 
-// File system.
 HOST_CDECL(msvcr120, _getcwd) {  // (buf, size): the Windows path; a NULL buf is malloc'd (at least size bytes)
     char host[4096], win[4096];
     if (!getcwd(host, sizeof host) || !win_path(host, win, sizeof win)) return crt_set_errno(c, ERANGE), ret_i32(c, 0);
@@ -308,10 +293,6 @@ HOST_CDECL(msvcr120, _getcwd) {  // (buf, size): the Windows path; a NULL buf is
     ret_i32(c, buf);
 }
 
-// _findfirst64i32(pattern, _finddata64i32_t *): the first entry matching the last component (case-insensitive
-// wildcards). The game only uses it as an existence test (ModDoesFileExist) and never calls _findnext or
-// _findclose, so the handle is a dummy. _finddata64i32_t: attrib, then (8-aligned) time_create/access/write as
-// 64-bit, size at 32, name[260] at 36.
 HOST_CDECL(msvcr120, _findfirst64i32) {
     enum { A_RDONLY = 0x1, A_SUBDIR = 0x10 };
     char path[4096], dir[4096], name[1024] = "";

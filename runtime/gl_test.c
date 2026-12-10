@@ -1,9 +1,3 @@
-// OpenGL bridge test (built and run by tools/check.sh as gltest): call the opengl32 thunks (generated
-// gl_gen.c and hand-written opengl32.c) the way guest code does, with guest memory for every pointer,
-// against the host's legacy GL context of a hidden SDL window. Draws into a framebuffer object and reads the
-// pixels back: clear, a triangle from guest client arrays, one from a vertex buffer with guest indices; plus
-// strings, GetProcAddress, buffer mapping, pixel buffer offsets, shaders and sync objects.
-//   gl_test
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
 #include <stdio.h>
@@ -24,8 +18,6 @@ static int fails;
         fails += g_ != w_;                                                                            \
     } while (0)
 
-// Guest-side __stdcall of opengl32.dll!name with 4-byte stack slots; returns eax. popped: bytes popped,
-// including the return address.
 static CPU c = {.esp = STACK_TOP, .fpu_cw = 0x27f};
 static uint32_t popped;
 static uint32_t call(const char *name, int n, const uint32_t *args) {
@@ -44,7 +36,6 @@ static uint32_t f(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }
 static uint32_t lo(double x) { uint64_t u; memcpy(&u, &x, 8); return (uint32_t)u; }
 static uint32_t hi(double x) { uint64_t u; memcpy(&u, &x, 8); return (uint32_t)(u >> 32); }
 
-// Guest copy of n bytes.
 static uint32_t gdup(const void *p, uint32_t n) { uint32_t g = heap_alloc(n); memcpy(P(g), p, n); return g; }
 static uint32_t PIX;  // guest buffer for one RGBA pixel
 static uint32_t pixel(int x, int y) {
@@ -56,13 +47,11 @@ int main(void) {
     rt_init();
     PIX = heap_calloc(1, 4);
 
-    // No context yet: calls do nothing, results are 0, and __stdcall arguments are still popped.
     CHECK("no context: glClear pops ret + 4", (GL(glClear, GL_COLOR_BUFFER_BIT), popped), 8);
     CHECK("no context: glGetError 0", GL0(glGetError), 0);
     CHECK("no context: glGetString 0", GL(glGetString, GL_VERSION), 0);
     CHECK("no context: glCreateShader 0", GL(glCreateShader, GL_VERTEX_SHADER), 0);
 
-    // GetProcAddress policy: bridged names get their thunk, names macOS's legacy context lacks get NULL.
     CHECK("proc glClear: thunk", gl_proc_address("glClear"), rt_thunk("opengl32.dll", "glClear"));
     CHECK("proc glShaderSource: thunk", gl_proc_address("glShaderSource") != 0, 1);
     CHECK("proc glGenVertexArrays (3.0): NULL", gl_proc_address("glGenVertexArrays"), 0);
@@ -83,7 +72,6 @@ int main(void) {
     uint32_t glsl = GL(glGetString, GL_SHADING_LANGUAGE_VERSION);
     CHECK("glGetString(GLSL): 1.20", glsl && !strncmp((char *)P(glsl), "1.20", 4), 1);
 
-    // A framebuffer object with an RGBA texture, all through thunks.
     uint32_t ids = heap_calloc(4, 4);
     GL(glGenTextures, 1, ids);
     uint32_t tex = rd32(ids);
@@ -106,7 +94,6 @@ int main(void) {
     GL(glClear, GL_COLOR_BUFFER_BIT);
     CHECK("clear red", pixel(5, 5), 0xff0000ff);
 
-    // A triangle from guest client arrays (no buffer bound: pointers are guest addresses).
     float tri[] = {0, 0, W, 0, 0, H};  // lower-left half
     uint8_t col[] = {0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255};
     GL(glEnableClientState, GL_VERTEX_ARRAY);
@@ -121,7 +108,6 @@ int main(void) {
     GL(glGetPointerv, GL_VERTEX_ARRAY_POINTER, gp);
     CHECK("glGetPointerv: the guest pointer", rd32(gp), gtri);
 
-    // A triangle from a vertex buffer (the pointer is an offset) with guest-memory indices.
     float quad[] = {0, 0, 0, 0, W, H, 0, H};  // two dummy floats first, so the offset is 8
     uint8_t blue[] = {0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255};
     GL(glGenBuffers, 1, ids);
@@ -139,7 +125,6 @@ int main(void) {
     GL(glDisableClientState, GL_VERTEX_ARRAY);
     GL(glDisableClientState, GL_COLOR_ARRAY);
 
-    // glMapBuffer: a guest shadow copy, read from and written back to the buffer.
     uint32_t words[4] = {1, 2, 3, 4}, back = heap_calloc(4, 4);
     GL(glGenBuffers, 1, ids);
     GL(glBindBuffer, GL_ARRAY_BUFFER, rd32(ids));
@@ -158,7 +143,6 @@ int main(void) {
     CHECK("  shadow freed", heap_owns(m), 0);
     GL(glBindBuffer, GL_ARRAY_BUFFER, 0);
 
-    // Pixel buffers: glTexSubImage2D from an unpack-buffer offset, glGetTexImage into a pack-buffer offset.
     uint32_t px[2] = {0xdeadbeef, 0x11223344};
     GL(glGenBuffers, 2, ids);
     GL(glBindBuffer, GL_PIXEL_UNPACK_BUFFER, rd32(ids));
@@ -174,7 +158,6 @@ int main(void) {
     CHECK("pack-buffer offset readback", rd32(back), 0x11223344);
     GL(glBindBuffer, GL_PIXEL_PACK_BUFFER, 0);
 
-    // Shaders: glShaderSource takes a guest array of guest strings.
     const char *src = "void main() { gl_FragColor = vec4(1.0); }";
     uint32_t strs = heap_calloc(2, 4);
     wr32(strs, guest_strdup("#version 110\n"));
@@ -192,7 +175,6 @@ int main(void) {
     CHECK("program links", rd32(st), 1);
     CHECK("glGetUniformLocation: none", GL(glGetUniformLocation, prog, guest_strdup("nope")), 0xffffffff);
 
-    // Sync objects are guest handles.
     uint32_t sync = GL(glFenceSync, GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     CHECK("glFenceSync: small handle", sync >= 1 && sync < 1024, 1);
     CHECK("glIsSync", GL(glIsSync, sync) & 0xff, 1);

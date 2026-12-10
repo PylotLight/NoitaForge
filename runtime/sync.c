@@ -1,4 +1,3 @@
-// Host synchronisation object pool (sync.h).
 #include "sync.h"
 
 #include <errno.h>

@@ -1,10 +1,3 @@
-// Guest heap. Small blocks (up to SMALL_MAX bytes with header) come from size classes, four per
-// doubling, each carved from chunks and recycled through a per-class free list threaded through the
-// freed blocks. Larger blocks are whole guest pages, taken first-fit from a sorted list of free spans
-// (coalesced on free) or from a bump pointer `top` that grows up from HEAP_LO. One lock guards it all.
-//
-// Block header (16 bytes, guest memory, just below the returned pointer):
-//   +0 requested size   +4 class index, or LARGE   +8 block bytes incl. header   +12 LIVE or DEAD
 #include "heap.h"
 
 #include <os/lock.h>
@@ -41,7 +34,6 @@ static void heap_fatal(const char *what, uint32_t p) {
     exit(6);
 }
 
-// 32..128 in steps of 16, then four classes per doubling up to SMALL_MAX.
 __attribute__((constructor)) static void init_classes(void) {
     for (uint32_t s = 32; s <= 128; s += 16) CLASS_SIZE[NCLASSES++] = s;
     for (uint32_t base = 128; base < SMALL_MAX; base *= 2)
@@ -57,7 +49,6 @@ static uint32_t class_of(uint32_t bytes) {  // smallest class holding `bytes` (<
     return lo;
 }
 
-// Let the host reclaim the whole host pages inside a free guest range. Their contents become undefined.
 static void release(uint32_t lo, uint32_t len) {
     uint32_t hp = (uint32_t)getpagesize();
     uint32_t a = (lo + hp - 1) & ~(hp - 1), b = (lo + len) & ~(hp - 1);

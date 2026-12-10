@@ -1,7 +1,3 @@
-// genGl.swift: the OpenGL bridge generator — port of tools/gen_gl.py (+ glsurvey.header_names).
-// __stdcall host thunks for opengl32.dll that call the host's legacy 2.1 OpenGL, marshalling arguments
-// from the 32-bit guest stack. Which names: every GL command named in noita.exe that the macOS legacy
-// headers declare. Signatures come from third_party/khronos/gl.xml. Writes build/gen_all/gl_gen.c.
 import Foundation
 
 let GL_HAND: Set<String> = ["glGetString", "glShaderSource", "glMapBuffer", "glUnmapBuffer", "glGetBufferPointerv",
@@ -11,7 +7,6 @@ let GL_INT: Set<String> = ["GLenum", "GLint", "GLuint", "GLsizei", "GLboolean", 
 let GL_WIDE: [String: String] = ["GLdouble": "ARG_F64", "GLclampd": "ARG_F64", "GLint64": "ARG_I64", "GLuint64": "ARG_I64"]
 let GL_FLOAT: Set<String> = ["GLfloat", "GLclampf"]
 let GL_PTRSIZED: Set<String> = ["GLintptr", "GLsizeiptr"]
-// The pointer argument (by name) that is a buffer offset while the binding is non-zero.
 let GL_ARRAY: Set<String> = Set(["Vertex", "Color", "TexCoord", "Normal", "SecondaryColor", "FogCoord", "EdgeFlag",
                                  "Index", "VertexAttrib", "VertexAttribI"].map { "gl\($0)Pointer" })
     .union(["glInterleavedArrays"])
@@ -33,7 +28,6 @@ func glBinding(_ name: String) -> String? {
     return nil
 }
 
-// ---- gl.xml ------------------------------------------------------------------------
 func xmlFindChild(_ e: XMLElement, _ name: String) -> XMLElement? {
     for c in e.children ?? [] {
         if let c = c as? XMLElement, c.name == name { return c }
@@ -58,13 +52,11 @@ func xmlText(_ e: XMLElement) -> String {
     return s
 }
 
-/// Everything before the last occurrence of `s` (Python's rsplit(s, 1)[0]).
 func rsplitOnce(_ text: String, _ s: String) -> String {
     guard let r = text.range(of: s, options: .backwards) else { return text }
     return String(text[text.startIndex..<r.lowerBound])
 }
 
-/// name -> (return type, [(type, param name)]) from gl.xml.
 func glCommands() -> [String: (ret: String, params: [(String, String)])] {
     let path = engRoot + "/third_party/khronos/gl.xml"
     guard let data = FileManager.default.contents(atPath: path),
@@ -93,8 +85,6 @@ func glCommands() -> [String: (ret: String, params: [(String, String)])] {
     return out
 }
 
-// ---- noita.exe's GL name table -------------------------------------------------------
-/// GL command names in noita.exe (its GL loader's name table: NUL-separated "gl..." strings).
 func glGameNames() -> Set<String> {
     let path = gameDir() + "/noita.exe"
     guard let data = FileManager.default.contents(atPath: path) else { fail("cannot read \(path)") }
@@ -122,7 +112,6 @@ func glGameNames() -> Set<String> {
     return names
 }
 
-/// GL function names the macOS legacy headers declare.
 func glHeaderNames(_ headers: [String]) -> Set<String> {
     let r = runProc(["xcrun", "--show-sdk-path"])
     guard r.code == 0 else { fail("xcrun --show-sdk-path failed: \(r.err)") }
@@ -138,7 +127,6 @@ func glHeaderNames(_ headers: [String]) -> Set<String> {
     return names
 }
 
-// ---- the thunks ---------------------------------------------------------------------
 struct GlError: Error { let why: String }
 
 func glThunk(_ name: String, _ ret: String, _ params: [(String, String)]) throws -> String {
@@ -192,7 +180,6 @@ func glThunk(_ name: String, _ ret: String, _ params: [(String, String)]) throws
     return "HOST_STDCALL(opengl32, \(name), \(4 * slot)) {\(zero) if (GL_CTX) { \(body.joined(separator: " ")) } }"
 }
 
-/// Write gl_gen.c; returns (game names, bridged names, generated count).
 @discardableResult
 func genGl() -> (Set<String>, [String], Int) {
     let cmds = glCommands()

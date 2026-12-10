@@ -1,19 +1,14 @@
-// pe.swift: the game's PE modules at their chosen guest bases (port of tools/pe.py). The engine reads
-// the user's own licensed install; nothing derived ships. Sections, relocations (applied to the mapped
-// image), the IAT and the export table: exactly the facts discovery and the lifter consume.
 import Foundation
 import CommonCrypto
 
 let engRoot: String = {
     if let r = ProcessInfo.processInfo.environment["NOITAFORGE_ROOT"] { return r }
     if let p = ProcessInfo.processInfo.environment["NOITAFORGE_PIPELINE"] { return p }
-    // <root>/build/engine in a repo or in a bundle's Resources/pipeline: the root is two levels up.
     let bin = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
     return bin.deletingLastPathComponent().deletingLastPathComponent().path
 }()
 
 func recordedGameDir() -> String? {
-    // ~/Library/Application Support/noitaforge/noita: the one-line file the wizard records (a plain path, no key=)
     let path = (NSHomeDirectory() as NSString).appendingPathComponent("Library/Application Support/noitaforge/noita")
     guard let v = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
     let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -29,8 +24,6 @@ func gameDir() -> String {
     return (v as NSString).isAbsolutePath ? v : engRoot + "/" + v
 }
 
-// The module list: short name -> (file, guest load base). The one place bases are chosen; they must not
-// overlap each other, the guest heap (0x20000000-0xE0000000), host thunks or difftest's areas.
 let modules: [String: (file: String, base: UInt32)] = [
     "noita": ("noita.exe", 0x00400000),
     "msvcp120": ("msvcp120.dll", 0x18000000),
@@ -42,8 +35,6 @@ let modules: [String: (file: String, base: UInt32)] = [
     "SDL2": ("SDL2.dll", 0x19100000),
 ]
 
-// Supported game builds by noita.exe SHA-256: run-time-observed data (indirect call targets, inline
-// cache sites) is keyed by addresses in one build's exe, so each build has its own copies.
 let builds: [String: String] = [
     "f0f5ffd1c64558663ac7cffaf689f4899732a56494c3530b806bf3357d094363": "gog",
     "808d2a0ab51ea0b46e9ad2aeb3327a4b0ce3feae04f32ba26326bf585b5779bd": "steam",
@@ -82,7 +73,6 @@ func buildData(_ name: String) -> String {
 
 func buildDir(_ module: String) -> String { engRoot + "/build/" + module }
 
-// A NUL-terminated ANSI string at an RVA, as pefile's .decode() would give it.
 func cstr(_ data: Data, _ rva: Int) -> String? {
     guard rva >= 0, rva + 1 <= data.count else { return nil }
     var out = ""
@@ -133,7 +123,6 @@ final class Image {
         let secTab = nfopt + optSize
 
         struct Sec { var name: String; var vsize: Int; var vaddr: Int; var rawsz: Int; var rawptr: Int }
-        // Data directories hold RVAs; the file stores sections at raw offsets. Convert.
 
         var secs: [Sec] = []
         var secList: [(name: String, lo: UInt32, hi: UInt32)] = []
@@ -150,14 +139,10 @@ final class Image {
             secs.append(Sec(name: name, vsize: vsize, vaddr: vaddr, rawsz: rawsz, rawptr: rawptr))
             secList.append((name, UInt32(vaddr) + chosen, UInt32(vaddr + max(vsize, rawsz)) + chosen))
         }
-        // (off() lives after the section table is parsed)
-        // Directories can sit in a section's virtual-only tail (raw data shorter than the virtual
-        // size); pefile maps by virtual size there, so the offset range uses vsize, the copy rawsz.
         func off(_ rva: Int) -> Int? {
             for s in secs where s.vaddr <= rva && rva < s.vaddr + max(s.vsize, s.rawsz) { return rva - s.vaddr + s.rawptr }
             return nil
         }
-        // The memory-mapped image: sections at their virtual addresses, everything else zero.
         var img = Data(count: sizeImage)
         img.withUnsafeMutableBytes { dst in
             f.withUnsafeBytes { src in
@@ -168,8 +153,6 @@ final class Image {
                 }
             }
         }
-        // HIGHLOW relocation sites, then the rebasing itself (delta != 0 only for the rebased DLLs).
-        // Blocks sit at the directory's RVA: VirtualAddress + SizeOfBlock, then type/length entries.
         var r: [UInt32] = []
         if let arr = off(Int(dirList[5].rva)), dirList[5].rva != 0 {
             var p = arr
@@ -178,7 +161,6 @@ final class Image {
                 if sz == 0 { break }
                 var e = p + 8
                 while e + 2 <= p + sz, e + 2 <= f.count {
-                    // one WORD per relocation: type in the high 4 bits, page offset in the low 12
                     let word = u16(e)
                     let typ = Int(word >> 12)
                     let off = Int(word & 0x0FFF)
@@ -200,9 +182,7 @@ final class Image {
                 }
             }
         }
-        // Imports: IAT slot VA -> (dll, symbol); ordinal imports as "#<n>".
         var imp: [UInt32: (dll: String, name: String)] = [:]
-        // The descriptors are an array at the RVA data directory 1 points to, zero-terminated.
         guard let impBase = dirList[1].rva != 0 ? off(Int(dirList[1].rva)) : nil else { fatalError("unreachable") }
         var di = 0
         while true {
@@ -218,11 +198,9 @@ final class Image {
                 if v == 0 { break }
                 let name: String
                 if v & 0x80000000 != 0 {
-                    // pefile resolves ordinal imports through its ordlookup database; mirror it.
                     let ord = Int(v & 0xFFFF)
                     name = ordLookup(dll, ord) ?? "#" + String(ord)
                 } else {
-                    // hint/name table: skip the 2-byte hint, read the ANSI name
                     guard let hn = off(Int(v & 0x7FFFFFFF)) else { break }
                     name = cstr(f, hn + 2) ?? "#?"
                 }
@@ -231,7 +209,6 @@ final class Image {
             }
             di += 1
         }
-        // Exports: VA -> names (forwarders excluded, as in pe.py).
         var exp: [UInt32: [String]] = [:]
         if dirList[0].rva != 0, let expRva = off(Int(dirList[0].rva)) {
             let nNames = Int(u32(expRva + 24))
@@ -259,7 +236,6 @@ final class Image {
         dirs = dirList
     }
 
-    // pefile marks an export a forwarder when its address points at printable text inside the image.
     private static func isForwarder(_ img: Data, _ rva: Int) -> Bool {
         guard rva >= 0, rva < img.count, img[img.startIndex + rva] >= 0x20 else { return false }
         var i = rva
@@ -283,8 +259,6 @@ final class Image {
     }
 }
 
-// PE parsing is not cheap and callers repeat it (once per Program, once per import lookup):
-// memoize per module. Image is read-only after load, so sharing is safe.
 private let imageCacheLock = NSLock()
 private var imageCache: [String: Image] = [:]
 func loadImage(_ module: String = "noita") -> Image {

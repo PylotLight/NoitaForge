@@ -1,10 +1,3 @@
-// FMOD bridge test against the native macOS FMOD (built and run by tools/check.sh as fmodtest when
-// the wizard's sound step has installed it in build/fmod_api). fmod.c is compiled with FMOD_REAL_HEADERS, so the
-// build also checks the bridge's API table against the SDK's prototypes. Drives the imports through their
-// thunks the way the game does (its init sequence, with no-sound output), loads every bank of the game in
-// its data/audio/Desktop, and plays events with "recompiled" guest callbacks below, which run on
-// FMOD's Studio thread with their own guest thread, get marker/beat parameters in guest memory, and release
-// their instance from STOPPED as the game's callback 0x47d0e0 does.
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,20 +40,17 @@ static uint32_t fs_call(CPU *c, const char *dll, const char *name, int n, const 
 
 static uint32_t gstr(const char *s) { uint32_t g = heap_alloc(strlen(s) + 1); strcpy((char *)P(g), s); return g; }
 
-// Guest callbacks (__stdcall): what they saw, written on FMOD's thread.
 static uint32_t MAIN_TID;
 static volatile int SYS_CALLS, SYS_OTHER_THREAD, EV_CALLS, EV_OTHER_THREAD, BEATS, BEAT_OK, MARKERS, STOPS, STOP_USER_OK, RELEASED;
 static char MARKER[64];
 static uint32_t EXPECT_USER;
 enum { G_SYSCB = 0x300000, G_EVCB = 0x300010 };
-// FMOD_RESULT system_callback(system, type, commanddata, userdata)
 static void F_syscb(CPU *c) {
     SYS_CALLS++;
     SYS_OTHER_THREAD += rd32(c->fs_base + TEB_TID) != MAIN_TID;
     c->eax = 0;
     c->esp += 4 + 16;
 }
-// FMOD_RESULT event_callback(type, event, parameters), like the game's 0x47d0e0.
 static void F_evcb(CPU *c) {
     uint32_t type = rd32(c->esp + 4), ev = rd32(c->esp + 8), p = rd32(c->esp + 12);
     EV_CALLS++;
@@ -103,7 +93,6 @@ int main(void) {
     setenv("NOITAFORGE_AUDIO", "fmod", 1);  // exit rather than fall back to the stub
     uint32_t out = heap_calloc(16, 4), buf = heap_alloc(256);
 
-    // The game's init sequence (0x47a6f5..0x47a8b7), with no-sound output.
     CHECK("create(2.01.05 header)", FS(c, STU("create@System") "SG?AW4FMOD_RESULT@@PAPAV123@I@Z", out, 0x20105), 0);
     uint32_t sys = rd32(out);
     CHECK("System isValid", FS(c, STU("isValid@System") "QBG_NXZ", sys) & 0xff, 1);
@@ -122,8 +111,6 @@ int main(void) {
     FC(c, "?getMasterChannelGroup@System@FMOD@@QAG?AW4FMOD_RESULT@@PAPAVChannelGroup@2@@Z", core, out);
     CHECK("master channel group setVolume", FC(c, "?setVolume@ChannelControl@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", rd32(out), 0x3f000000), 0);
 
-    // Every bank of the game, and every event in them (as 0x47c177 lists them). The game dir resolves as in
-    // runtime/main.c: NOITAFORGE_GAME_DIR, then the deprecated NOITA_DIR, then the default install.
     const char *gdir = getenv("NOITAFORGE_GAME_DIR");
     if (!gdir || !*gdir) gdir = getenv("NOITA_DIR");
     char gdir_buf[4096];
@@ -168,7 +155,6 @@ int main(void) {
     CHECK("all banks load", banks_ok == banks && banks > 0, 1);
     CHECK("events listed, paths event:/... or snapshot:/...", events > 0 && paths_ok == events, 1);
 
-    // Descriptions: one handle per event (from getEvent and from the bank lists alike), properties.
 #define GETEVENT(p) (FS(c, STU("getEvent@System") "QBG?AW4FMOD_RESULT@@PBDPAPAVEventDescription@23@@Z", sys, gstr(p), out), rd32(out))
     uint32_t click = GETEVENT("event:/ui/button_click");
     CHECK("getEvent twice, same handle", click && GETEVENT("event:/ui/button_click") == click, 1);
@@ -190,7 +176,6 @@ int main(void) {
     CHECK("getLength", FS(c, STU("getLength@EventDescription") "QBG?AW4FMOD_RESULT@@PAH@Z", boom, out), 0);
     CHECK("loadSampleData", FS(c, STU("loadSampleData@EventDescription") "QAG?AW4FMOD_RESULT@@XZ", click), 0);
 
-    // Buses (0x47a8e0..).
     CHECK("getBus(bus:/)", FS(c, STU("getBus@System") "QBG?AW4FMOD_RESULT@@PBDPAPAVBus@23@@Z", sys, gstr("bus:/"), out), 0);
     CHECK("bus setVolume", FS(c, STU("setVolume@Bus") "QAG?AW4FMOD_RESULT@@M@Z", rd32(out), 0x3f800000), 0);
     CHECK("bus setPaused(false)", FS(c, STU("setPaused@Bus") "QAG?AW4FMOD_RESULT@@_N@Z", rd32(out), 0), 0);
@@ -199,8 +184,6 @@ int main(void) {
     CHECK("setListenerAttributes",
           FS(c, STU("setListenerAttributes@System") "QAG?AW4FMOD_RESULT@@HPBUFMOD_3D_ATTRIBUTES@@PBUFMOD_VECTOR@@@Z", sys, 0, attrs, 0), 0);
 
-    // Instances with the game's callback: beats from a level track, a marker from the boss music, then
-    // stop -> STOPPED -> the callback releases the instance -> DESTROYED retires its handle.
     const char *tracks[2] = {"event:/music/coalmine/03", "event:/music/boss_arena/battle"};
     uint32_t ei[2];
     EXPECT_USER = 0x12345678;
@@ -233,7 +216,6 @@ int main(void) {
     CHECK("event callbacks on FMOD's thread", EV_CALLS > 0 && EV_OTHER_THREAD == EV_CALLS, 1);
     CHECK("system callbacks on FMOD's thread", SYS_CALLS > 0 && SYS_OTHER_THREAD == SYS_CALLS, 1);
 
-    // A one-shot without a callback is retired too.
     FS(c, STU("createInstance@EventDescription") "QBG?AW4FMOD_RESULT@@PAPAVEventInstance@23@@Z", click, out);
     uint32_t shot = rd32(out);
     FS(c, STU("start@EventInstance") "QAG?AW4FMOD_RESULT@@XZ", shot);

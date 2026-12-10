@@ -1,6 +1,3 @@
-// Host function registry test (built and run by tools/check.sh). Calls host implementations declared
-// with host.h through thunks the way guest code does (push args, push return address, guest_call) and
-// checks arguments, return values and stack cleanup for cdecl and stdcall.
 #include <stdio.h>
 #include <string.h>
 
@@ -8,7 +5,6 @@
 
 enum { STACK_TOP = 0x100000, RET_ADDR = 0x0badf000, DATA = 0x200000, GUEST_DOUBLE = 0x401000 };
 
-// A "recompiled" guest function for host->guest callbacks: cdecl int f(int x) { return 2 * x; }
 static void F_guest_double(CPU *c) {
     c->eax = 2 * rd32(c->esp + 4);
     c->esp += 4;
@@ -24,7 +20,6 @@ HOST_STDCALL(test, halve_f, 4) { ret_f32(c, ARG_F32(0) / 2); }          // float
 HOST_CDECL(test, sse2_neg) { ret_xmm0_f64(c, -ARG_F64(0)); }
 HOST_CDECL(test, strlen_or_null) { ret_i32(c, ARG_STR(0) ? strlen(ARG_STR(0)) : 0xffffffffu); }
 HOST(test, op_delete, "??3@YAXPAX@Z", 0) { ret_i32(c, ARG(0) + 1); }
-// Calls back into guest code, leaving esp moved; the wrapper still cleans up per convention.
 HOST_STDCALL(test, callback, 8) {
     c->esp -= 8;
     wr32(c->esp + 4, ARG(1));
@@ -33,7 +28,6 @@ HOST_STDCALL(test, callback, 8) {
     ret_i32(c, c->eax + 1);
 }
 
-// Guest-side call of test!name with 4-byte args; returns esp after the call (before any caller cleanup).
 static uint32_t call(CPU *c, const char *name, int n, const uint32_t *args) {
     c->esp = STACK_TOP;
     for (int i = n - 1; i >= 0; i--) { c->esp -= 4; wr32(c->esp, args[i]); }

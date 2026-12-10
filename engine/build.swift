@@ -1,13 +1,3 @@
-// build.swift: the build orchestration — port of tools/build_all.py's main(). Lifts every function
-// of the given modules into chunked C files, compiles them in parallel with clang, and links the test
-// harness (build/harness_all), the microbenchmark (build/bench) and the launcher (build/noitaforge,
-// which also links the SDL2 and OpenGL bridges and LuaJIT). Per-module chunks go in build/<module>/gen/;
-// the combined decls.h, FN_TABLE and runtime objects go in build/gen_all/. Functions the lifter can't
-// handle become stubs that report guest_unimpl.
-//
-//   engine build [module ...] [--opt O2|O3] [--lto thin|off] [--sync live|dirty|full|check]
-//                [--icprof] [--ic PATH|none] [--chunking roundrobin|contiguous]
-//                [--pgo gen|use] [--order]
 import Foundation
 
 let LAUNCHER = ["main.c", "heap.c", "proc.c", "msvcr120.c", "msvcr120_stdio.c", "msvcr120_string.c", "kernel32.c",
@@ -18,10 +8,8 @@ let SDL_FILES = ["sdl2.c"]  // runtime files of the SDL2 bridge (launcher only; 
 let LUA_FILES = ["lua51.c"]  // the LuaJIT bridge (launcher only; LUA_CFLAGS, LUAJIT_LIB)
 let CHUNKS = 128
 
-// Bump when lift output changes: the lift-chunk cache keys on it.
 let LIFT_VERSION = 1
 
-// Live build progress for the glass window: "@@build <pct> <stage> <detail>" lines on stdout.
 func bprog(_ pct: Int, _ stage: String, _ detail: String) {
     FileHandle.standardOutput.write("@@build \(pct) \(stage) \(detail)\n".data(using: .utf8)!)
 }
@@ -42,7 +30,6 @@ func comma(_ n: Int) -> String {
     return out
 }
 
-/// NOITAFORGE_SDL_PREFIX: a bundled SDL (include/ + lib/) so a clean machine needs no Homebrew.
 func sdlConfig(_ flag: String) -> [String] {
     if let prefix = ProcessInfo.processInfo.environment["NOITAFORGE_SDL_PREFIX"] {
         if flag == "--cflags" { return ["-I", prefix + "/include", "-D_THREAD_SAFE"] }
@@ -68,8 +55,6 @@ func buildLuajit() -> String {
     return build + "/src/libluajit.a"
 }
 
-/// tools/icache.py's inline-cache sites: "site target [target...]" hex lines; targets that aren't
-/// recompiled functions (import thunks) are dropped.
 func loadIc(_ path: String, starts: Set<UInt32>) -> [UInt32: [UInt32]] {
     guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [:] }
     var ic: [UInt32: [UInt32]] = [:]
@@ -89,7 +74,6 @@ func loadIc(_ path: String, starts: Set<UInt32>) -> [UInt32: [UInt32]] {
     return ic
 }
 
-/// A bounded process pool: run jobs `width` at a time; fail with the first errors on nonzero exit.
 func runPool(_ jobs: [[String]], width: Int, onDone: ((Int, Int) -> Void)? = nil) {
     let group = DispatchGroup()
     let sem = DispatchSemaphore(value: max(1, width))
@@ -124,7 +108,6 @@ func runPool(_ jobs: [[String]], width: Int, onDone: ((Int, Int) -> Void)? = nil
 }
 
 func engineBuild(_ args: [String]) {
-    // ---- arguments (mirrors build_all.py's argparse) ----
     var modArgs: [String] = []
     var opt = "O2"
     var lto = "thin"
@@ -189,7 +172,6 @@ func engineBuild(_ args: [String]) {
     if order && !FileManager.default.fileExists(atPath: pOrder) { fail("no \(pOrder): make one with tools/pgo.sh order") }
     try? FileManager.default.createDirectory(atPath: genDir, withIntermediateDirectories: true)
 
-    // ---- per-module programs, memorder audit, starts ----
     let t0 = Date()
     var startsByMod: [(String, [UInt32])] = []
     var progs: [String: Program] = [:]
@@ -205,7 +187,6 @@ func engineBuild(_ args: [String]) {
     guard Set(starts).count == starts.count else { fail("build: modules overlap") }
     let startSet = Set(starts)
 
-    // ---- inline caches ----
     let icPath = icArg.map { $0.hasPrefix("/") ? $0 : root + "/" + $0 } ?? buildData("icache_sites.txt")
     var ic: [UInt32: [UInt32]] = [:]
     if icArg != "none" && FileManager.default.fileExists(atPath: icPath) {
@@ -214,11 +195,9 @@ func engineBuild(_ args: [String]) {
 
     writeTextFile(genDir + "/decls.h", starts.map { "void F_\(hx8($0))(CPU *restrict c);" }.joined(separator: "\n"))
 
-    // ---- the bridges' HOST declarations give regsum the imports' stack pops ----
     _ = genSdl()
     _ = genGl()
 
-    // ---- register-preservation summaries (msvcp120 first: noita's use its exports') ----
     var sums: [String: [String: RegsumSummary]] = [:]
     let modNames = startsByMod.map(\.0)
     for (i, m) in (modNames.filter({ $0 == "msvcp120" }) + modNames.filter({ $0 != "msvcp120" })).enumerated() {
@@ -227,7 +206,6 @@ func engineBuild(_ args: [String]) {
     }
     let tsum = Date()
 
-    // ---- lift the chunks ----
     var failed = 0
     var syncStats = [0, 0, 0, 0]
     var chunkSrcs: [String] = []
@@ -235,8 +213,6 @@ func engineBuild(_ args: [String]) {
         let mgen = buildDir(m) + "/gen"
         try? FileManager.default.createDirectory(atPath: mgen, withIntermediateDirectories: true)
         let fm = FileManager.default
-        // lift-chunk cache: same starts, same parameters, same engine lift logic -> reuse the
-        // chunks on disk instead of re-lifting (this is what makes repeat builds quick)
         let startsKey = sha8(ms.map { String(format: "%08x", $0) }.joined())
         let icHash8 = (icArg == "none" || !fm.fileExists(atPath: icPath)) ? "noic" : (fileSha8(icPath) ?? "noic")
         let keyBody = "\(LIFT_VERSION) \(startsKey) \(chunking) \(sync) \(icHash8)"
@@ -298,7 +274,6 @@ func engineBuild(_ args: [String]) {
     }
     let t1 = Date()
 
-    // ---- FN_TABLE ----
     var table = ["#include \"rt.h\"", "#include \"decls.h\"",
                  "const FnEntry FN_TABLE[] = {" + starts.map { "{\(hex(UInt64($0)))u,F_\(hx8($0))}" }.joined(separator: ",") + "};",
                  "const int FN_COUNT = \(starts.count);"]
@@ -308,9 +283,6 @@ func engineBuild(_ args: [String]) {
     table += ["const uint32_t EXE_ENTRY = \(hex(UInt64(loadImage("noita").entry)))u;"]
     writeTextFile(genDir + "/table.c", table.joined(separator: "\n"))
 
-    // ---- compile everything in parallel ----
-    // Defensive: compile must never start without the header, whatever state the caches or a
-    // concurrent process left it in -- rewrite it here if it is missing at this point.
     if !FileManager.default.fileExists(atPath: genDir + "/decls.h") {
         writeTextFile(genDir + "/decls.h", starts.map { "void F_\(hx8($0))(CPU *restrict c);" }.joined(separator: "\n"))
     }
@@ -328,8 +300,6 @@ func engineBuild(_ args: [String]) {
         let name = (src as NSString).lastPathComponent
         let dir = (src as NSString).deletingLastPathComponent
         let base = name.hasPrefix("chunk") ? dir : genDir
-        // object cache keyed on source content AND the compile flags: same input under different
-        // flags is a different object, and reusing the wrong one links a broken binary
         return base + "/" + stemOf(src) + "." + (fileSha8(src) ?? "x") + "." + flagsKey + ".o"
     }
     func flagsKeyFor(_ s: String) -> String {
@@ -359,14 +329,10 @@ func engineBuild(_ args: [String]) {
     }
     let t2 = Date()
 
-    // ---- link ----
     bprog(90, "luajit", "building")
     let luaLib = buildLuajit()
     let launcherNames = LAUNCHER + SDL_FILES + LUA_FILES + ["sdl2_gen.c", "gl_gen.c"]
     let onlyStems = Set(["harness", "bench"] + launcherNames.map { stemOf($0) })
-    // Filter by the SOURCE stem, not the object path: hashed object names carry two dots
-    // (stem.srcsha.flagskey.o), so stemOf(obj) never equals a plain stem and every launcher
-    // object would land in both common and launcherObjs -- 60 duplicate symbols at link.
     let common = srcs.filter { !onlyStems.contains(stemOf($0)) }.map { objOf($0, flagsKey: flagsKeyFor($0)) }
     var link = ["clang"] + Array(pgoFlags.prefix(1))
     if lto != "off" {
@@ -391,15 +357,12 @@ func engineBuild(_ args: [String]) {
     let r3 = runProc(link + common + launcherObjs + [luaLib] + sdlConfig("--libs")
         + ["-framework", "OpenGL", "-framework", "CoreVideo", "-o", launcher])
     guard r3.code == 0 else { fail("link noitaforge failed:\n" + String(r3.err.suffix(2000))) }
-    // Apple Silicon refuses to run an unsigned arm64 binary: anything leaving the linker is
-    // unrunnable until signed, so sign here -- not only in the bundle's post-build wrapper.
     for target in [launcher, exe, bench] where FileManager.default.fileExists(atPath: target) {
         let sg = runProc(["codesign", "-s", "-", "-f", target])
         guard sg.code == 0 else { fail("codesign \(target) failed:\n" + String(sg.err.suffix(500))) }
     }
     let t3 = Date()
 
-    // ---- the summary line (same shape as build_all.py's) ----
     let srcBytes = chunkSrcs.reduce(0) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1)[.size] as? Int) ?? 0) }
     let exeSize = (try? FileManager.default.attributesOfItem(atPath: launcher)[.size] as? Int)
         ?? (try? FileManager.default.attributesOfItem(atPath: exe)[.size] as? Int) ?? 0

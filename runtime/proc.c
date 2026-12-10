@@ -1,4 +1,3 @@
-// Guest process environment: PEB, thread stacks, TEBs and static TLS.
 #include "proc.h"
 
 #include <stdio.h>

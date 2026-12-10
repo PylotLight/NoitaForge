@@ -1,7 +1,3 @@
-// Guest threads (HLE): msvcr120 _beginthreadex/_endthreadex and the KERNEL32 functions on thread handles.
-// Each guest thread is a host pthread with its own guest stack and TEB (proc.h). A thread handle names
-// the thread by id (kernel32.h HK_THREAD); thread slots are never reused, so an id stays valid. Threads
-// the launcher set up itself (the main thread) never exit as far as the guest can tell.
 #include <pthread.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -32,7 +28,6 @@ __attribute__((constructor)) static void threads_init(void) {
     for (int n = 0; n < MAX_THREADS; n++) pthread_mutex_init(&THREADS[n].m, NULL), pthread_cond_init(&THREADS[n].cv, NULL);
 }
 
-// A thread created by _beginthreadex, or one whose TEB is set up (the main thread).
 static Thread *thread_of(uint32_t tid) {
     int n = THREAD_SLOT(tid);
     if (n < 0 || n >= MAX_THREADS) return NULL;
@@ -40,7 +35,6 @@ static Thread *thread_of(uint32_t tid) {
     return ok ? &THREADS[n] : NULL;
 }
 
-// The Thread for handle h (or the pseudo-handle for the current thread); NULL if it isn't one.
 static Thread *thread_handle(CPU *c, uint32_t h) {
     uint64_t tid;
     if (h == H_CURRENT_THREAD) return thread_of(rd32(c->fs_base + TEB_TID));
@@ -72,8 +66,6 @@ static void *thread_main(void *p) {
     return NULL;
 }
 
-// _beginthreadex(security, stack size, start, arg, flags, &thread id): returns a thread handle. The guest
-// stack is always STACK_SIZE (proc.h), whatever size is asked for.
 HOST_CDECL(msvcr120, _beginthreadex) {
     int n = rt_thread_reserve();
     Thread *t = &THREADS[n];
@@ -121,16 +113,6 @@ HOST_STDCALL(kernel32, GetExitCodeThread, 8) {  // (handle, &code)
     ret_i32(c, 1);
 }
 
-// ---------------------------------------------------------------------------
-// Waitable events and directory-change handles: CreateEvent/Set/Reset/Pulse,
-// WaitForSingleObject and WaitForMultipleObjects over event, change-notification and
-// thread handles. The game's mod watcher waits on all three kinds. One host mutex +
-// system-clock cond guards every waitable's state, and waits re-poll on a short slice, so
-// completions that do not broadcast (a thread exiting, a directory changing) are still
-// seen promptly. Host objects are never freed: a blocked waiter may hold a pointer
-// across a CloseHandle on another thread -- the same documented race real Windows has;
-// the table slot is recycled, the storage is leaked by design.
-// ---------------------------------------------------------------------------
 typedef struct { int signalled, manual; } GuestEvent;
 typedef struct {
     char path[4096];  // host path of the watched directory
@@ -140,14 +122,11 @@ typedef struct {
 
 static pthread_mutex_t GEV_LOCK = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t GEV_COND;
-// macOS has no pthread_condattr_setclock: the cond runs on the system clock (the same
-// basis the thread waits in thread.c use), so deadlines below are CLOCK_REALTIME.
 __attribute__((constructor)) static void gev_init(void) { pthread_cond_init(&GEV_COND, NULL); }
 
 enum { GEV_ERR_PATH_NOT_FOUND = 3, GEV_ERR_INVALID_HANDLE = 6, GEV_ERR_NOT_ENOUGH_MEMORY = 8 };
 static void set_err(CPU *c, uint32_t e) { wr32(c->fs_base + TEB_LAST_ERROR, e); }
 
-// Guest wide-string path argument to a host path (the helper kernel32_file.c uses too).
 static int path_w(uint32_t ws, char *host, size_t n) {
     char win[4096];
     return ws && utf16_to_utf8(ws, win, sizeof win) && host_path(win, host, n);
@@ -178,10 +157,6 @@ static int gev_notify_changed(DirWatch *w) {  // caller holds GEV_LOCK: refresh 
     return w->pending;
 }
 
-// The wait engine behind WaitForSingleObject/WaitForMultipleObjects (their return codes
-// coincide for n=1). Invalid handles fail the call, as on Windows; auto-reset events are
-// consumed by a successful wait, change handles are not (FindNextChangeNotificationW
-// consumes them, as on Windows).
 static uint32_t gev_wait(CPU *c, const uint32_t *hs, uint32_t n, int all, uint32_t ms) {
     uint32_t out = WAIT_TIMEOUT;
     int failed = 0, timed = ms != 0xffffffffu;
@@ -274,11 +249,6 @@ HOST_STDCALL(kernel32, PulseEvent, 4) {  // signal, wake current waiters, reset:
     return ret_i32(c, 1);
 }
 
-// Directory change notifications. The GOG noita.exe treats FindFirstChangeNotificationW
-// failing as fatal (it prints the error and exits), while the Steam build tolerates it --
-// so "not supported" killed the game for every GOG user whose mod watcher ran. A watcher
-// then waits on the handle (WaitForMultipleObjects) and consumes it with
-// FindNextChangeNotificationW; the directory's mtime is the change signal.
 HOST_STDCALL(kernel32, FindFirstChangeNotificationW, 12) {  // (path, watchSubtree, filter)
     char path[4096];
     struct stat st;
@@ -327,8 +297,6 @@ HOST_STDCALL(kernel32, WaitForMultipleObjects, 16) {  // (count, handles[], wait
     return ret_i32(c, gev_wait(c, hs, n, all != 0, ms));
 }
 
-// WaitForSingleObject(handle, ms): event, change-notification or thread handle; an
-// invalid handle fails the call with WAIT_FAILED, as on Windows.
 HOST_STDCALL(kernel32, WaitForSingleObject, 8) {
     uint32_t h = ARG(0);
     uint64_t d;

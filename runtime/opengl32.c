@@ -1,6 +1,3 @@
-// opengl32 implemented natively (HLE). GL entry points are __stdcall on Win32. Most are generated
-// (tools/gen_gl.py → build/gen_all/gl_gen.c); this file has the helpers they use and the functions whose
-// arguments need more than per-argument marshalling.
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,7 +22,6 @@ uint32_t gl_proc_address(const char *name) {
     return 0;
 }
 
-// GLsync handles: slot index + 1 in a fixed table (the game makes few fences at a time).
 enum { MAX_SYNCS = 1024 };
 static GLsync SYNCS[MAX_SYNCS];
 static pthread_mutex_t SYNCS_LOCK = PTHREAD_MUTEX_INITIALIZER;
@@ -50,7 +46,6 @@ HOST_STDCALL(opengl32, glDeleteSync, 4) {
     __atomic_store_n(&SYNCS[h - 1], NULL, __ATOMIC_RELEASE);
 }
 
-// glShaderSource(shader, count, strings, lengths): `strings` is a guest array of guest string pointers.
 HOST_STDCALL(opengl32, glShaderSource, 16) {
     if (!GL_CTX) return;
     uint32_t n = ARG(1), strs = ARG(2);
@@ -60,8 +55,6 @@ HOST_STDCALL(opengl32, glShaderSource, 16) {
     glShaderSource(ARG(0), n, v, ARG_PTR(3));
 }
 
-// glMultiDrawElements[BaseVertex](mode, counts, type, indices, drawcount[, basevertex]): `indices` is a guest
-// array of guest pointers, or of offsets into the bound element buffer.
 static void multi_draw(uint32_t argp, int base_vertex) {
     GLsizei n = (GLsizei)ARG(4);
     const void *idx[256];
@@ -73,7 +66,6 @@ static void multi_draw(uint32_t argp, int base_vertex) {
 HOST_STDCALL(opengl32, glMultiDrawElements, 20) { if (GL_CTX) multi_draw(argp, 0); }
 HOST_STDCALL(opengl32, glMultiDrawElementsBaseVertex, 24) { if (GL_CTX) multi_draw(argp, 1); }
 
-// glGetString: the host's string, copied into guest memory once per name (NULL without a context).
 HOST_STDCALL(opengl32, glGetString, 4) {
     static uint32_t cache[8];
     uint32_t name = ARG(0), i = name - GL_VENDOR;  // GL_VENDOR, _RENDERER, _VERSION, _EXTENSIONS: 0x1f00..3
@@ -90,9 +82,6 @@ HOST_STDCALL(opengl32, glGetString, 4) {
     ret_i32(c, cache[i]);
 }
 
-// Buffer mapping. The host's mapping is a host pointer, so the guest gets a shadow copy in the guest heap:
-// filled from the mapping unless the access is write-only, and copied back on unmap unless it's read-only.
-// Keyed by context and buffer name.
 enum { MAX_MAPS = 64 };
 static struct Map { CGLContextObj ctx; GLuint buf; GLenum access; void *host; uint32_t guest, size; } MAPS[MAX_MAPS];
 static pthread_mutex_t MAPS_LOCK = PTHREAD_MUTEX_INITIALIZER;
@@ -107,7 +96,6 @@ static GLenum binding_of(GLenum target) {
     }
 }
 
-// The map of the buffer bound to `target` in the current context, or with `create` a free slot for it.
 static struct Map *find_map(GLenum target, int create) {
     GLint buf = 0;
     GLenum b = binding_of(target);
@@ -160,8 +148,6 @@ HOST_STDCALL(opengl32, glGetBufferPointerv, 12) {  // (target, pname, params): G
     pthread_mutex_unlock(&MAPS_LOCK);
 }
 
-// wglGetProcAddress(name): the game's loader asks here for names GetProcAddress returned NULL for. Same answer
-// (so still NULL for GL functions the bridge doesn't have), and NULL for wgl extensions.
 HOST_STDCALL(opengl32, wglGetProcAddress, 4) {
     const char *name = ARG_STR(0);
     ret_i32(c, name && !strncmp(name, "gl", 2) ? gl_proc_address(name) : 0);

@@ -1,6 +1,3 @@
-// procs.swift: small process/file helpers for the engine's build-time code generators and the build
-// orchestration (clang invocations, sdl2-config, xcrun, make, rsync). Mirrors the subprocess calls the
-// Python pipeline makes; errors exit like sys.exit does (message on stderr, status 1).
 import Foundation
 
 struct ProcRun: Equatable {
@@ -46,13 +43,10 @@ func writeTextFile(_ path: String, _ text: String) {
     catch { fail("cannot write \(path): \(error.localizedDescription)") }
 }
 
-/// " ".join(s.split()) — collapse every whitespace run to a single space.
 func normWS(_ s: String) -> String { s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ") }
 
-/// t.replace("*", " * ") then collapse — the bridge generators' type formatting.
 func normStars(_ s: String) -> String { normWS(s.replacingOccurrences(of: "*", with: " * ")) }
 
-/// All capture groups of the first match (nil groups as nil), or nil if no match.
 func nsGroups(_ re: NSRegularExpression, _ s: String) -> [String?]? {
     let r = NSRange(s.startIndex..., in: s)
     guard let m = re.firstMatch(in: s, range: r) else { return nil }

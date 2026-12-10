@@ -1,6 +1,3 @@
-// MSVCR120's Concurrency Runtime (ConcRT) synchronisation classes, implemented natively (HLE). Each
-// object keeps a host sync object id (sync.h) in its first 4 bytes; the rest of its guest layout is
-// unused. All methods are thiscall (`this` in ecx).
 #include <sched.h>
 #include <unistd.h>
 
@@ -13,7 +10,6 @@ static Sync *obj(uint32_t this) { return sync_get(rd32(this)); }
 static void obj_init(CPU *c) { wr32(c->ecx, sync_new()); ret_i32(c, c->ecx); }
 static void obj_free(CPU *c) { sync_free(rd32(c->ecx)); wr32(c->ecx, 0); }
 
-// critical_section, _NonReentrantPPLLock and _ReentrantPPLLock are all a (recursive) host mutex.
 #define LOCK_CLASS(id, cls)                                                                           \
     HOST(msvcr120, id##_ctor, "??0" cls "@@QAE@XZ", 0) { obj_init(c); }                               \
     HOST(msvcr120, id##_scoped_ctor, "??0_Scoped_lock@" cls "@@QAE@AAV123@@Z", 4) {                   \
@@ -46,7 +42,6 @@ HOST(msvcr120, cs_try_lock_for, "?try_lock_for@critical_section@Concurrency@@QAE
     ret_i32(c, ok);
 }
 
-// _SpinLock(volatile long &flag): holds the flag at 1 for its lifetime.
 HOST(msvcr120, spinlock_ctor, "??0_SpinLock@details@Concurrency@@QAE@ACJ@Z", 4) {
     wr32(c->ecx, ARG(0));
     for (uint32_t zero = 0; !__atomic_compare_exchange_n((uint32_t *)P(ARG(0)), &zero, 1, 0, __ATOMIC_ACQUIRE,
@@ -58,7 +53,6 @@ HOST(msvcr120, spinlock_dtor, "??1_SpinLock@details@Concurrency@@QAE@XZ", 0) {
     __atomic_store_n((uint32_t *)P(rd32(c->ecx)), 0, __ATOMIC_RELEASE);
 }
 
-// event: manual reset, initially unset. wait returns 0, or COOPERATIVE_WAIT_TIMEOUT.
 HOST(msvcr120, event_ctor, "??0event@Concurrency@@QAE@XZ", 0) { obj_init(c); }
 HOST(msvcr120, event_dtor, "??1event@Concurrency@@QAE@XZ", 0) { obj_free(c); }
 HOST(msvcr120, event_set, "?set@event@Concurrency@@QAEXXZ", 0) {
@@ -83,7 +77,6 @@ HOST(msvcr120, event_wait, "?wait@event@Concurrency@@QAEII@Z", 4) {  // (ms)
     ret_i32(c, ok ? 0 : 0xffffffffu);
 }
 
-// _Condition_variable, used with a critical_section.
 #define CV "_Condition_variable@details@Concurrency@@"
 HOST(msvcr120, cv_ctor, "??0" CV "QAE@XZ", 0) { obj_init(c); }
 HOST(msvcr120, cv_dtor, "??1" CV "QAE@XZ", 0) { obj_free(c); }
@@ -102,13 +95,11 @@ HOST(msvcr120, cv_notify_all, "?notify_all@" CV "QAEXXZ", 0) {
     pthread_cond_broadcast(&obj(c->ecx)->cv);
 }
 
-// Scheduler queries and yields.
 static uint32_t ncpu(void) { return sched_ncpu(); }
 HOST(msvcr120, get_concurrency, "?_GetConcurrency@details@Concurrency@@YAIXZ", 0) { ret_i32(c, ncpu()); }
 HOST(msvcr120, num_vprocs, "?GetNumberOfVirtualProcessors@CurrentScheduler@Concurrency@@SAIXZ", 0) {
     ret_i32(c, ncpu());
 }
-// No thread is attached to a ConcRT scheduler: the id is -1 (spin-waits then yield with msvcp _Thrd_yield).
 HOST(msvcr120, current_scheduler_id, "?_Id@_CurrentScheduler@details@Concurrency@@SAIXZ", 0) {
     if (joblog_on) joblog_poll(c);
     ret_i32(c, 0xffffffff);

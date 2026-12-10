@@ -1,6 +1,3 @@
-// The NoitaForge icon, drawn: one orange anvil on clean Noita-purple. No wand, no stars, no
-// triangle -- the mark is the forge and nothing else. Run: swift tools/make_icon_art.swift ->
-// assets/icon-source.png, then tools/make_icon.sh derives the .icns set. Reproducible by design.
 import AppKit
 import Foundation
 
@@ -14,7 +11,6 @@ NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 let ctx = NSGraphicsContext.current!.cgContext
 let cs = CGColorSpaceCreateDeviceRGB()
 
-// The card: Noita-purple, a hair of depth so it is not paper-flat, nothing else.
 let card = NSBezierPath(roundedRect: NSRect(x: 0, y: 0, width: S, height: S), xRadius: 224, yRadius: 224)
 card.addClip()
 let sky = CGGradient(colorsSpace: cs,
@@ -24,7 +20,6 @@ let sky = CGGradient(colorsSpace: cs,
 ctx.drawRadialGradient(sky, startCenter: CGPoint(x: 512, y: 640), startRadius: 0,
                        endCenter: CGPoint(x: 512, y: 512), endRadius: 1000, options: [])
 
-// The mark: a horned anvil in forge-orange, the only thing on the card.
 let anvil = NSBezierPath()
 let pts: [NSPoint] = [
     P(288, 552), P(348, 576), P(676, 576), P(736, 552), P(696, 514),
@@ -32,7 +27,6 @@ let pts: [NSPoint] = [
     P(400, 312), P(400, 358), P(476, 396), P(476, 462), P(440, 514),
     P(328, 514),
 ]
-// Scale the mark up: at 16 px the silhouette still has to read.
 let grown = pts.map { P(512 + ($0.x - 512) * 1.45, 460 + ($0.y - 460) * 1.45) }
 anvil.move(to: grown[0])
 for q in grown.dropFirst() { anvil.line(to: q) }

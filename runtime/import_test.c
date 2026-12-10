@@ -1,7 +1,3 @@
-// Import thunk test (built and run by tools/importtest.py). Binds noita.exe's IAT to host thunks, then
-// runs lifted `call [slot]` / `jmp [slot]` instructions against fake host implementations.
-//   import_test <image.bin>            run the checks
-//   import_test <image.bin> unimpl     call an import with no implementation (must exit 4)
 #include <stdio.h>
 #include <string.h>
 
@@ -18,14 +14,12 @@ enum { STACK_TOP = 0x100000, CALLER_RET = 0x0badf000 };
 static uint32_t seen_ret, seen_arg;
 static int calls;
 
-// Fake KERNEL32!GetCurrentProcessId: stdcall, no args.
 static void fake_pid(CPU *c) {
     calls++;
     seen_ret = rd32(c->esp);
     c->eax = 0x12345678;
     c->esp += 4;
 }
-// Fake KERNEL32!QueryPerformanceCounter: stdcall, one arg.
 static void fake_sleep(CPU *c) {
     calls++;
     seen_ret = rd32(c->esp);
@@ -69,7 +63,6 @@ int main(int argc, char **argv) {
     CHECK("call: eax", c.eax, 0x12345678);
     CHECK("call: esp", c.esp, STACK_TOP + 4);
 
-    // Tail jump: the host function sees the caller's return address and argument.
     c.esp = STACK_TOP - 8;
     wr32(c.esp, CALLER_RET);
     wr32(c.esp + 4, 250);
@@ -80,7 +73,6 @@ int main(int argc, char **argv) {
     CHECK("jmp: eax", c.eax, 0xdead);
     CHECK("jmp: esp", c.esp, STACK_TOP);
 
-    // guest_call on a thunk address directly (e.g. a function pointer taken from the IAT).
     c.esp = STACK_TOP - 4;
     wr32(c.esp, CALLER_RET);
     guest_call(&c, t);

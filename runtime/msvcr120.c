@@ -1,4 +1,3 @@
-// MSVCR120 implemented natively (HLE). Memory allocation is backed by the guest heap (heap.c).
 #include "msvcr120.h"
 
 #include <pthread.h>
@@ -34,7 +33,6 @@ HOST_CDECL(msvcr120, _realloc_crt) { ret_i32(c, crt_realloc(ARG(0), ARG(1))); }
 HOST_CDECL(msvcr120, _aligned_malloc) { ret_i32(c, heap_aligned_alloc(ARG(0), ARG(1))); }
 HOST_CDECL(msvcr120, _aligned_free) { heap_aligned_free(ARG(0)); }
 
-// operator new would throw std::bad_alloc; with no guest exceptions yet, running out is fatal.
 static uint32_t op_new(uint32_t size) {
     uint32_t p = heap_alloc(size);
     if (!p) { fprintf(stderr, "operator new(%u): out of guest heap\n", size); exit(6); }
@@ -47,9 +45,6 @@ HOST(msvcr120, op_delete_array, "??_V@YAXPAX@Z", 0) { heap_free(ARG(0)); }
 HOST(msvcr120, concrt_alloc, "?Alloc@Concurrency@@YAPAXI@Z", 0) { ret_i32(c, op_new(ARG(0))); }
 HOST(msvcr120, concrt_free, "?Free@Concurrency@@YAXPAX@Z", 0) { heap_free(ARG(0)); }
 
-// setjmp/longjmp (libpng/libjpeg-style error paths). _setjmp3(buf, count, ...) fills the MSVC _JUMP_BUFFER
-// (Ebp, Ebx, Edi, Esi, Esp, Eip, Registration, TryLevel, Cookie "VC20") and returns 0. Resuming at the
-// setjmp from a longjmp needs lifter support (the setjmp caller's host frame), so longjmp exits for now.
 HOST_CDECL(msvcr120, _setjmp3) {
     uint32_t b = ARG(0);
     uint32_t v[9] = {c->ebp, c->ebx, c->edi, c->esi, argp, rd32(argp - 4), rd32(c->fs_base + TEB_EXCEPTION_LIST),
@@ -63,14 +58,10 @@ HOST_CDECL(msvcr120, longjmp) {
     exit(11);
 }
 
-// CRT startup (crtexe.c/crt0dat.c): the command line, the initializer tables and the exit path.
-// Data imports (_acmdln, _fmode, _commode) live in their thunk's 16 bytes of guest memory: the IAT slot
-// holds the thunk address, which guest code dereferences as the variable's address.
 #define MSVCR "MSVCR120.dll"
 static uint32_t ARGC, ARGV, ENVP, CMDLINE_W;
 
 void crt_init(int argc, char **argv) {
-    // argv[0] is this launcher; the game sees itself as noita.exe.
     size_t len = 12;
     for (int i = 1; i < argc; i++) len += strlen(argv[i]) + 3;
     char *cmdline = malloc(len);
@@ -95,11 +86,9 @@ void crt_init(int argc, char **argv) {
     wr32(rt_thunk(MSVCR, "_commode"), 0);
 }
 
-// KERNEL32's view of the same command line (SDL2main's WinMain parses it into SDL_main's argv).
 HOST_STDCALL(kernel32, GetCommandLineA, 0) { ret_i32(c, rd32(rt_thunk(MSVCR, "_acmdln"))); }
 HOST_STDCALL(kernel32, GetCommandLineW, 0) { ret_i32(c, CMDLINE_W); }
 
-// (int *argc, char ***argv, char ***envp, int dowildcard, _startupinfo *)
 HOST_CDECL(msvcr120, __getmainargs) {
     wr32(ARG(0), ARGC);
     wr32(ARG(1), ARGV);
@@ -114,12 +103,10 @@ HOST_CDECL(msvcr120, __crtGetShowWindowMode) { ret_i32(c, 10); }  // SW_SHOWDEFA
 HOST_CDECL(msvcr120, _configthreadlocale) { ret_i32(c, 2); }  // previous mode: _DISABLE_PER_THREAD_LOCALE
 HOST_CDECL(msvcr120, _ismbblead) { ret_i32(c, 0); }  // the "C" locale's code page has no lead bytes
 
-// _initterm(begin, end): call each non-null void (*)(void) in [begin, end).
 HOST_CDECL(msvcr120, _initterm) {
     for (uint32_t p = ARG(0); p < ARG(1); p += 4)
         if (rd32(p)) call_guest(c, rd32(p), 0, NULL);
 }
-// _initterm_e(begin, end): the same with int (*)(void), stopping at the first non-zero result.
 HOST_CDECL(msvcr120, _initterm_e) {
     uint32_t r = 0;
     for (uint32_t p = ARG(0); p < ARG(1) && !r; p += 4)
@@ -127,10 +114,6 @@ HOST_CDECL(msvcr120, _initterm_e) {
     ret_i32(c, r);
 }
 
-// _controlfp_s(unsigned *current, unsigned value, unsigned mask). The CRT's abstract control word maps
-// onto the x87 control word: exception masks, precision (_MCW_PC) and rounding (_MCW_RC). The runtime
-// models x87 arithmetic in double precision and SSE with host defaults, so only the rounding mode takes
-// effect; the rest is kept so it reads back. Denormal control (_MCW_DN) is not kept.
 enum { MCW_EM = 0x8001f, MCW_RC = 0x300, MCW_PC = 0x30000 };
 static const struct { uint32_t crt, x87; } FP_BITS[] = {
     {0x10, 0x01}, {0x80000, 0x02}, {0x08, 0x04}, {0x04, 0x08}, {0x02, 0x10}, {0x01, 0x20},  // masks
@@ -155,7 +138,6 @@ HOST_CDECL(msvcr120, _controlfp_s) {
     ret_i32(c, 0);
 }
 
-// CRT locks (_lock(n)/_unlock(n)), recursive like Windows critical sections.
 enum { NLOCKS = 64 };
 static pthread_mutex_t LOCKS[NLOCKS];
 __attribute__((constructor)) static void init_locks(void) {
@@ -171,8 +153,6 @@ static pthread_mutex_t *crt_lock(uint32_t n) {
 HOST_CDECL(msvcr120, _lock) { pthread_mutex_lock(crt_lock(ARG(0))); }
 HOST_CDECL(msvcr120, _unlock) { pthread_mutex_unlock(crt_lock(ARG(0))); }
 
-// Exit handlers: the CRT's own table (_onexit, which the exe's atexit uses), run by exit/_cexit, last
-// registered first.
 enum { MAX_ONEXIT = 1024 };
 static uint32_t ONEXIT[MAX_ONEXIT];
 static int NONEXIT;
@@ -209,8 +189,6 @@ HOST_CDECL(msvcr120, _amsg_exit) {  // fatal CRT runtime error _RT_<n>
     _Exit(255);
 }
 
-// __dllonexit(func, &begin, &end): append func to a DLL's own exit table, a guest heap block whose
-// (encoded) bounds the DLL keeps; its DllMain runs the table on DLL_PROCESS_DETACH.
 HOST_CDECL(msvcr120, __dllonexit) {
     uint32_t f = ARG(0), pbegin = ARG(1), pend = ARG(2);
     pthread_mutex_lock(&ONEXIT_LOCK);
@@ -229,10 +207,8 @@ HOST_CDECL(msvcr120, __dllonexit) {
     ret_i32(c, f);
 }
 
-// (CRITICAL_SECTION *, spin count, flags): the CRT's wrapper for InitializeCriticalSectionEx.
 HOST_CDECL(msvcr120, __crtInitializeCriticalSectionEx) { cs_init(ARG(0)); ret_i32(c, 1); }
 
-// type_info (thiscall: `this` in ecx): { vftable, cached undecorated name, decorated name ".?AV..." }.
 HOST(msvcr120, type_info_name, "?name@type_info@@QBEPBDPAU__type_info_node@@@Z", 4) {
     uint32_t ti = c->ecx, cached = rd32(ti + 4);
     if (!cached) {  // undecorated once, then kept for the life of the process
@@ -254,11 +230,6 @@ HOST(msvcr120, type_info_ne, "??9type_info@@QBE_NABV0@@Z", 4) {
 }
 HOST(msvcr120, type_info_dtor, "??1type_info@@UAE@XZ", 0) {}  // cached names are never freed
 
-// RTTI (x86 layout). An object's vftable[-1] is its CompleteObjectLocator {signature, offset of this
-// vftable in the complete object, constructor displacement offset, TypeDescriptor *, ClassHierarchyDescriptor *};
-// the hierarchy is {signature, attributes, number of bases, BaseClassDescriptor *[]}, and each base is
-// {TypeDescriptor *, contained bases, PMD {mdisp, pdisp, vdisp}, attributes}. TypeDescriptors are
-// compared by address, then by decorated name (+8), as the CRT does.
 enum { CHD_MULTINH = 1, CHD_VIRTINH = 2, BCD_NOTVISIBLE = 1, BCD_AMBIGUOUS = 2 };
 
 static uint32_t rtti_col(uint32_t obj) { return rd32(rd32(obj) - 4); }
@@ -276,10 +247,6 @@ static uint32_t rtti_pmd_offset(uint32_t complete, uint32_t bcd) {  // PMDtoOffs
     return off + mdisp;
 }
 
-// __RTDynamicCast(inptr, VfDelta, SrcType, TargetType, isReference). The target must be a public,
-// unambiguous base of the complete object (or the complete type itself). For multiple and virtual
-// inheritance this takes the first such base, without the CRT's check that the source subobject can
-// reach it; a failed reference cast (std::bad_cast) exits, as exceptions are unsupported.
 HOST_CDECL(msvcr120, __RTDynamicCast) {
     uint32_t in = ARG(0), target = ARG(3), result = 0;
     if (!in) return ret_i32(c, 0);
@@ -297,14 +264,12 @@ HOST_CDECL(msvcr120, __RTDynamicCast) {
     ret_i32(c, result);
 }
 
-// __RTtypeid(inptr): the complete object's TypeDescriptor (typeid of a polymorphic object).
 HOST_CDECL(msvcr120, __RTtypeid) {
     if (!ARG(0)) { fprintf(stderr, "__RTtypeid: NULL (std::bad_typeid; exceptions unsupported)\n"); exit(7); }
     ret_i32(c, rd32(rtti_col(ARG(0)) + 12));
 }
 HOST_CDECL(msvcr120, __clean_type_info_names_internal) {}
 
-// Sleep(ms), for msvcp120's thread::sleep_* and _Thrd_yield (Sleep(0), the game's job wait loop).
 HOST_CDECL(msvcr120, __crtSleep) {
     uint64_t t0 = joblog_on ? joblog_now() : 0;
     if (ARG(0)) usleep(ARG(0) * 1000);
@@ -313,7 +278,6 @@ HOST_CDECL(msvcr120, __crtSleep) {
 }
 HOST_CDECL(msvcr120, _errno) { ret_i32(c, c->fs_base + TEB_CRT_ERRNO); }
 
-// Time.
 HOST_CDECL(msvcr120, _time64) {
     int64_t t = time(NULL);
     if (ARG(0)) wr64(ARG(0), (uint64_t)t);
@@ -333,7 +297,6 @@ HOST_CDECL(msvcr120, _localtime64) {
     wr_tm(TM, &tm);
     ret_i32(c, TM);
 }
-// strftime(buf, size, fmt, tm) in the "C" locale: the game names timestamped files with "%y%m%d-%H%M%S".
 HOST_CDECL(msvcr120, strftime) {
     uint32_t g = ARG(3);
     struct tm t = {.tm_sec = rd32(g), .tm_min = rd32(g + 4), .tm_hour = rd32(g + 8), .tm_mday = rd32(g + 12),
@@ -346,11 +309,8 @@ HOST_CDECL(msvcr120, strftime) {
     ret_i32(c, n);
 }
 
-// Exceptions: none are ever in flight (guest C++ exceptions aren't supported yet).
 HOST_CDECL(msvcr120, __uncaught_exception) { ret_i32(c, 0); }
 
-// std::exception_ptr is a shared_ptr (8 bytes: object, control block). With no guest exceptions, every
-// exception_ptr is null; make_exception_ptr (__ExceptionPtrCopyException) and rethrow stay unimplemented.
 HOST(msvcr120, eptr_create, "?__ExceptionPtrCreate@@YAXPAX@Z", 0) { wr64(ARG(0), 0); }
 HOST(msvcr120, eptr_destroy, "?__ExceptionPtrDestroy@@YAXPAX@Z", 0) {}
 HOST(msvcr120, eptr_copy, "?__ExceptionPtrCopy@@YAXPAXPBX@Z", 0) { wr64(ARG(0), rd64(ARG(1))); }

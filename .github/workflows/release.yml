@@ -1,15 +1,13 @@
 name: release
-# Tag-driven release of the setup app. The bundle carries no derived runtime (lifted game code
-# cannot ship); the wizard builds it on the user's machine. Mechanics: docs/RELEASE.md.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 permissions:
-  contents: write # the default token could read but not create releases
+  contents: write
 jobs:
   dmg:
-    runs-on: macos-26 # needs the 26 SDK: the setup window uses .glassEffect
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
         with:
@@ -30,7 +28,7 @@ jobs:
           files: build/NoitaForge-setup.dmg
       - name: refresh the Homebrew tap
         if: startsWith(github.ref, 'refs/tags/')
-        continue-on-error: true # a wrong token must not sink a shipped release
+        continue-on-error: true
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: bash tools/update_tap.sh build/NoitaForge-setup.dmg

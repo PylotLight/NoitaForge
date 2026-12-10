@@ -1,9 +1,3 @@
-// main.swift: the native engine's command line. Every subcommand is also a readable step of the
-// pipeline; the Python tools/ remain the reference implementation the engine is parity-checked
-// against (tools/engine_parity.sh).
-//   engine discover <mod>            discovery + native cache (build/<mod>/discover.json)
-//   engine dump-insns <mod>          parity dump: insns, calls, jump tables, unresolved, imports
-//   engine build <mods...>           the full build (later subcommand; see tools/build_all.py)
 import Foundation
 import CommonCrypto
 
@@ -56,7 +50,6 @@ func loadOrDiscover(_ mod: String, _ dis: Dis) -> Disc {
         return d
     }
     let (disc, _, _) = discover(mod, dis)
-    // cache for the next run
     var obj: [String: Any] = ["mod": mod]
     obj["insns"] = Dictionary(uniqueKeysWithValues: disc.insns.map { (String($0.key), [$0.value.size, $0.value.mn, $0.value.op]) })
     obj["calls"] = disc.calls.map { NSNumber(value: $0) }
@@ -138,19 +131,13 @@ func regsumSave(_ mod: String, _ extern: [String: RegsumSummary], _ sums: [Strin
     }
 }
 
-// Facts for every liftable start (sync "full", like build_all's pool initializer), then the solve.
 func computeRegsum(_ mod: String, _ dis: Dis) -> [String: RegsumSummary] {
     let extern = externSummaries(mod, dis, cache: [:])
     let prog = Program(mod, dis)
     prog.syncOverride = "full"
-    // Warm the memory-ordering cache on the calling thread first: the lifts below run across all
-    // cores and isOrdered would otherwise lazily fill it from several at once.
     _ = prog.isOrdered(prog.tLo)
     let starts = startsOf(prog)
     var facts = [UInt32: RegsumFacts](minimumCapacity: starts.count)
-    // Each lift reads only its own body and writes only its own facts, so the pass runs across
-    // all cores (workers decode through their own capstone handle); the solve is the only
-    // sequential step left.
     let lock = NSLock()
     DispatchQueue.concurrentPerform(iterations: starts.count) { i in
         let lf = FnLifter(prog, starts[i])
@@ -221,7 +208,6 @@ case "dump-lift":
     }
     FileHandle.standardOutput.write(out.data(using: .utf8)!)
 case "dump-req":
-    // dump-req <mod> <addr> : required() esp offsets for one function's facts (parity debug)
     let mod = args.count > 2 ? args[2] : "noita"
     let a = UInt32(args.count > 3 ? args[3] : "0", radix: 16) ?? 0
     let extern = externSummaries(mod, dis, cache: [:])
@@ -249,7 +235,6 @@ case "gen-sdl":
 case "gen-gl":
     genGlMain()
 case "dump-facts":
-    // dump-facts <mod> <addr>... : the abstract ops the facts pass produced, in Python-tuple form
     let mod = args.count > 2 ? args[2] : "noita"
     let prog = Program(mod, dis)
     prog.syncOverride = "full"

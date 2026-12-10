@@ -1,5 +1,3 @@
-// WININET, offline: opening a session fails (ERROR_INTERNET_NAME_NOT_RESOLVED), so the game never gets a
-// handle to pass to the rest, which fail too.
 #include "host.h"
 #include "proc.h"
 

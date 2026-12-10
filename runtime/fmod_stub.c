@@ -1,14 +1,3 @@
-// The silent FMOD backend (NOITAFORGE_AUDIO=stub, or when the macOS FMOD dylibs aren't installed): a stand-in
-// for the part of the FMOD C API the bridge (fmod.c) calls. Every call succeeds and nothing plays; the only
-// data is what the game reads back:
-//   - Objects are host allocations. The system, core system and master channel group are made once per
-//     create; banks, buses and event descriptions once per path (the game keys maps by description handle).
-//   - getVersion reports 2.01.05: the game rejects anything older (0x47a738).
-//   - Banks hold no events: getEventCount gives 0, so the game skips getEventList (0x47c177).
-//   - getUserProperty gives FMOD_ERR_EVENT_NOTFOUND, which the game treats as "no such property"
-//     (0x47ba60, 0x47bfb4).
-//   - An instance never starts or stops, so the game never releases it from its STOPPED callback. Releasing
-//     one destroys it at once, with the DESTROYED callback the bridge needs to retire its handle.
 #include <os/lock.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,7 +27,6 @@ static Obj *obj_new(int kind, const char *name) {
     return o;
 }
 
-// Named objects (banks, buses, event descriptions), one per (kind, path), kept for the process lifetime.
 static Obj *named(int kind, const char *name) {
     if (!name) name = "";
     uint32_t hash = kind;

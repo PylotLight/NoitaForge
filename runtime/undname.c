@@ -1,9 +1,3 @@
-// MSVC type name undecoration, as type_info::name does it (__unDName with UNDNAME_TYPE_ONLY): RTTI names
-// like ".?AV?$vector@HV?$allocator@H@std@@@std@@" become "class std::vector<int,class std::allocator<int> >".
-// Covers what RTTI names use: classes/structs/unions/enums, namespaces (including anonymous ones),
-// templates with type and integer arguments, name backreferences, builtin types, pointers, references,
-// cv-qualifiers and function (pointer) types. Local classes (named inside a function) and pointers to
-// members are not supported: undname fails and type_info::name falls back to the decorated name.
 #include "undname.h"
 
 #include <stdarg.h>
@@ -167,8 +161,6 @@ static char *params(Dm *d) {  // function parameter list, through its terminator
     return out;
 }
 
-// Function type after the '6': calling convention, return type, parameters, 'Z' (throw spec).
-// `inner` goes where a declarator would: "*" for a pointer, "" for a plain function type.
 static char *function(Dm *d, const char *inner) {
     const char *cc = callconv(*d->s++);
     if (!cc) return fail(d);

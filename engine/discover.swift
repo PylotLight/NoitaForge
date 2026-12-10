@@ -1,10 +1,6 @@
-// discover.swift: recursive-descent code discovery over one module (port of tools/discover.py).
-// Seeds: the entry point, exports in .text, every relocation whose target lies in .text, and every
-// direct call target found along the way. Jump tables are walked through their relocation entries.
 import Foundation
 import capstone
 
-// capstone's C strings are fixed-size char arrays; Swift sees them as tuples of CChar.
 func fixedStr<V>(_ v: V, _ max: Int = 160) -> String {
     var out = ""
     withUnsafeBytes(of: v) { buf in
@@ -16,7 +12,6 @@ func fixedStr<V>(_ v: V, _ max: Int = 160) -> String {
     }
     return out
 }
-// cs_x86.operands is a fixed 8-element array: a tuple in Swift, so index it through its bytes.
 func xop(_ d: cs_x86, _ k: Int) -> cs_x86_op {
     withUnsafeBytes(of: d.operands) { $0.load(fromByteOffset: k * MemoryLayout<cs_x86_op>.stride, as: cs_x86_op.self) }
 }
@@ -28,7 +23,6 @@ func firstBytes<V>(_ v: V, _ n: Int) -> [UInt8] {
     return out
 }
 
-// Mnemonics that compiled 32-bit user code never contains; seeing one means we are decoding data.
 let junkMn: Set<String> = ["in", "out", "insb", "insw", "insd", "outsb", "outsw", "outsd", "arpl", "bound", "les", "lds",
                            "retf", "iretd", "hlt", "into", "int1", "salc", "aam", "aad", "daa", "das", "aaa", "aas",
                            "lcall", "ljmp", "cli", "sti", "pushal", "popal", "popaw", "pushaw", "xlatb", "loope", "loopne",
@@ -53,8 +47,6 @@ final class Dis {
         h = hh
         cs_option(h, CS_OPT_DETAIL, 3)  // CS_OPT_ON
     }
-    // One instruction at addr from a 16-byte window, as Python's md.disasm(..., 1) gives it.
-    // Caller owns the result: cs_free(ptr, 1).
     func one(_ img: Image, _ addr: UInt32) -> UnsafeMutablePointer<cs_insn>? {
         let bytes = img.read(addr, 16)
         guard bytes.count >= 4 else { return nil }
@@ -74,8 +66,6 @@ func discover(_ mod: String, _ dis: Dis) -> (Disc, Image, (UInt32, UInt32)) {
     let (tLo, tHi) = img.section(".text")!
     let relocSiteSet = Set(img.relocs)
 
-    // textPtrs in relocation order: pe.py's dict iterates in insertion order and that order
-    // leaks into plausible()'s "already decoded" check, so the engine must walk the same order.
     var textPtrs: [(site: UInt32, v: UInt32)] = []
     var textPtrSet: [UInt32: UInt32] = [:]
     for site in img.relocs {
@@ -84,8 +74,6 @@ func discover(_ mod: String, _ dis: Dis) -> (Disc, Image, (UInt32, UInt32)) {
     }
     let ptrTargets = Set(textPtrSet.values)
 
-    // Some DLLs (msvcp120) merge .rdata into .text, so pointer seeds may point at data: weak seeds
-    // must look like code there.
     var merged = false
     for d in img.dirs.prefix(11) where d.size != 0 {
         let va = img.base + d.rva

@@ -1,7 +1,3 @@
-// tools/launcher.swift -- the native trampoline every bundle ships: MacOS/NoitaForge in the
-// setup bundle, MacOS/Noita inside the installed game app. One binary, two bundles: it decides
-// setup-vs-play, resolves the game dir (env -> pointer file -> default), keeps the display
-// awake, and rotates the launch log. No bash anywhere, and no name that can resolve to itself.
 import Foundation
 
 func absoluteExecutablePath() -> String {
@@ -30,8 +26,6 @@ if D.isEmpty { D = (try? String(contentsOfFile: C + "/Resources/baked-game-dir",
 if D.isEmpty { D = pointer() }
 if D.isEmpty { D = home + "/Library/Application Support/noitaforge/game" }
 
-// Packaging can bake defaults into the bundle as data (never a script): the install it was
-// built from (baked-game-dir, read below) and env like NOITAFORGE_FPS for telemetry bundles.
 if let baked = try? String(contentsOfFile: C + "/Resources/baked-env", encoding: .utf8) {
     for line in baked.split(separator: "\n") {
         let kv = line.split(separator: "=", maxSplits: 1)
@@ -45,9 +39,6 @@ func alert(_ title: String, _ message: String) {
 }
 
 if fm.isExecutableFile(atPath: SETUP) {
-    // The setup bundle is the control center, not a game shortcut: the window shows setup
-    // status -- and the Play button once everything is done -- instead of jumping straight
-    // into the game. The game itself lives in ~/Applications/Noita.app.
     setenv("NOITAFORGE_PIPELINE", C + "/Resources/pipeline", 1)
     let p = Process()
     p.executableURL = URL(fileURLWithPath: SETUP)
@@ -64,8 +55,6 @@ if !fm.isExecutableFile(atPath: BIN) || !fm.fileExists(atPath: D + "/noita.exe")
     exit(1)
 }
 
-// Play. Optional extras the runtime finds by env: FMOD and Steamworks dylibs, when the bundle
-// carries them (the runtime also looks relative to the binary; the env wins either way).
 if fm.fileExists(atPath: C + "/Frameworks/libfmodstudio.dylib"), env["NOITAFORGE_FMOD"] == nil {
     setenv("NOITAFORGE_FMOD", C + "/Frameworks", 1)
 }

@@ -1,11 +1,3 @@
-// Guest process environment test (built and run by tools/check.sh): the guest heap directly, from many
-// host threads, and through the MSVCR120/KERNEL32 imports; then the PEB, main-thread TEB, stack and
-// static TLS set up for noita.exe; then the CRT startup imports (command line, initializer tables,
-// exit handlers, _controlfp_s) and the KERNEL32 identity/time imports it calls; then the imports the C++
-// static initializers use (memory/string/locale/stdio/printf/math/type_info/ConcRT/critical sections/
-// __dllonexit/paths), binding the exe's MSVCP120 imports to the recompiled msvcp120.dll's exports, and the
-// command line and SDL2 helpers SDL2main's WinMain uses; then the imports SDL_main uses up to its window.
-//   env_test <noita image.bin> <msvcp120.dll>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -23,8 +15,6 @@
 #include "msvcr120.h"
 #include "proc.h"
 
-// "Recompiled" guest functions for the initializer tables and exit handlers: each appends its tag to
-// CALLS and returns (cdecl, no args) 0, except G_SEVEN which returns 7.
 enum { G_A = 0x300000, G_B = 0x300010, G_SEVEN = 0x300020 };
 static char CALLS[16];
 static void guest_log(CPU *c, char tag, uint32_t r) {
@@ -35,8 +25,6 @@ static void guest_log(CPU *c, char tag, uint32_t r) {
 static void F_a(CPU *c) { guest_log(c, 'a', 0); }
 static void F_b(CPU *c) { guest_log(c, 'b', 0); }
 static void F_seven(CPU *c) { guest_log(c, '7', 7); }
-// Thread start routines (unsigned __stdcall start(void *arg)): G_THREAD records its thread id and returns
-// arg + 1; G_ENDTHREAD calls _endthreadex(3 * arg) instead of returning.
 enum { G_THREAD = 0x300030, G_ENDTHREAD = 0x300040 };
 static uint32_t THREAD_SEEN;
 static void F_thread(CPU *c) {
@@ -66,8 +54,6 @@ static int fails;
 
 static int in_heap(uint32_t p, uint32_t n) { return p >= HEAP_LO && p + n <= HEAP_HI && p + n >= p; }
 
-// Each thread keeps up to LIVE_MAX blocks filled with a per-block byte and checks them on free, so any
-// overlap between blocks (from a race or an allocator bug) shows up as corruption.
 static void *hammer(void *arg) {
     uint32_t seed = (uint32_t)(uintptr_t)arg * 2654435761u + 1, live[LIVE_MAX] = {0}, len[LIVE_MAX];
     long bad = 0;
@@ -94,7 +80,6 @@ static void *hammer(void *arg) {
     return (void *)bad;
 }
 
-// Guest-side call of dll!name with 4-byte args; returns esp after the call (before any caller cleanup).
 static uint32_t call(CPU *c, const char *dll, const char *name, int n, const uint32_t *args) {
     uint32_t top = c->esp;
     for (int i = n - 1; i >= 0; i--) { c->esp -= 4; wr32(c->esp, args[i]); }
@@ -122,7 +107,6 @@ static uint32_t gws(const char *s) {
 }
 static int gstreq(uint32_t p, const char *s) { return p && !strcmp((char *)P(p), s); }
 
-// A thiscall method: `this` in ecx.
 static uint32_t method(CPU *c, uint32_t this, const char *name, int n, const uint32_t *args) {
     c->ecx = this;
     call(c, "MSVCR120.dll", name, n, args);
@@ -131,7 +115,6 @@ static uint32_t method(CPU *c, uint32_t this, const char *name, int n, const uin
 
 #define ST_OF(c, i) (c).st[((c).st_top + (i)) & 7]
 
-// Try to take a lock from another host thread (as guest thread c2), releasing it again on success.
 typedef struct { CPU *c; uint32_t obj; int concrt; uint32_t r; } TryArgs;
 static void *try_other_thread(void *p) {
     TryArgs *a = p;
@@ -155,7 +138,6 @@ static uint32_t on_other_thread(CPU *c2, uint32_t obj, int concrt) {
 
 static void initializer_imports(CPU *cp, CPU *c2) {
     CPU c = *cp;  // the CRT/K32 macros use a local `c`
-    // Memory, strings, conversions.
     uint32_t s1 = gs("hello world"), buf = heap_calloc(1, 256), endp = heap_alloc(4);
     CHECK("memcpy returns dest", CRT("memcpy", buf, s1, 12), buf);
     CHECK("strlen/strcmp", CRT("strlen", buf) * 10 + (CRT("strcmp", buf, s1) == 0), 111);
@@ -184,7 +166,6 @@ static void initializer_imports(CPU *cp, CPU *c2) {
           && CRT("?__ExceptionPtrToBool@@YA_NPBX@Z", ep) == 0, 1);
     CHECK("strcpy_s too small", CRT("strcpy_s", buf, 4, s1) == 34 && rd8(buf) == 0, 1);
 
-    // Locale.
     CHECK("setlocale query = C", gstreq(CRT("setlocale", 0, 0), "C"), 1);
     CHECK("setlocale other fails", CRT("setlocale", 0, gs("German")), 0);
     CHECK("localeconv decimal point", gstreq(rd32(CRT("localeconv")), "."), 1);
@@ -194,7 +175,6 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     CHECK("isdigit/isspace/toupper", (CRT("isdigit", '5') != 0) + (CRT("isspace", 'x') != 0) * 2
           + (CRT("toupper", 'q') == 'Q') * 4 + (CRT("tolower", 0xc4) == 0xc4) * 8, 13);
 
-    // printf formatting (guest varargs; doubles and __int64 take two slots).
     double pi = 3.14159265, big = 1500.0, huge = 1e20;
     int64_t i64 = -5000000000ll;
     uint32_t w = gws("wide"), ab = gs("ab"), fmtp = gs("%d|%5s|%-4x|%08.3f|%e|%I64d|%p|%S|%c|%%|%g|%s");
@@ -213,7 +193,6 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     CHECK("_vsnprintf truncated bytes", memcmp(P(buf), "hell", 4), 0);
     CHECK("sprintf_s overflow", CRT("sprintf_s", buf, 4, gs("%s"), s1) == 0xffffffff && rd8(buf) == 0, 1);
 
-    // stdio: a file round trip through a backslash path, and errno for a missing file.
     uint32_t name = gs("build\\tmp\\envtest.txt"), f = CRT("fopen", name, gs("wt"));
     CHECK("fopen write", f != 0, 1);
     CRT("fputs", gs("line1\n"), f);
@@ -235,7 +214,6 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     uint32_t iob = CRT("__iob_func");
     CHECK("__iob_func: stdout/stderr work", CRT("fflush", iob + 32) == 0 && CRT("fflush", iob + 64) == 0, 1);
 
-    // Math.
     depth = c.st_top;
     st_push(&c, 7.5);
     st_push(&c, 2.0);
@@ -249,7 +227,6 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     wrf64(d, 1.0 / 0.0);
     CHECK("_dtest inf", CRT("_dtest", d), 1);
 
-    // Time.
     uint32_t tt = heap_alloc(8);
     uint64_t now = (CRT("_time64", tt), (uint64_t)c.edx << 32 | c.eax);
     CHECK("_time64 after 2020, stored", now > 1577836800 && rd64(tt) == now, 1);
@@ -264,7 +241,6 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     CHECK("_getcwd (Z:)", gstreq(CRT("_getcwd", 0, 0), wcwd_) && wcwd_[0] == 'Z', 1);
     CHECK("_getcwd too small", CRT("_getcwd", tbuf, 2) == 0 && rd32(CRT("_errno")) == 34, 1);
 
-    // type_info: { vftable, cached name, ".?AV..." }.
     uint32_t ti = heap_calloc(1, 64), ti2 = heap_calloc(1, 64);
     strcpy((char *)P(ti + 8), ".?AV?$vector@HV?$allocator@H@std@@@std@@");
     strcpy((char *)P(ti2 + 8), ".?AUEaseIn@Back@easing@ceng@@");
@@ -276,7 +252,6 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     CHECK("type_info ==/!=", method(&c, ti, "??8type_info@@QBE_NABV0@@Z", 1, (uint32_t[]){ti}) * 2
           + method(&c, ti, "??9type_info@@QBE_NABV0@@Z", 1, (uint32_t[]){ti2}), 3);
 
-    // KERNEL32 critical sections: recursive, owner/recursion fields, exclusive across threads.
     uint32_t cs = heap_calloc(1, 24);
     K32("InitializeCriticalSection", cs);
     K32("EnterCriticalSection", cs);
@@ -291,7 +266,6 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     CRT("__crtInitializeCriticalSectionEx", cs2, 4000, 0);
     CHECK("__crtInitializeCriticalSectionEx", K32("TryEnterCriticalSection", cs2), 1);
 
-    // ConcRT: critical_section, event.
     uint32_t ccs = heap_calloc(1, 64), ev = heap_calloc(1, 64);
     method(&c, ccs, "??0critical_section@Concurrency@@QAE@XZ", 0, NULL);
     method(&c, ccs, "?lock@critical_section@Concurrency@@QAEXXZ", 0, NULL);
@@ -303,21 +277,18 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     method(&c, ev, "?set@event@Concurrency@@QAEXXZ", 0, NULL);
     CHECK("event wait after set", method(&c, ev, "?wait@event@Concurrency@@QAEII@Z", 1, (uint32_t[]){0}), 0);
 
-    // __dllonexit: a DLL's own table grows and keeps order.
     uint32_t pb = heap_calloc(1, 4), pe = heap_calloc(1, 4);
     int order = 1;
     for (uint32_t i = 1; i <= 40; i++) CRT("__dllonexit", 0x1000 * i, pb, pe);
     for (uint32_t i = 0; i < 40; i++) order &= rd32(rd32(pb) + 4 * i) == 0x1000 * (i + 1);
     CHECK("__dllonexit: 40 entries in order", order && rd32(pe) - rd32(pb) == 160, 1);
 
-    // Paths.
     uint32_t path = heap_calloc(260, 2);
     utf8_to_utf16("Z:\\a\\b", path, 260);
     call(&c, "SHLWAPI.dll", "PathAppendW", 2, (uint32_t[]){path, gws("\\..\\c\\.\\d.txt")});
     char out[600];
     utf16_to_utf8(path, out, sizeof out);
     CHECK("PathAppendW + canonicalise", c.eax == 1 && !strcmp(out, "Z:\\a\\c\\d.txt"), 1);
-    // A path with a drive or a UNC path replaces the first one (Steam's workshop install folders).
     call(&c, "SHLWAPI.dll", "PathAppendW", 2, (uint32_t[]){path, gws("Y:\\w\\mod.xml")});
     utf16_to_utf8(path, out, sizeof out);
     CHECK("PathAppendW drive path replaces", c.eax == 1 && !strcmp(out, "Y:\\w\\mod.xml"), 1);
@@ -333,28 +304,21 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     *cp = c;
 }
 
-// Binding the exe's MSVCP120 imports to the recompiled DLL's exports (by name, and by ordinal).
-// A guest string compared with a host one, UTF-16.
 static int gwstreq(uint32_t w, const char *s) {
     char u[4096];
     return w && utf16_to_utf8(w, u, sizeof u) && !strcmp(u, s);
 }
 
-// The imports SDL_main uses on the way to its window: known folders, the file system, dynamic loading,
-// system info, virtual memory, threads, RTTI casts, the offline Galaxy stub and GL without a context.
 static void sdl_main_imports(CPU *cp) {
     CPU c = *cp;
     char tmp[] = "/tmp/noitaforge_envtest.XXXXXX", p[4096], w[4096];
     CHECK("mkdtemp", mkdtemp(tmp) != NULL, 1);
     setenv("HOME", tmp, 1);  // known folders live under $HOME
 
-    // SHELL32 / ole32.
     static const uint8_t LOCAL_LOW[16] = {0xa4, 0xa1, 0x20, 0xa5, 0x80, 0x17, 0xf6, 0x4f,
                                           0xbd, 0x18, 0x16, 0x73, 0x43, 0xc5, 0xaf, 0x16};
     uint32_t guid = heap_alloc(16), out = heap_alloc(4);
     memcpy(P(guid), LOCAL_LOW, 16);
-    // The test owns its environment: an inherited NOITAFORGE_SAVE (the tools export a default)
-    // must not redirect the known folder under the fake HOME below.
     setenv("NOITAFORGE_SAVE", "", 1);
     uint32_t hr = (call(&c, "SHELL32.dll", "SHGetKnownFolderPath", 4, (uint32_t[]){guid, 0x8000, 0, out}), c.eax);
     snprintf(p, sizeof p, "%s/Library/Application Support/noitaforge/AppData/LocalLow", tmp);
@@ -366,8 +330,6 @@ static void sdl_main_imports(CPU *cp) {
     wr8(guid, 0);
     CHECK("SHGetKnownFolderPath unknown", (call(&c, "SHELL32.dll", "SHGetKnownFolderPath", 4, (uint32_t[]){guid, 0, 0, out}),
                                            c.eax == 0x80070057 && rd32(out) == 0), 1);
-    // NOITAFORGE_SAVE names the save root; the guest appends Nolla_Games_Noita to LocalLow, so a
-    // matching name resolves LocalLow to its parent, and a wrong name is ignored (loudly).
     char save2[] = "/tmp/noitaforge_save.XXXXXX";
     if (mkdtemp(save2)) {
         snprintf(p, sizeof p, "%s/Nolla_Games_Noita", save2);
@@ -392,7 +354,6 @@ static void sdl_main_imports(CPU *cp) {
     CHECK("SHCreateDirectoryExW nested", (call(&c, "SHELL32.dll", "SHCreateDirectoryExW", 3, (uint32_t[]){0, dw, 0}), c.eax), 0);
     CHECK("SHCreateDirectoryExW exists", (call(&c, "SHELL32.dll", "SHCreateDirectoryExW", 3, (uint32_t[]){0, dw, 0}), c.eax), 183);
 
-    // KERNEL32 file system, on files x.txt (5 bytes), Y.TXT and z.dat in the temp dir.
     const char *files[] = {"x.txt", "Y.TXT", "z.dat"};
     for (int i = 0; i < 3; i++) {
         snprintf(p, sizeof p, "%s/%s", tmp, files[i]);
@@ -453,14 +414,12 @@ static void sdl_main_imports(CPU *cp) {
     win_path(p, w, sizeof w);
     CHECK("CreateDirectoryA", K32("CreateDirectoryA", gs(w), 0) * 2 + K32("CreateDirectoryA", gs(w), 0), 2);
 
-    // Dynamic loading.
     uint32_t gl = K32("LoadLibraryA", gs("opengl32.dll")), u32 = K32("LoadLibraryA", gs("C:\\Windows\\USER32"));
     CHECK("LoadLibraryA HLE dlls", gl && u32 && gl != u32, 1);
     CHECK("GetProcAddress -> thunk", K32("GetProcAddress", gl, gs("glClear")), rt_thunk("opengl32.dll", "glClear"));
     CHECK("LoadLibraryA unknown", K32("LoadLibraryA", gs("nope.dll")) == 0 && K32("GetLastError") == 126, 1);
     CHECK("FreeLibrary", K32("FreeLibrary", gl), 1);
 
-    // System info and virtual memory.
     uint32_t si = heap_alloc(36);
     K32("GetSystemInfo", si);
     CHECK("GetSystemInfo page size, cpus", rd32(si + 4) == 0x1000 && rd32(si + 20) >= 1 && rd32(si + 20) <= 32, 1);
@@ -477,7 +436,6 @@ static void sdl_main_imports(CPU *cp) {
     CHECK("VirtualProtect thunk: exec-read", K32("VirtualProtect", rt_thunk("lua51.dll", "x"), 16, 0x40, old) && rd32(old) == 0x20, 1);
     CHECK("VirtualFree release", K32("VirtualFree", va, 0, 0x8000) * 2 + K32("VirtualFree", va, 0, 0x8000), 2);
 
-    // Threads and handles.
     uint32_t tid = heap_alloc(4), code = heap_alloc(4);
     uint32_t th = CRT("_beginthreadex", 0, 0, G_THREAD, 41, 4 /* CREATE_SUSPENDED */, tid);
     usleep(20000);
@@ -496,8 +454,6 @@ static void sdl_main_imports(CPU *cp) {
     CHECK("... is a thread handle", K32("GetExitCodeThread", rd32(dup), code) && rd32(code) == 259, 1);
     CHECK("CloseHandle pseudo-handles", K32("CloseHandle", rd32(dup)) + K32("CloseHandle", 0xfffffffe), 2);
 
-    // RTTI. TypeDescriptors: {vftable, spare, ".?AV<name>@@"}. Class B : A (single inheritance), and
-    // class C : A, B2 with the B2 subobject at +8 (multiple inheritance).
     uint32_t r = heap_calloc(1, 1024), tda = r, tdb = r + 32, tdc = r + 64, tdb2 = r + 96, tdx = r + 128;
     strcpy((char *)P(tda + 8), ".?AVA@@"), strcpy((char *)P(tdb + 8), ".?AVB@@");
     strcpy((char *)P(tdc + 8), ".?AVC@@"), strcpy((char *)P(tdb2 + 8), ".?AVB2@@"), strcpy((char *)P(tdx + 8), ".?AVX@@");
@@ -508,7 +464,6 @@ static void sdl_main_imports(CPU *cp) {
     for (int i = 0; i < 5; i++) wr32(arr + 4 * i, bcd + 28 * i);
     wr32(chd + 8, 2), wr32(chd + 12, arr);
     wr32(chd + 16 + 4, 1), wr32(chd + 16 + 8, 3), wr32(chd + 16 + 12, arr + 8);
-    // COLs {sig, offset, cd offset, type, chd} for B, C@0, C@8, each followed by its one-slot vftable.
     uint32_t cols[][3] = {{0, tdb, chd}, {0, tdc, chd + 16}, {8, tdc, chd + 16}};
     for (int i = 0; i < 3; i++) {
         uint32_t o = col + 32 * i;
@@ -523,10 +478,7 @@ static void sdl_main_imports(CPU *cp) {
     CHECK("dynamic_cast MI A -> B2 (cross)", CRT("__RTDynamicCast", objc, 0, tda, tdb2, 0), objc + 8);
     CHECK("__RTtypeid via B2 subobject", CRT("__RTtypeid", objc + 8), tdc);
 
-    // Galaxy offline, GL with no context current (a no-op, still popping its stdcall args).
     CHECK("Galaxy User() = NULL", (call(&c, "Galaxy.dll", "?User@api@galaxy@@YAPAVIUser@12@XZ", 0, NULL), c.eax), 0);
-    // Steam offline: Init fails, no relaunch, and an interface context ({init fn, counter, pointer}) gives a NULL pointer
-    // without running its init function.
     setenv("NOITAFORGE_STEAM", "off", 1);
     CHECK("SteamAPI_RestartAppIfNecessary = 0", (call(&c, "steam_api.dll", "SteamAPI_RestartAppIfNecessary", 1, (uint32_t[]){881100}), c.eax), 0);
     CHECK("SteamAPI_Init offline = 0", (call(&c, "steam_api.dll", "SteamAPI_Init", 0, NULL), c.eax), 0);
@@ -534,13 +486,11 @@ static void sdl_main_imports(CPU *cp) {
     wr32(sctx, 0x0badf00d);  // never called: no recompiled function there
     CHECK("ContextInit returns &ctx[2]", (call(&c, "steam_api.dll", "SteamInternal_ContextInit", 1, (uint32_t[]){sctx}), c.eax), sctx + 8);
     CHECK("ContextInit offline: NULL interface", rd32(sctx + 8), 0);
-    // A CCallbackBase {vtable, flags byte, callback id}: registering sets the id and the registered flag, as the SDK does.
     uint32_t scb = heap_calloc(1, 12);
     call(&c, "steam_api.dll", "SteamAPI_RegisterCallback", 2, (uint32_t[]){scb, 1101});
     CHECK("RegisterCallback: flag and id", rd8(scb + 4) * 10000 + rd32(scb + 8), 11101);
     call(&c, "steam_api.dll", "SteamAPI_UnregisterCallback", 1, (uint32_t[]){scb});
     CHECK("UnregisterCallback clears the flag", rd8(scb + 4), 0);
-    // FMOD bridge over the silent stub backend: handles, user data, version, empty banks, per-path descriptions.
     setenv("NOITAFORGE_AUDIO", "stub", 1);
 #define FS(name, ...) (call(&c, "fmodstudio.dll", name, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__}), c.eax)
     uint32_t fo = heap_calloc(4, 4), fsys, fev, fev2, finst, fbuf = heap_alloc(64);
@@ -584,7 +534,6 @@ static void sdl_main_imports(CPU *cp) {
     CHECK("glGetString, no context", (call(&c, "opengl32.dll", "glGetString", 1, (uint32_t[]){0x1f00}), c.eax), 0);
     CHECK("glCreateShader, no context: 0", (call(&c, "opengl32.dll", "glCreateShader", 1, (uint32_t[]){0x8b31}), c.eax), 0);
     CHECK("glShaderSource, no context: pops 16", call(&c, "opengl32.dll", "glShaderSource", 4, (uint32_t[]){1, 1, 0, 0}), c.esp);
-    // WININET offline: no session, ERROR_INTERNET_NAME_NOT_RESOLVED.
     CHECK("InternetOpenA: pops 20", call(&c, "WININET.dll", "InternetOpenA", 5, (uint32_t[]){0, 0, 0, 0, 0}), c.esp);
     CHECK("... fails", c.eax, 0);
     CHECK("... last error 12007", K32("GetLastError"), 12007);
@@ -622,7 +571,6 @@ int main(int argc, char **argv) {
     if (argc != 3) { fprintf(stderr, "usage: env_test <noita image.bin> <msvcp120.dll>\n"); return 2; }
     rt_init();
 
-    // Heap, directly.
     uint32_t a = heap_alloc(0), b = heap_alloc(0);
     CHECK("malloc(0) unique non-null", a && b && a != b, 1);
     CHECK("small: aligned, in range", (a & 15) == 0 && in_heap(a, 16), 1);
@@ -655,14 +603,12 @@ int main(int argc, char **argv) {
     CHECK("aligned alloc: bad align", heap_aligned_alloc(10, 3), 0);
     CHECK("owns: live / freed", heap_owns(z) * 2 + heap_owns(l2), 2);
 
-    // Heap, from many threads at once.
     pthread_t th[THREADS];
     for (long i = 0; i < THREADS; i++) pthread_create(&th[i], NULL, hammer, (void *)i);
     long bad = 0;
     for (int i = 0; i < THREADS; i++) { void *r; pthread_join(th[i], &r); bad += (long)r; }
     CHECK("threads: no corruption/overlap", bad, 0);
 
-    // Process environment.
     rt_load_image(argv[1], EXE_BASE);
     rt_process_init(EXE_BASE);
     CPU c = {.fpu_cw = 0x27f};
@@ -693,7 +639,6 @@ int main(int argc, char **argv) {
     waitpid(pid, &st, 0);
     CHECK("stack guard faults", WIFSIGNALED(st) && (WTERMSIG(st) == SIGSEGV || WTERMSIG(st) == SIGBUS), 1);
 
-    // The heap through the imports, called the way guest code calls them.
     uint32_t m = CRT("malloc", 40);
     CHECK("malloc", heap_owns(m) && heap_size(m) == 40, 1);
     memset(P(m), 7, 40);
@@ -724,7 +669,6 @@ int main(int argc, char **argv) {
     CHECK("HeapSize", K32("HeapSize", PROCESS_HEAP, 0, h2), 128);
     CHECK("HeapFree", K32("HeapFree", PROCESS_HEAP, 0, h2) == 1 && !heap_owns(h2), 1);
 
-    // CRT startup.
     crt_init(3, (char *[]){"noitaforge", "-x", "a b", NULL});
     uint32_t pargc = heap_alloc(12), pargv = pargc + 4, penv = pargc + 8;
     CHECK("__getmainargs", CRT("__getmainargs", pargc, pargv, penv, 0, 0), 0);
@@ -738,7 +682,6 @@ int main(int argc, char **argv) {
     CHECK("GetCommandLineW", utf16_to_utf8(cmdw, cmd8, sizeof cmd8) && !strcmp(cmd8, "\"noita.exe\" -x \"a b\""), 1);
     CHECK("GetCommandLineA", K32("GetCommandLineA"), rd32(rt_thunk("MSVCR120.dll", "_acmdln")));
 
-    // SDL2main's WinMain helpers: turn the UTF-16 command line into UTF-8 for SDL_main's argv.
     uint32_t n16 = SDL("SDL_wcslen", cmdw);
     CHECK("SDL_wcslen", n16, strlen(cmd8));
     uint32_t to = guest_strdup("UTF-8"), from = guest_strdup("UTF-16LE");
@@ -773,7 +716,6 @@ int main(int argc, char **argv) {
     CRT("_controlfp_s", 0, 0x10000, 0x30300);
     CHECK("_controlfp_s: back to default", c.fpu_cw, 0x27f);
 
-    // KERNEL32 identity and time.
     CHECK("GetCurrentThreadId", K32("GetCurrentThreadId"), GUEST_PID + 4);
     CHECK("GetCurrentProcessId", K32("GetCurrentProcessId"), GUEST_PID);
     K32("SetLastError", 1234);
@@ -807,8 +749,6 @@ int main(int argc, char **argv) {
     CHECK("FindFirstChangeNotificationW (live dir)", nwh != 0xffffffff, 1);
     CHECK("FindNextChangeNotificationW (dead handle)", K32("FindNextChangeNotificationW", 0x12345678), 0);
     CHECK("FindCloseChangeNotificationW", nwh != 0xffffffff && K32("FindCloseChangeNotificationW", nwh), 1);
-    // Change detection: a file added to the watched dir must flip FindNext to 1 (FindNext
-    // polls until the change, so this returns as soon as the first poll sees it).
     const char *td = getenv("TMPDIR");
     char wdir[460], wfile[512];
     snprintf(wdir, sizeof wdir, "%s%s", td && *td ? td : "/tmp", "/noitaforge_envtest_watch");
@@ -821,8 +761,6 @@ int main(int argc, char **argv) {
     if (wtf) fclose(wtf);
     CHECK("FindNextChangeNotificationW reports a real change",
           wrote && wwh != 0xffffffff && K32("FindNextChangeNotificationW", wwh), 1);
-    // A change handle is waitable too (the game's watcher waits on it with
-    // WaitForMultipleObjects): the next change makes WMO report it, FindNext consumes it.
     char wfile2[512];
     snprintf(wfile2, sizeof wfile2, "%s/y", wdir);
     uint32_t narr1 = heap_calloc(1, 4);
@@ -835,7 +773,6 @@ int main(int argc, char **argv) {
     remove(wfile);
     remove(wfile2);
     rmdir(wdir);
-    // Events: create, set/reset, auto vs manual reset, multi-object waits.
     uint32_t ev_auto = K32("CreateEventW", 0, 0, 0, 0);
     uint32_t ev_man = K32("CreateEventW", 0, 1, 1, 0);  // manual-reset, initially signalled
     CHECK("CreateEventW (auto + manual)", ev_auto && ev_man && ev_auto != 0xffffffffu && ev_man != 0xffffffffu, 1);
@@ -864,7 +801,6 @@ int main(int argc, char **argv) {
           && K32("GetLastError") == 122, 1);
     CHECK("CreateProcessW fails", K32("CreateProcessW", gws("x.exe"), 0, 0, 0, 0, 0, 0, 0, 0, 0) == 0
           && K32("GetLastError") == 2, 1);
-    // Offline sockets: the game's Socket::open (0x4326d0) gives up when WSAStartup fails.
 #define WS(name, ...) (call(&c, "WS2_32.dll", name, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__}), c.eax)
     CHECK("WSAStartup fails (WSASYSNOTREADY)", WS("WSAStartup", 0x202, heap_calloc(1, 400)), 10091);
     CHECK("socket: INVALID_SOCKET", WS("socket", 2, 1, 0) == 0xffffffff && (call(&c, "WS2_32.dll", "WSAGetLastError", 0, NULL), c.eax) == 10093, 1);

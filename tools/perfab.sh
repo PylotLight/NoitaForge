@@ -1,12 +1,5 @@
 #!/usr/bin/env bash
-# A/B benchmark of two noitaforge binaries: n interleaved pairs of tools/perfbench.sh runs (ABBA order, so a slow
-# drift of the machine hits both sides equally), then the median and spread (min-max) of fps, work_ms and cpu_ms
-# per side and B's change against A. SCENE and UNCAPPED pass through to perfbench.sh; the perfbench mod must be
-# installed (tools/perfbench.sh install noitaforge). Each run's summary (and its raw
-# NOITAFORGE_FRAMELOG) is kept in build/perfab/<time>/.
-#   cp build/noitaforge build/noitaforge.A; <change, rebuild>; tools/perfab.sh build/noitaforge.A build/noitaforge 3
-# A run that stalls or doesn't finish is retried once (a stalled run is invalid, not a finding); a second failure
-# stops the comparison.
+# A/B benchmark of two noitaforge binaries over interleaved perfbench runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/noitaforge_env.sh

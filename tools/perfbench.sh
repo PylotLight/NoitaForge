@@ -1,27 +1,5 @@
 #!/usr/bin/env bash
-# Performance benchmark, the same scene in noitaforge and in the Wine build: tools/perfbench is a mod that pins
-# WORLD_SEED, floods the start area with water, oil and lava 1 s after spawning, then logs the real time of 1800
-# frames and writes a summary (fps, frame-time percentiles, fps per 300 frames) to <game dir>/perfbench.txt.
-# SCENE=heavy picks the heavier scene (twice the flood, physics props, TNT), SCENE=jungle a busy scene (waves of
-# enemies, fire and TNT in the Underground Jungle), SCENE=snow_quiet / snow_fire the snowcave baseline and its
-# fires (PLAN5 Phase 19); the default is SCENE=flood. For
-# noitaforge the run also reports the main thread's per-frame CPU side from NOITAFORGE_FRAMELOG (runtime/sdl2.c):
-# work_ms is the wall time from one swap's return to the next swap (vsync-independent, includes waits for job
-# workers), cpu_ms its thread CPU time, swap_ms the time in the swap; median and p95 over the measured frames.
-# The game is started with `-no_logo_splashes -gamemode 0`, which skips the menu; each run first deletes the run in
-# progress in save00, so every run starts from a fresh world. Like tools/determinism.sh, install turns the mod
-# sandbox off (the mod writes a file) and remove turns it back on; run forces it off again too (the game rewrites
-# config.xml on exit, so a play session can switch it back) and restores it afterwards. The mod is enabled only
-# while a run goes on (the packaged app shares the save and, for Wine's install, the mods), so playing the game
-# doesn't start a benchmark.
-#   tools/perfbench.sh install noitaforge|wine     copy the mod in, sandbox off (game not running)
-#   tools/perfbench.sh run noitaforge|wine [out]   run the benchmark once, print the summary (and copy it to out);
-#                                                with UNCAPPED=1, vsync is off and the frame limit 1000 for the run
-#   tools/perfbench.sh remove noitaforge|wine      disable + delete it again
-# noitaforge runs build/noitaforge (or $NOITAFORGE_BIN, e.g. a copy for A/B runs) with extra arguments in NOITAFORGE_ARGS.
-# The Wine build runs the Sikarugir wrapper (~/Applications/Noita Sikarugir.app), unchanged apart from its Program
-# Flags during the run. Keep the game window visible and the Mac otherwise idle: an occluded window can stall a
-# frame for many seconds, and results vary by about ±7% between runs, so compare medians of interleaved runs.
+# 1800-frame benchmark scene (SCENE=flood default), writes the fps summary to <game dir>/perfbench.txt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/noitaforge_env.sh

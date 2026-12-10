@@ -1,14 +1,3 @@
-// The noitaforge launcher: map noita.exe and the recompiled DLLs (msvcp120.dll) from the game directory, set
-// up the guest process and main thread, bind imports (to recompiled DLLs' exports, otherwise to host
-// thunks), run the DLLs' entry points (DllMain) and then the exe's recompiled entry point.
-//   noitaforge [args]     (game files from $NOITAFORGE_GAME_DIR, then the deprecated $NOITA_DIR, then
-//                       $HOME/Games/Noita; args go to the game)
-//   NOITAFORGE_TRACE=1    log every host import call to stderr
-//   NOITAFORGE_TRACE=a,b  only the imports whose dll!name contains a or b (e.g. SDL_SetWindow,glViewport)
-//   NOITAFORGE_COUNT_IMPORTS=<file>   write per-import call counts to <file> at exit
-//   NOITAFORGE_ICPROF=<file>          write indirect-call (site, target) counts at exit or SIGTERM (--icprof builds)
-//   NOITAFORGE_JOBLOG=<file>          log the job system (worker jobs, main-thread waits), see joblog.c
-//   NOITAFORGE_CPUS, NOITAFORGE_QOS, NOITAFORGE_YIELD   scheduling knobs, see sched.h
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,15 +14,12 @@
 enum { EXE_BASE = 0x400000, EXIT_RET = 0x0badf000 };
 extern const uint32_t EXE_ENTRY;  // of the noita.exe build_all.py recompiled (table.c)
 
-// Recompiled DLLs, in load order, at their bases from tools/pe.py MODULES.
 static const struct { const char *file; uint32_t base, entry; } DLLS[] = {
     {"msvcp120.dll", 0x18000000, 0x1803b707},
 };
 enum { NDLLS = sizeof DLLS / sizeof *DLLS, DLL_PROCESS_ATTACH = 1 };
 
 #ifdef NOITAFORGE_PGO_GEN
-// The instrumented build (tools/build_all.py --pgo gen) writes its profile at exit, but perfbench stops the game
-// with SIGTERM: write it from the handler too. Guest threads keep counting meanwhile; the profile is a sample.
 int __llvm_profile_write_file(void);
 static void pgo_term(int sig) {
     (void)sig;
@@ -119,7 +105,6 @@ int main(int argc, char **argv) {
         }
     }
 
-    // The entry point takes no arguments; it returns only if the CRT's exit path does.
     c.esp -= 4;
     wr32(c.esp, EXIT_RET);
     guest_call(&c, entry);

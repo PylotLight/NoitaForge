@@ -1,7 +1,3 @@
-// SDL2 bridge test (built and run by tools/check.sh): call the generated SDL2 thunks (sdl2_gen.c) and
-// the hand-written ones (sdl2.c) the way guest code does, through their import thunks, against the host
-// SDL2: SDL_GetVersion and SDL_GetTicks, then strings, handles, surface mirrors and events.
-//   sdl_test
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -23,7 +19,6 @@ static int fails;
         fails += g_ != w_;                                                                            \
     } while (0)
 
-// Guest-side call of SDL2.dll!name with 4-byte args; returns eax. *popped: bytes the callee popped.
 static uint32_t popped;
 static uint32_t call(CPU *c, const char *name, int n, const uint32_t *args) {
     uint32_t top = c->esp;
@@ -38,8 +33,6 @@ static uint32_t call(CPU *c, const char *name, int n, const uint32_t *args) {
 #define SDL(name, ...) call(&c, name, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__})
 #define SDL0(name) call(&c, name, 0, NULL)
 
-// lua51.c's (not linked here: it needs LuaJIT); sdl2.c's fps line asks it for the playtest telemetry, and its
-// SDL_PollEvent hostcall asks it whether a mod raised an exit request.
 static int exit_requested;
 void lua_telemetry(char *out, size_t n) {
     if (n) out[0] = 0;
@@ -57,7 +50,6 @@ int main(void) {
     rt_init();
     CPU c = {.esp = STACK_TOP, .fpu_cw = 0x27f};
 
-    // SDL_GetVersion(SDL_version *) into guest memory, and SDL_GetTicks, as the task asks.
     uint32_t ver = heap_calloc(1, 4);
     SDL("SDL_GetVersion", ver);
     SDL_version hv;
@@ -75,12 +67,10 @@ int main(void) {
 
     CHECK("Init(EVENTS)", SDL("SDL_Init", SDL_INIT_EVENTS), 0);
 
-    // Returned strings are copied into guest memory.
     SDL_SetError("boom %d", 42);
     CHECK("GetError: guest string", gstreq(SDL0("SDL_GetError"), "boom 42"), 1);
     CHECK("GetKeyName(SDLK_a)", gstreq(SDL("SDL_GetKeyName", SDLK_a), "A"), 1);
 
-    // Surfaces: created by SDL (pixels moved into the guest heap), or from guest pixels.
     uint32_t s = SDL("SDL_CreateRGBSurface", 0, 33, 7, 32, 0xff0000, 0xff00, 0xff, 0xff000000);
     CHECK("CreateRGBSurface: mirror", s != 0, 1);
     CHECK("  w", rd32(s + G_SDL_Surface_w), 33);
@@ -110,7 +100,6 @@ int main(void) {
     CHECK("  pixel (11,3) in guest memory", rd32(px + 3 * 132 + 11 * 4), 0xff000000u | 5 * 0x010203);
     CHECK("  dstrect clipped w", rd32(dst_rect + 8), 4);
 
-    // A BMP through a guest RWops handle, with a Windows-style relative path.
     SDL_Surface *h = SDL_CreateRGBSurface(0, 5, 3, 24, 0xff0000, 0xff00, 0xff, 0);
     ((uint8_t *)h->pixels)[h->pitch * 2 + 3 * 4] = 0x5a;
     char dir[4096];
@@ -139,8 +128,6 @@ int main(void) {
     SDL("SDL_FreeSurface", s);
     SDL("SDL_FreeSurface", 0);
 
-    // Events: identical members copied, pointer members converted. (No drop event: sdl2-compat loses a pushed
-    // SDL_DROPFILE's file on the way through SDL3 and crashes in strdup(NULL) when polling it.)
     int marker;
     SDL_Event e = {.user = {.type = SDL_USEREVENT, .code = 7, .data1 = &marker}};
     SDL_PushEvent(&e);
@@ -157,9 +144,6 @@ int main(void) {
     CHECK("  keysym.sym", rd32(ev + G_SDL_KeyboardEvent_keysym + 4), SDLK_a);
     CHECK("PollEvent(NULL): empty", SDL("SDL_PollEvent", 0), 0);
 
-    // A mod's exit request (noitaforge_exit, whose flag lives in lua51.c and is stubbed here) is delivered as
-    // SDL_QUIT on the next poll, ahead of events already in the queue, and consumed: the poll after it returns
-    // the queue's next event.
     e = (SDL_Event){.key = {.type = SDL_KEYDOWN, .windowID = 4, .keysym = {.scancode = SDL_SCANCODE_B, .sym = SDLK_b}}};
     SDL_PushEvent(&e);
     exit_requested = 1;
@@ -169,7 +153,6 @@ int main(void) {
     CHECK("PollEvent: queue resumes", SDL("SDL_PollEvent", ev), 1);
     CHECK("  type", rd32(ev), SDL_KEYDOWN);
 
-    // Display modes (SDL_DisplayMode differs: driverdata is a pointer). Needs the video subsystem.
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) == 0) {
         uint32_t m = heap_alloc(G_SDL_DisplayMode_SIZE);
         memset(P(m), 0xcc, G_SDL_DisplayMode_SIZE);  // garbage in, as from an uninitialised local
@@ -182,10 +165,6 @@ int main(void) {
         CHECK("  driverdata handle", sdl_host_or_null(rd32(m + G_SDL_DisplayMode_driverdata)) == hm.driverdata, 1);
         CHECK("GetNumVideoDisplays", SDL0("SDL_GetNumVideoDisplays"), SDL_GetNumVideoDisplays());
 
-        // The game sets its viewport from the size it asks for and never reads the window's size back, so a
-        // window must come out at that size. Its fullscreen modes: SDL_SetWindowSize(desktop size), then
-        // SDL_SetWindowFullscreen with FULLSCREEN_DESKTOP or FULLSCREEN (issue #5: on a Retina display, a
-        // real mode switch gave a 3024x1964 drawable for a 1800x1169 request, and the game drew in a corner).
         SDL_Window *w = SDL_CreateWindow("sdltest", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
                                          SDL_WINDOW_OPENGL);
         SDL_GLContext ctx = w ? SDL_GL_CreateContext(w) : NULL;
@@ -204,9 +183,6 @@ int main(void) {
             snprintf(name, sizeof name, "%s: drawable h", names[i]);
             CHECK(name, dh, rh);
         }
-        // The game reads the desktop size only at startup and when its "Display number" option changes, so after
-        // the window is dragged to another display it still asks for its own display's size. Fullscreen must come
-        // out at that size: on the game's display, not the one the window was dragged to (issue #5).
         if (w && SDL_GetNumVideoDisplays() > 1) {
             int dw, dh;
             SDL_SetWindowPosition(w, SDL_WINDOWPOS_CENTERED_DISPLAY(1), SDL_WINDOWPOS_CENTERED_DISPLAY(1));
@@ -225,8 +201,6 @@ int main(void) {
         if (ctx) SDL_GL_DeleteContext(ctx);
         if (w) SDL_DestroyWindow(w);
 
-        // The game's resolution list is every size SDL_GetDisplayMode reports, and a windowed size must fit the
-        // display (issue #5: Retina pixel modes such as 3024x1964 were listed for an 1800x1169 point desktop).
         int n = (int)SDL("SDL_GetNumDisplayModes", 0), too_big = 0, desktop_listed = 0;
         for (int i = 0; i < n; i++) {
             memset(P(m), 0xcc, G_SDL_DisplayMode_SIZE);

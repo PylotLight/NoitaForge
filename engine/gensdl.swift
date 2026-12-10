@@ -1,8 +1,3 @@
-// gensdl.swift: the SDL2 bridge generator — port of tools/gen_sdl.py. Host thunks that implement
-// noita.exe's SDL2 imports by calling the host's SDL2, marshalling between the 32-bit guest and the
-// 64-bit host. Declarations come from the installed SDL2 headers (preprocessed as the guest sees
-// them), struct layouts from clang's record-layout dumps for both sides. Writes
-// build/gen_all/sdl2_gen.c and build/gen_all/sdl2_layout.h.
 import Foundation
 
 let SDL_HLE: Set<String> = ["SDL_malloc", "SDL_free", "SDL_isspace", "SDL_wcslen", "SDL_iconv_string", "SDL_SetMainReady"]
@@ -45,7 +40,6 @@ let SDL_RECSTART = try! NSRegularExpression(pattern: "^\\s*0 \\| (?:struct|union
 let SDL_FIELD = try! NSRegularExpression(pattern: "^\\s*(\\d+)(:\\S+)? \\|   (?! )(.*) (\\w+)$")
 let SDL_SIZEOF = try! NSRegularExpression(pattern: "^\\s*\\| \\[sizeof=(\\d+)")
 
-/// Record name -> (size, top-level fields) for every SDL record, as clang's layout dump says.
 func sdlLayouts(guest: Bool) -> [String: SdlRecord] {
     let out = sdlClang(["-fsyntax-only", "-Xclang", "-fdump-record-layouts", "-Xclang", "-fdump-record-layouts-complete"],
                        SDL_PRELUDE, guest: guest)
@@ -72,7 +66,6 @@ func sdlLayouts(guest: Bool) -> [String: SdlRecord] {
 let SDL_EXTERN = try! NSRegularExpression(pattern: "extern ([^;{}()]*?)\\b(SDL_\\w+) ?\\(([^;{}]*?)\\) ?;")
 let SDL_PARAM = try! NSRegularExpression(pattern: "(.*?[\\s*])(\\w+)$")
 
-/// Function name -> (return type, [(type, name)]) as the guest's headers declare them.
 func sdlDeclarations() -> [String: (ret: String, params: [(String, String)])] {
     let text = normWS(sdlClang(["-E", "-P"], SDL_PRELUDE, guest: true))
     var out: [String: (String, [(String, String)])] = [:]
@@ -99,7 +92,6 @@ func sdlDeclarations() -> [String: (ret: String, params: [(String, String)])] {
     return out
 }
 
-/// Pointee type of a pointer type (const dropped), or nil if not a single pointer.
 func sdlBaseOf(_ t: String) -> String? {
     let parts = t.replacingOccurrences(of: "const", with: "").split(whereSeparator: { $0.isWhitespace }).map(String.init)
     guard parts.filter({ $0 == "*" }).count == 1, let last = parts.last, last == "*" else { return nil }
@@ -122,7 +114,6 @@ final class SdlGen {
 
     func same(_ name: String) -> Bool { g[name] == h[name] }
 
-    /// C expression for parameter `name` of type t at stack slot `slot`; returns (expr, slots used).
     func arg(_ fn: String, _ t: String, _ name: String, _ slot: Int,
              pre: inout [String], post: inout [String]) throws -> (String, Int) {
         let base = sdlBaseOf(t)
@@ -162,7 +153,6 @@ final class SdlGen {
         return ("ARG_PTR(\(slot))", 1)  // scalars, void, identical structs: guest memory as is
     }
 
-    /// Statement returning `r` of type t to the guest.
     func ret(_ t: String) throws -> String? {
         let base = sdlBaseOf(t)
         if t == "void" { return nil }
@@ -222,7 +212,6 @@ final class SdlGen {
             + ["static void h2g_\(name)(const \(name) *h, uint32_t g) {"] + h2g + ["}"]
     }
 
-    /// The SDL_Event members whose layout differs must be exactly the ones runtime/sdl2.c converts.
     func checkEvent() {
         guard let ev = g["SDL_Event"], let hev = h["SDL_Event"] else { fail("SDL_Event not found") }
         var members = Set<String>()
@@ -239,7 +228,6 @@ final class SdlGen {
     }
 }
 
-/// Write sdl2_gen.c and sdl2_layout.h; returns (bridged count, sorted imports).
 @discardableResult
 func genSdl() -> (Int, [String]) {
     let gen = SdlGen()

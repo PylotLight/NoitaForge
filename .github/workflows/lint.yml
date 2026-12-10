@@ -1,11 +1,10 @@
 name: lint
-# The half of the verification gate that can run without the game. Full gate: tools/noitaforge.sh test.
 on: [push, pull_request]
 jobs:
   lint:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: shell syntax
         run: |
           rc=0

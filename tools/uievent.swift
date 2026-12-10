@@ -1,6 +1,3 @@
-// uievent click <x> <y> | uievent key <keycode>: post synthetic input so tools/gui_smoke.sh can
-// drive the GUI itself. Same trust story as uiprobe: recent macOS gates synthetic events for
-// processes without Accessibility permission; gui_smoke.sh reports what it can and cannot do.
 import CoreGraphics
 import Foundation
 
@@ -17,7 +14,6 @@ if a[1] == "click" {
 } else if a[1] == "key" {
     guard a.count >= 3 else { print("usage: uievent key CODE [PID]"); exit(2) }
     let code = CGKeyCode(UInt16(a[2])!)
-    // a stateful source: synthetic keys with a nil source are dropped by some key windows
     let src = CGEventSource(stateID: .hidSystemState)
     let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true)
     let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)

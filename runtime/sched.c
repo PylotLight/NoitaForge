@@ -1,5 +1,3 @@
-// Scheduling knobs (sched.h). The M1 Max has 8 performance and 2 efficiency cores; jobs that land on an E-core
-// run several times slower and become the tail of the game's chunk-update passes (docs/PROFILE.md "Job system").
 #include "sched.h"
 
 #include <pthread.h>
@@ -12,12 +10,7 @@
 #include <unistd.h>
 
 static uint32_t NCPU;  // 0 until sched_init (the tests don't call it): all CPUs
-// User-interactive QoS keeps main (and the Box2D step it waits for) on the P-cores: jungle work_ms -8.2%, heavy
-// and flood neutral (PLAN4 Phase 16). It only takes effect after sched_init, so the tests stay unspecified.
 static qos_class_t QOS = QOS_CLASS_UNSPECIFIED;
-// The game's job wait loop (while (pending) _Thrd_yield()) calls Sleep(0) 40-70k times a frame. usleep(0)
-// returns at once, so main spins on a core the 9 workers need, pushing them onto the E-cores; a 20 µs nap
-// frees it and notices the end of a 2-3 ms pass late by at most ~20 µs.
 static enum { Y_USLEEP, Y_SCHED, Y_SPIN, Y_NAP } YIELD = Y_NAP;
 static useconds_t NAP_US = 20;
 
