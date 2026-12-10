@@ -1,5 +1,5 @@
 // FMOD bridge test against the native macOS FMOD (built and run by tools/check.sh as fmodtest when
-// tools/setup_fmod.sh has installed it in build/fmod_api). fmod.c is compiled with FMOD_REAL_HEADERS, so the
+// the wizard's sound step has installed it in build/fmod_api). fmod.c is compiled with FMOD_REAL_HEADERS, so the
 // build also checks the bridge's API table against the SDK's prototypes. Drives the imports through their
 // thunks the way the game does (its init sequence, with no-sound output), loads every bank of the game in
 // its data/audio/Desktop, and plays events with "recompiled" guest callbacks below, which run on

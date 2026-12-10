@@ -2,7 +2,7 @@
 // C++ member functions with __stdcall, so `this` is the first stack argument. Each one calls the matching
 // C API function through a backend table (fmod.h):
 //   - NOITAFORGE_AUDIO=fmod: the native libfmod/libfmodstudio dylibs, dlopened from $NOITAFORGE_FMOD or
-//     <launcher dir>/fmod_api/lib (tools/setup_fmod.sh installs them there). Exits if they don't load.
+//     <launcher dir>/fmod_api/lib (the wizard's sound step installs them there). Exits if they don't load.
 //   - NOITAFORGE_AUDIO=stub: the silent backend (fmod_stub.c).
 //   - unset: the dylibs if they load, otherwise the stub.
 // NOITAFORGE_AUDIO_WAV=<file> records the mix to a WAV file (FMOD's WAV writer output) instead of playing it.
@@ -177,7 +177,7 @@ static void select_backend(void) {
         return;
     }
     if (mode) { fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=fmod: %s\n", err); exit(2); }
-    fprintf(stderr, "[noitaforge] no FMOD (%s; run tools/setup_fmod.sh): audio is silent\n", err);
+    fprintf(stderr, "[noitaforge] no FMOD (%s; run the setup wizard's sound step): audio is silent\n", err);
     F = &FMOD_STUB;
 }
 
