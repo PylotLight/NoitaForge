@@ -105,6 +105,24 @@ to our platform" — and the RemoteStorage API does not surface them (FileExists
 Getting those saves onto a Mac means going through a Windows machine once; NoitaForge's own sync
 then carries them from there.
 
+### Windows save transfer (one-time)
+
+Mac and Windows AutoCloud storage are separate and platform-gated: the saves a
+Windows install uploaded exist server-side, but the macOS client never downloads
+them (the platform skip above) and the RemoteStorage API does not surface them.
+Pre-existing Windows saves therefore need a one-time manual transfer:
+
+1. Sign in with the same Steam account on a Windows machine.
+2. Let AutoCloud download the saves; launch the Windows game if needed to
+   populate them.
+3. Copy the Windows Noita save folder over to the Mac save location NoitaForge
+   uses: `~/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita`
+   (the default `NOITAFORGE_SAVE` root, the dir holding `save00`).
+4. From there on, NoitaForge's own cloud sync (`tools/noitaforge.sh cloud`,
+   pull-first) carries the saves.
+
+The transfer is one-time; after it, the app-managed sync is the path.
+
 ## Troubleshooting
 
 - **"not a supported build"** — your `noita.exe` isn't one of the two verified builds. On Steam:

@@ -4,7 +4,7 @@ The running order for autonomous work. One agent at a time; the next fires when 
 reports. Statuses here update as work lands. Deeper scope lives in docs/ROADMAP.md; this file is
 what to pick up next. If a session is lost, start from this file.
 
-Updated 2026-12-10.
+Updated 2026-12-11.
 
 Standing directive: no new sh scripts. All new tooling is native: Swift for user-facing tools and
 harnesses, C for runtime pieces. Legacy scripts are retired by queued item 7, and any item below
@@ -18,6 +18,18 @@ item 8.
 Measure the game's real GL surface first, then choose: a targeted GL-to-Metal shim (preferred if
 the surface is small) or ANGLE. Host GL stays as a tested fallback behind an env switch. Verified
 by screenshots against the real game plus the gate.
+
+Status 2026-12-11: measurement done (docs/GL-SURFACE.md); the targeted shim is implemented and in
+active fix passes. H1/H2/H3/scissor/generator-guard fixes and the in-world HUD verification landed
+uncommitted on top of WIP commit 5a4ba27; the blend-on menu renders correctly on the real drawable.
+Current frontier: post-chain white in-world output (HUD correct, world white), localization in
+progress (fix9); a controlled in-world screenshot is still outstanding. Full ledger:
+docs/METAL-POC.md. Branch plan: at the next commit point the work moves to branch poc/metal once
+Ember's active pass lands; main stays frozen at 5a4ba27 meanwhile. Done uncommitted this week
+(Qwen tooling/doc items): commit style guide (docs/COMMIT_STYLE.md), tooling inventory
+(docs/TOOLING-INVENTORY.md), Windows transfer note (docs/DEVELOPMENT.md), gen_gl.py guard parity,
+gate envtest/sdltest compile+link (tools/gl_metal_stubs.c), GL-SURFACE corrections, capture
+hardening (tools/screenshot.sh, build/glmeasure/drive.sh).
 
 ## Queued, in order
 
@@ -37,6 +49,9 @@ validated flow. Also write the Windows save transfer note: Mac and Windows AutoC
 separate and platform-gated, so pre-existing Windows saves need a one-time transfer (log into the
 same account on a Windows machine, let AutoCloud download, copy the save dir over, then NoitaForge
 sync carries them from there). Inputs: ROADMAP item 5, docs/DEVELOPMENT.md.
+Status 2026-12-11: the Windows save transfer note has landed (docs/DEVELOPMENT.md, "Windows save
+transfer (one-time)" subsection under Steam integration); live end-to-end validation is still
+queued and remains this item's core.
 
 ### 3. Mod / dev kit
 Fold the roadmap's dev-mode ideas into one kit: a live Lua bridge (console, REPL/hot-reload,
@@ -66,6 +81,10 @@ make_dmg.sh and the rest). Swift precedent exists (launcher.swift, wizard.swift,
 Rules: each migration keeps behavior identical, proven by running both and diffing outputs; the
 script is deleted only when its replacement is proven; the user-facing entry point stays equally
 ergonomic (one native command, same verbs); docs and README references update as scripts go away.
+Status 2026-12-11: the inventory deliverable exists (docs/TOOLING-INVENTORY.md: all 26 scripts,
+categories, references, proposed migration order). Interim fix landed: tools/screenshot.sh
+window-capture selection hardened to pid + largest area (title filtering breaks under Screen
+Recording redaction; build/glmeasure/drive.sh likewise). Migrations themselves not started.
 
 ### 8. Commit style guide, then history cleanup (unblocked)
 The current history is the problem: 252 commits, 185 subjects over 72 chars, 126 over 100, worst
@@ -85,6 +104,9 @@ The current history is the problem: 252 commits, 185 subjects over 72 chars, 126
    default to a message-only rewrite (same commits, same order, subjects per the guide; squashes
    only if clearly safe and reported), re-point the two release tags, force-push, then verify the
    release pages, DMG assets, and cask still resolve.
+   Status 2026-12-11: deliverable 1 is drafted, uncommitted (docs/COMMIT_STYLE.md exists);
+   deliverable 2's enforcement line is live in agent briefs. History cleanup (deliverable 3)
+   stays later, after the Metal branch settles.
 
 ## Done recently
 - Steam save sync implemented and committed (12fd249); live validation is queued item 2.
