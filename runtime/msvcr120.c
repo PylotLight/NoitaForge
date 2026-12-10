@@ -113,9 +113,19 @@ HOST_CDECL(msvcr120, __getmainargs) {
 HOST_CDECL(msvcr120, __set_app_type) {}
 HOST_CDECL(msvcr120, __setusermatherr) {}  // math errors are not reported to the guest
 // The guest's unhandled-exception filter; runtime/crash.c names it in every report so a crash
-// never again loses the game's own crash handler in silence. Filled by __crtSetUnhandledExceptionFilter.
+// never again loses the game's own crash handler in silence.
 uint32_t crt_ue_filter;
-HOST_CDECL(msvcr120, __crtSetUnhandledExceptionFilter) {}
+// The game's crash-filter registration: accepted, remembered, logged once. The engine has no
+// SEH/EH to dispatch it through, so the filter never runs; every crash report names it instead
+// of dropping it in silence. Windows returns the previous filter.
+HOST_CDECL(msvcr120, __crtSetUnhandledExceptionFilter) {
+    uint32_t old = crt_ue_filter;
+    crt_ue_filter = ARG(0);
+    if (crt_ue_filter && !old)
+        fprintf(stderr, "unhandled-exception filter %#x registered; the engine does not invoke it "
+                        "(no SEH/EH unwinding)\n", crt_ue_filter);
+    ret_i32(c, old);
+}
 HOST_CDECL(msvcr120, __crtGetShowWindowMode) { ret_i32(c, 10); }  // SW_SHOWDEFAULT
 HOST_CDECL(msvcr120, _configthreadlocale) { ret_i32(c, 2); }  // previous mode: _DISABLE_PER_THREAD_LOCALE
 HOST_CDECL(msvcr120, _ismbblead) { ret_i32(c, 0); }  // the "C" locale's code page has no lead bytes
@@ -204,6 +214,68 @@ HOST_CDECL(msvcr120, _exit) {
 HOST_CDECL(msvcr120, _amsg_exit) {  // fatal CRT runtime error _RT_<n>
     fprintf(stderr, "guest runtime error R60%02u\n", ARG(0));
     _Exit(255);
+}
+
+// The C++ EH / SEH / termination cluster. The recompiler has no unwinding -- the lifter knows
+// these imports only as never-returning hints (tools/lift.py) -- so reaching one is an honest
+// terminal exit, not an unimplemented import: it says what happened, feeds the crash reporter,
+// and exits 14. Every name below was unregistered before (the survey's ~30-member cluster;
+// these 24 are the ones noita.exe and the lifted msvcp120 actually import), so a call used to
+// exit(4) as "unimplemented import". Any of them firing means guest failure-handling code ran:
+// a C++ throw, an SEH dispatch, a pure virtual call, an assert, or std::bad_alloc after heap
+// exhaustion. The decorated ctors/dtors are thiscall and the rest cdecl; it does not matter --
+// terminal() never returns.
+enum { EXIT_TERMINAL = 14 };
+
+static void terminal(const char *what, CPU *c) {
+    uint32_t caller = rd32(c->esp);
+    fprintf(stderr, "%s: unwinding not supported -- terminal path, called from %#x\n", what, caller);
+    if (rt_crash_hook) {
+        char msg[192];
+        snprintf(msg, sizeof msg, "%s: unwinding not supported", what);
+        rt_crash_hook(msg, c, caller);
+    }
+    exit(EXIT_TERMINAL);
+}
+
+HOST_CDECL(msvcr120, abort) { terminal("abort", c); }
+HOST_CDECL(msvcr120, _purecall) { terminal("_purecall (pure virtual call)", c); }
+HOST_CDECL(msvcr120, _CxxThrowException) { terminal("_CxxThrowException (a C++ throw)", c); }
+HOST_CDECL(msvcr120, __CxxFrameHandler3) { terminal("__CxxFrameHandler3 (C++ exception dispatch)", c); }
+HOST_CDECL(msvcr120, _except_handler4_common) { terminal("_except_handler4_common (SEH dispatch)", c); }
+HOST_CDECL(msvcr120, _except1) { terminal("_except1 (SEH filter helper)", c); }
+HOST_CDECL(msvcr120, _XcptFilter) { terminal("_XcptFilter (SEH filter)", c); }
+HOST_CDECL(msvcr120, __CppXcptFilter) { terminal("__CppXcptFilter (C++ SEH filter)", c); }
+HOST_CDECL(msvcr120, _crt_debugger_hook) { terminal("_crt_debugger_hook (CRT debugger hook)", c); }
+HOST_CDECL(msvcr120, __crtTerminateProcess) { terminal("__crtTerminateProcess (CRT process termination)", c); }
+HOST_CDECL(msvcr120, __crtUnhandledException) { terminal("__crtUnhandledException (unhandled exception)", c); }
+HOST_CDECL(msvcr120, _invoke_watson) { terminal("_invoke_watson (CRT crash reporting)", c); }
+HOST(msvcr120, terminate, "?terminate@@YAXXZ", 0) { terminal("std::terminate", c); }
+HOST(msvcr120, what_exception, "?what@exception@std@@UBEPBDXZ", 0) { terminal("std::exception::what", c); }
+HOST(msvcr120, bad_cast_ctor_copy, "??0bad_cast@std@@QAE@ABV01@@Z", 0) { terminal("std::bad_cast constructor (copy)", c); }
+HOST(msvcr120, bad_cast_ctor_msg, "??0bad_cast@std@@QAE@PBD@Z", 0) { terminal("std::bad_cast constructor (message)", c); }
+HOST(msvcr120, bad_cast_dtor, "??1bad_cast@std@@UAE@XZ", 0) { terminal("std::bad_cast destructor", c); }
+HOST(msvcr120, exception_ctor_copy, "??0exception@std@@QAE@ABV01@@Z", 0) { terminal("std::exception constructor (copy)", c); }
+HOST(msvcr120, exception_ctor, "??0exception@std@@QAE@XZ", 0) { terminal("std::exception constructor", c); }
+HOST(msvcr120, exception_ctor_msg, "??0exception@std@@QAE@ABQBD@Z", 0) { terminal("std::exception constructor (message)", c); }
+HOST(msvcr120, exception_ctor_msg_code, "??0exception@std@@QAE@ABQBDH@Z", 0) { terminal("std::exception constructor (message, code)", c); }
+HOST(msvcr120, exception_dtor, "??1exception@std@@UAE@XZ", 0) { terminal("std::exception destructor", c); }
+HOST(msvcr120, eptr_copy_exception, "?__ExceptionPtrCopyException@@YAXPAXPBX1@Z", 0) { terminal("__ExceptionPtrCopyException (EH plumbing)", c); }
+HOST(msvcr120, eptr_rethrow, "?__ExceptionPtrRethrow@@YAXPBX@Z", 0) { terminal("__ExceptionPtrRethrow (EH plumbing)", c); }
+
+// std::set_new_handler's CRT entry: remember the handler and return the previous one, like
+// Windows. The engine never calls a registered handler -- guest heap exhaustion dies in
+// operator new (exit 6, reported) -- so say so once instead of pretending it will run.
+static uint32_t NEW_HANDLER, NEW_HANDLER_SAID;
+HOST(msvcr120, set_new_handler, "?_set_new_handler@@YAP6AHI@ZP6AHI@Z@Z", 0) {
+    uint32_t old = NEW_HANDLER;
+    NEW_HANDLER = ARG(0);
+    if (NEW_HANDLER && !NEW_HANDLER_SAID) {
+        NEW_HANDLER_SAID = 1;
+        fprintf(stderr, "std::set_new_handler(%#x): registered, but the engine never calls it "
+                        "(guest OOM exits in operator new)\n", NEW_HANDLER);
+    }
+    ret_i32(c, old);
 }
 
 HOST_CDECL(msvcr120, __dllonexit) {

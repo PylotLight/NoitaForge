@@ -1,3 +1,5 @@
+#include <dirent.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -10,6 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "crash.h"
 #include "heap.h"
 #include "hle.h"
 #include "host.h"
@@ -643,6 +646,14 @@ static void msvcp120_binding(const char *dll) {
 int main(int argc, char **argv) {
     if (argc != 3) { fprintf(stderr, "usage: env_test <noita image.bin> <msvcp120.dll>\n"); return 2; }
     rt_init();
+    // The crash reporter: a scratch dir for the reports, armed so the terminal-exit fork test
+    // below has its evidence. NOITAFORGE_CRASH_DIR is what runtime/crash.c reads.
+    char cdir[4096];
+    snprintf(cdir, sizeof cdir, "%s/noitaforge-envtest-crash-%d", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp",
+             (int)getpid());
+    mkdir(cdir, 0755);
+    setenv("NOITAFORGE_CRASH_DIR", cdir, 1);
+    crash_init();
 
     uint32_t a = heap_alloc(0), b = heap_alloc(0);
     CHECK("malloc(0) unique non-null", a && b && a != b, 1);
@@ -914,6 +925,86 @@ int main(int argc, char **argv) {
     CHECK("WS2_32 #9 htons", WSO("#9", 6667), 0x0b1a);
     CHECK("WS2_32 #116 WSACleanup fails", WSO("#116"), 0xffffffff);
 #undef WSO
+    // The class guard for both thunk-name landmines: every import noita.exe carries for an HLE
+    // dll this binary answers must resolve by exact name or "#ordinal". A near-miss name -- a
+    // missing W suffix, an unreachable ordinal -- exits the engine on the first call (rt.c
+    // exit(4)). Dlls this test binary cannot answer (lua51, SDL2, the lifted msvcp120's own
+    // exports) are skipped; the KNOWN_MISS names are the survey's documented remaining gaps.
+    static const char *SCAN[] = {"KERNEL32.dll", "MSVCR120.dll", "WS2_32.dll", "WININET.dll", "SHELL32.dll",
+                                 "SHLWAPI.dll", "USER32.dll", "COMDLG32.dll", "WINMM.dll", "OLE32.dll",
+                                 "FMOD.dll", "FMODSTUDIO.dll", "STEAM_API.dll", "GALAXY.dll"};
+    static const char *KNOWN_MISS[] = {
+        "_acmdln", "_fmode", "_commode",  // crt_init binds them as data slots, never calls them
+        "_pclose", "_popen",              // the survey's wide-fs cluster
+        "_libm_sse2_acos_precise", "_libm_sse2_cos_precise", "_libm_sse2_log10_precise",
+        "_libm_sse2_sin_precise", "_libm_sse2_sqrt_precise", "_libm_sse2_tan_precise",
+        // The kernel32 watchdog cluster: one import each, 0 calls in the measured session, and
+        // the survey parks them (ENGINE-SURVEY.md recommendation 6: a fake thread context across
+        // guest threads is worse than the honest miss; the crash reporter answers the need).
+        "OpenProcess", "GetThreadContext", "SetThreadContext", "VirtualQuery", "SuspendThread",
+        "K32GetProcessMemoryInfo",
+    };
+    int scanned = 0, missed = 0;
+    uint32_t idir = rd32(EXE_BASE + rd32(EXE_BASE + 0x3c) + 24 + 96 + 8);  // data directory 1: imports
+    for (uint32_t d = EXE_BASE + idir; idir && rd32(d + 12); d += 20) {
+        const char *dll = (const char *)P(EXE_BASE + rd32(d + 12));
+        int known = 0;
+        for (size_t i = 0; i < sizeof SCAN / sizeof *SCAN; i++)
+            if (!strcasecmp(dll, SCAN[i])) known = 1;
+        if (!known) continue;
+        uint32_t names = rd32(d) ? rd32(d) : rd32(d + 16);  // OriginalFirstThunk, else FirstThunk
+        for (uint32_t k = 0, e; (e = rd32(EXE_BASE + names + 4 * k)); k++) {
+            scanned++;
+            if (e & 0x80000000u) {
+                char ord[16];
+                snprintf(ord, sizeof ord, "#%u", e & 0xffff);
+                missed += !rt_has_import(dll, ord);
+            } else {
+                const char *name = (const char *)P(EXE_BASE + e + 2);  // IMAGE_IMPORT_BY_NAME: hint, name
+                int gap = 0;
+                for (size_t i = 0; i < sizeof KNOWN_MISS / sizeof *KNOWN_MISS; i++)
+                    if (!strcmp(name, KNOWN_MISS[i])) gap = 1;
+                if (!gap) missed += !rt_has_import(dll, name);
+            }
+        }
+    }
+    CHECK("import scan: every scanned import resolves", scanned > 200 && missed == 0, 1);
+    // The terminal cluster and the crash reporter, end to end: a child calls _purecall and must
+    // exit 14 -- not exit(4) as "unimplemented import", as it did before the cluster was
+    // registered -- leaving a report in the crash dir.
+    pid_t cpid = fork();
+    if (!cpid) {
+        int devnull = open("/dev/null", O_WRONLY);  // the child's exit() would flush the parent's
+        if (devnull >= 0) dup2(devnull, 1);         // stdio buffer into the log a second time
+        CRT("_purecall");
+        _exit(0);  // unreachable if the stub works
+    }
+    int cst;
+    waitpid(cpid, &cst, 0);
+    CHECK("terminal cluster: _purecall exits 14", WIFEXITED(cst) && WEXITSTATUS(cst) == 14, 1);
+    char cpre[64];
+    snprintf(cpre, sizeof cpre, "crash-%d-", (int)cpid);
+    int found = 0, ok_body = 0;
+    DIR *cd = opendir(cdir);
+    if (cd) {
+        struct dirent *de;
+        while ((de = readdir(cd))) {
+            if (strncmp(de->d_name, cpre, strlen(cpre))) continue;
+            found = 1;
+            char rpath[4200];
+            snprintf(rpath, sizeof rpath, "%s/%s", cdir, de->d_name);
+            FILE *rf = fopen(rpath, "rb");
+            if (rf) {
+                char body[4096];
+                size_t n = fread(body, 1, sizeof body - 1, rf);
+                fclose(rf);
+                body[n] = 0;
+                ok_body = strstr(body, "reason: _purecall") && strstr(body, "eax ");
+            }
+        }
+        closedir(cd);
+    }
+    CHECK("crash report: written for the terminal exit", found && ok_body, 1);
     CHECK("GetActiveWindow: none", (call(&c, "USER32.dll", "GetActiveWindow", 0, NULL), c.eax), 0);
     CHECK("GetOpenFileNameA: cancelled", (call(&c, "COMDLG32.dll", "GetOpenFileNameA", 1, (uint32_t[]){heap_calloc(1, 88)}), c.eax), 0);
     CHECK("ShellExecuteA missing file", (call(&c, "SHELL32.dll", "ShellExecuteA", 6,
