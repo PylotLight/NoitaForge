@@ -216,14 +216,26 @@ pick host globals by what the first real modder asks for.
 
 Forensics on 2026-12-10 over the nine stubbed functions: three were real instruction gaps
 (cbw, lock bts, lock btr, all inside the bundled msvcp120.dll) and are now lifted; the other
-six are pointer-table bytes inside .text that discovery mistook for function starts (zero
-call or jmp edges reference any of them; they are never executed). The game module itself
-lifts every function it discovers with zero stubs.
+six are data inside the bundled msvcp120.dll that discovery mistook for function starts. All
+six are dead: none is ever a call, jump or jump-table target, so none is entered. Four are
+pointer-table bytes (their dwords are themselves .text pointers), one is a vftable (exported as
+`??_7...6B@`; its entries are already discovered separately), and one is a pushed garbage-data
+address. The game module itself lifts every function it discovers with zero stubs.
 
-Remaining: tighten discovery so the six artifacts stop becoming function starts, taking the
-count to zero. The candidate fix is to drop pointer targets that no decoded code edge
-references, but that touches the function set, so it wants the full gate and a before/after
-diff of the start lists.
+Deep pass on 2026-12-10 over the proposed "drop pointer targets no decoded code edge
+references" fix: unsafe as stated. 2,294 of the 3,043 msvcp120 starts are not targeted by any
+call/jmp, and 1,633 of those are also not exports; those are legitimate data-referenced
+functions (callbacks, vtable entries reached by indirect call), so a blanket drop would remove
+them and break the build. No simple rule separates the six artifacts from the legitimate ones
+either: the "first dword is a .text pointer" test catches only four of the six with three false
+positives, and misses the vftable and the garbage push entirely.
+
+So the last six stubs are not worth a risky discovery change: they are harmless dead code in a
+bundled DLL and the game is unaffected. Leaving them is the honest default. If zero-stub ever
+matters, the clean routes are a real code/data separation for merged .rdata-in-.text modules (a
+larger, gate-backed effort), or the narrow safe win of skipping vftable-named exports as function
+starts, which removes the one vftable stub because its entries are already starts. Neither is
+urgent.
 
 ### Ordering
 
