@@ -11,6 +11,7 @@
 #include "hle.h"
 #include "joblog.h"
 #include "host.h"
+#include "crash.h"
 #include "kernel32.h"
 #include "proc.h"
 #include "sched.h"
@@ -33,16 +34,24 @@ HOST_CDECL(msvcr120, _realloc_crt) { ret_i32(c, crt_realloc(ARG(0), ARG(1))); }
 HOST_CDECL(msvcr120, _aligned_malloc) { ret_i32(c, heap_aligned_alloc(ARG(0), ARG(1))); }
 HOST_CDECL(msvcr120, _aligned_free) { heap_aligned_free(ARG(0)); }
 
-static uint32_t op_new(uint32_t size) {
+static uint32_t op_new(CPU *c, uint32_t size) {
     uint32_t p = heap_alloc(size);
-    if (!p) { fprintf(stderr, "operator new(%u): out of guest heap\n", size); exit(6); }
+    if (!p) {
+        fprintf(stderr, "operator new(%u): out of guest heap\n", size);
+        if (rt_crash_hook) {
+            char msg[128];
+            snprintf(msg, sizeof msg, "operator new(%u): out of guest heap (the guest's new_handler is never called)", size);
+            rt_crash_hook(msg, c, rd32(c->esp));
+        }
+        exit(6);
+    }
     return p;
 }
-HOST(msvcr120, op_new, "??2@YAPAXI@Z", 0) { ret_i32(c, op_new(ARG(0))); }
+HOST(msvcr120, op_new, "??2@YAPAXI@Z", 0) { ret_i32(c, op_new(c, ARG(0))); }
 HOST(msvcr120, op_delete, "??3@YAXPAX@Z", 0) { heap_free(ARG(0)); }
-HOST(msvcr120, op_new_array, "??_U@YAPAXI@Z", 0) { ret_i32(c, op_new(ARG(0))); }
+HOST(msvcr120, op_new_array, "??_U@YAPAXI@Z", 0) { ret_i32(c, op_new(c, ARG(0))); }
 HOST(msvcr120, op_delete_array, "??_V@YAXPAX@Z", 0) { heap_free(ARG(0)); }
-HOST(msvcr120, concrt_alloc, "?Alloc@Concurrency@@YAPAXI@Z", 0) { ret_i32(c, op_new(ARG(0))); }
+HOST(msvcr120, concrt_alloc, "?Alloc@Concurrency@@YAPAXI@Z", 0) { ret_i32(c, op_new(c, ARG(0))); }
 HOST(msvcr120, concrt_free, "?Free@Concurrency@@YAXPAX@Z", 0) { heap_free(ARG(0)); }
 
 HOST_CDECL(msvcr120, _setjmp3) {
@@ -55,6 +64,11 @@ HOST_CDECL(msvcr120, _setjmp3) {
 HOST_CDECL(msvcr120, longjmp) {
     fprintf(stderr, "longjmp(%#x, %d) called from %#x back to the setjmp at %#x: not supported yet\n", ARG(0),
             (int)ARG(1), rd32(argp - 4), rd32(ARG(0) + 20));
+    if (rt_crash_hook) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "longjmp(%#x, %d): guest longjmp is not supported", ARG(0), (int)ARG(1));
+        rt_crash_hook(msg, c, rd32(argp - 4));
+    }
     exit(11);
 }
 
@@ -98,6 +112,9 @@ HOST_CDECL(msvcr120, __getmainargs) {
 
 HOST_CDECL(msvcr120, __set_app_type) {}
 HOST_CDECL(msvcr120, __setusermatherr) {}  // math errors are not reported to the guest
+// The guest's unhandled-exception filter; runtime/crash.c names it in every report so a crash
+// never again loses the game's own crash handler in silence. Filled by __crtSetUnhandledExceptionFilter.
+uint32_t crt_ue_filter;
 HOST_CDECL(msvcr120, __crtSetUnhandledExceptionFilter) {}
 HOST_CDECL(msvcr120, __crtGetShowWindowMode) { ret_i32(c, 10); }  // SW_SHOWDEFAULT
 HOST_CDECL(msvcr120, _configthreadlocale) { ret_i32(c, 2); }  // previous mode: _DISABLE_PER_THREAD_LOCALE
@@ -259,13 +276,18 @@ HOST_CDECL(msvcr120, __RTDynamicCast) {
     }
     if (!result && ARG(4)) {
         fprintf(stderr, "__RTDynamicCast: bad_cast of %#x to %s (exceptions unsupported)\n", in, (char *)P(target + 8));
+        if (rt_crash_hook) rt_crash_hook("__RTDynamicCast: std::bad_cast (exceptions unsupported)", c, rd32(c->esp));
         exit(7);
     }
     ret_i32(c, result);
 }
 
 HOST_CDECL(msvcr120, __RTtypeid) {
-    if (!ARG(0)) { fprintf(stderr, "__RTtypeid: NULL (std::bad_typeid; exceptions unsupported)\n"); exit(7); }
+    if (!ARG(0)) {
+        fprintf(stderr, "__RTtypeid: NULL (std::bad_typeid; exceptions unsupported)\n");
+        if (rt_crash_hook) rt_crash_hook("__RTtypeid: NULL (std::bad_typeid; exceptions unsupported)", c, rd32(c->esp));
+        exit(7);
+    }
     ret_i32(c, rd32(rtti_col(ARG(0)) + 12));
 }
 HOST_CDECL(msvcr120, __clean_type_info_names_internal) {}

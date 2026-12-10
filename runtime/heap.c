@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "cpu.h"
+#include "crash.h"
 
 enum {
     HDR = 16,
@@ -31,6 +32,11 @@ static int NSPANS;
 
 static void heap_fatal(const char *what, uint32_t p) {
     fprintf(stderr, "heap: %s %#x\n", what, p);
+    if (rt_crash_hook) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "heap: %s %08x", what, p);
+        rt_crash_hook(msg, NULL, 0);  // no call site: the reporter falls back to the thread's CPU
+    }
     exit(6);
 }
 

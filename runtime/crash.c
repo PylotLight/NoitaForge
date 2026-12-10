@@ -1,0 +1,308 @@
+// The crash reporter. See crash.h.
+//
+// One report format, two ways in:
+//   - a fatal host signal (SIGSEGV/SIGBUS/SIGILL/SIGFPE) from recompiled code: the handler
+//     records the guest CPU state, the fault address attributed to guest space, and the
+//     recompiled frame's F_ symbol, then restores the default disposition and re-raises, so
+//     the process still dies by signal and macOS still writes its own report;
+//   - an honest exit (rt_crash_hook): the message and the guest CPU at the call site.
+//
+// The signal path is async-signal-safe: open/write/close and manual formatting only, no stdio,
+// no malloc, no guest-heap reads. It writes the raw report first and rewrites it with dladdr
+// symbolication second, so a pathological symbolication can never take the artifact with it.
+
+#include "crash.h"
+
+#include <dlfcn.h>  // dladdr, Dl_info (macOS declares them here, not in a dladdr.h)
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/ucontext.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "heap.h"
+#include "proc.h"
+#include "rt.h"
+
+#if defined(__arm64__)
+#include <mach/arm/thread_status.h>
+#endif
+
+// msvcr120.c: the guest's unhandled-exception filter, if it registered one through
+// __crtSetUnhandledExceptionFilter. The report names it, so a crash never again loses the
+// game's own crash handler in silence.
+extern uint32_t crt_ue_filter;
+
+enum { REPORT_MAX = 4096, PATH_MAX_LEN = 4400 };
+static char BUF[REPORT_MAX];
+static int LEN;
+static char DIR[4096];
+static char PATH[PATH_MAX_LEN];
+static char ALTSTACK[SIGSTKSZ * 2];
+
+// -- formatting: signal-safe, no stdio, no malloc --
+
+static void putn(const char *s, int n) {
+    if (LEN + n < REPORT_MAX - 1) { memcpy(BUF + LEN, s, n); LEN += n; }
+}
+static void put(const char *s) { putn(s, (int)strlen(s)); }
+static void putx(uint64_t v, int digits) {
+    static const char H[] = "0123456789abcdef";
+    char t[16];
+    for (int i = 0; i < digits; i++) t[digits - 1 - i] = H[(v >> (4 * i)) & 15];
+    putn(t, digits);
+}
+static void puti(int64_t v, int width) {  // signed decimal, zero-padded to width
+    char t[24], d[24];
+    int n = 0, k = 0;
+    uint64_t u = v < 0 ? -(uint64_t)v : (uint64_t)v;
+    do { d[k++] = (char)('0' + u % 10); u /= 10; } while (u);
+    if (v < 0) t[n++] = '-';
+    while (n + k < width) t[n++] = '0';
+    while (k) t[n++] = d[--k];
+    putn(t, n);
+}
+static void put_utc(int64_t epoch) {  // civil_from_days; no libc time formatting in here
+    int64_t days = epoch / 86400, secs = epoch % 86400;
+    if (secs < 0) { secs += 86400; days--; }
+    int64_t z = days + 719468;
+    int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    int64_t doe = z - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t y = yoe + era * 400;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    int64_t d = doy - (153 * mp + 2) / 5 + 1;
+    int64_t m = mp + (mp < 10 ? 3 : -9);
+    y += m <= 2;
+    put("time ");
+    puti(y, 4); put("-"); puti(m, 2); put("-"); puti(d, 2); put(" ");
+    puti(secs / 3600, 2); put(":"); puti((secs / 60) % 60, 2); put(":"); puti(secs % 60, 2);
+    put(" UTC ("); puti(epoch, 0); put(")\n");
+}
+
+static void crash_dir(void) {
+    if (DIR[0]) return;
+    const char *e = getenv("NOITAFORGE_CRASH_DIR");
+    if (e && *e) {
+        int n = (int)strlen(e);
+        if (n >= (int)sizeof DIR) n = (int)sizeof DIR - 1;
+        memcpy(DIR, e, n);
+        DIR[n] = 0;
+    } else {
+        const char *home = getenv("HOME");
+        static const char SUF[] = "/Library/Logs/noitaforge";
+        int n = home ? (int)strlen(home) : 0;
+        if (n + (int)sizeof SUF < (int)sizeof DIR) {
+            memcpy(DIR, home ? home : "", n);
+            memcpy(DIR + n, SUF, sizeof SUF);
+        }
+    }
+    mkdir(DIR, 0755);  // EEXIST is fine
+}
+
+static void report_path(int64_t epoch) {
+    int n = 0;
+    for (const char *p = DIR; *p && n < (int)sizeof PATH - 32; ) PATH[n++] = *p++;
+    if (n && PATH[n - 1] != '/') PATH[n++] = '/';
+    static const char PRE[] = "crash-";
+    for (const char *p = PRE; *p; ) PATH[n++] = *p++;
+    char t[16];
+    int k = 0;
+    uint32_t pid = getpid();
+    do { t[k++] = (char)('0' + pid % 10); pid /= 10; } while (pid);
+    while (k) PATH[n++] = t[--k];
+    PATH[n++] = '-';
+    int64_t u = epoch < 0 ? -epoch : epoch;
+    k = 0;
+    do { t[k++] = (char)('0' + u % 10); u /= 10; } while (u);
+    while (k) PATH[n++] = t[--k];
+    static const char SUF[] = ".txt";
+    for (const char *p = SUF; *p; ) PATH[n++] = *p++;
+    PATH[n] = 0;
+}
+
+static void flush(void) {
+    int fd = open(PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    int off = 0;
+    while (off < LEN) {
+        ssize_t w = write(fd, BUF + off, LEN - off);
+        if (w <= 0) break;
+        off += (int)w;
+    }
+    close(fd);
+}
+
+// -- the report --
+
+static const char *sig_name(int sig) {
+    switch (sig) {
+    case SIGSEGV: return "SIGSEGV";
+    case SIGBUS: return "SIGBUS";
+    case SIGILL: return "SIGILL";
+    case SIGFPE: return "SIGFPE";
+    default: return "signal";
+    }
+}
+
+static void put_attribution(uint32_t g) {
+    if (g >= HEAP_LO && g < HEAP_HI) { put("guest heap"); return; }
+    if (g >= STACKS_LO && g < STACKS_LO + STACK_SLOT * MAX_THREADS) { put("a guest thread stack"); return; }
+    if (g >= TEBS_LO && g < TEBS_LO + TEB_SLOT * MAX_THREADS) { put("a guest TEB/TLS page"); return; }
+    if (g >= THUNK_BASE && g < THUNK_BASE + THUNK_STRIDE * (1 << 16)) { put("an import thunk"); return; }
+    uint32_t msvcp = rt_module_base("msvcp120.dll");
+    if (msvcp && g >= msvcp) put("msvcp120.dll");
+    else put("noita.exe's image space");
+}
+
+static void put_fsym(const char *name, uint64_t rip, uint64_t saddr) {
+    const char *p = name[0] == '_' ? name + 1 : name;  // dladdr may keep the leading underscore
+    if (strncmp(p, "F_", 2)) return;
+    p += 2;
+    uint32_t a = 0;
+    for (int i = 0; i < 8; i++) {
+        char ch = p[i];
+        int d = ch >= '0' && ch <= '9' ? ch - '0'
+              : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10
+              : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+        if (d < 0) return;
+        a = a * 16 + (uint32_t)d;
+    }
+    put(" = guest function ");
+    putx(a, 8);
+    if (rip > saddr) { put("+"); putx(rip - saddr, 2); }
+}
+
+static void dump_cpu(CPU *c) {
+    if (!c) {
+        put("guest registers: none (the fault was outside recompiled code)\n");
+        return;
+    }
+    uint32_t tid = rd32(c->fs_base + TEB_TID);
+    put("guest thread slot "); puti(THREAD_SLOT(tid), 0); put(", tid "); puti(tid, 0); put("\n");
+    const struct { const char *n; uint32_t v; } R[] = {
+        {"eax", c->eax}, {"ecx", c->ecx}, {"edx", c->edx}, {"ebx", c->ebx},
+        {"esp", c->esp}, {"ebp", c->ebp}, {"esi", c->esi}, {"edi", c->edi},
+    };
+    for (int i = 0; i < 4; i++) {
+        put("  "); put(R[2 * i].n); put(" "); putx(R[2 * i].v, 8);
+        put("  "); put(R[2 * i + 1].n); put(" "); putx(R[2 * i + 1].v, 8);
+        put("\n");
+    }
+    put("  fs_base "); putx(c->fs_base, 8); put("\n");
+    for (int i = 0; i < 8; i++) {
+        put("  xmm"); puti(i, 0); put(" ");
+        const uint8_t *b = c->xmm[i].b;
+        for (int k = 0; k < 16; k++) putx(b[k], 2);
+        put("\n");
+    }
+    put("  st_top "); puti(c->st_top, 0); put("  fpu_cw "); putx(c->fpu_cw, 4);
+    put("  fpu_sw "); putx(c->fpu_sw, 4); put("\n");
+    for (int i = 0; i < 8; i++) {
+        double d = c->st[(c->st_top + i) & 7];
+        uint64_t bits;
+        memcpy(&bits, &d, 8);
+        put("  st"); puti(i, 0); put(" "); putx(bits, 16); put("\n");
+    }
+    if (crt_ue_filter) {
+        put("unhandled-exception filter "); putx(crt_ue_filter, 8);
+        put(" registered, never invoked\n");
+    }
+}
+
+// symbolize: run dladdr on the host rip (not signal-safe; the signal path writes the raw
+// report first and only then tries this).
+static void emit(const char *what, CPU *c, uint32_t caller, int sig, int si_code, uint64_t fault,
+                 uint64_t rip, int symbolize) {
+    LEN = 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    report_path(ts.tv_sec);
+    put("noitaforge crash report\n");
+    put_utc(ts.tv_sec);
+    put("pid "); puti(getpid(), 0); put("\n");
+    put("reason: "); put(what); put("\n");
+    if (sig) {
+        put("signal "); put(sig_name(sig)); put(" ("); puti(sig, 0); put("), si_code "); puti(si_code, 0); put("\n");
+        if (fault) {
+            put("fault host "); putx(fault, 16);
+            if (fault >= MEM_HOST_BASE && fault < MEM_HOST_BASE + (1ull << 32)) {
+                put(" = guest "); putx((uint32_t)(fault - MEM_HOST_BASE), 8); put(" (");
+                put_attribution((uint32_t)(fault - MEM_HOST_BASE));
+                put(")\n");
+            } else {
+                put(" (outside the guest map)\n");
+            }
+        }
+    }
+    if (caller) {
+        put("called from guest "); putx(caller, 8); put("\n");
+    }
+    if (rip) {
+        put("host rip "); putx(rip, 16);
+        if (symbolize) {
+            Dl_info di;
+            if (dladdr((void *)(uintptr_t)rip, &di) && di.dli_sname) {
+                put(" in "); put(di.dli_sname);
+                if (di.dli_saddr) { put("+"); putx(rip - (uint64_t)(uintptr_t)di.dli_saddr, 2); }
+                put_fsym(di.dli_sname, rip, di.dli_saddr ? (uint64_t)(uintptr_t)di.dli_saddr : 0);
+            }
+        }
+        put("\n");
+    }
+    dump_cpu(c);
+}
+
+// -- the two ways in --
+
+static void note(const char *what, CPU *c, uint32_t caller) {  // rt_crash_hook
+    crash_dir();
+    emit(what, c ? c : rt_thread_cpu, caller, 0, 0, 0, 0, 1);
+    flush();
+}
+
+__attribute__((constructor)) static void install_hook(void) { rt_crash_hook = note; }
+
+static void crash_handler(int sig, siginfo_t *si, void *uc) {
+    ucontext_t *u = uc;
+    uint64_t rip = 0;
+#if defined(__arm64__)
+    rip = arm_thread_state64_get_pc(u->uc_mcontext->__ss);
+#elif defined(__x86_64__)
+    rip = u->uc_mcontext->__ss.__rip;
+#else
+#error "crash.c: no program-counter extraction for this architecture"
+#endif
+    uint64_t fault = sig == SIGILL || sig == SIGSEGV || sig == SIGBUS ? (uint64_t)(uintptr_t)si->si_addr : 0;
+    crash_dir();
+    emit(sig_name(sig), rt_thread_cpu, 0, sig, si->si_code, fault, rip, 0);
+    flush();
+    emit(sig_name(sig), rt_thread_cpu, 0, sig, si->si_code, fault, rip, 1);
+    flush();
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof dfl);
+    dfl.sa_handler = SIG_DFL;
+    sigaction(sig, &dfl, NULL);
+    raise(sig);  // the process still dies by signal; the macOS report still happens
+    _exit(128 + sig);
+}
+
+void crash_init(void) {
+    crash_dir();
+    stack_t ss;
+    memset(&ss, 0, sizeof ss);
+    ss.ss_sp = ALTSTACK;
+    ss.ss_size = sizeof ALTSTACK;
+    sigaltstack(&ss, NULL);  // a stack-overflow fault still gets its report
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    static const int SIGS[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE};
+    for (size_t i = 0; i < sizeof SIGS / sizeof *SIGS; i++) sigaction(SIGS[i], &sa, NULL);
+}

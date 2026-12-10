@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "crash.h"
 #include "host.h"
 #include "joblog.h"
 #include "msvcr120.h"
@@ -86,6 +87,7 @@ int main(int argc, char **argv) {
         rt_icprof(icprof);
         signal(SIGTERM, icprof_term);
     }
+    crash_init();  // guest-fault and honest-exit reports in ~/Library/Logs/noitaforge
 
     if (!exe_matches(path)) {
         fprintf(stderr, "%s isn't the noita.exe this binary was recompiled from (rebuild for this game folder)\n", path);
