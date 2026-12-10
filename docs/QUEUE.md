@@ -64,9 +64,11 @@ slot-2 GUID; native C FEV walk landed (engine link fix). Pass 6 done (8 commits,
 bank-parser ported record-for-record (0 mismatches vs the Python generator, 5,818 records; native
 load without TSV), MODB factory + slot 7 pinned, per-event bus gains 956/956 with mixer gain,
 voice cap + backward-seek resync (two real bugs caught and fixed), EVIB/SNAP keys accepted as
-bank-stored triples permanently. Pass 7 ranked: modulator pin completion + AHDSR ducking +
-CTRL/CURV evaluation, live native-vs-fmod menu diff, snapshot evaluation, fx_underwater anomaly;
-scenario corpus still behind the click-delivery lane.
+bank-stored triples permanently. Pass 7 done (4 commits, pushed): modulator attachment, float copy
+and dispatcher pinned and implemented (AHDSR, bus + clip CTRL/CURV controllers, snapshot sends);
+live menu diff beats identical 92/92; fx_underwater anomaly closed as first-update clock catch-up.
+Pass 8: merge origin/main (click fix) then scenarios 2-5, the missing callbacks, pitch/rate,
+effect-chain sends, GBUS AHDSR and the music_duck oracle check.
 
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
