@@ -56,9 +56,13 @@ Pass 4 done (6 commits, pushed): parameter hash solved (SpookyHash short path vi
 params and all oracle IDs match), EVTB slot 3 = IBSB (998/998), SEFF/SNAP/MAP/SCEF byte-exact, TLNB
 split pinned (a1 recreate vs a2 reschedule), native backend skeleton live (NOITAFORGE_AUDIO=native;
 fmodtest 50/50, host smoke 23/23, coalmine beats byte-identical to the C engine).
-Pass 5 ranked: sample playback (FSB5 decode), MODB/CTRL/CURV evaluation virtuals, shared global
-parameters + seek, EVIB/SNAP key hash, native C bank loading; scenario corpus still behind the
-click-delivery lane.
+Pass 5 done (6 commits, pushed): C FSB5+Vorbis decoder verified vs oracle (<=1-2 LSB; click
+bit-exact; 29/29 ui.bank sweep), sample playback in the native backend with an AUHAL device run
+and audible menu beats; MODB vtables pinned (slot 6 eval = AHDSR phase machines); directional
+seek and automatic Distance implemented; no global parameters exist in Noita; nested beats via
+slot-2 GUID; native C FEV walk landed (engine link fix). Pass 6 ranked: C bank-parser port,
+modulator factory + AHDSR evaluation, per-event bus gains, live corpus native-vs-fmod, voice
+hardening, EVIB-key consumer; scenario corpus still behind the click-delivery lane.
 
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
