@@ -714,3 +714,265 @@ the prototype pieces it will be built from.
 5. Build the native-backend skeleton (FmodApi subset over the
    resolver graph + beatengine.c + setter discipline), then the
    live corpus when the click-delivery lane lands.
+
+## Pass 4 (2026-12-11, poc/audio)
+
+Tools landed: the SpookyHash parameter-ID synthesis in
+`poc/fmod-engine/chunks.py` (`guid_to_param_id`, verified in
+`resolver.py check` against every stored EVTB pair); SEFB, SNAB,
+SCEF and MAP parsers in `chunks.py` (check census now also covers
+SEFB 238, SNAB 21, SCEF 2, MAP 124 and 227 further PROP bodies in
+SEFF/SNAP PRPS lists, zero errors throughout);
+`poc/fmod-engine/gen_native_table.py` (resolver TSV table: 966
+named events, 2,158 parameter rows, 191 tempo segments, 573 named
+markers, 582 user properties); and the native backend skeleton
+`runtime/fmod_native.c` behind `NOITAFORGE_AUDIO=native`, with
+seven new bridge APIs (parameter descriptions and by-ID access)
+in `runtime/fmod.h`/`runtime/fmod.c` and stub answers in
+`runtime/fmod_stub.c`. fmodtest passes 50/50 with the skeleton
+linked in (real-FMOD mode); a direct-host smoke harness against
+the generated table passes 23/23, and its coalmine/03 callback
+sequence is byte-identical to `beatengine.c` over the same
+window (110 BPM, 545 ms steps, `start1` marker at 5000 ms firing
+before the bar-1 reset beat).
+
+### 1. Parameter hash identified: SpookyHash over the GUID, chunked 4/2/2/8
+
+The pass-3 entry points do not hash anything. `getParameterByName`
+(System, 0x10071d10) resolves the name to a parameter object through
+0x1009c5c0/0x1009d1a0 (registry acquire) and then 0x10069610, which
+only *looks up* in a precomputed list: if the name carries the
+`parameter:` prefix (10 bytes at DLL 0x100f12e8, compared by
+0x10005310) it resolves path-to-GUID through 0x10044560 (the loaded
+banks' strings registry, via 0x10081710) and compares the 16-byte
+GUID at parameter-object+0xc; otherwise it strcmp's the bare name
+against the string at parameter-object+0x44. The EventDescription
+variant (helper 0x10069420, called from
+getParameterDescriptionByName at 0x100723e0) is the same shape,
+except its by-GUID branch converts GUID to ID pair by calling
+0x100b7c40 and matching against the event's EVTB pair array at
+event-object+0x7c (the array the EVTB reader fills via 0x1008b450
+into obj+0x7c, aligned by index with the parameter-sheet GUID
+array at obj+0x70). `getParameterDescriptionByIndex` (0x10072210)
+walks the sheet array at obj+0x70 (16-byte GUID elements, count at
+obj+0x74) and builds the description through 0x10072c10. The PRMB
+reader (0x10084bc0) contains no ID computation at all: GUID at
+obj+0xc, name string at obj+0x44, type at obj+0x24, floats at
+obj+0x2c..0x40. Synthesis lives only in 0x100b7c40.
+
+0x100b7c40 (`guid_to_param_id` in chunks.py) hashes the GUID in
+four chunks - Data1 (4 bytes), Data2 (2), Data3 (2), Data4 (8) -
+carrying (data1, data2) as state into the 32-bit SpookyHash short
+path at 0x10001040. Transliterated from the disassembly: in
+registers, edi = s1+len+0xdeadbeef+s2, esi = ecx =
+s1+len+0xdeadbeef, and the saved word W = esi; the len<=12 tail
+switch (jump tables at DLL 0x10001474
+aligned / 0x100014a8 2-aligned in .text, verified byte-by-byte
+against the DLL file) adds little-endian partial words (full word
+for len 4/8, masked words for 3/7/11, u16 for 2/6/10, u8 for 1/5/9)
+into esi/ecx/edi, stores W = esi, then the avalanche at
+0x1000141f (xor/rol14/sub, xor rol11/sub, xor ror7/sub, xor
+rol16/sub, xor rol4/sub, xor rol14/sub, xor ror8/sub) writes
+(*out1, *out2). The >12-byte block loop of 0x10001040 (12-byte
+blocks, rotations 4/6/8/16/ror13) exists but the parameter-ID
+caller never reaches it, so only the short path is implemented.
+Result: computed ID equals the stored EVTB pair for all 48
+distinct parameters and all 2,182 sheet instances over the 987
+oracle events (resolver check, 100.00%), and equals the oracle's
+own `GetParameterDescriptionByIndex` IDs (scratch probe over all
+987 events). A fresh oracle probe also confirms the pair *is*
+`FMOD_STUDIO_PARAMETER_ID` {data1, data2} verbatim, and that
+System-level by-name lookup returns 74 (EVENT_NOTFOUND) for every
+Noita parameter name tried (bare, `parameter:/...`): these are
+game parameters resolved per event.
+
+The EVIB-entry u32 (and the identical-shaped key in SNAP entries,
+below) is a different per-GUID value: consistent per parameter
+GUID over the 11 EVIB parameters, equal to neither pair half, and
+matched by none of {spooky over name/path/GUID-bytes/GUID-string/
+pair-bytes in any chunking tried, chunk-state prefixes of the
+ID algorithm, md5/sha1/fnv/djb2/sdbm/jenkins/murmur from the
+pass-3 battery}. Its runtime consumer is the nested-instance
+parameter assignment (EVIB objects carry the entry array at
+obj+0xcc, elements {u32, GUID, float}); since the GUID travels
+with it and native playback never needs to synthesize it, this
+stays unresolved-but-unneeded, with one caveat: the two
+anomalous CTRLs (pass 3 section 5) address an instrument property
+by this EVIB key for `energy`, so CTRL evaluation (pass 5) must
+map key to parameter through the bank-stored EVIB entries, which
+the table generator can emit if needed.
+
+### 2. TLNB a1/a2 split, and SEFF/SNAP/MAP/SCEF parsed
+
+The three pass-3 sites are all inside `fmod_playback_timeline.cpp`
+(filename string at DLL 0x100f3bf8): function starts identified by
+int3 boundaries are 0x100c78b0 (site 1, 0x100c792c - a stop/reset
+that unlinks the intrusive list at this+0xc4 and clears playback
+fields +0x20/+0xcc/+0xd0/+0xdc/+0xe0/+0xe4), 0x100c8a90 (site 2,
+0x100c90ac - the per-instance timeline (re)build), and the
+schedule helper 0x100cce80 (site 3, 0x100ccecb).
+0x100cce80 schedules one instrument clip: it looks the instrument
+up by GUID (at entry+0x18) in the map at this+0xc0 via 0x100b5d10,
+allocates a 16-byte node {clip ptr, arg, start, 0} where start is
+the caller position plus the instrument definition's +0x1c offset
+(saturating to 0xffffffff), and stamps this+0xe4 (+0xcc cleared).
+Its three callers are single-clip paths (seek/schedule-one-clip at
+0x100c6c30 and 0x100cc740-ish, and the big update at 0x100c9760
+which inserts queue entries of type 4), not the a1/a2 enumeration.
+
+The enumeration is in 0x100c8a90 at 0x100c8d85ff: for the TLNB
+object T (a1 vector at T+0x2c, a2 at T+0x38) and the holder object
+at playback+0xc0 (mirror vectors at the same offsets), it calls
+the ensure-loaded pass 0x100cb1a0(T+a1, holder+a1, flag=0) and
+0x100cb1a0(T+a2, holder+a2, flag=1), then the reconcile pass
+0x100cdab0(..., flag=0/1). 0x100cb1a0 (88 instructions) walks the
+source array (24-byte stride, GUID compare over 16 bytes), skips
+GUIDs already in the holder, errors 0x1c on an all-zero GUID, and
+otherwise registers the clip through 0x10059780(holder's event
+desc at this+0x100 `+0x2d0`/`+0x270`); that registrar clears the
+runtime clip's scheduled-range fields ([esi+0x18/+0x1c] = 0) only
+when flag=1 and the desc gate at +0xb8 is set. 0x100cdab0 then
+reconciles each holder entry against the source by GUID: found
+with flag=0 goes to handler 0x100cb680, found with flag=1 to
+0x100cb2a0, missing to 0x100c6890 (stop and reschedule, flag
+propagated). The two found-handlers differ in exactly the way
+their names suggest from the data: 0x100cb680 (a1) builds both
+old and new {GUID, pos, len} ranges, tests each against the
+current playback window (range from 0x100c89e0) and (re)creates
+the instance when either overlaps; 0x100cb2a0 (a2) first compares
+new pos/len to old pos/len and no-ops when equal, then seeks or
+reschedules the existing instance in place (vtable +0x24/+0x28
+with a literal 1). At playback time both arrays feed the same
+queues (types 4/5/0 observed in 0x100c9760/0x100c6c30/0x100cc740):
+a1 entries are (re)created on overlap, a2 entries are rescheduled
+in place and have their scheduled range cleared at registration.
+That is the semantic split the bank data could not show; the
+uniform treatment in the resolver remains correct for lengths
+and ordering, which the 987/987 oracle agreement already proved.
+
+New section parsers, all byte-exact (readers are the cluster-2
+twins at 0x100885c0 SEFF, 0x10088850 SNAP, 0x100886b0 SCEF,
+0x10084610 MAP; primitive twins 0x10082e90 readGUID,
+0x10081f30 readF32):
+- SEFB (37 bytes, 238): GUID, GUID, f32, gated bool (0x1008e620
+  @0x3d). The float is 0.0/-20.0/-17.0-shaped (dB send levels);
+  g2 is shared across many bodies (a bus/effect GUID), g1 unique.
+  Enclosing LIST/SEFF also carries LIST/PRPS (reader 0x10088170:
+  expect LIST/PRPS, LCNT count, PROP loop).
+- SNAB (61 + 28n bytes, 21): GUID, u32, bounded array (reader
+  0x1008d4b0) of {u32 key, GUID, u32, f32} 28-byte entries, bool
+  byte (0x10089660), u32, gated f32 (0x1008e480 @0x33). Entry
+  GUIDs are SEFB GUIDs; entry u32s are 0/1000/1001/1002/1003-style
+  property indices and the floats are send levels (0/-80/100/-50).
+  The entry key repeats per GUID (147 entries) and matched no
+  spooky variant tried - same unresolved family as the EVIB u32.
+- SCEF (39 bytes, 2): GUID, bool byte, GUID array (0x1008e0d0),
+  GUID array (0x1008e270, fmt>=0x53); arrays hold 1 and 0 GUIDs.
+- MAP (20 + 8n bytes, 124): GUID, bounded array of {f32, f32}
+  knots (e.g. (-1,-24)-(1,24): a parameter mapping curve).
+
+### 3. MODB application: census spec; evaluation not pinned
+
+The MODB reader object (holder [edi], inner object) stores g1 at
+inner+0xc, g2 (target) at inner+0x24, ua at inner+0x34 (0x10081e20),
+type at inner+0x3c (0x10081ed0), uc at inner+0x38, type-1 float at
+inner+0x50, type-0 floats through sub-reader 0x10086630. The
+playback_modulator.cpp anchors found are only its destructor
+helpers (0x10011560/0x10011590: vtable +0x14 free, logged against
+fmod_playback_modulator.h line 0x9a); the evaluation entry points
+(virtuals on the modulator objects) were not pinned in this pass,
+so CTRL/CURV/MODB evaluation for the native engine is specified
+from data, not yet from playback code:
+- uc is exactly (ua == 0): counts match to the body (163 = 163
+  over 956), cross-tab clean. ua is the CTRL property-index space
+  (pass 3): type-1 bodies carry ua in {1:697, 11:46, 0:41, 7/6/5:
+  15 each}, type-0 bodies ua=0 (122) or ua=3 (5).
+- Type 1 (829 bodies, 1 float, targets are instruments
+  MUIT/WAIT/EVIT in 821): the float is a rate-like value
+  (0.208..100, mode 8.3333 = 100/12), consistent with a
+  seek-speed/rate modulator applied to the instrument.
+- Type 0 (127 bodies, targets are MBUS in 111): AHDSR-shaped
+  float sets on bus volume - f0 = -80 (122) or 0, f9 = 0 always,
+  gated = -80 (122) or 0, times clustering at 0/1000/2000/4000 ms
+  (f3..f6), small negative curve-like values at f7/f8 in the
+  5-body ua=3 subgroup (whose other floats are exactly
+  [0,100,100,1000,1000,1000,1000,0,0,0] with gated 0). This is
+  the ducking envelope family (snapshot:/music_duck et al.);
+  f1/f2 = 0 with 100 in the ua=3 group reads as curve/amount
+  fields, but the field-by-field mapping needs the evaluation
+  code and stays a pass-5 item.
+For the skeleton this lands as: parameters are plain stored
+values (finalvalue == value); no MODB/CTRL/CURV evaluation yet.
+
+### 4. EVTB slot 3 is the IBSB (instrument bus) GUID
+
+Raw-occurrence search (the pass-2 slot-4 method): every nonzero
+slot-3 GUID occurs exactly twice in the banks - once in its own
+EVTB and once in LISTIBSS - and the slot-3 set equals the IBSB
+own-GUID set exactly (998 = 998, symmetric difference 0). The
+10 events with a zero slot 3 are all named snapshots
+(snapshot:/snowcave, music_reverb, vault, teleport_nearby, cave,
+underwater, concentration, music_duck, hills, drugged), which
+carry no instrument bus. IBSB nested enums are 3 (934) / 2 (64),
+nested GUID zero in 40. EVTB object offsets from the reader
+(0x10089770): slot0 event +0xc, slot1 (mostly zero) +0x54,
+slot2 timeline +0x24, slot3 IBSB +0x34, slot4 MBUS +0x44;
+`parse_evtb`'s docstring now says so. (Pass 3 tested slot 3
+against MBUS headers, GBUS nested GUIDs, instruments, BEFB and
+strings paths - IBSB headers were only in the resolver as *SB
+bodies, never indexed by own GUID.)
+
+### 5. Native backend skeleton
+
+`runtime/fmod_native.c` implements the full FmodApi table
+(including the seven new parameter entries) over an object model
+mirroring the stub, plus a process-wide resolver table loaded
+from `NOITAFORGE_NATIVE_TABLE` (TSV emitted by
+`gen_native_table.py`; strict lookup returns 74 for unknown
+paths, permissive stub-like behaviour when the env var is unset
+or unreadable). Playback: Start precomputes the beat/marker
+sequence with beatengine.c semantics, System_Update advances
+playing instances by wall-clock delta and fires due callbacks
+(markers before beats at equal positions, STARTING/STARTED on
+start, STOPPED at stop/end, DESTROYED on release), and
+GetTimelinePosition reports truncated milliseconds. Parameters
+are stored per instance, clamped to range, with the pass-2
+setter discipline (unchanged-value early-out) on bus, channel
+group, instance and parameter setters alike.
+`runtime/fmod.c` gains `NOITAFORGE_AUDIO=native` selection and
+guest wrappers for the new APIs (guest parameter-description
+struct marshalled field-by-field into a 32-byte guest layout;
+names interned). Build lists in `tools/check.sh` and
+`tools/build_all.py` link the new file; `runtime/README.md`
+gains a row. Verification: fmodtest 50/50 in real-FMOD mode with
+the skeleton linked in; clang -Wall -Wextra -Werror clean in
+both header modes; direct-host smoke harness 23/23 (length
+68272 for coalmine/03, energy ID 06effbf2/afd9e0a2 by index,
+name and ID, clamping, missing-parameter 74); beat sequence
+byte-identical to beatengine.c for coalmine/03 over 5.6 s.
+Known skeleton gaps, in pass-5 order below: silent (no sample
+playback - FSB decoding is the player POC's job), global
+parameters are per-instance copies, no CTRL/CURV/MODB evaluation
+(finalvalue == value), no nested-beat callbacks, no seek.
+
+## Ranked next steps for pass 5
+
+1. Wire actual sample playback into the skeleton: FSB5 sample
+   decode (the nfplay player POC) behind instrument clips, so
+   started instances sound. Until then the live corpus stays
+   gated on the click-delivery lane; do not chase it.
+2. Pin MODB/CTRL/CURV evaluation in the playback code
+   (modulator object virtuals; the type-0 AHDSR float map and
+   the EVIB-key property addressing from sections 1/3), then
+   implement automation in the skeleton (finalvalue, seek-speed
+   smoothing for SetParameterByName with ignoreseekspeed=0).
+3. Share global (type-1) parameter values across instances like
+   stock FMOD, and add nested timeline beats for EVIS targets
+   (NESTED_TIMELINE_BEAT struct at bridge +16).
+4. Identify the EVIB/SNAP entry key hash (per-GUID u32 stored
+   beside its GUID; battery exhausted in passes 3-4) or read
+   its consumer in the nested-spawn code (EVIB array at
+   obj+0xcc) to learn what it is compared against.
+5. Load banks natively in C (FEV walk + strings STDT) so the
+   table file is a cache, not a prerequisite; then the live
+   trace corpus scenarios 2-5 when click delivery lands.
