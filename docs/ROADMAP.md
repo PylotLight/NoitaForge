@@ -277,7 +277,13 @@ The hard-audio phase (after Metal) is the full native FMOD-compatible event engi
 parameter-sheet resolution (the 162-byte polymorphic INST blobs), parameters, timelines, music beats,
 snapshots, nested events, and FMOD's reverb / low-pass DSP. The POC scoped it at 3–6+ months,
 dominated by reverse-engineering undocumented FMOD serialization; music-beat sync is the
-highest-risk correctness item. Its hybrid recommendation: land it incrementally behind
+highest-risk correctness item.
+
+Phase strategy (decided 2026-12-10): attack the hardest, least-understood pieces first, not the
+easy sample-player. Open the phase with EVIS / parameter-sheet resolution and music-beat sync, so
+the biggest unknowns get answered early and we learn how far native parity can actually go. The
+sample-player fallback (2–4 weeks, no event graph) stays on the shelf until the hard pieces prove
+intractable. The POC's hybrid recommendation still applies: land incrementally behind
 NOITAFORGE_AUDIO=native, growing the resolved-event subset by tracing real sessions (the HOST()
 handlers in runtime/fmod.c already log every FMOD call). Full format spec and repro commands:
 poc/fmod-engine/FINDINGS.md.
