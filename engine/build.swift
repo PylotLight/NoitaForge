@@ -8,7 +8,7 @@ let SDL_FILES = ["sdl2.c"]  // runtime files of the SDL2 bridge (launcher only; 
 let LUA_FILES = ["lua51.c"]  // the LuaJIT bridge (launcher only; LUA_CFLAGS, LUAJIT_LIB)
 let CHUNKS = 128
 
-let LIFT_VERSION = 1
+let LIFT_VERSION = 2
 
 func bprog(_ pct: Int, _ stage: String, _ detail: String) {
     FileHandle.standardOutput.write("@@build \(pct) \(stage) \(detail)\n".data(using: .utf8)!)

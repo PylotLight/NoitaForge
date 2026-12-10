@@ -36,7 +36,7 @@ from your files, which is why this project is free and open.
 | 🔊 **Sound** | Noita uses FMOD and we are not allowed to ship it, so setup asks once for your own installer. |
 | ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client. Cloud saves: see Status. |
 | 💾 **Saves and mods** | per-save mod flags, named presets, whole-save snapshots and one-click rollback. |
-| 🧭 **Limits** | nine instruction patterns the lifter cannot translate are stubbed and counted. Nothing is ever guessed. |
+| 🧭 **Limits** | every function the game calls is translated. The six stubs left in a bundled runtime DLL have no callers; counted and named. Nothing is ever guessed. |
 
 ## How it works
 

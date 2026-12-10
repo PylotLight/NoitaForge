@@ -145,3 +145,87 @@ The only API that syncs regardless of config is ISteamRemoteStorage, but Noita s
 file I/O; bridging saves onto RemoteStorage would mean re-implementing the game's save semantics on
 top of it, a save-corruption-grade risk for a cosmetic win. Parked unless save export/import ever
 proves insufficient; until then whole-save snapshots are the product's answer.
+
+## Scope: the next stage (scoped 2026-12-10)
+
+v0.1.0 shipped: setup, native build, play, the Steam bridge (Workshop, overlay), snapshots,
+presets, and the gate. Everything below builds on what is already in the tree; nothing here
+needs a rewrite. Ordered by what should ship first.
+
+### 1. Save manager
+
+The honest answer to "no cloud saves" is that the app owns save state outright. The mechanics
+exist as scripts: tools/save-snapshot.sh takes whole-directory snapshots into
+~/Library/Application Support/noitaforge/snapshots, tools/mod-cli.sh flips per-save mod flags.
+What is missing is the surface:
+
+- Snapshot list in the app: name, time, size, one-click restore, delete, and a diff view
+  (which files changed between two snapshots).
+- Automatic snapshots before anything risky (mod set changes, engine rebuilds, config edits),
+  with rotation: keep the last N per trigger.
+- Export/import: zip the save directory out and back in. This is the cross-machine story, and
+  it doubles as "share this run".
+- Restore only while the game is closed: the game rewrites config.xml on exit, so a restore
+  that races a running game is how saves get corrupted.
+
+Effort: small. UI plus two triggers; the mechanics are tested.
+
+### 2. Dev mode
+
+The game is installed and working, so the machine can point at itself. Every primitive here
+already runs from a terminal; dev mode is the app's hand on it, available once the game is
+built.
+
+- Benchmarks: pick a scene (flood, heavy, jungle via tools/perfbench.sh), run unattended
+  against an isolated save dir (a failed run must never touch real saves: NOITAFORGE_SAVE to
+  scratch, and a failed run rewrites mod_config.xml), show fps summary and frame-time
+  percentiles, keep a run history so engine changes are visible across builds.
+- Demo scenes: NOITAFORGE_CLICKS already scripts input; a gallery of scripted runs (fixed
+  seed, N seconds, screenshot at the end) doubles as the README and video pipeline.
+- Observation toggles: fps overlay mod, telemetry lines, vsync A/B, determinism check
+  (tools/determinism.sh runs seedprint twice and diffs the fingerprints).
+- Build panel: function count, stub count, lift version, build hash. The "about this build"
+  view for the engine.
+
+Effort: small to medium. Orchestration and UI; nothing new under the hood.
+
+### 3. Modding workbench
+
+The largest of the three and the one with real design decisions. What exists: the Lua bridge
+injects host globals into every state (docs/MOD-API.md is the contract), the sandbox is
+enforced and its patch table verified, presets flip per-save flags, and three in-tree mods
+(telemetry, perfbench, fps_counter) prove the pattern. Three layers, in shipping order:
+
+1. Mod manager: list installed mods from their mod.xml metadata, toggle per save, apply
+   presets, snapshot-rollback around changes. Most of this is layer 1 of the save manager.
+2. Host API growth: each new host global is C in the Lua bridge plus a MOD-API.md entry.
+   Candidates, all sandbox-safe by construction: a log sink (print is dropped in release),
+   frame-time counters read from the SDL bridge, explicit snapshot and restore calls, file
+   helpers scoped to the save directory.
+3. Injector dev hooks: a dev-mode preload that injects into every Lua state without
+   installing a mod into the game directory, so experiments are throwaway. Reload lands on
+   the next world load; in-place reload stays an overlay-mod concern.
+
+Deliberately out: anything re-implementing the game's save semantics (the RemoteStorage
+route stays parked) and anything that weakens the sandbox default.
+
+Effort: medium to large. Start with the manager (which is mostly save manager work), then
+pick host globals by what the first real modder asks for.
+
+### 4. Engine: finish the stub story
+
+Forensics on 2026-12-10 over the nine stubbed functions: three were real instruction gaps
+(cbw, lock bts, lock btr, all inside the bundled msvcp120.dll) and are now lifted; the other
+six are pointer-table bytes inside .text that discovery mistook for function starts (zero
+call or jmp edges reference any of them; they are never executed). The game module itself
+lifts every function it discovers with zero stubs.
+
+Remaining: tighten discovery so the six artifacts stop becoming function starts, taking the
+count to zero. The candidate fix is to drop pointer targets that no decoded code edge
+references, but that touches the function set, so it wants the full gate and a before/after
+diff of the start lists.
+
+### Ordering
+
+1 and 2 first: repackaging, low risk, immediate daily value. Then 3, layer by layer.
+Notarization slots in whenever a developer identity exists; it gates nothing above.

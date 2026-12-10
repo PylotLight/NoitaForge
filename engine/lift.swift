@@ -488,6 +488,8 @@ final class FnLifter {
             emit("edx = (uint32_t)((int32_t)eax >> 31);")
         } else if m == "cwde" {
             emit("eax = (uint32_t)(int32_t)(int16_t)eax;")
+        } else if m == "cbw" {
+            emit("eax = (eax & 0xffff0000u) | (uint16_t)(int16_t)(int8_t)eax;")
         } else if m == "xchg" {
             let sz = Int(ops[0].size)
             emit("{ \(UT(sz)) a_ = \(try rd(ops[0])), b_ = \(try rd(ops[1]));")
@@ -605,6 +607,11 @@ final class FnLifter {
             }
             if ["inc", "dec"].contains(m) { emit("cf = scf_;") }
             emit("}")
+        } else if m == "bts" || m == "btr" {
+            guard let bit = ops.first(where: { $0.type != X86_OP_MEM }) else { try uns("lock \(m)") }
+            emit("{ unsigned idx_ = (\(try rd(bit))) & \(n - 1); \(UT(sz)) old_, new_;")
+            emit("do { old_ = rd\(n)(\(a)); new_ = old_ \(m == "bts" ? "|" : "& ~")(1u << idx_); } while (lk_cas\(n)(\(a), old_, new_) != old_);")
+            emit("cf = (old_ >> idx_) & 1; }")
         } else {
             try uns("lock \(m)")
         }
