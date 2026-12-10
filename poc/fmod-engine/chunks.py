@@ -220,6 +220,33 @@ def parse_tlnb(body):
             'markers': markers, 'beats': beats}
 
 
+def _guid_only(body, o):
+    g, o = guid16(body, o)
+    return g, o
+
+
+def parse_pmlb(body):
+    """PMLB body (DLL reader 0x10084930): own GUID, parameter GUID,
+    instrument GUID array, trailing u32."""
+    o = 0
+    own, o = guid16(body, o)                      # 0x00
+    param, o = guid16(body, o)                    # 0x10
+    instruments, o = read_array(body, o, _guid_only)  # 0x20
+    tail, o = u32(body, o)
+    if o != len(body):
+        raise ValueError('PMLB misaligned: consumed %d of %d' % (o, len(body)))
+    return {'own_guid': own, 'param_guid': param,
+            'instruments': instruments, 'tail_u32': tail}
+
+
+def parse_ctro(body):
+    """CTRO body (DLL reader 0x10084080): array of GUIDs only."""
+    out, o = read_array(body, 0, _guid_only)
+    if o != len(body):
+        raise ValueError('CTRO misaligned: consumed %d of %d' % (o, len(body)))
+    return out
+
+
 def _lists(data, bank, section, list_type):
     """Yield (offset, {fourcc: [body,...]}) for LIST<list_type> items."""
     for p0, sz0 in bank['sections'].get(section, []):
@@ -258,7 +285,11 @@ def cmd_check(args):
             note('EVIB', path, lambda ch=ch: parse_evib(ch[b'EVIB'][0]))
         for _, ch in _lists(data, bank, 'LISTTLNS', b'TMLN'):
             note('TLNB', path, lambda ch=ch: parse_tlnb(ch[b'TLNB'][0]))
-    for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB'):
+        for _, ch in _lists(data, bank, 'LISTPMLS', b'PMLO'):
+            note('PMLB', path, lambda ch=ch: parse_pmlb(ch[b'PMLB'][0]))
+            note('CTRO', path, lambda ch=ch: parse_ctro(ch[b'CTRO'][0]))
+    for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB',
+                 'PMLB', 'CTRO'):
         print('%-10s ok=%-6d err=%d' % (kind, stats[(kind, 'ok')],
                                         stats[(kind, 'err')]))
     for b in bad:
@@ -301,6 +332,14 @@ def cmd_evis(args):
                                             if tlnb:
                                                 eg = parse_tlnb(tlnb)['own_guid']
                                                 trk_owner[tb[16:32]] = strings.get(eg, events.guid_str(eg))
+        # parameter-sheet index: EVIB own GUID -> PMLB parameter path
+        pmlb_owner = {}
+        for _, ch in _lists(data, bank, 'LISTPMLS', b'PMLO'):
+            pm = parse_pmlb(ch[b'PMLB'][0])
+            pname = strings.get(pm['param_guid'],
+                                events.guid_str(pm['param_guid']))
+            for ig in pm['instruments']:
+                pmlb_owner.setdefault(ig, pname)
         for p, ch in _lists(data, bank, 'LISTEVIS', b'EVIT'):
             ev = parse_evib(ch[b'EVIB'][0])
             inst = parse_inst(ch[b'INST'][0])
@@ -309,6 +348,7 @@ def cmd_evis(args):
                      track_owner.get(inst['guid60']) or
                      trk_owner.get(inst['track_guid']) or
                      trk_owner.get(inst['guid60']) or
+                     pmlb_owner.get(ev['own_guid']) or
                      ('zero-track' if not any(inst['track_guid']) else '?'))
             nested = strings.get(inst['nested_guid'],
                                  events.guid_str(inst['nested_guid']))
