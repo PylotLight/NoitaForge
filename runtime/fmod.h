@@ -24,6 +24,17 @@ typedef struct {
     union { int intvalue; FMOD_BOOL boolvalue; float floatvalue; const char *stringvalue; };
 } FMOD_STUDIO_USER_PROPERTY;
 typedef struct { const char *name; int position; } FMOD_STUDIO_TIMELINE_MARKER_PROPERTIES;
+/* Host layout of the SDK's FMOD_STUDIO_SOUND_INFO (248 bytes: name at 0,
+ * mode at 8, exinfo at 16, subsoundindex at 240). The exinfo blob is
+ * opaque here - the bridge marshals a zeroed guest layout (see fmod.c);
+ * only name/mode/subsoundindex are read. */
+typedef struct { unsigned char raw[224]; } FMOD_CREATESOUNDEXINFO;
+typedef struct {
+    const char *name_or_data;
+    unsigned int mode;
+    FMOD_CREATESOUNDEXINFO exinfo;
+    int subsoundindex;
+} FMOD_STUDIO_SOUND_INFO;
 typedef struct { unsigned int data1, data2; } FMOD_STUDIO_PARAMETER_ID;
 typedef struct {
     const char *name;
@@ -45,6 +56,7 @@ enum {
     FM_EVENT_CALLBACK_CREATED = 0x1, FM_EVENT_CALLBACK_STARTING = 0x4, FM_EVENT_CALLBACK_STARTED = 0x8,
     FM_EVENT_CALLBACK_STOPPED = 0x20,
     FM_EVENT_CALLBACK_DESTROYED = 0x2, FM_EVENT_CALLBACK_TIMELINE_MARKER = 0x800, FM_EVENT_CALLBACK_TIMELINE_BEAT = 0x1000,
+    FM_EVENT_CALLBACK_SOUND_PLAYED = 0x2000, FM_EVENT_CALLBACK_SOUND_STOPPED = 0x4000,
     FM_EVENT_CALLBACK_NESTED_TIMELINE_BEAT = 0x40000,
     FM_THREAD_TYPE_STUDIO_UPDATE = 8, FM_THREAD_TYPE_STUDIO_LOAD_BANK = 9, FM_THREAD_TYPE_STUDIO_LOAD_SAMPLE = 10,
     FM_THREAD_PRIORITY_DEFAULT = -32 * 1024 - 1,

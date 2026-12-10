@@ -43,6 +43,45 @@ static const char *BANKDIR;
 
 static FMOD_STUDIO_SYSTEM *SYS;
 
+/* Pass 8 callback counters (filtered to CB_INST). */
+static FMOD_STUDIO_EVENTINSTANCE *CB_INST;
+static int CB_CREATED_F, CB_STARTING_F, CB_STARTED_F, CB_STOPPED_F, CB_DESTROYED_F;
+static int CB_PLAYED_F, CB_SOUNDSTOPPED_F;
+static char CB_SOUND_NAME[96];
+static unsigned int CB_SOUND_MODE;
+static int CB_SOUND_SUB;
+static FMOD_RESULT test_cb(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE *ev, void *params) {
+    if (ev != CB_INST) return FM_OK;
+    switch (type) {
+    case FM_EVENT_CALLBACK_CREATED: CB_CREATED_F++; break;
+    case FM_EVENT_CALLBACK_STARTING: CB_STARTING_F++; break;
+    case FM_EVENT_CALLBACK_STARTED: CB_STARTED_F++; break;
+    case FM_EVENT_CALLBACK_STOPPED: CB_STOPPED_F++; break;
+    case FM_EVENT_CALLBACK_DESTROYED: CB_DESTROYED_F++; break;
+    case FM_EVENT_CALLBACK_SOUND_PLAYED:
+    case FM_EVENT_CALLBACK_SOUND_STOPPED: {
+        const FMOD_STUDIO_SOUND_INFO *s = params;
+        if (type == FM_EVENT_CALLBACK_SOUND_PLAYED) CB_PLAYED_F++; else CB_SOUNDSTOPPED_F++;
+        if (s) {
+            snprintf(CB_SOUND_NAME, sizeof CB_SOUND_NAME, "%s", s->name_or_data ? s->name_or_data : "?");
+            CB_SOUND_MODE = s->mode;
+            CB_SOUND_SUB = s->subsoundindex;
+        }
+        break;
+    }
+    default: break;
+    }
+    return FM_OK;
+}
+static void cb_reset(FMOD_STUDIO_EVENTINSTANCE *inst) {
+    CB_INST = inst;
+    CB_CREATED_F = CB_STARTING_F = CB_STARTED_F = CB_STOPPED_F = CB_DESTROYED_F = 0;
+    CB_PLAYED_F = CB_SOUNDSTOPPED_F = 0;
+    CB_SOUND_NAME[0] = 0;
+    CB_SOUND_MODE = 0;
+    CB_SOUND_SUB = -1;
+}
+
 static FMOD_STUDIO_EVENTDESCRIPTION *get_event(const char *path, FMOD_RESULT *rc) {
     FMOD_STUDIO_EVENTDESCRIPTION *d = NULL;
     *rc = API->Studio_System_GetEvent(SYS, path, &d);
@@ -348,6 +387,60 @@ int main(int argc, char **argv) {
         CHECK(base_rms > 0.01 && snap_rms < base_rms * 0.01,
               "snapshot send base=%g snap=%g", base_rms, snap_rms);
         if (si2) API->Studio_EventInstance_Release(si2);
+    }
+
+    /* Pass 8: CREATED / SOUND_PLAYED / SOUND_STOPPED callbacks on
+     * ui/button_click (one pos-0 clip, 594 ms). CREATED delivers at the
+     * first Update after SetCallback (oracle/live order); SOUND_PLAYED at
+     * Start between STARTING and STARTED with the sample's name and
+     * subsoundindex (ui.bank fsb 0 sample 19); SOUND_STOPPED at clip end
+     * (natural) and at Stop-mid-clip. */
+    if (click) {
+        FMOD_STUDIO_EVENTINSTANCE *ki = NULL;
+        API->Studio_EventDescription_CreateInstance(click, &ki);
+        cb_reset(ki);
+        API->Studio_EventInstance_SetCallback(ki, test_cb, 0xffffffffu);
+        for (int w = 0; w < 3; w++) API->Studio_System_Update(SYS);
+        CHECK(CB_CREATED_F == 1 && CB_STARTING_F == 0 && CB_PLAYED_F == 0,
+              "created-at-update created=%d starting=%d played=%d", CB_CREATED_F, CB_STARTING_F, CB_PLAYED_F);
+        API->Studio_EventInstance_Start(ki);
+        printf("soundinfo name=%s mode=%#x subsound=%d\n", CB_SOUND_NAME, CB_SOUND_MODE, CB_SOUND_SUB);
+        CHECK(CB_STARTING_F == 1 && CB_PLAYED_F == 1 && CB_STARTED_F == 1 &&
+              CB_SOUND_NAME[0] && CB_SOUND_SUB == 19 && (CB_SOUND_MODE & 0x100u),
+              "played-at-start starting=%d played=%d started=%d sub=%d mode=%#x",
+              CB_STARTING_F, CB_PLAYED_F, CB_STARTED_F, CB_SOUND_SUB, CB_SOUND_MODE);
+        for (int w = 0; w < 25; w++) {
+            API->Studio_System_Update(SYS);
+            usleep(50000);
+        }
+        API->Studio_System_Update(SYS);
+        CHECK(CB_SOUNDSTOPPED_F == 1 && CB_STOPPED_F == 1,
+              "natural-end soundstopped=%d stopped=%d", CB_SOUNDSTOPPED_F, CB_STOPPED_F);
+        API->Studio_EventInstance_Release(ki);
+        CHECK(CB_DESTROYED_F == 1, "destroyed=%d", CB_DESTROYED_F);
+
+        /* mask filtering + stop mid-clip */
+        FMOD_STUDIO_EVENTINSTANCE *ki2 = NULL;
+        API->Studio_EventDescription_CreateInstance(click, &ki2);
+        cb_reset(ki2);
+        API->Studio_EventInstance_SetCallback(ki2, test_cb, 0xffffffffu);
+        API->Studio_System_Update(SYS);
+        API->Studio_EventInstance_Start(ki2);
+        API->Studio_EventInstance_Stop(ki2, 1); /* IMMEDIATE */
+        CHECK(CB_CREATED_F == 1 && CB_PLAYED_F == 1 && CB_SOUNDSTOPPED_F == 1 && CB_STOPPED_F == 1,
+              "stop-mid-clip created=%d played=%d soundstopped=%d stopped=%d",
+              CB_CREATED_F, CB_PLAYED_F, CB_SOUNDSTOPPED_F, CB_STOPPED_F);
+        API->Studio_EventInstance_Release(ki2);
+
+        FMOD_STUDIO_EVENTINSTANCE *ki3 = NULL;
+        API->Studio_EventDescription_CreateInstance(click, &ki3);
+        cb_reset(ki3);
+        API->Studio_EventInstance_SetCallback(ki3, test_cb, FM_EVENT_CALLBACK_CREATED);
+        API->Studio_System_Update(SYS);
+        API->Studio_EventInstance_Start(ki3);
+        CHECK(CB_CREATED_F == 1 && CB_STARTING_F == 0 && CB_PLAYED_F == 0,
+              "mask-created-only created=%d starting=%d played=%d", CB_CREATED_F, CB_STARTING_F, CB_PLAYED_F);
+        API->Studio_EventInstance_Release(ki3);
     }
 
     free(pcm);

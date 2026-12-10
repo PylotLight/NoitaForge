@@ -238,6 +238,14 @@ static FMOD_RESULT event_callback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STU
             float tempo;
             memcpy(&tempo, (const char *)params + 28, 4);
             tracef("cb_nested_beat %s handle=%#x bar=%d beat=%d pos=%d tempo=%g sig=%d/%d", p, h, b[0], b[1], b[2], tempo, b[4], b[5]);
+        } else if (params && F == &FMOD_NATIVE_SKELETON &&
+                   (type == FM_EVENT_CALLBACK_SOUND_PLAYED || type == FM_EVENT_CALLBACK_SOUND_STOPPED)) {
+            /* Native-backend params are our FMOD_STUDIO_SOUND_INFO (pass 8);
+             * stock FMOD's params do not match the public struct layout on
+             * this build (oracle probe), so they are never dereferenced. */
+            const FMOD_STUDIO_SOUND_INFO *s = params;
+            tracef("cb_sound type=%#x %s handle=%#x name=%s mode=%#x subsound=%d", type, p, h,
+                   s->name_or_data ? s->name_or_data : "?", s->mode, s->subsoundindex);
         } else {
             tracef("cb_type=%#x %s handle=%#x", type, p, h);
         }
@@ -254,6 +262,23 @@ static FMOD_RESULT event_callback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STU
             gp = stack_copy(c, params, 24);  // {bar, beat, position, tempo, time signature upper, lower}
         } else if (params && type == FM_EVENT_CALLBACK_NESTED_TIMELINE_BEAT) {
             gp = stack_copy(c, params, 40);  // {event GUID, beat properties}
+        } else if (params && (type == FM_EVENT_CALLBACK_SOUND_PLAYED || type == FM_EVENT_CALLBACK_SOUND_STOPPED)) {
+            /* Guest FMOD_STUDIO_SOUND_INFO is 156 bytes of 4-byte fields:
+             * {name_or_data, mode, exinfo[36], subsoundindex}. Pass a valid
+             * zeroed guest struct (name = "" for stock FMOD, whose params
+             * do not match the public layout here and which the guest
+             * demonstrably ignores - it ran live receiving NULL; the native
+             * backend's name/mode/subsound are marshalled field by field). */
+            uint32_t buf[39] = {0};
+            if (F == &FMOD_NATIVE_SKELETON) {
+                const FMOD_STUDIO_SOUND_INFO *s = params;
+                buf[0] = intern(s->name_or_data ? s->name_or_data : "");
+                buf[1] = s->mode;
+                buf[38] = (uint32_t)s->subsoundindex;
+            } else {
+                buf[0] = intern("");
+            }
+            gp = stack_copy(c, buf, sizeof buf);
         }
         r = (FMOD_RESULT)call_guest(c, e->cb, 3, (uint32_t[]){type, h, gp});
         c->esp = sp;

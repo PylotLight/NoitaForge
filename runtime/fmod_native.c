@@ -356,6 +356,8 @@ typedef struct Obj {
     int nevents, next_ev;
     double pos;           /* instance: timeline position in samples */
     int playing, started;
+    int created_pending;  /* CREATED not yet delivered (fires at the first
+                             Update after a callback is set; pass 8) */
     /* pass 7 modulator runtime state */
     double mod_clock;         /* seconds since Start (trigger base) */
     AhdsrState *ahdsr_states; /* MBUS AHDSRs, parallel to rec->ahdsr */
@@ -1420,6 +1422,9 @@ typedef struct Voice {
     unsigned resync_gen;
     int resync_pending;
     int clip_idx;        /* index into rec->clips (pass 7 clip gains) */
+    int played_fired, stopped_fired; /* SOUND_PLAYED/STOPPED delivered (pass 8) */
+    char *sound_name;      /* FSB sample name for FMOD_STUDIO_SOUND_INFO */
+    int loop;              /* sample carries a loop chunk */
     float lp[2];         /* snapshot lowpass state (pass 7) */
     int lp_init;
 } Voice;
@@ -1650,10 +1655,71 @@ static int voice_count_locked(void) {
 
 static void voices_reap(void);
 
+/* Per-clip sound callbacks (pass 8). Stock FMOD fires SOUND_PLAYED when a
+ * clip's sound starts on the timeline and SOUND_STOPPED when it ends (clip
+ * end, instance stop, or restart replacing the voices); Release fires
+ * neither - DESTROYED is final. The parameters are an
+ * FMOD_STUDIO_SOUND_INFO: sample name, CREATESAMPLE mode (LOOP_NORMAL when
+ * the sample loops), subsoundindex = the sample's index in its FSB. The
+ * exinfo blob stays zeroed: oracle probes (docs/AUDIO-POC.md pass 8) show
+ * stock FMOD's own params do not match the public struct layout on this
+ * build, and the guest demonstrably ignores the fields (it ran live with
+ * the bridge passing NULL). Flags are marked before firing so a callback
+ * that re-enters Stop/Start cannot double-fire. */
+static Voice *voice_for_clip(Obj *inst, int ci) {
+    for (Voice *v = (Voice *)inst->voices; v; v = v->inext)
+        if (v->clip_idx == ci) return v;
+    return NULL;
+}
+
+static void fire_sound(Obj *inst, Voice *v, unsigned int type) {
+    FMOD_STUDIO_SOUND_INFO si;
+    memset(&si, 0, sizeof si);
+    si.name_or_data = v->sound_name ? v->sound_name : "";
+    si.mode = 0x100u | (v->loop ? 0x2u : 0); /* CREATESAMPLE | LOOP_NORMAL */
+    si.subsoundindex = v->sample;
+    fire(inst, type, &si);
+}
+
+static void fire_sound_played_crossed(Obj *inst) {
+    if (!inst->rec) return;
+    for (int ci = 0; ci < inst->rec->nclips; ci++) {
+        Voice *v = voice_for_clip(inst, ci);
+        if (v && !v->played_fired && inst->pos >= (double)v->start_pos) {
+            v->played_fired = 1;
+            fire_sound(inst, v, FM_EVENT_CALLBACK_SOUND_PLAYED);
+        }
+    }
+}
+
+static void fire_sound_stopped_ended(Obj *inst) {
+    if (!inst->rec) return;
+    for (int ci = 0; ci < inst->rec->nclips; ci++) {
+        Voice *v = voice_for_clip(inst, ci);
+        if (v && v->played_fired && !v->stopped_fired && inst->pos >= (double)(v->start_pos + v->len)) {
+            v->stopped_fired = 1;
+            fire_sound(inst, v, FM_EVENT_CALLBACK_SOUND_STOPPED);
+        }
+    }
+}
+
+static void voices_fire_stopped_pending(Obj *inst) {
+    if (!inst->rec) return;
+    for (int ci = 0; ci < inst->rec->nclips; ci++) {
+        Voice *v = voice_for_clip(inst, ci);
+        if (v && v->played_fired && !v->stopped_fired) {
+            v->stopped_fired = 1;
+            fire_sound(inst, v, FM_EVENT_CALLBACK_SOUND_STOPPED);
+        }
+    }
+}
+
 static void voices_start(Obj *inst) {
     EventRec *r = inst->rec;
     if (!r || !r->nclips) return;
-    /* Restarting an instance replaces its previous voices. */
+    /* Restarting an instance replaces its previous voices; their sounds
+     * stop first (pass 8). */
+    if (inst->started) voices_fire_stopped_pending(inst);
     voices_kill_instance(inst, 0);
     voices_reap();
     char *chosen = calloc(r->nclips, 1);
@@ -1702,6 +1768,8 @@ static void voices_start(Obj *inst) {
         v->channels = info.channels;
         v->dec = dec;
         v->bankname = xstrdup(c->bank);
+        v->sound_name = xstrdup(info.name[0] ? info.name : "");
+        v->loop = info.loop_end > info.loop_begin && info.loop_end > 0;
         v->fsb = c->fsb;
         v->sample = c->sample;
         v->dllpath = dll ? xstrdup(dll) : NULL;
@@ -1710,7 +1778,7 @@ static void voices_start(Obj *inst) {
         pthread_mutex_init(&v->lock, NULL);
         pthread_cond_init(&v->cond, NULL);
         if (pthread_create(&v->th, NULL, voice_producer, v)) {
-            fsb5_decoder_close(dec), free(v->ring), free(v->bankname), free(v->dllpath), free(v);
+            fsb5_decoder_close(dec), free(v->ring), free(v->bankname), free(v->sound_name), free(v->dllpath), free(v);
             continue;
         }
         v->started = 1;
@@ -1757,6 +1825,7 @@ static void voices_reap(void) {
         fsb5_decoder_close(v->dec);
         free(v->ring);
         free(v->bankname);
+        free(v->sound_name);
         free(v->dllpath);
         pthread_mutex_destroy(&v->lock);
         pthread_cond_destroy(&v->cond);
@@ -2021,6 +2090,7 @@ static void inst_mod_update(Obj *inst, double dt) {
     if (inst->releasing && rel_done) {
         inst->releasing = 0;
         inst->playing = 0;
+        voices_fire_stopped_pending(inst);
         voices_kill_instance(inst, 0);
         voices_reap();
         snap_unregister(inst);
@@ -2059,6 +2129,10 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
             }
         }
         inst_mod_update(inst, dt);
+        if (inst->created_pending && inst->cb) {
+            inst->created_pending = 0;
+            fire(inst, FM_EVENT_CALLBACK_CREATED, NULL);
+        }
         if (!inst->playing || inst->paused) continue;
         if (!inst->releasing) inst->pos += dt * 48000.0;
         while (inst->next_ev < inst->nevents && inst->events[inst->next_ev].pos <= inst->pos) {
@@ -2079,8 +2153,11 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
                 fire(inst, FM_EVENT_CALLBACK_TIMELINE_MARKER, &mp);
             }
         }
+        fire_sound_played_crossed(inst);
+        fire_sound_stopped_ended(inst);
         EventRec *r = inst->rec;
         if (r && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0) {
+            voices_fire_stopped_pending(inst);
             inst->pos = r->length_ms * 48.0;
             inst->playing = 0;
             snap_unregister(inst);
@@ -2245,6 +2322,7 @@ static FMOD_RESULT desc_getparambyid(FMOD_STUDIO_EVENTDESCRIPTION *d, FMOD_STUDI
 
 static FMOD_RESULT desc_createinstance(FMOD_STUDIO_EVENTDESCRIPTION *d, FMOD_STUDIO_EVENTINSTANCE **out) {
     Obj *i = obj_new(K_INSTANCE, "");
+    i->created_pending = 1; /* CREATED delivers at the first Update once a callback is set */
     i->aux = O(d);
     i->rec = O(d)->rec;
     i->sys_next = INSTANCES;
@@ -2513,6 +2591,7 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     out_ensure();
     voices_start(o);
     fire(o, FM_EVENT_CALLBACK_STARTING, NULL);
+    fire_sound_played_crossed(o); /* pos-0 clips; oracle order (pass 8) */
     fire(o, FM_EVENT_CALLBACK_STARTED, NULL);
     o->started = 1;
     return FM_OK;
@@ -2530,6 +2609,7 @@ static FMOD_RESULT ei_stop(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_STOP_MODE m
             ahdsr_release(&o->snap_states[k], o->mod_clock);
         return FM_OK;
     }
+    voices_fire_stopped_pending(o);
     voices_kill_instance(o, 0);
     snap_unregister(o);
     if (o->playing) o->playing = 0;
