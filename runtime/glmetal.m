@@ -200,6 +200,10 @@ typedef struct {
     GLuint id;
     id<MTLTexture> t;
     GLsizei w, h;
+    // EMBER-FRESH1: per-texture sampler params (GL params belong to the texture object, not the
+    // unit it is sampled from; s* flags mark fields set via glTexParameteri while bound anywhere)
+    GLint minf, magf, ws, wt;
+    int smin, smag, sws, swt;
 } Tex;
 typedef struct {
     GLuint id;
@@ -286,6 +290,7 @@ typedef struct {
     CAMetalLayer *layer;
     NSView *view;
     id<MTLTexture> dummy;
+    id<MTLTexture> white;  // 1x1 opaque white: FF identity sample when no texture unit is enabled
     id<MTLFunction> ff_v, ff_f;
     ArenaSlot arena[ARENA_SLOTS];
     int arena_cur, arena_active;
@@ -298,7 +303,8 @@ typedef struct {
     GLint minf[MAXUNITS], magf[MAXUNITS], ws[MAXUNITS], wt[MAXUNITS];
     Arr tc[MAXUNITS];
     Arr vao, ca;
-    int blend_on, tex2d_on;
+    int blend_on;
+    int tex2d_on[MAXUNITS];  // per-unit GL_TEXTURE_2D enable (unit = glActiveTexture unit at glEnable time)
     GLenum sf, df, sb, db;
     GLenum eq_rgb, eq_alpha;  // glBlendEquation state
     GLint unpack_align, unpack_rowlen, unpack_skip_px, unpack_skip_rows;  // glPixelStorei (UNPACK_*)
@@ -309,11 +315,13 @@ typedef struct {
     int sc_on;
     int attrib_stack[64], attrib_sp;
     int attrib_sc[80], attrib_sc_sp;  // per GL_SCISSOR_BIT push: x,y,w,h,on
+    int attrib_tex[16], attrib_tex_sp;  // per GL_TEXTURE_BIT push: tex2d_on enable mask
     GLuint attrib_mask[16];
     int attrib_nmask;
     float mv[16], proj[16];
     int matrix_mode;
     int frame_draws;
+    long present_n;  // EMBER-FRESH1 probe: swap (present) counter for per-frame log correlation
     // Target-aware pending clears (replaces the old single global ST.cleared flag):
     // keyed by bound FBO id (0 = default framebuffer, incl. GLRT dbg_rt redirection),
     // colour snapshotted at glClear time. Depth/stencil bits are not recorded: no pass or
@@ -363,6 +371,13 @@ static id<MTLSamplerState> sampler_of(GLint minf, GLint magf, GLint ws, GLint wt
     id<MTLSamplerState> s = [ST.dev newSamplerStateWithDescriptor:d];
     SMP[NSMP++] = (Smp){minf, magf, ws, wt, s};
     return s;
+}
+
+// EMBER-FRESH1: sampler for texture t sampled from unit u — per-texture params where set via
+// glTexParameteri (GL-correct), else the legacy per-unit values.
+static id<MTLSamplerState> sampler_for(Tex *t, int u) {
+    return sampler_of(t && t->smin ? t->minf : ST.minf[u], t && t->smag ? t->magf : ST.magf[u],
+                      t && t->sws ? t->ws : ST.ws[u], t && t->swt ? t->wt : ST.wt[u]);
 }
 
 static void log_mtl(const char *what, NSError *e) {
@@ -467,12 +482,17 @@ static id<MTLRenderPipelineState> pso_for(Prog *p, MTLPixelFormat fmt) {
     NSError *e = nil;
     id<MTLRenderPipelineState> pso = [ST.dev newRenderPipelineStateWithDescriptor:d error:&e];
     log_mtl("pipeline state", e);
+    if (pso && getenv("NOITAFORGE_PSOLOG"))  // EMBER-FRESH1: creation-time blend vs draw-time (Stage2 suspect)
+        fprintf(stderr,
+                "glmetal: psocreate prog=%u frame=%ld key=%u blend_on=%d sf=%#x df=%#x sb=%#x db=%#x eq=%#x/%#x fmt=%lu "
+                "descBlend=%d\n",
+                p ? p->id : 0, ST.present_n, key, ST.blend_on, ST.sf, ST.df, ST.sb, ST.db, ST.eq_rgb, ST.eq_alpha,
+                (unsigned long)fmt, (int)d.colorAttachments[0].blendingEnabled);
     {
         extern long gl_dbg_ndraw, gl_dbg_npso;
         gl_dbg_npso++;
     }
     if (!pso) return nil;
-    int slot = *n < 16 ? *n : 15;
     if (p && p->npso >= p->caps) {
         p->caps = p->caps ? p->caps * 2 : 8;
         p->psos = realloc(p->psos, p->caps * sizeof *p->psos);
@@ -614,6 +634,7 @@ static void set_viewport(void) {
 }
 
 static int tcprobe_on(void);  // EMBER-TCSTATE probe (defined near glBindTexture)
+static int fflog_on(void);    // EMBER-FRESH1 probe (defined near glBindTexture)
 static void tc_dump(void);
 
 // H3 fix helpers. Invariant: a slot's staging memory is only reset (used=0, extras dropped)
@@ -651,6 +672,24 @@ static id<MTLBuffer> arena_alloc(NSUInteger bytes, NSUInteger *off_out) {
     return b;
 }
 
+// FF (prog 0) sampling-unit convention: GL fixed-function texturing samples the texture bound to
+// the enabled texture unit(s). Rule (one mechanism for UVs + texture + sampler below): exactly one
+// unit with GL_TEXTURE_2D enabled -> that unit; multiple enabled -> unit0 (pre-existing approximation);
+// none enabled -> identity (white 1x1 sample, fragment = vertex colour — the fg287 big QUADS batches
+// run mask=0/tc-off, so binding any texture at UV(0,0) multiplied their colours by a black texel).
+static int ff_unit(void) {
+    int found = -1, n = 0;
+    for (int i = 0; i < MAXUNITS; i++)
+        if (ST.tex2d_on[i]) { found = i, n++; }
+    return n == 1 ? found : 0;
+}
+static int ff_unit_mask(void) {
+    int m = 0;
+    for (int i = 0; i < MAXUNITS; i++)
+        if (ST.tex2d_on[i]) m |= 1 << i;
+    return m;
+}
+
 static void draw_prims(GLenum mode, GLint first, GLsizei count) {
     if (!ST.layer || count <= 0) return;
     Prog *p = prog_of(ST.cur_prog);
@@ -662,14 +701,16 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
     NSUInteger voff = 0;
     id<MTLBuffer> vbuf = arena_alloc((NSUInteger)need * sizeof(float), &voff);
     float *st = (float *)((char *)vbuf.contents + voff);
+    int ffU = ff_unit();  // EMBER-FRESH1: single enabled-texture-unit selection (see ff_unit)
     for (GLsizei i = 0; i < count; i++) {
         float *d = st + (size_t)i * 16;
         read_attr(&ST.vao, ST.arr_buf, first + i, d);
         read_attr(&ST.ca, ST.arr_buf, first + i, d + 4);
-        // FF (prog 0) texcoords come from the client-active unit's array when enabled (GL fixed-function
-        // generation); translated shaders use units 0/1 strictly. (fg287: tc0/tc1 both off at draw in our
-        // state while GL clearly enabled one — active-unit selection is the divergence.)
-        read_attr(!p && ST.tc[ST.cur_client].on ? &ST.tc[ST.cur_client] : &ST.tc[0], ST.arr_buf, first + i, d + 8);
+        // FF (prog 0) texcoords come from the enabled sampling unit's texcoord array (ff_unit);
+        // when that array is off, read_attr yields GL generation (0,0,0,1) as before. The prior
+        // client-active-unit selection was inert here (cur_client array off at fg287 draws).
+        // Translated shaders use units 0/1 strictly.
+        read_attr(!p ? &ST.tc[ffU] : &ST.tc[0], ST.arr_buf, first + i, d + 8);
         read_attr(&ST.tc[1], ST.arr_buf, first + i, d + 12);
     }
     if (GLTRACE && ft && ST.cur_fbo == 287) {  // EMBER-FG287 probe: why do draws to fg287 land nothing?
@@ -684,11 +725,15 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
             }
             fprintf(stderr,
                     "glmetal: fg287 prog=%u mode=%#x n=%d arr_buf=%u vao(on=%d ptr=%p str=%d) ca(on=%d ptr=%p) "
-                    "tc0(on=%d ptr=%p) tc1(on=%d ptr=%p) sc_on=%d sc=%d,%d,%d,%d mid=(%.1f,%.1f) last=(%.1f,%.1f)\n",
+                    "tc0(on=%d ptr=%p) tc1(on=%d ptr=%p) ffu=%d mask=%#x tcF(on=%d ptr=%p str=%d) cur_client=%u "
+                    "sc_on=%d sc=%d,%d,%d,%d mid=(%.1f,%.1f) last=(%.1f,%.1f) uv0=(%.3f,%.3f) uvMid=(%.3f,%.3f)\n",
                     ST.cur_prog, mode, count, ST.arr_buf, ST.vao.on, ST.vao.ptr, ST.vao.stride, ST.ca.on, ST.ca.ptr,
-                    ST.tc[0].on, ST.tc[0].ptr, ST.tc[1].on, ST.tc[1].ptr, ST.sc_on, ST.sc[0], ST.sc[1], ST.sc[2], ST.sc[3],
+                    ST.tc[0].on, ST.tc[0].ptr, ST.tc[1].on, ST.tc[1].ptr, ffU, ff_unit_mask(), ST.tc[ffU].on,
+                    ST.tc[ffU].ptr, ST.tc[ffU].stride, ST.cur_client, ST.sc_on, ST.sc[0], ST.sc[1], ST.sc[2], ST.sc[3],
                     count > 2 ? st[(size_t)(count / 2) * 16] : 0, count > 2 ? st[(size_t)(count / 2) * 16 + 1] : 0,
-                    count > 3 ? st[(size_t)(count - 4) * 16] : 0, count > 3 ? st[(size_t)(count - 4) * 16 + 1] : 0);
+                    count > 3 ? st[(size_t)(count - 4) * 16] : 0, count > 3 ? st[(size_t)(count - 4) * 16 + 1] : 0,
+                    st[8], st[9], count > 2 ? st[(size_t)(count / 2) * 16 + 8] : 0,
+                    count > 2 ? st[(size_t)(count / 2) * 16 + 9] : 0);
             if (p)
                 for (int i = 0; i < p->ir.n_uniforms; i++)
                     if (p->ir.uniforms[i].type == TY_SAMP) {
@@ -699,14 +744,53 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
                                 tt ? tt->h : 0);
                     }
             else
-                fprintf(stderr, "glmetal: fg287 FF unit0tex=%u cur_bind=%u curtex=%u\n", ST.tex_bind[0], ST.cur_bind,
+                fprintf(stderr,
+                        "glmetal: fg287 FF ffu=%d mask=%#x fftex=%u tcF.on=%d unit0tex=%u cur_bind=%u curtex=%u\n",
+                        ffU, ff_unit_mask(), ST.tex_bind[ffU], ST.tc[ffU].on, ST.tex_bind[0], ST.cur_bind,
                         ST.tex_bind[ST.cur_bind]);
+        }
+    }
+    if (!p && fflog_on()) {  // EMBER-FRESH1: prog0 draws with FF selection state (small: every 3rd; batches: all)
+        static int fln;
+        if ((count <= 8 && (fln++ % 3) == 0) || count > 8) {
+            float xmin = 1e30f, xmax = -1e30f, ymin = 1e30f, ymax = -1e30f;
+            float umin = 1e30f, umax = -1e30f, vmin = 1e30f, vmax = -1e30f;
+            float cmin[4] = {1e30f, 1e30f, 1e30f, 1e30f}, cmax[4] = {-1e30f, -1e30f, -1e30f, -1e30f};
+            for (GLsizei i = 0; i < count; i++) {
+                float x = st[(size_t)i * 16], y = st[(size_t)i * 16 + 1];
+                if (x < xmin) xmin = x;
+                if (x > xmax) xmax = x;
+                if (y < ymin) ymin = y;
+                if (y > ymax) ymax = y;
+                float u = st[(size_t)i * 16 + 8], v = st[(size_t)i * 16 + 9];
+                if (u < umin) umin = u;
+                if (u > umax) umax = u;
+                if (v < vmin) vmin = v;
+                if (v > vmax) vmax = v;
+                for (int k = 0; k < 4; k++) {
+                    float c = st[(size_t)i * 16 + 4 + k];
+                    if (c < cmin[k]) cmin[k] = c;
+                    if (c > cmax[k]) cmax[k] = c;
+                }
+            }
+            fprintf(stderr,
+                    "glmetal: fflog frame=%ld fbo=%u mode=%#x n=%d mask=%#x white=%d fftex=%u tcF.on=%d blend_on=%d "
+                    "sf=%#x df=%#x sb=%#x db=%#x binds=%u,%u,%u,%u pos=[%.1f..%.1f]x[%.1f..%.1f] colR=[%.3f..%.3f] colG=[%.3f..%.3f] "
+                    "colB=[%.3f..%.3f] colA=[%.3f..%.3f] uv=[%.3f..%.3f]x[%.3f..%.3f]\n",
+                    ST.present_n, ST.cur_fbo, mode, count, ff_unit_mask(),
+                    !ff_unit_mask() || ST.tex_bind[ffU] == 0, ST.tex_bind[ffU],
+                    ST.tc[ffU].on, ST.blend_on, ST.sf, ST.df, ST.sb, ST.db, ST.tex_bind[0], ST.tex_bind[1],
+                    ST.tex_bind[2], ST.tex_bind[3], xmin, xmax, ymin, ymax, cmin[0], cmax[0],
+                    cmin[1], cmax[1], cmin[2], cmax[2], cmin[3], cmax[3], umin, umax, vmin, vmax);
         }
     }
     if (GLTRACE && p && p->id == 24) {  // EMBER-TCSTATE probe: prog24 layer draws (stars/parallax) — UV range + tc state + blend
         static int p24n;
         if ((p24n++ % 37) == 0) {
             float umin0 = 1e30f, umax0 = -1e30f, umin1 = 1e30f, umax1 = -1e30f, camin = 1e30f, camax = -1e30f;
+            float pxmin = 1e30f, pxmax = -1e30f, pymin = 1e30f, pymax = -1e30f;  // EMBER-FRESH1: pos range (band ID)
+            float crmin[3] = {1e30f, 1e30f, 1e30f}, crmax[3] = {-1e30f, -1e30f, -1e30f};
+            float nxmin = 1e30f, nxmax = -1e30f, nymin = 1e30f, nymax = -1e30f;
             for (GLsizei i = 0; i < count; i++) {
                 float u0 = st[(size_t)i * 16 + 8], v0 = st[(size_t)i * 16 + 9];
                 if (u0 < umin0) umin0 = u0;
@@ -716,6 +800,30 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
                 float ca = st[(size_t)i * 16 + 7];
                 if (ca < camin) camin = ca;
                 if (ca > camax) camax = ca;
+                float px = st[(size_t)i * 16], py = st[(size_t)i * 16 + 1];
+                if (px < pxmin) pxmin = px;
+                if (px > pxmax) pxmax = px;
+                if (py < pymin) pymin = py;
+                if (py > pymax) pymax = py;
+                for (int k = 0; k < 3; k++) {  // EMBER-FRESH1: vertex RGB ranges (band tint ID)
+                    float c = st[(size_t)i * 16 + 4 + k];
+                    if (c < crmin[k]) crmin[k] = c;
+                    if (c > crmax[k]) crmax[k] = c;
+                }
+                {  // EMBER-FRESH1: NDC rect via proj*mv (screen-space coverage for band/slab ID)
+                    float vv[4] = {px, py, st[(size_t)i * 16 + 2], 1.0f}, mv4[4] = {0}, cp4[4] = {0};
+                    for (int r = 0; r < 4; r++)
+                        mv4[r] = ST.mv[0 * 4 + r] * vv[0] + ST.mv[1 * 4 + r] * vv[1] + ST.mv[2 * 4 + r] * vv[2] +
+                                 ST.mv[3 * 4 + r] * vv[3];
+                    for (int r = 0; r < 4; r++)
+                        cp4[r] = ST.proj[0 * 4 + r] * mv4[0] + ST.proj[1 * 4 + r] * mv4[1] +
+                                 ST.proj[2 * 4 + r] * mv4[2] + ST.proj[3 * 4 + r] * mv4[3];
+                    float iw = cp4[3] ? 1.0f / cp4[3] : 1.0f, nx = cp4[0] * iw, ny = cp4[1] * iw;
+                    if (nx < nxmin) nxmin = nx;
+                    if (nx > nxmax) nxmax = nx;
+                    if (ny < nymin) nymin = ny;
+                    if (ny > nymax) nymax = ny;
+                }
             }
             const char *snm = "?";
             GLuint stx = 0;
@@ -729,13 +837,17 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
                 }
             Tex *stt = tex_of(stx);
             fprintf(stderr,
-                    "glmetal: prog24layer fbo=%u n=%d samp=%s unit=%d texid=%u rec=%dx%d uv0=[%.3f..%.3f]x[%.3f..%.3f] "
+                    "glmetal: prog24layer frame=%ld fbo=%u n=%d samp=%s unit=%d texid=%u rec=%dx%d uv0=[%.3f..%.3f]x[%.3f..%.3f] "
+                    "pos=[%.1f..%.1f]x[%.1f..%.1f] "
                     "tc0.on=%d tc1.on=%d cur_client=%d blend_on=%d sf=%#x df=%#x sb=%#x db=%#x eq=%#x/%#x "
-                    "sampstate(min=%#x mag=%#x ws=%#x wt=%#x) colA=[%.3f..%.3f]\n",
-                    ST.cur_fbo, count, snm, sunit, stx, stt ? stt->w : 0, stt ? stt->h : 0, umin0, umax0, umin1, umax1,
+                    "sampstate(min=%#x mag=%#x ws=%#x wt=%#x) colA=[%.3f..%.3f] colRGB=[%.3f..%.3f,%.3f..%.3f,%.3f..%.3f] "
+                    "ndc=[%.3f..%.3f]x[%.3f..%.3f]\n",
+                    ST.present_n, ST.cur_fbo, count, snm, sunit, stx, stt ? stt->w : 0, stt ? stt->h : 0, umin0, umax0, umin1, umax1,
+                    pxmin, pxmax, pymin, pymax,
                     ST.tc[0].on, ST.tc[1].on, ST.cur_client, ST.blend_on, ST.sf, ST.df, ST.sb, ST.db, ST.eq_rgb, ST.eq_alpha,
                     sunit >= 0 ? ST.minf[sunit] : 0, sunit >= 0 ? ST.magf[sunit] : 0, sunit >= 0 ? ST.ws[sunit] : 0,
-                    sunit >= 0 ? ST.wt[sunit] : 0, camin, camax);
+                    sunit >= 0 ? ST.wt[sunit] : 0, camin, camax, crmin[0], crmax[0], crmin[1], crmax[1], crmin[2],
+                    crmax[2], nxmin, nxmax, nymin, nymax);
             static int p24d;
             if (tcprobe_on() && p24d++ < 3) tc_dump();
         }
@@ -852,26 +964,33 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
                             t && t->t ? (unsigned long)t->t.height : 0UL, p->uval[u->loc][0], p->uval[u->loc][1],
                             p->uval[u->loc][2], p->uval[u->loc][3]);
             }
-            [ST.enc setFragmentTexture:t ? t->t : ST.dummy atIndex:u->slot];
-            [ST.enc setFragmentSamplerState:
-                       sampler_of(ST.minf[p->usamp[u->loc]], ST.magf[p->usamp[u->loc]],
-                                  ST.ws[p->usamp[u->loc]], ST.wt[p->usamp[u->loc]])
-                                  atIndex:u->slot];
+            [ST.enc setFragmentTexture:t && t->t ? t->t : ST.dummy atIndex:u->slot];
+            [ST.enc setFragmentSamplerState:sampler_for(t, p->usamp[u->loc]) atIndex:u->slot];
         }
     } else {
-        Tex *t = tex_of(ST.tex_bind[0]);
-        {  // EMBER-POSTCHAIN probe: FF path always samples unit 0 — log when active unit differs or unit0 is an FBO tex
+        // EMBER-FRESH1: FF samples tex_bind[ffU] (single enabled unit; multiple -> unit0) — same unit
+        // whose texcoord array staged UVs above; sampler state likewise from ffU. White identity when
+        // no unit is enabled (mask 0: fg287 terrain batches) OR the enabled unit has no texture bound
+        // (tex_bind==0: menu star batch in its enabled phase; host-GL default-texture sample is white,
+        // GL control census stable — black dummy there made stars toggle every ~377 frames).
+        int ffwhite = !ff_unit_mask() || ST.tex_bind[ffU] == 0;
+        Tex *t = ffwhite ? NULL : tex_of(ST.tex_bind[ffU]);
+        {
             static int ffn;
             int isfbo = 0;
-            if (ST.tex_bind[0])
+            if (ST.tex_bind[ffU])
                 for (int i = 0; i < TSLOTS; i++)
-                    if (TB.fbo[i].id && TB.fbo[i].tex == ST.tex_bind[0]) { isfbo = TB.fbo[i].id; break; }
-            if (GLTRACE && (isfbo || ST.tex_bind[ST.cur_bind] != ST.tex_bind[0] || ST.cur_fbo == 287) && (ffn++ % 37) == 0)
-                fprintf(stderr, "glmetal: ffsamp cur_bind=%d unit0tex=%u unitcurtex=%u fbo0=%d target_fbo=%u\n",
-                        ST.cur_bind, ST.tex_bind[0], ST.tex_bind[ST.cur_bind], isfbo, ST.cur_fbo);
+                    if (TB.fbo[i].id && TB.fbo[i].tex == ST.tex_bind[ffU]) { isfbo = TB.fbo[i].id; break; }
+            if (GLTRACE && (ffU != 0 || isfbo || ST.tex_bind[ST.cur_bind] != ST.tex_bind[ffU] || ST.cur_fbo == 287) &&
+                (ffn++ % 37) == 0)
+                fprintf(stderr,
+                        "glmetal: ffsamp ffu=%d mask=%#x fftex=%u white=%d tcF.on=%d isfbo=%d cur_bind=%d unit0tex=%u "
+                        "unitcurtex=%u target_fbo=%u\n",
+                        ffU, ff_unit_mask(), ST.tex_bind[ffU], ffwhite, ST.tc[ffU].on, isfbo, ST.cur_bind,
+                        ST.tex_bind[0], ST.tex_bind[ST.cur_bind], ST.cur_fbo);
         }
-        [ST.enc setFragmentTexture:t ? t->t : ST.dummy atIndex:0];
-        [ST.enc setFragmentSamplerState:sampler_of(ST.minf[0], ST.magf[0], ST.ws[0], ST.wt[0]) atIndex:0];
+        [ST.enc setFragmentTexture:t && t->t ? t->t : (ffwhite ? ST.white : ST.dummy) atIndex:0];
+        [ST.enc setFragmentSamplerState:sampler_for(t, ffU) atIndex:0];
     }
     {
         extern long gl_dbg_ndraw, gl_dbg_npso;
@@ -973,6 +1092,11 @@ int gl_metal_init(void) {
     MTLTextureDescriptor *dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                  width:1 height:1 mipmapped:NO];
     ST.dummy = [ST.dev newTextureWithDescriptor:dd];
+    ST.white = [ST.dev newTextureWithDescriptor:dd];
+    {  // opaque white texel: identity multiplier for untextured FF draws (mask==0)
+        uint8_t wpx[4] = {255, 255, 255, 255};
+        [ST.white replaceRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:0 withBytes:wpx bytesPerRow:4];
+    }
     id<MTLFunction> v = msl_fn(FF_SRC, "ff_vert"), f = msl_fn(FF_SRC, "ff_frag");
     if (!v || !f) return 0;
     ST.ff_v = v, ST.ff_f = f;
@@ -1019,6 +1143,7 @@ void gl_metal_destroy_context(void) {
 }
 
 void gl_metal_present(void) {
+    ST.present_n++;  // EMBER-FRESH1 probe frame counter
     static int pn;
     if (GLTRACE && pn++ < 40)
         TRACE("present frame_draws=%d cb=%p layer=%p draws=%ld psos=%ld", ST.frame_draws, ST.cb, ST.layer,
@@ -1324,8 +1449,11 @@ void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
 void glEnable(GLenum c) {
     if (gl_backend_metal) {
         if (c == GL_BLEND) ST.blend_on = 1;
-        if (c == GL_TEXTURE_2D) ST.tex2d_on = 1;
+        if (c == GL_TEXTURE_2D) ST.tex2d_on[ST.cur_bind] = 1;  // per-unit: active texture unit
         if (c == GL_SCISSOR_TEST) ST.sc_on = 1;
+        if (c == GL_TEXTURE_2D && fflog_on())  // EMBER-FRESH1: toggle-event log for star census correlation
+            fprintf(stderr, "glmetal: tex2d event frame=%ld unit=%u on=1 binds=%u,%u,%u\n", ST.present_n, ST.cur_bind,
+                    ST.tex_bind[0], ST.tex_bind[1], ST.tex_bind[2]);
         return;
     }
     p_glEnable(c);
@@ -1333,8 +1461,11 @@ void glEnable(GLenum c) {
 void glDisable(GLenum c) {
     if (gl_backend_metal) {
         if (c == GL_BLEND) ST.blend_on = 0;
-        if (c == GL_TEXTURE_2D) ST.tex2d_on = 0;
+        if (c == GL_TEXTURE_2D) ST.tex2d_on[ST.cur_bind] = 0;
         if (c == GL_SCISSOR_TEST) ST.sc_on = 0;
+        if (c == GL_TEXTURE_2D && fflog_on())
+            fprintf(stderr, "glmetal: tex2d event frame=%ld unit=%u on=0 binds=%u,%u,%u\n", ST.present_n, ST.cur_bind,
+                    ST.tex_bind[0], ST.tex_bind[1], ST.tex_bind[2]);
         return;
     }
     p_glDisable(c);
@@ -1345,6 +1476,11 @@ void glDisable(GLenum c) {
 static int tcprobe_on(void) {
     static int v = -1;
     if (v < 0) v = getenv("NOITAFORGE_TCLOG") != NULL;
+    return v;
+}
+static int fflog_on(void) {  // EMBER-FRESH1: per-frame FF/star-draw probe (NOITAFORGE_FFLOG)
+    static int v = -1;
+    if (v < 0) v = getenv("NOITAFORGE_FFLOG") != NULL;
     return v;
 }
 typedef struct {
@@ -1374,6 +1510,8 @@ void glBindTexture(GLenum t, GLuint id) {
     if (gl_backend_metal) {
         ST.tex_bind[ST.cur_bind] = id;
         tc_log(6, ST.cur_bind, (int)id, NULL);
+        if (fflog_on())  // EMBER-FRESH1: bind trace for star-batch tex_bind[0]==0 audit
+            fprintf(stderr, "glmetal: bindtex frame=%ld unit=%u id=%u target=%#x\n", ST.present_n, ST.cur_bind, id, t);
         return;
     }
     p_glBindTexture(t, id);
@@ -1385,6 +1523,18 @@ void glTexParameteri(GLenum t, GLenum pn, GLint v) {
         else if (pn == GL_TEXTURE_MAG_FILTER) ST.magf[u] = v;
         else if (pn == GL_TEXTURE_WRAP_S) ST.ws[u] = v;
         else if (pn == GL_TEXTURE_WRAP_T) ST.wt[u] = v;
+        // EMBER-FRESH1: also record on the bound texture object (GL-correct home for these params;
+        // menu layers tex5-9 are texparam'd while bound on unit0 but sampled from unit2)
+        Tex *bt = ST.tex_bind[u] ? tab_find(TB.tex, sizeof(Tex), ST.tex_bind[u], 1) : NULL;
+        if (bt) {
+            if (pn == GL_TEXTURE_MIN_FILTER) bt->minf = v, bt->smin = 1;
+            else if (pn == GL_TEXTURE_MAG_FILTER) bt->magf = v, bt->smag = 1;
+            else if (pn == GL_TEXTURE_WRAP_S) bt->ws = v, bt->sws = 1;
+            else if (pn == GL_TEXTURE_WRAP_T) bt->wt = v, bt->swt = 1;
+        }
+        if (fflog_on())  // EMBER-FRESH1 probe (defined above via tcprobe section)
+            fprintf(stderr, "glmetal: texparam frame=%ld unit=%d tex=%u pn=%#x v=%#x\n", ST.present_n, u,
+                    ST.tex_bind[u], pn, v);
         return;
     }
     p_glTexParameteri(t, pn, v);
@@ -1448,6 +1598,7 @@ void glActiveTexture(GLenum u) {
     if (gl_backend_metal) {
         ST.cur_bind = (GLenum)(u - GL_TEXTURE0) < MAXUNITS ? u - GL_TEXTURE0 : 0;
         tc_log(7, ST.cur_bind, 0, NULL);
+        if (fflog_on()) fprintf(stderr, "glmetal: activetex frame=%ld unit=%u\n", ST.present_n, ST.cur_bind);
         return;
     }
     p_glActiveTexture(u);
@@ -1855,7 +2006,7 @@ void glGetIntegerv(GLenum pn, GLint *out) {
         else if (pn == GL_SCISSOR_BOX) memcpy(out, ST.sc, sizeof ST.sc);
         else if (pn == GL_SCISSOR_TEST) *out = ST.sc_on;
         else if (pn == GL_BLEND) *out = ST.blend_on;
-        else if (pn == GL_TEXTURE_2D) *out = ST.tex2d_on;
+        else if (pn == GL_TEXTURE_2D) *out = ST.tex2d_on[ST.cur_bind];
         else *out = 0;
         return;
     }
@@ -1940,7 +2091,7 @@ static int metal_state_values(GLenum pn, GLint *out4) {
     case GL_SCISSOR_BOX: memcpy(out4, ST.sc, sizeof ST.sc); return 4;
     case GL_SCISSOR_TEST: out4[0] = ST.sc_on; return 1;
     case GL_BLEND: out4[0] = ST.blend_on; return 1;
-    case GL_TEXTURE_2D: out4[0] = ST.tex2d_on; return 1;
+    case GL_TEXTURE_2D: out4[0] = ST.tex2d_on[ST.cur_bind]; return 1;
     default: return 0;
     }
 }
@@ -2354,6 +2505,7 @@ void glPushAttrib(GLbitfield m) {
             ST.attrib_sc[ST.attrib_sc_sp++] = ST.sc[3];
             ST.attrib_sc[ST.attrib_sc_sp++] = ST.sc_on;
         }
+        if ((m & GL_TEXTURE_BIT) && ST.attrib_tex_sp < 16) ST.attrib_tex[ST.attrib_tex_sp++] = ff_unit_mask();
         return;
     }
     p_glPushAttrib(m);
@@ -2370,6 +2522,10 @@ void glPopAttrib(void) {
         }
         if ((m & GL_VIEWPORT_BIT) && ST.attrib_sp >= 4)
             for (int i = 3; i >= 0; i--) ST.vp[i] = ST.attrib_stack[--ST.attrib_sp];  // restore [x,y,w,h] order
+        if ((m & GL_TEXTURE_BIT) && ST.attrib_tex_sp >= 1) {
+            int mask = ST.attrib_tex[--ST.attrib_tex_sp];
+            for (int i = 0; i < MAXUNITS; i++) ST.tex2d_on[i] = (mask >> i) & 1;
+        }
         return;
     }
     p_glPopAttrib();
