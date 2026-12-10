@@ -82,6 +82,14 @@ static uint32_t wrap(uint32_t kind, void *host) {
     return w->handle;
 }
 
+// The game polls seven buses every frame (35,518 getBus calls in an 85 s
+// menu trace, 99.7% of all FMOD calls with setters). GetBus is a pure
+// path-to-object lookup, so cache successful results by (system, path);
+// setters stay uncached pass-throughs (see docs/AUDIO-POC.md pass 2).
+typedef struct { void *sys; char path[96]; uint32_t handle; } BusCache;
+static BusCache BUSCACHE[64];
+static int NBUSCACHE;
+
 typedef struct Interned { struct Interned *next; uint32_t g; char s[]; } Interned;
 static Interned *STRS[1024];
 static uint32_t intern(const char *s) {
@@ -329,10 +337,32 @@ HOST(fmodstudio, getCoreSystem, "?getCoreSystem@System@Studio@FMOD@@QBG?AW4FMOD_
 }
 HOST(fmodstudio, getBus, "?getBus@System@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAPAVBus@23@@Z", 12) {
     OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
+    const char *path = ARG_STR(1);
+    uint32_t hit = 0;
+    os_unfair_lock_lock(&WRAP_LOCK);
+    for (int i = 0; i < NBUSCACHE; i++)
+        if (BUSCACHE[i].sys == o && path && !strcmp(BUSCACHE[i].path, path)) hit = BUSCACHE[i].handle;
+    os_unfair_lock_unlock(&WRAP_LOCK);
+    if (hit) {
+        tracef("getBus %s -> 0 (cached)", path);
+        out32(ARG(2), hit), RET(0);
+        return;
+    }
     FMOD_STUDIO_BUS *b = NULL;
-    FMOD_RESULT r = F->Studio_System_GetBus(o, ARG_STR(1), &b);
-    tracef("getBus %s -> %d", ARG_STR(1), r);
-    out32(ARG(2), wrap(K_BUS, b)), RET(r);
+    FMOD_RESULT r = F->Studio_System_GetBus(o, path, &b);
+    tracef("getBus %s -> %d", path, r);
+    uint32_t h = wrap(K_BUS, b);
+    out32(ARG(2), h);
+    if (!r && b && path && strlen(path) < sizeof BUSCACHE[0].path) {
+        os_unfair_lock_lock(&WRAP_LOCK);
+        if (NBUSCACHE < (int)(sizeof BUSCACHE / sizeof BUSCACHE[0])) {
+            BUSCACHE[NBUSCACHE] = (BusCache){.sys = o, .handle = h};
+            strcpy(BUSCACHE[NBUSCACHE].path, path);
+            NBUSCACHE++;
+        }
+        os_unfair_lock_unlock(&WRAP_LOCK);
+    }
+    RET(r);
 }
 HOST(fmodstudio, getEvent, "?getEvent@System@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAPAVEventDescription@23@@Z", 12) {
     OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
