@@ -5,6 +5,8 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+permissions:
+  contents: write # the default token could read but not create releases
 jobs:
   dmg:
     runs-on: macos-26 # needs the 26 SDK: the setup window uses .glassEffect
