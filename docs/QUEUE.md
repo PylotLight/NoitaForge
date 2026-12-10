@@ -47,8 +47,11 @@ Status 2026-12-11: pass 1 done (7 commits on poc/audio, pushed): DLL deserialize
 layouts byte-exact across all 25 banks, EVIS resolved for all 76, beat sync verified live (menu
 122 BPM, oracle 110 BPM), oracle dumps 987 events, env-gated session tracing live. Blocker:
 scripted clicks do not leave the menu on the host-GL build; click delivery goes to the engine lane
-(feat/engine-fixes). Pass 2 running: TRNB/TRNS + TLNB arrays 1-2, CTRL/CURV modulators, BEFB type
-27 mapping, bus-handle decision, resolver prototype vs oracle, beat engine.
+(feat/engine-fixes). Pass 2 done (8 commits, pushed): TRNB 541 and CTRL/CURV 2,418 byte-exact,
+BEFB type 27 = FMOD DSP PAN, bus handles cached (99.7% of FMOD traffic absorbed, fmodtest 50/50),
+resolver 100% params/snapshots and 99.19% lengths vs oracle, beat engine exact at 90-122 BPM.
+Pass 3 ranked: BUS parser (min/max distance), MODB modulators, TLNB a1/a2 split, the 8 length
+misses, native backend wiring; scenario corpus still behind the click-delivery lane.
 
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
