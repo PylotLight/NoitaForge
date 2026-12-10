@@ -24,9 +24,9 @@ active fix passes. The fix passes (H1/H2/H3/scissor/generator-guard, addenda 10-
 white, clears and the RT flip, addendum 14 for FF texture-unit binding, the 377-frame star
 flicker and per-texture sampler params) are committed on branch poc/metal; the blend-on menu
 matches the GL reference full-res and in-world captures are recognisable, upright and seam-free.
-Current frontier: encoder batching landed (menu 59 fps, addendum 16) with perf audit items 2-4
-next; flicker closed environmental and the cinematic closed game-side; remaining notes are
-fbo290/293, the FF compromises and SubQ latents. Full ledger: docs/METAL-POC.md. Branch plan (executed): main is rolled back to the pre-WIP parent 595df68 with
+Current frontier: perf items 2-3 landed (addendum 17) with item 4 deferred on measurement;
+carryovers closed on census; fbo290/293 retired; remaining translator work is the SubQ latents and
+the tex_upload subimage latent. Full ledger: docs/METAL-POC.md. Branch plan (executed): main is rolled back to the pre-WIP parent 595df68 with
 only the generic commits cherry-picked; all Metal-only work stays on poc/metal. Done this week
 (Qwen tooling/doc items): commit style guide (docs/COMMIT_STYLE.md), tooling inventory
 (docs/TOOLING-INVENTORY.md), Windows transfer note (docs/DEVELOPMENT.md), gen_gl.py guard parity,

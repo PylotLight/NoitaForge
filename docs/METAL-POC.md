@@ -12,10 +12,12 @@ The blend-on menu now matches the GL reference full-res: stable stars, left slop
 centre rounded hills, right peaks, no band or slab edges (addendum 14). In-world rendering
 reaches the FBO post-chain with 0 errors; the post-chain white defect, the prog204 flip, and the
 fg287 zero behind the chunk seams are fixed, and the lights target fbo296 now holds content.
-Open: encoder batching landed (menu 31.9 to 59 fps, passes/frame 782 to 1) with perf audit items
-2-4 next; the fbo290 zero-mirror mechanism and fbo293 retirement as notes; the two known FF
-compromises (multi-unit fallback to unit0, prog-branch unbound sampler still the black dummy);
-SubQ latents. The default path (NOITAFORGE_GL unset or =gl) is unchanged by the guard.
+Open: perf items 2-3 landed (staging -37% menu / -59% world, STGVERIFY byte-identical) with item
+4 deferred on measurement; carryovers closed on census (prog-branch never samples unbound, multi-
+unit never exercised, H5 zero exposure, draw_elements documented as a trap with a tripwire);
+fbo290/293 retired as content-side and no-writer. The remaining translator work is the SubQ
+latents and the tex_upload subimage latent. The default path (NOITAFORGE_GL unset or =gl) is
+unchanged by the guard.
 
 ## Verified working (evidence per row)
 
@@ -41,6 +43,7 @@ SubQ latents. The default path (NOITAFORGE_GL unset or =gl) is unchanged by the 
 | Star toggle flicker (377-frame mask flip) | Addendum 14: visible stars are a prog0 batch n=12000 (3000 white quads, uv≡0) whose enable mask flips 0↔0x1 at 377-frame intervals; enabled+unbound unit0 bound the black dummy, giving ~6 s star-off blocks; GL control census stable 2132-2264 with no toggle; post-fix metal census stable 2049-2164 ≈ GL |
 | Per-texture sampler params | Addendum 14: game sets tex5-9 wrap=REPEAT+LINEAR finally on unit0 while sampling happened from unit2 whose per-unit state stayed init CLAMP/NEAREST, flattening negative-U regions (slate band, black slab); sampler params now live on Tex with per-unit fallback; menu matches GL reference (left slope streaks, centre rounded hills, right peaks, no band/slab) |
 | Encoder batching across same-target draws | Addendum 16: consecutive same-target draws reuse one encoder when no pending clear; NOITAFORGE_NOBATCH A/B switch; menu fps 31.9 to 59.0, passes/frame 782 to 1, enc_ms median 17.1 to 14.3; world passes -93%, enc_ms 1.5 vs the 8.33 ms budget; census family and dumps identical, both menu arms 34/34 + 24/24 full |
+| Zero used uniform blob + hoisted attribute setup | Addendum 17: zero_blob clears the used prefix (invariant from gltrans.c:1147-1165); attr_setup hoists draw-invariant per-attribute setup out of the staging loop; STGVERIFY 15,360 draws byte-identical incl. VBO-offset batches; menu enc tail -39% max, staging -37% menu / -59% mean world; NOUNI0/NOHOIST A/B switches; dumps byte-identical |
 
 ## Open defects (graded by evidence state)
 
@@ -156,9 +159,10 @@ reference (stable stars, left slope streaks, centre rounded hills, right peaks, 
   (addendum 14).
 - Multi-unit FF enable falls back to unit0 by rule; no evidence yet that the game enables
   multiple units in Metal mode (addendum 14).
-- fbo290 is written by prog0 QUADS draws but stays all-zero (zero-content mirror of the 287
-  stream); fbo293 is never written; neither is sampled into the composite. Identify the zero
-  mechanism or retire both (addendum 16).
+- fbo290 mechanism found (addendum 17): premultiplied SRC_ALPHA/ONE with vertex alpha <=0.039
+  accumulates alpha as colA^2, quantizing to 0 in 8-bit; host GL with identical factors gives the
+  identical result, so content-side, not a backend fault; retired as defect. fbo293 retired: no
+  writer exists in any census.
 - Click delivery gap closed (feat/click-delivery): the sscanf action class in scripted_input
   lacked digits, so coordinate clicks never parsed on main-based builds; poc/metal already
   carried the parse fix, which made the backend framing a red herring. The gate's launcher step
