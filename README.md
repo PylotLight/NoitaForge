@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="NoitaForge: Noita, recompiled natively for Apple Silicon">
+  <img src="assets/banner.png?v=2" alt="NoitaForge: Noita, recompiled natively for Apple Silicon">
 </p>
 
 <h1 align="center">NoitaForge</h1>
