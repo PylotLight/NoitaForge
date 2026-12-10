@@ -24,9 +24,12 @@ func dumpDisc(_ disc: Disc) {
 
 func loadOrDiscover(_ mod: String, _ dis: Dis) -> Disc {
     let cache = buildDir(mod) + "/discover.json"
+    // discover.json records the module file's sha: a cache made from a different build would lift the
+    // wrong code (the Python path's lift.py guard does the same for discover.pkl).
+    let modSha = fileSha(gameDir() + "/" + modules[mod]!.0)
     if let data = try? Data(contentsOf: URL(fileURLWithPath: cache)),
        let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-       obj["mod"] as? String == mod {
+       obj["mod"] as? String == mod, let modSha, obj["sha"] as? String == modSha {
         var d = Disc()
         let insns = obj["insns"] as? [String: [Any]] ?? [:]
         for (k, v) in insns {
@@ -51,6 +54,7 @@ func loadOrDiscover(_ mod: String, _ dis: Dis) -> Disc {
     }
     let (disc, _, _) = discover(mod, dis)
     var obj: [String: Any] = ["mod": mod]
+    if let modSha { obj["sha"] = modSha }
     obj["insns"] = Dictionary(uniqueKeysWithValues: disc.insns.map { (String($0.key), [$0.value.size, $0.value.mn, $0.value.op]) })
     obj["calls"] = disc.calls.map { NSNumber(value: $0) }
     obj["jumpTables"] = Dictionary(uniqueKeysWithValues: disc.jumpTables.map { (String($0.key), [$0.value.tbl, $0.value.targets.map { NSNumber(value: $0) }]) })

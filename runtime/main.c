@@ -1,3 +1,4 @@
+#include <CommonCrypto/CommonDigest.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,7 +14,22 @@
 
 enum { EXE_BASE = 0x400000, EXIT_RET = 0x0badf000 };
 extern const uint32_t EXE_ENTRY;  // of the noita.exe build_all.py recompiled (table.c)
+extern const unsigned char EXE_SHA256[32];
 void steam_env_init(void);  // steam.c
+
+// The recompiled code is for one exact noita.exe: the entry point alone can't tell two builds apart.
+static int exe_matches(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    CC_SHA256_CTX h;
+    CC_SHA256_Init(&h);
+    unsigned char buf[1 << 16], sum[CC_SHA256_DIGEST_LENGTH];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f))) CC_SHA256_Update(&h, buf, (CC_LONG)n);
+    fclose(f);
+    CC_SHA256_Final(sum, &h);
+    return !memcmp(sum, EXE_SHA256, sizeof sum);
+}
 
 static const struct { const char *file; uint32_t base, entry; } DLLS[] = {
     {"msvcp120.dll", 0x18000000, 0x1803b707},
@@ -71,6 +87,10 @@ int main(int argc, char **argv) {
         signal(SIGTERM, icprof_term);
     }
 
+    if (!exe_matches(path)) {
+        fprintf(stderr, "%s isn't the noita.exe this binary was recompiled from (rebuild for this game folder)\n", path);
+        return 2;
+    }
     steam_env_init();  // before any guest thread: setenv isn't thread-safe
 
     sched_init();

@@ -19,6 +19,10 @@ func fileSha8(_ path: String) -> String? {
     guard let d = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
     return String(sha256(d).prefix(8))
 }
+func fileSha(_ path: String) -> String? {
+    guard let d = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+    return sha256(d)
+}
 
 func comma(_ n: Int) -> String {
     let s = String(n)
@@ -281,6 +285,11 @@ func engineBuild(_ args: [String]) {
     table += ["const uint32_t IC_TARGETS[] = {" + (icFns.map { "\(hex(UInt64($0)))u" } + ["0"]).joined(separator: ",") + "};",
               "const int IC_TARGET_COUNT = \(icFns.count);"]
     table += ["const uint32_t EXE_ENTRY = \(hex(UInt64(loadImage("noita").entry)))u;"]
+    // main.c refuses to run an exe this build wasn't recompiled from (a Steam update moves every address)
+    guard let exeSha = fileSha(gameDir() + "/noita.exe") else { die("can't hash \(gameDir() + "/noita.exe")") }
+    table += ["const unsigned char EXE_SHA256[32] = {"
+              + stride(from: 0, to: exeSha.count, by: 2).map { "0x" + String(exeSha.dropFirst($0).prefix(2)) }
+                  .joined(separator: ", ") + "};"]
     writeTextFile(genDir + "/table.c", table.joined(separator: "\n"))
 
     if !FileManager.default.fileExists(atPath: genDir + "/decls.h") {

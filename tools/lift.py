@@ -14,7 +14,7 @@ import capstone
 from capstone import x86
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pe import ROOT, build_dir, load  # noqa: E402
+from pe import MODULES, ROOT, build_dir, game_dir, load, module_sha256  # noqa: E402
 
 GPR = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]
 R8 = {"al": ("eax", 0), "cl": ("ecx", 0), "dl": ("edx", 0), "bl": ("ebx", 0),
@@ -60,6 +60,11 @@ class Program:
         self.module = module
         self.img = load(module)
         d = pickle.load(open(build_dir(module) / "discover.pkl", "rb"))
+        # discover.pkl describes one exact file (memorder.pkl and regsum.pkl follow its mtime): after switching
+        # the game dir to another build, reusing it would lift the wrong code.
+        if d.get("sha256") != module_sha256(module):
+            raise SystemExit(f"build/{module}/discover.pkl is for a different {MODULES[module][0]} than the one in "
+                             f"{game_dir()}: run uv run tools/discover.py {module}")
         self.insns = d["insns"]
         self.jump_tables = d["jump_tables"]
         self.all_starts = set(d["calls"])

@@ -18,7 +18,7 @@ import capstone
 from capstone import x86
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pe import MODULES, build_dir, load  # noqa: E402
+from pe import MODULES, build_dir, load, module_sha256  # noqa: E402
 
 
 # Mnemonics that compiled 32-bit user code never contains; seeing one means we are decoding data.
@@ -179,8 +179,9 @@ def main():
     OUT = build_dir(args.module)
     OUT.mkdir(parents=True, exist_ok=True)
     with open(OUT / "discover.pkl", "wb") as f:
-        pickle.dump(dict(insns=insns, calls=sorted(call_targets), jump_tables=jump_tables,
-                         unresolved=unresolved_indirect_jmp, import_calls=import_calls), f)
+        pickle.dump(dict(sha256=module_sha256(args.module), insns=insns, calls=sorted(call_targets),
+                         jump_tables=jump_tables, unresolved=unresolved_indirect_jmp,
+                         import_calls=import_calls), f)
 
     tsz = t_hi - t_lo
     print(f"decode time {dt:.1f}s")
