@@ -97,7 +97,8 @@ The app uses **your** copy; it never downloads a pirate copy or ships game data:
 Pre-1.0: the setup → build → play path is verified end to end on both Steam and GOG builds, and
 Steam integration is verified live on a real account: achievements, overlay and Workshop content
 downloading through Steam into the native game. The verification suite (below) runs on every change. Unsigned and ad-hoc signed while the project waits
-for a developer identity. The GitHub repo is still named `mina4mac`; renaming it ships with v0.1.
+for a developer identity. The GitHub repo is `NoitaForge` (renamed 2026-12-10); the release
+tag (`v*` → CI's DMG) is cut when the maintainer says so.
 
 ---
 
