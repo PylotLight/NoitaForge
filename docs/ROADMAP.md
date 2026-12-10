@@ -129,3 +129,19 @@ The user asked: "is there anyway to improve the solution of deploying the packag
 The infrastructure is solid; the ergonomics need work. The profile system removes the worst pain (magic numbers), but a unified CLI would make the project approachable for newcomers.
 
 **Key insight**: The repo's strength is its transparency (every line of C/Lua/bash visible and editable). Any solution must preserve that—no opaque binaries, no mysterious build processes.
+
+## Investigation items (later)
+
+### Steam cloud saves on macOS (investigated 2026-12-10, parked)
+
+Noita's Steam cloud config (developer-side, in Steamworks) defines a Windows sync path and no
+macOS path, so the client's AutoCloud never syncs the native install's saves. Verified on a real
+machine: probe files placed at the plausible macOS sync roots were never uploaded, the client
+skips the Windows-tagged remote files on macOS, and the client keeps no readable copy of the app's
+cloud config on disk, so the configured path cannot be discovered locally. No Steam API points
+AutoCloud at a different directory.
+
+The only API that syncs regardless of config is ISteamRemoteStorage, but Noita saves with ordinary
+file I/O; bridging saves onto RemoteStorage would mean re-implementing the game's save semantics on
+top of it, a save-corruption-grade risk for a cosmetic win. Parked unless save export/import ever
+proves insufficient; until then whole-save snapshots are the product's answer.
