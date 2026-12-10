@@ -18,8 +18,19 @@ jobs:
       - run: brew install sdl2 sdl3
       - run: tools/package_app.sh --setup-app
       - run: tools/make_dmg.sh build/NoitaForge.app build/NoitaForge-setup.dmg
+      - name: upload DMG (every run; tagged runs also attach it to the release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: NoitaForge-setup
+          path: build/NoitaForge-setup.dmg
+          if-no-files-found: error
       - name: attach DMG to the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: build/NoitaForge-setup.dmg
+      - name: refresh the Homebrew tap
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: bash tools/update_tap.sh build/NoitaForge-setup.dmg

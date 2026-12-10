@@ -75,7 +75,11 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 2. **Bundle SDL headers+libs** — done for the setup app (`NOITAFORGE_SDL_PREFIX`, which the engine's
    `sdlConfig` honours), dropping Homebrew sdl2 from the build path.
 3. **`tools/make_dmg.sh`:** stage app + a first-run README, `hdiutil create`.
-4. **Cask formula** for the tap repo, url/sha256 pointing at the DMG release.
+4. **Cask formula** — the shared tap `PylotLight/homebrew-tap` (`brew tap PylotLight/tap`, then
+   `brew install --cask noitaforge`); `Casks/noitaforge.rb` is regenerated on tagged releases by
+   `tools/update_tap.sh` (CI, when the `HOMEBREW_TAP_TOKEN` secret is set). The DMG can be built
+   without a tag: the release workflow also runs on `workflow_dispatch`, and every run uploads the
+   image as an artifact.
 5. **Signing:** unsigned for now (Gatekeeper: right-click → Open, once). Revisit with a
    Developer ID + notarization when there is an account for it.
 6. **Updates:** replace the app; the wizard rebuilds the runtime when `runtime/*.c` is newer
