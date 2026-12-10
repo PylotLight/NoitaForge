@@ -311,6 +311,7 @@ typedef struct {
     GLsizei stride;
     const void *ptr;
     int on;
+    GLuint spec_buf;  // QWEN-PERF2 H5PROBE: GL_ARRAY_BUFFER bound at pointer-spec time (census only)
 } Arr;
 
 // H3 fix: staging arena ring. One large buffer per slot; a frame suballocates at an advancing
@@ -388,6 +389,17 @@ static int gl_dbg_ptime;   // QWEN-PERF1 probe: encode-phase span per frame (NOI
 static int gl_dbg_nobatch; // QWEN-PERF1 A/B switch: NOITAFORGE_NOBATCH restores encoder-per-draw
 static double g_ptime_t0;
 static long g_ptime_n;
+// QWEN-PERF2 (perf-audit items 2-3 + carryover censuses; all env-gated, default path unchanged)
+static int gl_dbg_nouni0;  // A/B switch: NOITAFORGE_NOUNI0 restores full 4 KB uniform-blob zero-init
+static int gl_dbg_nohoist; // A/B switch: NOITAFORGE_NOHOIST restores per-vertex read_attr staging
+static int gl_dbg_stgver;  // probe: NOITAFORGE_STGVERIFY dual-path (hoisted vs legacy) staging memcmp
+static int gl_dbg_sampzero;// probe: NOITAFORGE_SAMPZERO unbound-sampler census on prog paths
+static int gl_dbg_ffmulti; // probe: NOITAFORGE_FFMULTI multi-unit GL_TEXTURE_2D enable census
+static int gl_dbg_h5;      // probe: NOITAFORGE_H5PROBE VBO-offset draw exposure (spec vs draw buffer)
+static double g_ptime_stg, g_ptime_idx; // QWEN-PERF2: last frame's staging / index-build time (PTIME)
+static long g_sz_binds, g_sz_unbound;   // SAMPZERO: prog-path sampler binds / binds with no texture
+static long g_fm_multi;                 // FFMULTI: multi-unit enable events
+static long g_h5_off, g_h5_mis;        // H5PROBE: offset-pointer array-draws / spec!=draw-buffer pairs
 static GLuint new_id(void) { return ++ST.next_id; }
 
 static int GLTRACE;
@@ -592,6 +604,137 @@ static void read_attr(const Arr *a, GLuint buf, GLsizei i, float *d4) {
     }
 }
 
+// QWEN-PERF2 item 3 (perf-audit): per-attribute draw-invariant setup, hoisted out of the
+// per-vertex staging loop. read_attr re-checked on/size/stride/type and re-resolved the VBO
+// pointer per vertex per attribute (a 63k-vertex batch: ~252k branch checks + ~252k buf_of
+// hash lookups). AttrS captures those decisions once per draw; attr_read keeps read_attr's
+// exact conversions, so staged bytes are identical by construction. NOITAFORGE_NOHOIST
+// restores the legacy per-vertex loop for A/B; NOITAFORGE_STGVERIFY dual-path byte-compares
+// the two on live draws (including VBO-offset batches) before either arm is trusted.
+typedef struct {
+    int on;               // a->on && a->size >= 2
+    int size, ubyte;      // a->size; a->type == GL_UNSIGNED_BYTE
+    GLsizei stride;       // resolved stride (a->stride, else tightly packed per read_attr)
+    const uint8_t *base;  // resolved source: client ptr, or VBO contents + offset
+} AttrS;
+
+static void attr_setup(const Arr *a, GLuint buf, AttrS *s) {
+    s->on = a->on && a->size >= 2;
+    s->size = a->size;
+    s->ubyte = a->type == GL_UNSIGNED_BYTE;
+    s->stride = 0;
+    s->base = NULL;
+    if (!s->on) return;
+    s->stride = a->stride ? a->stride : (GLsizei)(a->size * (s->ubyte ? 1 : 4));
+    s->base = (const uint8_t *)a->ptr;
+    if ((uintptr_t)a->ptr < 0x100000000ull && buf) {
+        Buf *b = buf_of(buf);
+        if (b) s->base = (const uint8_t *)b->b.contents + (uintptr_t)a->ptr;
+    }
+}
+
+static void attr_read(const AttrS *s, GLsizei i, float *d4) {
+    d4[0] = d4[1] = d4[2] = 0, d4[3] = 1;
+    if (!s->on) return;
+    const uint8_t *v = s->base + (size_t)i * s->stride;
+    switch (s->size) {
+    case 2:
+        if (s->ubyte) {
+            const uint8_t *u = v;
+            d4[0] = u[0] / 255.0f, d4[1] = u[1] / 255.0f;
+        } else {
+            const float *f = (const float *)v;
+            d4[0] = f[0], d4[1] = f[1];
+        }
+        break;
+    case 3: {
+        const float *f = (const float *)v;
+        d4[0] = f[0], d4[1] = f[1], d4[2] = f[2];
+        break;
+    }
+    default:
+        if (s->ubyte) {
+            const uint8_t *u = v;
+            for (int k = 0; k < 4; k++) d4[k] = u[k] / 255.0f;
+        } else {
+            const float *f = (const float *)v;
+            for (int k = 0; k < 4; k++) d4[k] = f[k];
+        }
+        break;
+    }
+}
+
+// QWEN-PERF2 STGVERIFY: dual-path staging compare. Re-stages the draw through the legacy
+// per-vertex read_attr path into a second arena allocation and byte-compares against the
+// hoisted staging. Env-gated; self-skips under PTIME so its cost never pollutes a perf arm.
+static id<MTLBuffer> arena_alloc(NSUInteger bytes, NSUInteger *off_out);  // defined below (arena ring)
+static int g_stgver_n, g_stgver_mis;
+static void stg_verify(GLsizei count, GLint first, float *st, int ffU, int prog) {
+    if (gl_dbg_ptime || g_stgver_n >= 8000) return;
+    NSUInteger need = (NSUInteger)count * 16;
+    NSUInteger voff = 0;
+    id<MTLBuffer> vb2 = arena_alloc((NSUInteger)need * sizeof(float), &voff);
+    float *st2 = (float *)((char *)vb2.contents + voff);
+    for (GLsizei i = 0; i < count; i++) {
+        float *d = st2 + (size_t)i * 16;
+        read_attr(&ST.vao, ST.arr_buf, first + i, d);
+        read_attr(&ST.ca, ST.arr_buf, first + i, d + 4);
+        read_attr(!prog ? &ST.tc[ffU] : &ST.tc[0], ST.arr_buf, first + i, d + 8);
+        read_attr(&ST.tc[1], ST.arr_buf, first + i, d + 12);
+    }
+    g_stgver_n++;
+    size_t nb = need * sizeof(float);
+    if (memcmp(st, st2, nb) != 0) {
+        g_stgver_mis++;
+        size_t k = 0;
+        while (k < nb && ((const uint8_t *)st)[k] == ((const uint8_t *)st2)[k]) k++;
+        fprintf(stderr, "glmetal: stgverify MISMATCH f=%ld prog=%d n=%d firstbyte=%zu float=%zu\n", (long)ST.present_n,
+                prog, count, k, k / sizeof(float));
+    } else if ((g_stgver_n % 512) == 0) {
+        fprintf(stderr, "glmetal: stgverify ok n=%d mism=0\n", g_stgver_n);
+    }
+}
+
+// QWEN-PERF2 carryover (c): H5 exposure census. read_attr resolves offset pointers against the
+// DRAW-TIME GL_ARRAY_BUFFER (ST.arr_buf); GL semantics resolve against the buffer bound at
+// POINTER-SPEC time (Arr.spec_buf, recorded this pass). An enabled array whose offset pointer's
+// spec buffer differs from the draw-time buffer is an exposed H5 case (wrong-buffer read).
+// Counts array-draw pairs; log-once per (kind, spec->draw) transition pair.
+static void h5_arr(const char *kind, const Arr *a) {
+    if (!a->on || (uintptr_t)a->ptr >= 0x100000000ull) return;  // off or client-space: not a VBO offset
+    g_h5_off++;
+    if (a->spec_buf == ST.arr_buf) return;
+    g_h5_mis++;
+    static const char *kd[64];
+    static GLuint sp[64], dp[64];
+    static char names[64][8];
+    static int n;
+    int dup = 0;
+    for (int k = 0; k < n; k++)
+        if (!strcmp(kd[k], kind) && sp[k] == a->spec_buf && dp[k] == ST.arr_buf) {
+            dup = 1;
+            break;
+        }
+    if (!dup && n < 64) {
+        snprintf(names[n], sizeof names[n], "%s", kind);
+        kd[n] = names[n];
+        sp[n] = a->spec_buf;
+        dp[n] = ST.arr_buf;
+        n++;
+        fprintf(stderr, "glmetal: h5mis kind=%s spec_buf=%u draw_buf=%u frame=%ld\n", kind, a->spec_buf,
+                (unsigned)ST.arr_buf, (long)ST.present_n);
+    }
+}
+static void h5_probe(void) {
+    h5_arr("vao", &ST.vao);
+    h5_arr("ca", &ST.ca);
+    for (int i = 0; i < MAXUNITS; i++) {
+        char kind[8];
+        snprintf(kind, sizeof kind, "tc%d", i);
+        h5_arr(kind, &ST.tc[i]);
+    }
+}
+
 static int pclr_pending(GLuint fbo) {  // peek without consuming
     for (int i = 0; i < ST.npclr; i++)
         if (ST.pclr[i].fbo == fbo) return ST.pclr[i].pending;
@@ -758,11 +901,28 @@ static int ff_unit_mask(void) {
     return m;
 }
 
+// QWEN-PERF2 item 2 (perf-audit): zero only the USED prefix of a uniform blob instead of the full
+// 4 KB stack array per draw. blob_v/blob_f (gltrans.c) pack every uniform with off >= 0 into
+// [0, blob) contiguously (16-aligned, proj/mv appended for the vertex stage), so the used prefix
+// covers every memcpy below; the 32-byte floor keeps the GLTRACE blob probes (fb[0..5]) reading
+// defined zeros. NOITAFORGE_NOUNI0 restores the old full zero-init for A/B.
+static void zero_blob(float *b, GLsizei used) {
+    if (gl_dbg_nouni0) {
+        memset(b, 0, 1024 * sizeof(float));
+        return;
+    }
+    GLsizei z = used < 32 ? 32 : used;
+    if (z > 1024 * (GLsizei)sizeof(float)) z = 1024 * (GLsizei)sizeof(float);
+    memset(b, 0, z * sizeof(float));
+}
+
 static void draw_prims(GLenum mode, GLint first, GLsizei count) {
     if (!ST.layer || count <= 0) return;
     if (gl_dbg_dtrace)  // QWEN-FLICKER2: census of every issued draw (drawable + FBO), before the PSO
         fprintf(stderr, "glmetal: dtrace f=%ld prog=%u mode=%#x first=%d n=%d fbo=%u\n", ST.present_n,  // lookup so
                 ST.cur_prog, mode, first, count, (unsigned)ST.cur_fbo);  // drops stay visible in the census
+    if (gl_dbg_ptime && !ST.cb)  // QWEN-PERF2: frame boundary (cb nil until this frame's first pass)
+        g_ptime_stg = g_ptime_idx = 0;  // reset last-frame staging / index-build timers
     Prog *p = prog_of(ST.cur_prog);
     Tex *ft = cur_target();
     id<MTLRenderPipelineState> pso = pso_for(p, ft ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm);
@@ -789,17 +949,42 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
                 ST.sc[0], ST.sc[1], ST.sc[2], ST.sc[3], ST.blend_on, ST.sf, ST.df, ST.sb, ST.db, ff_unit_mask(),
                 ST.tex_bind[ffU]);
     }
-    for (GLsizei i = 0; i < count; i++) {
-        float *d = st + (size_t)i * 16;
-        read_attr(&ST.vao, ST.arr_buf, first + i, d);
-        read_attr(&ST.ca, ST.arr_buf, first + i, d + 4);
+    if (gl_dbg_h5) h5_probe();  // QWEN-PERF2 carryover (c): VBO-offset exposure census
+    // QWEN-PERF2 item 3: default path hoists the draw-invariant per-attribute setup out of the
+    // per-vertex loop (attr_setup above); NOITAFORGE_NOHOIST restores the legacy per-vertex
+    // read_attr loop for A/B. Identical outputs by construction; STGVERIFY byte-compares the two
+    // paths on live draws. Timing wrap feeds the PTIME stg_ms field (item 4 evidence base).
+    double g_t0 = gl_dbg_ptime ? CACurrentMediaTime() : 0;
+    if (gl_dbg_nohoist) {
+        for (GLsizei i = 0; i < count; i++) {
+            float *d = st + (size_t)i * 16;
+            read_attr(&ST.vao, ST.arr_buf, first + i, d);
+            read_attr(&ST.ca, ST.arr_buf, first + i, d + 4);
+            // FF (prog 0) texcoords come from the enabled sampling unit's texcoord array (ff_unit);
+            // when that array is off, read_attr yields GL generation (0,0,0,1) as before. The prior
+            // client-active-unit selection was inert here (cur_client array off at fg287 draws).
+            // Translated shaders use units 0/1 strictly.
+            read_attr(!p ? &ST.tc[ffU] : &ST.tc[0], ST.arr_buf, first + i, d + 8);
+            read_attr(&ST.tc[1], ST.arr_buf, first + i, d + 12);
+        }
+    } else {
+        AttrS a_pos, a_col, a_tc0, a_tc1;
+        attr_setup(&ST.vao, ST.arr_buf, &a_pos);
+        attr_setup(&ST.ca, ST.arr_buf, &a_col);
         // FF (prog 0) texcoords come from the enabled sampling unit's texcoord array (ff_unit);
-        // when that array is off, read_attr yields GL generation (0,0,0,1) as before. The prior
-        // client-active-unit selection was inert here (cur_client array off at fg287 draws).
-        // Translated shaders use units 0/1 strictly.
-        read_attr(!p ? &ST.tc[ffU] : &ST.tc[0], ST.arr_buf, first + i, d + 8);
-        read_attr(&ST.tc[1], ST.arr_buf, first + i, d + 12);
+        // when that array is off, attr_read yields GL generation (0,0,0,1) exactly as read_attr did.
+        attr_setup(!p ? &ST.tc[ffU] : &ST.tc[0], ST.arr_buf, &a_tc0);
+        attr_setup(&ST.tc[1], ST.arr_buf, &a_tc1);
+        for (GLsizei i = 0; i < count; i++) {
+            float *d = st + (size_t)i * 16;
+            attr_read(&a_pos, first + i, d);
+            attr_read(&a_col, first + i, d + 4);
+            attr_read(&a_tc0, first + i, d + 8);
+            attr_read(&a_tc1, first + i, d + 12);
+        }
+        if (gl_dbg_stgver) stg_verify(count, first, st, ffU, p ? (int)p->id : 0);
     }
+    if (gl_dbg_ptime) g_ptime_stg += CACurrentMediaTime() - g_t0;
     if (GLTRACE && ft && ST.cur_fbo == 287) {  // EMBER-FG287 probe: why do draws to fg287 land nothing?
         static int f4;
         if ((f4++ % 37) == 0 || count > 1000) {
@@ -974,7 +1159,8 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
     [ST.enc setVertexBuffer:vbuf offset:voff atIndex:0];  // H3: arena suballocation (offset = cursor)
     // uniform blobs laid out by the translator's IR offsets
     GLsizei vsz = p ? p->ir.blob_v : 128;
-    float vb[1024] = {0};
+    float vb[1024];
+    zero_blob(vb, vsz);  // QWEN-PERF2 item 2: used prefix only (was full 4 KB zero-init)
     if (p) {
         for (int i = 0; i < p->ir.n_uniforms; i++) {
             GlUniform *u = &p->ir.uniforms[i];
@@ -998,7 +1184,8 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
     set_viewport();
     if (p) {
         GLsizei fsz = p->ir.blob_f;
-        float fb[1024] = {0};
+        float fb[1024];
+        zero_blob(fb, fsz);  // QWEN-PERF2 item 2: used prefix only (blob_f can be 0; floor 32B for probes)
         for (int i = 0; i < p->ir.n_uniforms; i++) {
             GlUniform *u = &p->ir.uniforms[i];
             if (u->off[1] < 0) continue;
@@ -1021,6 +1208,28 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
             GlUniform *u = &p->ir.uniforms[i];
             if (u->type != TY_SAMP) continue;
             Tex *t = tex_of(ST.tex_bind[p->usamp[u->loc]]);
+            if (gl_dbg_sampzero) {  // QWEN-PERF2 carryover (a): unbound-sampler census on prog paths
+                g_sz_binds++;
+                GLuint bt = ST.tex_bind[p->usamp[u->loc]];
+                if (!bt || !t) {
+                    g_sz_unbound++;
+                    static GLuint sp2[64], sl2[64];
+                    static int n2;
+                    int dup = 0;
+                    for (int k = 0; k < n2; k++)
+                        if (sp2[k] == p->id && sl2[k] == (GLuint)u->loc) {
+                            dup = 1;
+                            break;
+                        }
+                    if (!dup && n2 < 64) {
+                        sp2[n2] = p->id;
+                        sl2[n2] = (GLuint)u->loc;
+                        n2++;
+                        fprintf(stderr, "glmetal: sampzero prog=%u slot=%d loc=%d unit=%d tex=%u fbo=%u frame=%ld\n",
+                                p->id, u->slot, u->loc, p->usamp[u->loc], bt, (unsigned)ST.cur_fbo, (long)ST.present_n);
+                    }
+                }
+            }
             static int sn;
             if (GLTRACE && sn++ < 12) {
                 TRACE("bind samp slot=%d loc=%d unit=%d texid=%u got=%d w=%d h=%d", u->slot, u->loc,
@@ -1097,10 +1306,12 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         GLsizei in = (count / 4) * 6;
         NSUInteger ioff = 0;
         id<MTLBuffer> ibuf = arena_alloc((NSUInteger)in * sizeof(uint32_t), &ioff);  // H3: arena indices, offset below
+        double ti = gl_dbg_ptime ? CACurrentMediaTime() : 0;  // QWEN-PERF2 item 4 evidence: build time
         uint32_t *ix = (uint32_t *)((char *)ibuf.contents + ioff);
         for (GLsizei k = 0; k < count / 4; k++)
             ix[k * 6] = 4 * k, ix[k * 6 + 1] = 4 * k + 1, ix[k * 6 + 2] = 4 * k + 2, ix[k * 6 + 3] = 4 * k,
             ix[k * 6 + 4] = 4 * k + 2, ix[k * 6 + 5] = 4 * k + 3;
+        if (gl_dbg_ptime) g_ptime_idx += CACurrentMediaTime() - ti;
         [ST.enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:in indexType:MTLIndexTypeUInt32
                           indexBuffer:ibuf indexBufferOffset:ioff];
         break;
@@ -1110,8 +1321,10 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         GLsizei in = (count - 2) * 3;
         NSUInteger ioff = 0;
         id<MTLBuffer> ibuf = arena_alloc((NSUInteger)in * sizeof(uint32_t), &ioff);  // H3: arena indices, offset below
+        double ti = gl_dbg_ptime ? CACurrentMediaTime() : 0;  // QWEN-PERF2 item 4 evidence: build time
         uint32_t *ix = (uint32_t *)((char *)ibuf.contents + ioff);
         for (GLsizei i = 0; i < count - 2; i++) ix[i * 3] = 0, ix[i * 3 + 1] = i + 1, ix[i * 3 + 2] = i + 2;
+        if (gl_dbg_ptime) g_ptime_idx += CACurrentMediaTime() - ti;
         [ST.enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:in indexType:MTLIndexTypeUInt32
                           indexBuffer:ibuf indexBufferOffset:ioff];
         break;
@@ -1125,6 +1338,19 @@ static void draw_elements(GLenum mode, GLsizei count, GLenum type, const void *i
     if (gl_dbg_dtrace)  // QWEN-FLICKER2: census of indexed draws (the vertex-staging-gap path)
         fprintf(stderr, "glmetal: dtrace elem f=%ld prog=%u mode=%#x count=%d type=%#x fbo=%u elem=%u arr=%u\n",
                 ST.present_n, ST.cur_prog, mode, count, type, (unsigned)ST.cur_fbo, ST.elem_buf, ST.arr_buf);
+    {  // QWEN-PERF2 carryover (d): tripwire. This path stages indices but no vertex buffer and no
+         // uniforms/samplers — a known trap, decided document-not-implement on census evidence (0
+         // DrawElements in every measured run: menu, transition, world; addendum 16 + qwen-perf2).
+         // If it ever fires, the draw below reads garbage by construction; make that loud once.
+        static int de_warned;
+        if (!de_warned) {
+            de_warned = 1;
+            fprintf(stderr,
+                    "glmetal: draw_elements CALLED prog=%u mode=%#x count=%d fbo=%u — no vertex staging/uniforms "
+                    "(known gap; see METAL-POC deferred list)\n",
+                    ST.cur_prog, mode, count, (unsigned)ST.cur_fbo);
+        }
+    }
     GLsizei isz = type == GL_UNSIGNED_SHORT ? 2 : 4;
     const uint8_t *ix = (const uint8_t *)indices;
     if ((uintptr_t)indices < 0x100000000ull && (ST.elem_buf || ST.arr_buf)) {
@@ -1178,6 +1404,12 @@ int gl_metal_init(void) {
     gl_dbg_dtrace = getenv("NOITAFORGE_DTRACE") != NULL;
     gl_dbg_ptime = getenv("NOITAFORGE_PTIME") != NULL;
     gl_dbg_nobatch = getenv("NOITAFORGE_NOBATCH") != NULL;
+    gl_dbg_nouni0 = getenv("NOITAFORGE_NOUNI0") != NULL;    // QWEN-PERF2 A/B: restore full uniform zero-init
+    gl_dbg_nohoist = getenv("NOITAFORGE_NOHOIST") != NULL;  // QWEN-PERF2 A/B: restore per-vertex read_attr loop
+    gl_dbg_stgver = getenv("NOITAFORGE_STGVERIFY") != NULL; // QWEN-PERF2 probe: dual-path staging memcmp
+    gl_dbg_sampzero = getenv("NOITAFORGE_SAMPZERO") != NULL; // QWEN-PERF2 probe: prog unbound-sampler census
+    gl_dbg_ffmulti = getenv("NOITAFORGE_FFMULTI") != NULL;   // QWEN-PERF2 probe: multi-unit enable census
+    gl_dbg_h5 = getenv("NOITAFORGE_H5PROBE") != NULL;       // QWEN-PERF2 probe: VBO-offset exposure census
     if (getenv("NOITAFORGE_GLRT")) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                      width:1280
@@ -1261,7 +1493,18 @@ void gl_metal_present(void) {
     if (ST.enc) [ST.enc endEncoding];
     ST.enc_tgt = nil;  // QWEN-PERF1: open encoder closed with the commit
     if (gl_dbg_ptime && (g_ptime_n++ % 60) == 0)  // QWEN-PERF1: encode-phase span (first pass .. commit)
-        fprintf(stderr, "glmetal: ptime f=%ld enc_ms=%.2f\n", ST.present_n, (CACurrentMediaTime() - g_ptime_t0) * 1000.0);
+        fprintf(stderr, "glmetal: ptime f=%ld enc_ms=%.2f stg_ms=%.2f idx_ms=%.2f\n", ST.present_n,
+                (CACurrentMediaTime() - g_ptime_t0) * 1000.0, g_ptime_stg * 1000.0,
+                g_ptime_idx * 1000.0);  // QWEN-PERF2: last frame's staging / index-build spans
+    {  // QWEN-PERF2 carryover census summaries (every 600th present; probes only)
+        static long perf2_n;
+        if ((gl_dbg_sampzero || gl_dbg_ffmulti || gl_dbg_h5) && (++perf2_n % 600) == 0) {
+            if (gl_dbg_sampzero)
+                fprintf(stderr, "glmetal: sampzero_sum binds=%ld unbound=%ld\n", g_sz_binds, g_sz_unbound);
+            if (gl_dbg_ffmulti) fprintf(stderr, "glmetal: ffmulti_sum events=%ld\n", g_fm_multi);
+            if (gl_dbg_h5) fprintf(stderr, "glmetal: h5_sum off=%ld mismatched=%ld\n", g_h5_off, g_h5_mis);
+        }
+    }
     [ST.cb commit];
     if (ST.arena_active) {  // H3: this CB now owns the current slot's staging; fence its reuse on completion
         ST.arena[ST.arena_cur].cb = ST.cb;
@@ -1604,6 +1847,17 @@ void glEnable(GLenum c) {
     if (gl_backend_metal) {
         if (c == GL_BLEND) ST.blend_on = 1;
         if (c == GL_TEXTURE_2D) ST.tex2d_on[ST.cur_bind] = 1;  // per-unit: active texture unit
+        if (c == GL_TEXTURE_2D && gl_dbg_ffmulti) {  // QWEN-PERF2 carryover (b): multi-unit enable census
+            int m = 0, nn = 0;
+            for (int i = 0; i < MAXUNITS; i++)
+                if (ST.tex2d_on[i]) m |= 1 << i, nn++;
+            if (nn > 1) {
+                g_fm_multi++;
+                static int fmn;
+                if (fmn++ < 32)
+                    fprintf(stderr, "glmetal: ffmulti frame=%ld unit=%u mask=%#x\n", ST.present_n, ST.cur_bind, m);
+            }
+        }
         if (c == GL_SCISSOR_TEST) ST.sc_on = 1;
         if (c == GL_TEXTURE_2D && fflog_on())  // EMBER-FRESH1: toggle-event log for star census correlation
             fprintf(stderr, "glmetal: tex2d event frame=%ld unit=%u on=1 binds=%u,%u,%u\n", ST.present_n, ST.cur_bind,
@@ -1799,7 +2053,7 @@ void glDisableClientState(GLenum a) {
 }
 void glVertexPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
     if (gl_backend_metal) {
-        ST.vao = (Arr){s, ty, st, p, ST.vao.on};
+        ST.vao = (Arr){s, ty, st, p, ST.vao.on, ST.arr_buf};  // spec_buf: QWEN-PERF2 H5 census
         tc_log(4, s, st, p);
         static int pv;  // EMBER-FG287 probe: spec-time binding snapshot (sampled)
         if (GLTRACE && (pv++ % 997) == 0)
@@ -1810,7 +2064,7 @@ void glVertexPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
 }
 void glColorPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
     if (gl_backend_metal) {
-        ST.ca = (Arr){s, ty, st, p, ST.ca.on};
+        ST.ca = (Arr){s, ty, st, p, ST.ca.on, ST.arr_buf};  // spec_buf: QWEN-PERF2 H5 census
         tc_log(5, s, st, p);
         static int pc;  // EMBER-FG287 probe
         if (GLTRACE && (pc++ % 997) == 0)
@@ -1821,7 +2075,7 @@ void glColorPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
 }
 void glTexCoordPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
     if (gl_backend_metal) {
-        ST.tc[ST.cur_client] = (Arr){s, ty, st, p, ST.tc[ST.cur_client].on};
+        ST.tc[ST.cur_client] = (Arr){s, ty, st, p, ST.tc[ST.cur_client].on, ST.arr_buf};  // spec_buf: QWEN-PERF2 H5 census
         tc_log(3, ST.cur_client, st, p);
         static int pt;  // EMBER-FG287 probe
         if (GLTRACE && (pt++ % 997) == 0)
