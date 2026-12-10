@@ -1076,7 +1076,7 @@ static void collect_decls(const char *src, int stage, GlUniform **un, int *nun, 
             char *name = xstrdup(tk_next(&tk)->text);
             if (is_u) {
                 *un = realloc(*un, (*nun + 1) * sizeof **un);
-                (*un)[*nun] = (GlUniform){name, ty, -1, -1, stage};
+                (*un)[*nun] = (GlUniform){name, ty, -1, -1, stage, {-1, -1}};
                 (*nun)++;
             } else if (is_v) {
                 *vy = realloc(*vy, (*nv + 1) * sizeof **vy);
@@ -1184,7 +1184,6 @@ int gltrans_translate(const char *vert_src, const char *frag_src, char **msl_ver
         if (now == after) break;
     }
 
-    const char *srcs[2] = {vs, fs};
     Funcs *fss[2] = {&vf, &ff};
     char *out[2] = {NULL, NULL};
     for (int stage = 0; stage < 2 && !p.fail; stage++) {
