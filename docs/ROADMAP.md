@@ -293,6 +293,11 @@ Steam save sync (item 5) implemented and committed, live validation queued. A Me
 backend is running now; the hard-audio phase follows. The live queue with per-item status is
 docs/QUEUE.md, kept current as agents finish.
 
+Tooling direction (2026-12-10): all new tooling is native; no new sh scripts. User-facing tools
+are Swift (the app, launcher, wizard and setup GUI already are), runtime pieces are C, and
+harnesses get written natively instead of wrapped in bash. The goal is zero sh scripts in the
+repo; docs/QUEUE.md item 7 is the migration pass that retires the legacy ones with parity checks.
+
 The hard-audio phase (after Metal) is the full native FMOD-compatible event engine: EVIS /
 parameter-sheet resolution (the 162-byte polymorphic INST blobs), parameters, timelines, music beats,
 snapshots, nested events, and FMOD's reverb / low-pass DSP. The POC scoped it at 3–6+ months,

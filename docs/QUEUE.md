@@ -6,6 +6,10 @@ what to pick up next. If a session is lost, start from this file.
 
 Updated 2026-12-10.
 
+Standing directive: no new sh scripts. All new tooling is native: Swift for user-facing tools and
+harnesses, C for runtime pieces. Legacy scripts are retired by queued item 7, and any item below
+that introduces tooling builds it natively from the start.
+
 ## Running
 
 ### Metal rendering backend
@@ -50,6 +54,16 @@ Audit the remaining HLE surface in runtime/ (kernel32, user32, ws2_32, wininet a
 native replacement candidates, plus the parked ideas (host-memory offload, symbolicated crash
 diagnostics). Rank by value and risk; report with a recommendation per item; implement only what
 the survey justifies.
+
+### 7. Native tooling migration: retire the sh scripts
+The standing directive (no new sh scripts) applies to everything above; this item retires what
+already exists. Inventory tools/*.sh, migrate user-facing entry points first (the noitaforge.sh
+CLI and its verbs, mod-cli.sh, save-snapshot.sh, screenshot.sh, steam-sync.sh), then the build
+and dev harnesses (check.sh, perfbench.sh, perfprof.sh, pgo.sh, build_*.sh, package_app.sh,
+make_dmg.sh and the rest). Swift precedent exists (launcher.swift, wizard.swift, setup_gui).
+Rules: each migration keeps behavior identical, proven by running both and diffing outputs; the
+script is deleted only when its replacement is proven; the user-facing entry point stays equally
+ergonomic (one native command, same verbs); docs and README references update as scripts go away.
 
 ## Done recently
 - Steam save sync implemented and committed (12fd249); live validation is queued item 2.
