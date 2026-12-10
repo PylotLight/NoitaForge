@@ -67,7 +67,7 @@ Rules: each migration keeps behavior identical, proven by running both and diffi
 script is deleted only when its replacement is proven; the user-facing entry point stays equally
 ergonomic (one native command, same verbs); docs and README references update as scripts go away.
 
-### 8. Commit style guide, then gated history cleanup
+### 8. Commit style guide, then history cleanup (unblocked)
 The current history is the problem: 252 commits, 185 subjects over 72 chars, 126 over 100, worst
 1,023 chars. Deliverables, in order:
 1. docs/COMMIT_STYLE.md, modeled on the LibreChat history the user pointed at
@@ -77,11 +77,14 @@ The current history is the problem: 252 commits, 185 subjects over 72 chars, 126
    per commit. No PR numbers; we have no PR workflow.
 2. Enforcement: every commit from here on follows it, including every dispatched agent (add it to
    the brief template).
-3. History cleanup is analysis-first and gated. The history is public on origin/main and pinned by
-   the v0.1 through v0.1.3 tags, the GitHub releases, and the brew cask. Rewriting changes every
-   SHA and collides with the never-re-tag rule. Produce the rewrite analysis and recommendation
-   (expected: published history stays immutable, the style is enforced going forward); do not
-   force-push or migrate tags without explicit user approval.
+3. History cleanup, unblocked 2026-12-10: the user relaxed the never-re-tag rule (re-tagging is
+   fine when cleanup or a bug fix needs it), and the unused tags are already gone (v0.1, v0.1.2,
+   v0.1.3 were local-only and never pushed; deleted). v0.1.0 and v0.1.1 stay: they carry the
+   published releases, and the cask pins the v0.1.1 DMG sha, which a git rewrite cannot change.
+   Protocol: back up first (push a history-backup branch), dry-run the rewrite on a mirror clone,
+   default to a message-only rewrite (same commits, same order, subjects per the guide; squashes
+   only if clearly safe and reported), re-point the two release tags, force-push, then verify the
+   release pages, DMG assets, and cask still resolve.
 
 ## Done recently
 - Steam save sync implemented and committed (12fd249); live validation is queued item 2.

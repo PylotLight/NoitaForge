@@ -85,6 +85,18 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 6. **Updates:** replace the app; the wizard rebuilds the runtime when `runtime/*.c` is newer
    than the build, so a new app bundle self-heals the derived part on next launch.
 
+## Tagging policy
+
+Updated 2026-12-10, replacing the earlier never-re-tag convention:
+
+- Releases are tagged only on the user's go, cut as patch tags (v0.1.2, v0.1.3, ...). CI
+  regenerates the cask on tag pushes (tools/update_tap.sh).
+- Re-tagging is allowed when cleanup or a bug fix needs it. Keep version numbers monotonic and,
+  before reusing a number that has a published release, check the release assets and the cask.
+- 2026-12-10 cleanup: v0.1, v0.1.2 and v0.1.3 were unused (no releases, and never pushed to
+  origin) and were deleted locally. v0.1.0 and v0.1.1 remain, each with a published release and
+  DMG asset; the cask pins the v0.1.1 DMG sha. The next patch release is free to use v0.1.2.
+
 ## Verification status
 
 - **Cold-build simulation passed end to end** (2026-12-09): the bundle's own wizard with
