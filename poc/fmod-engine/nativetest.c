@@ -575,6 +575,112 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* Pass 8: MODB type-1 rate resampling, proven by scaled correlation.
+     * boss_centipede/open_mouth: single pos-0 clip, type-1 MODB float 20.0
+     * on key 1 -> predicted rate 1 + 20 * (MAP range 2/100) = 1.4. The
+     * rendered audio at output frame i must match the direct decode at
+     * source frame 1.4*i (linear-interpolated), not at i. */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *om = NULL;
+        rc = 0;
+        om = get_event("event:/animals/boss_centipede/open_mouth", &rc);
+        CHECK(rc == 0 && om, "open_mouth rc=%d", rc);
+        if (om) {
+            FMOD_STUDIO_EVENTINSTANCE *oi = NULL;
+            API->Studio_EventDescription_CreateInstance(om, &oi);
+            API->Studio_EventInstance_Start(oi);
+            for (int w = 0; w < 3; w++) API->Studio_System_Update(SYS);
+            usleep(400000);
+            float *cap = malloc(sizeof(float) * 48000 * 2);
+            long done = 0;
+            while (done < 48000) {
+                int want = 48000 - done > 4096 ? 4096 : (int)(48000 - done);
+                fmod_native_render(cap + done * 2, want);
+                done += want;
+                API->Studio_System_Update(SYS);
+                usleep(20000);
+            }
+            /* direct decode of the clip sample (animals fsb0 sample 391) */
+            char apath[1024];
+            snprintf(apath, sizeof apath, "%s/animals.bank", BANKDIR);
+            char aerr[128] = {0};
+            Fsb5Bank *abank = fsb5_open(apath, aerr, sizeof aerr);
+            float *apcm = NULL;
+            unsigned aframes = 0;
+            int arc = -1;
+            if (abank) arc = fsb5_decode_all(abank, 0, 391, dll, &apcm, &aframes, aerr, sizeof aerr);
+            CHECK(abank && arc == 0 && apcm && aframes > 40000,
+                  "decode open_mouth sample rc=%d frames=%u err=%s", arc, aframes, aerr);
+            if (apcm) {
+                /* least-squares gain + correlation on [10000,12000) */
+                double sxy = 0, sxx = 0, syy = 0, sxy1 = 0, sxx1 = 0;
+                for (int i2 = 10000; i2 < 12000; i2++) {
+                    double rv = (cap[i2 * 2] + cap[i2 * 2 + 1]) * 0.5;
+                    double sp = 1.4 * i2;
+                    long b0 = (long)sp;
+                    double fr = sp - (double)b0;
+                    double ev = apcm[b0] * (1.0 - fr) + apcm[b0 + 1] * fr;
+                    double eu = apcm[i2];
+                    sxy += rv * ev; sxx += ev * ev; syy += rv * rv;
+                    sxy1 += rv * eu; sxx1 += eu * eu;
+                }
+                double corr = (sxx > 0 && syy > 0) ? sxy / sqrt(sxx * syy) : 0;
+                double corr1 = (sxx1 > 0 && syy > 0) ? sxy1 / sqrt(sxx1 * syy) : 0;
+                printf("rate resample corr@1.4=%g corr@1.0=%g\n", corr, corr1);
+                CHECK(corr > 0.9 && corr > corr1 + 0.3,
+                      "rate scaled corr=%g unscaled=%g", corr, corr1);
+                free(apcm);
+            }
+            if (abank) fsb5_close(abank);
+            free(cap);
+            API->Studio_EventInstance_Release(oi);
+        }
+    }
+
+    /* Pass 8: timeline pitch (key 4) smoke: potion_drink's glug sweep
+     * falls (clip@0 pitch curve 1->0); the first audible 100 ms window
+     * has a higher zero-crossing rate than the last audible one. */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *pd2 = NULL;
+        rc = 0;
+        pd2 = get_event("event:/misc/potion_drink", &rc);
+        CHECK(rc == 0 && pd2, "potion_drink rc=%d", rc);
+        if (pd2) {
+            FMOD_STUDIO_EVENTINSTANCE *pi2 = NULL;
+            API->Studio_EventDescription_CreateInstance(pd2, &pi2);
+            API->Studio_EventInstance_Start(pi2);
+            API->Studio_System_Update(SYS);
+            usleep(400000);
+            float *buf = malloc(sizeof(float) * 48000 * 2);
+            long done = 0;
+            while (done < 48000) {
+                int want = 48000 - done > 4096 ? 4096 : (int)(48000 - done);
+                fmod_native_render(buf + done * 2, want);
+                done += want;
+                API->Studio_System_Update(SYS);
+                usleep(20000);
+            }
+            int first_zc = -1, last_zc = -1;
+            for (int w = 0; w < 10; w++) {
+                int zc = 0;
+                double acc = 0;
+                for (int i2 = w * 4800 + 1; i2 < (w + 1) * 4800; i2++) {
+                    if ((buf[i2 * 2] < 0) != (buf[(i2 - 1) * 2] < 0)) zc++;
+                    acc += (double)buf[i2 * 2] * buf[i2 * 2];
+                }
+                if (sqrt(acc / 4800) > 0.005) {
+                    if (first_zc < 0) first_zc = zc;
+                    last_zc = zc;
+                }
+            }
+            printf("pitch sweep first_zc=%d last_zc=%d\n", first_zc, last_zc);
+            CHECK(first_zc > 0 && last_zc >= 0 && first_zc > last_zc,
+                  "pitch sweep first=%d last=%d", first_zc, last_zc);
+            free(buf);
+            API->Studio_EventInstance_Release(pi2);
+        }
+    }
+
     free(pcm);
     free(capture);
     if (bank) fsb5_close(bank);

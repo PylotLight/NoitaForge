@@ -101,6 +101,8 @@ typedef struct Clip {
     unsigned char iguid[16]; /* instrument GUID (pass 7 PROP owner key) */
     void *ctrls;             /* ClipCtrlDef list (pass 7, opaque here) */
     int nctrls;
+    void *mdr1;              /* ClipModb1Def list (pass 8, opaque here) */
+    int nmdr1;
 } Clip;
 
 typedef struct NestedClip {
@@ -215,6 +217,16 @@ typedef struct {
 } CtrlDef;
 typedef CtrlDef BusCtrlDef;
 typedef CtrlDef ClipCtrlDef;
+
+/* MODB type-1 (interpolation) definition on an instrument property
+ * (pass 8). Only key 1 (rate) is applied; value is the file float, the
+ * interp evaluator's steady-state output (ramp smoothing not modelled -
+ * see docs/AUDIO-POC.md pass 8). */
+typedef struct {
+    float value;
+    unsigned int key, combine, mode;
+    MapRecR *map;
+} ClipModb1Def;
 
 /* Snapshot sends resolved per snapshot event. */
 typedef struct { char *bus_path; float gain; } SnapSendDef;
@@ -368,6 +380,8 @@ typedef struct Obj {
     float busctrl_gain;       /* cached bus-controller gain */
     float snap_env;           /* cached snapshot envelope factor */
     float *clip_gains;        /* per-clip parameter-curve gains */
+    float *clip_pitch;        /* per-clip pitch factors (pass 8, key 4) */
+    float *clip_rate;         /* per-clip rate factors (pass 8, key 1) */
     int releasing;            /* stop-with-fadeout in progress */
     struct Obj *sys_next; /* instance registry link */
     char name[];
@@ -1054,6 +1068,24 @@ static void mod_resolve(void) {
                     d->curv = cv;
                     d->param_idx = ctrl_param_index(r, cv);
                 }
+                /* Pass 8: MODB type-1 rate modulators on this instrument. */
+                if (p->key == 1) {
+                    for (int ki = 0; ki < p->nmodb; ki++) {
+                        ModbRecR *m = modb_by_g1(p->modb[ki]);
+                        if (!m || m->type != 1 || m->ua != p->key) continue;
+                        if (guid_seen(seen2, n2, m->g1)) continue;
+                        if (n2 >= cap2) { cap2 = cap2 ? cap2 * 2 : 8; seen2 = realloc(seen2, cap2 * sizeof *seen2); }
+                        memcpy(seen2[n2++], m->g1, 16);
+                        cl->mdr1 = realloc(cl->mdr1, (cl->nmdr1 + 1) * sizeof(ClipModb1Def));
+                        ClipModb1Def *md = &((ClipModb1Def *)cl->mdr1)[cl->nmdr1++];
+                        memset(md, 0, sizeof *md);
+                        md->value = m->nfloats ? m->floats[0] : 0.0f;
+                        md->key = p->key;
+                        md->combine = p->h1;
+                        md->mode = p->h2;
+                        md->map = map_by_guid(p->map);
+                    }
+                }
             }
             free(seen2);
         }
@@ -1445,6 +1477,9 @@ typedef struct Voice {
     int resync_pending;
     int clip_idx;        /* index into rec->clips (pass 7 clip gains) */
     int played_fired, stopped_fired; /* SOUND_PLAYED/STOPPED delivered (pass 8) */
+    double src_pos;          /* fractional source frame (pass 8 resampling) */
+    int src_init;
+    float last_rate;         /* last render consumption factor */
     char *sound_name;      /* FSB sample name for FMOD_STUDIO_SOUND_INFO */
     int loop;              /* sample carries a loop chunk */
     float lp[2];         /* snapshot lowpass state (pass 7) */
@@ -1884,32 +1919,60 @@ int fmod_native_render(float *out, int frames) {
         long need_from = src0 < 0 ? 0 : src0;
         long need_to = src0 + frames > v->len ? v->len : src0 + frames;
         if (need_to <= need_from) continue;
-        /* Pass 7: timeline-position clip controllers (key 0). */
+        /* Pass 7+8: timeline-position clip controllers. Key 0 scales gain;
+         * key 4 (pitch, multiply) and key 1 (rate, add-relative) feed the
+         * resampling factor together with the parameter/modulator factors
+         * computed in inst_mod_update. */
+        float rate_f = 1.0f;
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips) {
             Clip *cl = &inst->rec->clips[v->clip_idx];
             ClipCtrlDef *cds = (ClipCtrlDef *)cl->ctrls;
+            float pitch_tl = 1.0f, rate_add_tl = 0.0f;
+            long tpos = v->start_pos + need_from;
             for (int ci2 = 0; ci2 < cl->nctrls; ci2++) {
-                if (cds[ci2].key != 0 || cds[ci2].param_idx >= 0) continue;
-                long tpos = v->start_pos + need_from;
-                gain *= db2lin(ctrl_contrib_db(&cds[ci2], curv_eval_t(cds[ci2].curv, tpos)));
+                if (cds[ci2].param_idx >= 0) continue;
+                float cvv = curv_eval_t(cds[ci2].curv, tpos);
+                if (cds[ci2].key == 0) {
+                    gain *= db2lin(ctrl_contrib_db(&cds[ci2], cvv));
+                } else if (cds[ci2].key == 4) {
+                    pitch_tl *= cvv;
+                } else if (cds[ci2].key == 1) {
+                    rate_add_tl += cvv - (cds[ci2].map ? map_fwd(cds[ci2].map, 0.0f) : 0.0f);
+                }
             }
+            float pitch_p = (inst->clip_pitch && v->clip_idx < inst->rec->nclips) ? inst->clip_pitch[v->clip_idx] : 1.0f;
+            float rate_p = (inst->clip_rate && v->clip_idx < inst->rec->nclips) ? inst->clip_rate[v->clip_idx] : 1.0f;
+            rate_f = pitch_p * pitch_tl * (rate_p + rate_add_tl);
+            if (rate_f < 0.05f) rate_f = 0.05f;
+            if (rate_f > 20.0f) rate_f = 20.0f;
         }
         float lp_fc = inst->rec ? snap_lp_cutoff(inst->rec->bus_path) : 0.0f;
         float lp_alpha = lp_fc > 0 ? (float)(1.0 - exp(-2.0 * 3.141592653589793 * lp_fc / 48000.0)) : 0.0f;
         long off = need_from - src0;
         pthread_mutex_lock(&v->lock);
-        long ring_from = need_from - v->src_base;
-        if (ring_from < 0) ring_from = 0;
-        if (v->ring_read < ring_from) v->ring_read = ring_from;
-        long avail = v->ring_write - v->ring_read;
-        long take = avail < need_to - need_from ? avail : need_to - need_from;
-        if (take < 0) take = 0;
         float *dst = out + off * 2;
         long capch = v->ring_cap * v->channels;
-        for (long i = 0; i < take; i++) {
-            const float *s = v->ring + ((v->ring_read + i) * v->channels) % capch;
+        /* Pass 8 resampling: fractional source position with linear
+         * interpolation. rate_f==1 reproduces the pass-5 1:1 copy. */
+        if (!v->src_init) { v->src_pos = (double)need_from; v->src_init = 1; }
+        v->last_rate = rate_f;
+        double spos = v->src_pos;
+        long out_n = need_to - need_from;
+        for (long i = 0; i < out_n; i++) {
+            long base = (long)floor(spos);
+            long idx = base - v->src_base;
+            if (idx < 0) { spos += rate_f; continue; }
+            if (idx >= v->ring_write) break; /* underrun/EOF: retry next block */
+            double frac = spos - (double)base;
+            const float *s0p = v->ring + (idx * v->channels) % capch;
+            float smp0 = s0p[0], smp1 = v->channels == 2 ? s0p[1] : s0p[0];
+            if (frac > 0 && idx + 1 < v->ring_write) {
+                const float *s1p = v->ring + ((idx + 1) * v->channels) % capch;
+                smp0 += (float)((s1p[0] - smp0) * frac);
+                if (v->channels == 2) smp1 += (float)((s1p[1] - smp1) * frac);
+            }
             if (v->channels == 1) {
-                float x0 = s[0] * gain;
+                float x0 = smp0 * gain;
                 if (lp_alpha > 0) {
                     if (!v->lp_init) { v->lp[0] = v->lp[1] = x0; v->lp_init = 1; }
                     v->lp[0] += lp_alpha * (x0 - v->lp[0]);
@@ -1922,7 +1985,7 @@ int fmod_native_render(float *out, int frames) {
                     dst[i * 2 + 1] += x0;
                 }
             } else {
-                float x0 = s[0] * gain, x1 = s[1] * gain;
+                float x0 = smp0 * gain, x1 = smp1 * gain;
                 if (lp_alpha > 0) {
                     if (!v->lp_init) { v->lp[0] = x0; v->lp[1] = x1; v->lp_init = 1; }
                     v->lp[0] += lp_alpha * (x0 - v->lp[0]);
@@ -1935,8 +1998,11 @@ int fmod_native_render(float *out, int frames) {
                     dst[i * 2 + 1] += x1;
                 }
             }
+            spos += rate_f;
         }
-        v->ring_read += take;
+        v->src_pos = spos;
+        long rr = (long)floor(spos) - v->src_base;
+        if (rr > v->ring_read) v->ring_read = rr < v->ring_write ? rr : v->ring_write;
         pthread_cond_broadcast(&v->cond);
         pthread_mutex_unlock(&v->lock);
     }
@@ -2114,6 +2180,47 @@ static void inst_mod_update(Obj *inst, double dt) {
                 cg *= db2lin(ctrl_contrib_db(&cds[k], curv_eval_f(cds[k].curv, fv)));
             }
             inst->clip_gains[ci] = cg;
+        }
+    }
+    /* Pass 8: per-clip pitch (key 4, multiply) and rate (key 1,
+     * add-relative) from parameter-input controllers plus MODB type-1
+     * rate modulators, dispatcher mode-0 semantics: controller values
+     * raw (add-relative subtracts MAP-forward(0)); modulator values
+     * scale by MAP range/100. Timeline-input controllers apply per
+     * render block in fmod_native_render. */
+    if (inst->clip_pitch && inst->clip_rate) {
+        for (int ci = 0; ci < r->nclips; ci++) {
+            Clip *cl = &r->clips[ci];
+            ClipCtrlDef *cds = (ClipCtrlDef *)cl->ctrls;
+            float pitch = 1.0f, rate = 1.0f;
+            for (int k = 0; k < cl->nctrls; k++) {
+                if (cds[k].param_idx < 0 || cds[k].key != 1) continue;
+                float fv = 0;
+                param_get(inst, cds[k].param_idx, NULL, &fv);
+                float v = curv_eval_f(cds[k].curv, fv);
+                float mf0 = cds[k].map ? map_fwd(cds[k].map, 0.0f) : 0.0f;
+                rate += v - mf0;
+            }
+            /* pitch: multiply combine over key-4 controller values */
+            pitch = 1.0f;
+            for (int k = 0; k < cl->nctrls; k++) {
+                if (cds[k].param_idx < 0 || cds[k].key != 4) continue;
+                float fv = 0;
+                param_get(inst, cds[k].param_idx, NULL, &fv);
+                pitch *= curv_eval_f(cds[k].curv, fv);
+            }
+            ClipModb1Def *mds = (ClipModb1Def *)cl->mdr1;
+            for (int k = 0; k < cl->nmdr1; k++) {
+                float scale = mds[k].map ? map_range(mds[k].map) * 0.01f : 1.0f;
+                float mf0 = mds[k].map ? map_fwd(mds[k].map, 0.0f) : 0.0f;
+                rate += mds[k].value * scale - mf0;
+            }
+            if (pitch < 0.05f) pitch = 0.05f;
+            if (pitch > 20.0f) pitch = 20.0f;
+            if (rate < 0.05f) rate = 0.05f;
+            if (rate > 20.0f) rate = 20.0f;
+            inst->clip_pitch[ci] = pitch;
+            inst->clip_rate[ci] = rate;
         }
     }
     if (inst->releasing && rel_done) {
@@ -2439,6 +2546,8 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
     free(o->ahdsr_states);
     free(o->snap_states);
     free(o->clip_gains);
+    free(o->clip_pitch);
+    free(o->clip_rate);
     voices_kill_instance(o, 1);
     voices_reap(); /* join producer threads now, not at next Update */
     fire(o, FM_EVENT_CALLBACK_DESTROYED, NULL);
@@ -2471,6 +2580,14 @@ static FMOD_RESULT ei_settimelineposition(FMOD_STUDIO_EVENTINSTANCE *i, int p) {
     pthread_mutex_lock(&VOICE_LOCK);
     for (Voice *v = (Voice *)o->voices; v; v = v->inext) {
         v->mix0 -= (long)delta;
+        if (delta >= 0) {
+            /* Forward seek (pass 8): advance the fractional source
+             * position by the timeline delta at the last render rate. */
+            pthread_mutex_lock(&v->lock);
+            v->src_pos += delta * (v->last_rate > 0 ? v->last_rate : 1.0f);
+            v->src_init = 1;
+            pthread_mutex_unlock(&v->lock);
+        }
         if (delta < 0) {
             /* Backward seek: the ring holds stale audio ahead of the
              * new position. Restart it from the clip sample at the
@@ -2479,6 +2596,8 @@ static FMOD_RESULT ei_settimelineposition(FMOD_STUDIO_EVENTINSTANCE *i, int p) {
             long skip = nsrc < 0 ? 0 : nsrc > v->len ? v->len : nsrc;
             pthread_mutex_lock(&v->lock);
             v->src_base = skip;
+            v->src_pos = (double)skip;
+            v->src_init = 1;
             v->resync_skip = skip;
             v->resync_pending = 1;
             v->resync_gen++;
@@ -2639,8 +2758,13 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     }
     if (r && r->nclips) {
         free(o->clip_gains);
+        free(o->clip_pitch);
+        free(o->clip_rate);
         o->clip_gains = malloc(sizeof(float) * r->nclips);
-        for (int k = 0; k < r->nclips; k++) o->clip_gains[k] = 1.0f;
+        o->clip_pitch = malloc(sizeof(float) * r->nclips);
+        o->clip_rate = malloc(sizeof(float) * r->nclips);
+        for (int k = 0; k < r->nclips; k++)
+            o->clip_gains[k] = o->clip_pitch[k] = o->clip_rate[k] = 1.0f;
     }
     snap_register(o);
     out_ensure();
