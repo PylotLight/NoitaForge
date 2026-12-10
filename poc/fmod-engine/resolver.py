@@ -54,6 +54,8 @@ class Resolver:
         self.prmb_by_guid = {}
         self.inst_by_guid = {}     # guid -> (kind, INST dict)
         self.inst_by_track = collections.defaultdict(list)
+        self.mbus_by_guid = {}     # MBSB guid -> BUS dict (EVTB slot 4)
+        self.befb_by_guid = {}     # BEFB guid -> (effect type, PMEF values)
         for path in bank_paths:
             self._load(path)
 
@@ -85,6 +87,16 @@ class Resolver:
                     guid = ch[b'MUIB'][0][:16]
                 self.inst_by_guid.setdefault(guid, (kind, inst))
                 self.inst_by_track[inst['track_guid']].append(guid)
+        for ch in _lists(data, bank, 'LISTMBSS', b'MBUS'):
+            sb = chunks.parse_gbsb(ch[b'MBSB'][0])
+            self.mbus_by_guid.setdefault(sb['own_guid'],
+                                         chunks.parse_bus(ch[b'BUS '][0]))
+        for ch in _lists(data, bank, 'LISTBEFX', b'BEFF'):
+            be = chunks.parse_befb(ch[b'BEFB'][0])
+            pm = chunks.parse_pmef(ch[b'PMEF'][0])
+            self.befb_by_guid.setdefault(
+                be['own_guid'],
+                (be['effect_type'], [v for _t, v in pm['entries']]))
 
     def event_guid(self, path):
         return self.guid_by_path.get(path)
@@ -121,10 +133,25 @@ class Resolver:
         length_ms = 0
         if clips:
             length_ms = max(c['position'] + c['length'] for c in clips) * 1000 // 48000
+        # 3D min/max distance: PAN effect (FMOD DSP type 27, PMEF indices
+        # 12/13 = FMOD_DSP_PAN_3D_MIN/MAX_DISTANCE) on the event's MBUS
+        # (EVTB slot 4 = MBSB GUID). The last PAN in chain order wins
+        # (materials/lava and materials/magical carry two PANs in a1 and
+        # the oracle reports the second; every other event has at most
+        # one). No PAN on the bus means the oracle reports (0, 0).
+        min_dist, max_dist = 0.0, 0.0
+        bus = self.mbus_by_guid.get(e['guids'][4])
+        if bus is not None:
+            for arr in ('a1', 'a2', 'a3'):
+                for eguid in bus[arr]:
+                    fx = self.befb_by_guid.get(eguid)
+                    if fx is not None and fx[0] == 27 and len(fx[1]) >= 14:
+                        min_dist, max_dist = fx[1][12], fx[1][13]
         return {
             'path': path, 'guid': eg, 'evtb': e, 'timeline': tl,
             'snapshot': path.startswith('snapshot:/'),
             'length_ms': length_ms, 'params': params, 'clips': clips,
+            'min_dist': min_dist, 'max_dist': max_dist,
         }
 
 
@@ -177,18 +204,22 @@ def cmd_check(args):
                      collections.Counter(p[0] for p in pred))
         len_ok = info['length_ms'] == ent['len']
         snap_ok = info['snapshot'] == bool(ent['snap'])
+        dist_ok = (_close(info['min_dist'], ent['min']) and
+                   _close(info['max_dist'], ent['max']))
         stats['params_ok'] += params_ok
         stats['len_ok'] += len_ok
         stats['snap_ok'] += snap_ok
-        stats['all_ok'] += params_ok and len_ok and snap_ok
-        if not (params_ok and len_ok and snap_ok) and len(fails) < 12:
+        stats['dist_ok'] += dist_ok
+        stats['all_ok'] += params_ok and len_ok and snap_ok and dist_ok
+        if not (params_ok and len_ok and snap_ok and dist_ok) and len(fails) < 12:
             fails.append((ent['path'], ora, pred, ent['len'],
                           info['length_ms']))
     total = stats['total']
     print('oracle entries resolved: %d/%d (unresolved %d)' %
           (total, len(oracle), stats['unresolved']))
     for label, key in (('params', 'params_ok'), ('length_ms', 'len_ok'),
-                       ('snapshot', 'snap_ok'), ('all three', 'all_ok')):
+                       ('snapshot', 'snap_ok'), ('min/max', 'dist_ok'),
+                       ('all four', 'all_ok')):
         print('%-10s exact %d/%d (%.2f%%)' % (label, stats[key], total,
                                               100.0 * stats[key] / total if total else 0))
     for path, ora, pred, olen, plen in fails:
@@ -207,9 +238,10 @@ def cmd_show(args):
     if info is None:
         print('no such event: %s' % path)
         return 1
-    print('%s snapshot=%s length_ms=%d params=%d clips=%d' %
+    print('%s snapshot=%s length_ms=%d params=%d clips=%d min=%g max=%g' %
           (path, info['snapshot'], info['length_ms'],
-           len(info['params']), len(info['clips'])))
+           len(info['params']), len(info['clips']),
+           info['min_dist'], info['max_dist']))
     for p in info['params']:
         print('  PARAM %s min=%g max=%g def=%g type=%d flags=%d' %
               (p['name'], p['minimum'], p['maximum'], p['default'],
