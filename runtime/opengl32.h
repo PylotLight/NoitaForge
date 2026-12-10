@@ -8,7 +8,11 @@
 #include "hle.h"
 #include "host.h"
 
-#define GL_CTX __builtin_expect(CGLGetCurrentContext() != NULL, 1)
+// NOITAFORGE_GL=metal swaps the GL symbol layer to runtime/glmetal.m; gl_backend_metal is set
+// once at startup and gl_backend_current() is what every generated thunk gates on.
+extern int gl_backend_metal;
+int gl_backend_current(void);
+#define GL_CTX gl_backend_current()
 
 void *gl_buf_ptr(GLenum binding, uint32_t p);
 

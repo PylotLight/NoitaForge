@@ -6,6 +6,23 @@
 #include "heap.h"
 #include "opengl32.h"
 
+int gl_backend_metal;
+__attribute__((weak)) int gl_metal_current(void);
+int gl_backend_current(void) {
+    if (gl_backend_metal) {
+        if (!gl_metal_current) {
+            static int p;
+            if (!p) {
+                p = 1;
+                fprintf(stderr, "opengl32: gl_metal_current is NULL (glmetal not linked?)\n");
+            }
+            return 0;
+        }
+        return gl_metal_current();
+    }
+    return CGLGetCurrentContext() != NULL;
+}
+
 void *gl_buf_ptr(GLenum binding, uint32_t p) {
     GLint buf = 0;
     glGetIntegerv(binding, &buf);
@@ -46,12 +63,34 @@ HOST_STDCALL(opengl32, glDeleteSync, 4) {
     __atomic_store_n(&SYNCS[h - 1], NULL, __ATOMIC_RELEASE);
 }
 
+static void shader_dump(uint32_t sh, uint32_t n, const GLchar *const *v, const GLint *lens) {
+    static char dir[4096];
+    static int tried;
+    if (!tried) {
+        const char *e = getenv("NOITAFORGE_SHADER_DIR");
+        tried = 1;
+        if (e && *e) snprintf(dir, sizeof dir, "%s", e);
+    }
+    if (!dir[0]) return;
+    char path[4200];
+    snprintf(path, sizeof path, "%s/shader_%u.glsl", dir, sh);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (uint32_t i = 0; i < n; i++) {
+        if (lens && lens[i] >= 0) fwrite(v[i], 1, (size_t)lens[i], f);
+        else if (v[i]) fputs(v[i], f);
+        fputc('\n', f);
+    }
+    fclose(f);
+}
+
 HOST_STDCALL(opengl32, glShaderSource, 16) {
     if (!GL_CTX) return;
     uint32_t n = ARG(1), strs = ARG(2);
     const GLchar *v[64];
     if (n > 64) n = 64;  // not expected: one shader is a handful of strings
     for (uint32_t i = 0; i < n; i++) v[i] = host_ptr(rd32(strs + 4 * i));
+    shader_dump(ARG(0), n, v, ARG_PTR(3));
     glShaderSource(ARG(0), n, v, ARG_PTR(3));
 }
 

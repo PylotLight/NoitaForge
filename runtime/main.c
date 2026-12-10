@@ -6,11 +6,13 @@
 #include <unistd.h>
 
 #include "host.h"
+#include "glmetal.h"
 #include "joblog.h"
 #include "msvcr120.h"
 #include "proc.h"
 #include "rt.h"
 #include "sched.h"
+#include "opengl32.h"
 
 enum { EXE_BASE = 0x400000, EXIT_RET = 0x0badf000 };
 extern const uint32_t EXE_ENTRY;  // of the noita.exe build_all.py recompiled (table.c)
@@ -81,6 +83,17 @@ int main(int argc, char **argv) {
     if (rt_trace && strcmp(trace, "1")) rt_trace_filter = trace;
     const char *counts = getenv("NOITAFORGE_COUNT_IMPORTS");
     if (counts && *counts) rt_count_imports(counts);
+    const char *glmode = getenv("NOITAFORGE_GL");
+    if (glmode && !strcmp(glmode, "metal")) {
+        gl_backend_metal = 1;
+        if (!gl_metal_init()) {
+            fprintf(stderr, "[noitaforge] NOITAFORGE_GL=metal failed; falling back to host GL\n");
+            gl_backend_metal = 0;
+        }
+        fprintf(stderr, "[noitaforge] GL backend: metal=%d (asked '%s')\n", gl_backend_metal, glmode);
+    }
+    const char *survey = getenv("NOITAFORGE_GLSURVEY");
+    if (survey && *survey) rt_gl_survey(survey);
     const char *icprof = getenv("NOITAFORGE_ICPROF");
     if (icprof && *icprof) {
         rt_icprof(icprof);

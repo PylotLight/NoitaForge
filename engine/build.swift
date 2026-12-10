@@ -3,7 +3,8 @@ import Foundation
 let LAUNCHER = ["main.c", "heap.c", "proc.c", "msvcr120.c", "msvcr120_stdio.c", "msvcr120_string.c", "kernel32.c",
                 "kernel32_file.c", "undname.c", "msvcr120_concrt.c", "sync.c", "hle.c", "msvcr120_math.c",
                 "shlwapi.c", "shell32.c", "galaxy.c", "steam.c", "wininet.c", "ws2_32.c", "user32.c", "fmod.c",
-                "fmod_stub.c", "opengl32.c", "thread.c", "sdl2_stdlib.c", "joblog.c", "sched.c"]
+                "fmod_stub.c", "opengl32.c", "glmetal.m", "gltrans.c", "thread.c", "sdl2_stdlib.c", "joblog.c",
+                "sched.c"]
 let SDL_FILES = ["sdl2.c"]  // runtime files of the SDL2 bridge (launcher only; host SDL2's flags)
 let LUA_FILES = ["lua51.c"]  // the LuaJIT bridge (launcher only; LUA_CFLAGS, LUAJIT_LIB)
 let CHUNKS = 128
@@ -364,7 +365,8 @@ func engineBuild(_ args: [String]) {
     bprog(98, "link", "noitaforge")
     let launcherObjs = launcherNames.map { objByStem[stemOf($0)]! }
     let r3 = runProc(link + common + launcherObjs + [luaLib] + sdlConfig("--libs")
-        + ["-framework", "OpenGL", "-framework", "CoreVideo", "-o", launcher])
+        + ["-framework", "OpenGL", "-framework", "CoreVideo", "-framework", "Metal", "-framework", "QuartzCore",
+           "-framework", "AppKit", "-o", launcher])
     guard r3.code == 0 else { fail("link noitaforge failed:\n" + String(r3.err.suffix(2000))) }
     for target in [launcher, exe, bench] where FileManager.default.fileExists(atPath: target) {
         let sg = runProc(["codesign", "-s", "-", "-f", target])

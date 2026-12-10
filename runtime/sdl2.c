@@ -13,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "glmetal.h"
 #include "heap.h"
 #include "hle.h"
 #include "joblog.h"
@@ -286,6 +287,49 @@ static void event_to_guest(SDL_Event *e, uint32_t g) {
     }
 }
 
+static const struct {
+    const char *name;
+    SDL_Keycode sym;
+    SDL_Scancode sc;
+} KEYS[] = {
+    {"a", SDLK_a, SDL_SCANCODE_A},        {"b", SDLK_b, SDL_SCANCODE_B},
+    {"c", SDLK_c, SDL_SCANCODE_C},        {"d", SDLK_d, SDL_SCANCODE_D},
+    {"e", SDLK_e, SDL_SCANCODE_E},        {"f", SDLK_f, SDL_SCANCODE_F},
+    {"g", SDLK_g, SDL_SCANCODE_G},        {"h", SDLK_h, SDL_SCANCODE_H},
+    {"i", SDLK_i, SDL_SCANCODE_I},        {"j", SDLK_j, SDL_SCANCODE_J},
+    {"k", SDLK_k, SDL_SCANCODE_K},        {"l", SDLK_l, SDL_SCANCODE_L},
+    {"m", SDLK_m, SDL_SCANCODE_M},        {"n", SDLK_n, SDL_SCANCODE_N},
+    {"o", SDLK_o, SDL_SCANCODE_O},        {"p", SDLK_p, SDL_SCANCODE_P},
+    {"q", SDLK_q, SDL_SCANCODE_Q},        {"r", SDLK_r, SDL_SCANCODE_R},
+    {"s", SDLK_s, SDL_SCANCODE_S},        {"t", SDLK_t, SDL_SCANCODE_T},
+    {"u", SDLK_u, SDL_SCANCODE_U},        {"v", SDLK_v, SDL_SCANCODE_V},
+    {"w", SDLK_w, SDL_SCANCODE_W},        {"x", SDLK_x, SDL_SCANCODE_X},
+    {"y", SDLK_y, SDL_SCANCODE_Y},        {"z", SDLK_z, SDL_SCANCODE_Z},
+    {"1", SDLK_1, SDL_SCANCODE_1},        {"2", SDLK_2, SDL_SCANCODE_2},
+    {"3", SDLK_3, SDL_SCANCODE_3},        {"4", SDLK_4, SDL_SCANCODE_4},
+    {"5", SDLK_5, SDL_SCANCODE_5},        {"6", SDLK_6, SDL_SCANCODE_6},
+    {"7", SDLK_7, SDL_SCANCODE_7},        {"8", SDLK_8, SDL_SCANCODE_8},
+    {"9", SDLK_9, SDL_SCANCODE_9},        {"0", SDLK_0, SDL_SCANCODE_0},
+    {"space", SDLK_SPACE, SDL_SCANCODE_SPACE},
+    {"escape", SDLK_ESCAPE, SDL_SCANCODE_ESCAPE},
+    {"enter", SDLK_RETURN, SDL_SCANCODE_RETURN},
+    {"tab", SDLK_TAB, SDL_SCANCODE_TAB},
+    {"backspace", SDLK_BACKSPACE, SDL_SCANCODE_BACKSPACE},
+    {"shift", SDLK_LSHIFT, SDL_SCANCODE_LSHIFT},
+    {"ctrl", SDLK_LCTRL, SDL_SCANCODE_LCTRL},
+    {"alt", SDLK_LALT, SDL_SCANCODE_LALT},
+    {"left", SDLK_LEFT, SDL_SCANCODE_LEFT},
+    {"right", SDLK_RIGHT, SDL_SCANCODE_RIGHT},
+    {"up", SDLK_UP, SDL_SCANCODE_UP},
+    {"down", SDLK_DOWN, SDL_SCANCODE_DOWN},
+    {"f1", SDLK_F1, SDL_SCANCODE_F1},      {"f2", SDLK_F2, SDL_SCANCODE_F2},
+    {"f3", SDLK_F3, SDL_SCANCODE_F3},      {"f4", SDLK_F4, SDL_SCANCODE_F4},
+    {"f5", SDLK_F5, SDL_SCANCODE_F5},      {"f6", SDLK_F6, SDL_SCANCODE_F6},
+    {"f7", SDLK_F7, SDL_SCANCODE_F7},      {"f8", SDLK_F8, SDL_SCANCODE_F8},
+    {"f9", SDLK_F9, SDL_SCANCODE_F9},      {"f10", SDLK_F10, SDL_SCANCODE_F10},
+    {"f11", SDLK_F11, SDL_SCANCODE_F11},   {"f12", SDLK_F12, SDL_SCANCODE_F12},
+};
+
 static void scripted_input(void) {
     static const char *next;
     static uint32_t t0, up;  // up: when a pending click's release is due
@@ -299,6 +343,8 @@ static void scripted_input(void) {
     e.button.button = SDL_BUTTON_LEFT;
     static int x, y;
     static uint32_t down;  // when a pending click's press is due (the pointer moves there a few frames earlier)
+    static uint32_t key_up;
+    static SDL_Event key_release;
     if (down) {
         if (SDL_GetTicks() < down) return;
         down = 0;
@@ -314,9 +360,15 @@ static void scripted_input(void) {
         SDL_PushEvent(&e);
         return;
     }
+    if (key_up) {
+        if (SDL_GetTicks() < key_up) return;
+        key_up = 0;
+        SDL_PushEvent(&key_release);
+        return;
+    }
     double t;
     char action[16];
-    if (!next || !*next || sscanf(next, "%lf:%15[A-Za-z_,]%*[A-Za-z_,]", &t, action) < 1) return;
+    if (!next || !*next || sscanf(next, "%lf:%15[A-Za-z0-9_,]%*[A-Za-z0-9_,]", &t, action) < 2) return;
     if (SDL_GetTicks() - t0 < t * 1000) return;
     next = strchr(next, ';') ? strchr(next, ';') + 1 : "";
     if (strcmp(action, "quit") == 0) {
@@ -324,10 +376,33 @@ static void scripted_input(void) {
         SDL_PushEvent(&e);
         return;
     }
-    if (sscanf(action, "%d,%d", &x, &y) != 2) return;  // not "x,y": nothing to click
-    e.type = SDL_MOUSEMOTION, e.motion.x = x, e.motion.y = y;
-    SDL_PushEvent(&e);
-    down = SDL_GetTicks() + 100;  // some widgets (dialog buttons) only take a press they were hovered before
+    if (sscanf(action, "%d,%d", &x, &y) == 2) {
+        e.type = SDL_MOUSEMOTION, e.motion.x = x, e.motion.y = y;
+        SDL_PushEvent(&e);
+        down = SDL_GetTicks() + 100;  // some widgets (dialog buttons) only take a press they were hovered before
+        return;
+    }
+    // keys: "name" taps, "name,down" holds, "name,up" releases; down+up arrive as one SDL event pair
+    char *mode = strchr(action, ',');
+    if (mode) *mode++ = 0;
+    const typeof(*KEYS) *key = NULL;
+    for (size_t i = 0; i < sizeof KEYS / sizeof *KEYS; i++)
+        if (!strcmp(KEYS[i].name, action)) key = &KEYS[i];
+    if (!key) {
+        fprintf(stderr, "[input] unknown key action '%s'\n", action);
+        return;
+    }
+    e.type = 0, e.key.windowID = w ? SDL_GetWindowID(w) : 0, e.key.keysym.sym = key->sym,
+    e.key.keysym.scancode = key->sc;
+    int hold = mode && !strcmp(mode, "down"), release = mode && !strcmp(mode, "up");
+    if (!release) {
+        e.type = SDL_KEYDOWN, e.key.state = SDL_PRESSED;
+        SDL_PushEvent(&e);
+    }
+    if (!hold) {
+        key_release = e, key_release.type = SDL_KEYUP, key_release.key.state = SDL_RELEASED;
+        key_up = SDL_GetTicks() + 60;
+    }
 }
 
 static void trace_window_event(const SDL_Event *e) {
@@ -488,7 +563,10 @@ HOST_CDECL(SDL2, SDL_GL_SetSwapInterval) {  // int SDL_GL_SetSwapInterval(int in
     }
     int want = (int)ARG(0), r;
     PACE.on = 0;
-    if (want > 0 && !strcmp(mode, "late")) {
+    if (gl_backend_metal) {
+        r = 0;  // pacing is ours; there is no GL swap interval to set
+        if (want > 0 && !strcmp(mode, "late")) pace_start();
+    } else if (want > 0 && !strcmp(mode, "late")) {
         r = SDL_GL_SetSwapInterval(0);
         if (r == 0 && pace_start() < 0) r = SDL_GL_SetSwapInterval(want);
     } else {
@@ -497,6 +575,22 @@ HOST_CDECL(SDL2, SDL_GL_SetSwapInterval) {  // int SDL_GL_SetSwapInterval(int in
     fprintf(stderr, "[vsync] game asked for %d, mode %s: SDL interval %d (r=%d), paced here %s (%.2f ms)\n", want,
             mode, SDL_GL_GetSwapInterval(), r, PACE.on ? "yes" : "no", PACE.period_ms);
     ret_i32(c, (uint32_t)(int32_t)r);
+}
+
+HOST_CDECL(SDL2, SDL_GL_CreateContext) {  // SDL_GLContext SDL_GL_CreateContext(SDL_Window * window)
+    SDL_Window *w = sdl_host(ARG(0));
+    void *ctx = gl_backend_metal ? gl_metal_create_context(SDL_GetWindowTitle(w)) : (void *)SDL_GL_CreateContext(w);
+    fprintf(stderr, "[noitaforge] SDL_GL_CreateContext metal=%d title='%s' ctx=%p\n", gl_backend_metal,
+            SDL_GetWindowTitle(w), ctx);
+    ret_i32(c, ctx ? sdl_handle(ctx) : 0);
+}
+
+HOST_CDECL(SDL2, SDL_GL_SetAttribute) {  // int SDL_GL_SetAttribute(SDL_GLattr attr, int value)
+    if (gl_backend_metal) {
+        ret_i32(c, 0);  // no GL attributes apply to the Metal backend
+        return;
+    }
+    ret_i32(c, (uint32_t)SDL_GL_SetAttribute((SDL_GLattr)ARG(0), (int)ARG(1)));
 }
 
 HOST_CDECL(SDL2, SDL_GL_SwapWindow) {  // void SDL_GL_SwapWindow(SDL_Window *window)
@@ -512,7 +606,8 @@ HOST_CDECL(SDL2, SDL_GL_SwapWindow) {  // void SDL_GL_SwapWindow(SDL_Window *win
     SDL_Window *w = sdl_host(ARG(0));
     uint64_t j0 = joblog_on ? joblog_now() : 0;
     if (PACE.on) pace_wait(w);  // inside the timed span: swap_ms includes the wait, as it does SDL's
-    SDL_GL_SwapWindow(w);
+    if (gl_backend_metal) gl_metal_present();
+    else SDL_GL_SwapWindow(w);
     if (joblog_on) joblog_frame(j0, joblog_now());
     if (!timed) return;
     double after = now_ms(CLOCK_MONOTONIC_RAW), after_cpu = now_ms(CLOCK_THREAD_CPUTIME_ID);
