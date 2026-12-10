@@ -2287,6 +2287,10 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
                         if (*bp) buspath = bp;
                     }
                 }
+                if (!buspath) {
+                    const char *op = path_of(db, br->own);
+                    if (!strncmp(op, "bus:/", 5)) buspath = op;
+                }
             } else {
                 const char *bp = path_of(db, sb->nested);
                 if (*bp) buspath = bp;

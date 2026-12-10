@@ -264,6 +264,92 @@ int main(int argc, char **argv) {
               "playlist picks distinct=%d max=%d other=%d", distinct, maxt, other);
     }
 
+    /* Pass 7: MBUS AHDSR attack envelope (misc/sun/size_3_loop has
+     * a 596 ms attack from -80 dB on its MBUS volume and a pos-0
+     * clip). At Start the envelope sits at the attack start
+     * (silence); after Updates past the attack it reaches unity. */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *co9 = NULL;
+        rc = 0;
+        co9 = get_event("event:/misc/sun/size_3_loop", &rc);
+        CHECK(rc == 0 && co9, "sun/size_3_loop rc=%d", rc);
+        if (co9) {
+            FMOD_STUDIO_EVENTINSTANCE *ai = NULL;
+            API->Studio_EventDescription_CreateInstance(co9, &ai);
+            API->Studio_EventInstance_Start(ai);
+            usleep(800000);
+            float *buf = malloc(sizeof(float) * 4800 * 2);
+            fmod_native_render(buf, 4800);
+            double acc0 = 0;
+            for (int i2 = 0; i2 < 4800 * 2; i2++) acc0 += (double)buf[i2] * buf[i2];
+            double rms0 = sqrt(acc0 / (4800 * 2));
+            for (int w = 0; w < 20; w++) {
+                API->Studio_System_Update(SYS);
+                usleep(50000);
+            }
+            API->Studio_System_Update(SYS);
+            fmod_native_render(buf, 4800);
+            double acc1 = 0;
+            for (int i2 = 0; i2 < 4800 * 2; i2++) acc1 += (double)buf[i2] * buf[i2];
+            double rms1 = sqrt(acc1 / (4800 * 2));
+            printf("ahdsr attack rms start=%g after=%g voices=%d\n", rms0, rms1,
+                   fmod_native_active_voices());
+            CHECK(rms0 < 1e-4 && rms1 > 0.005 && rms1 > rms0 * 20,
+                  "ahdsr attack rms0=%g rms1=%g", rms0, rms1);
+            free(buf);
+            API->Studio_EventInstance_Release(ai);
+        }
+    }
+
+    /* Pass 7: bus CTRL/CURV from a parameter (blindness/create:
+     * lowpass param -> MBUS volume curve -10..-40 internal dB). */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *bl = NULL;
+        rc = 0;
+        bl = get_event("event:/game_effect/blindness/create", &rc);
+        CHECK(rc == 0 && bl, "blindness/create rc=%d", rc);
+        if (bl) {
+            double rms_hi = 0, rms_lo = 0;
+            for (int pass = 0; pass < 2; pass++) {
+                FMOD_STUDIO_EVENTINSTANCE *bi2 = NULL;
+                API->Studio_EventDescription_CreateInstance(bl, &bi2);
+                API->Studio_EventInstance_SetParameterByName(bi2, "lowpass", pass ? 1.0f : 0.0f, 1);
+                API->Studio_EventInstance_Start(bi2);
+                usleep(300000);
+                API->Studio_System_Update(SYS);
+                float *buf = malloc(sizeof(float) * 4800 * 2);
+                fmod_native_render(buf, 4800);
+                double acc = 0;
+                for (int i2 = 0; i2 < 4800 * 2; i2++) acc += (double)buf[i2] * buf[i2];
+                free(buf);
+                if (pass) rms_hi = sqrt(acc / (4800 * 2));
+                else rms_lo = sqrt(acc / (4800 * 2));
+                API->Studio_EventInstance_Release(bi2);
+            }
+            printf("busctrl rms lowpass0=%g lowpass1=%g\n", rms_lo, rms_hi);
+            CHECK(rms_lo > 0.002 && rms_hi < rms_lo * 0.05,
+                  "busctrl rms_lo=%g rms_hi=%g", rms_lo, rms_hi);
+        }
+    }
+
+    /* Pass 7: snapshot send (concentration mutes bus:/Ui by -80 dB
+     * entry while active). */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *snapd = NULL;
+        rc = 0;
+        snapd = get_event("snapshot:/concentration", &rc);
+        CHECK(rc == 0 && snapd, "snapshot concentration rc=%d", rc);
+        double base_rms = click ? render_event_rms(click, 28540, NULL) : 0;
+        FMOD_STUDIO_EVENTINSTANCE *si2 = NULL;
+        if (snapd) API->Studio_EventDescription_CreateInstance(snapd, &si2);
+        if (si2) API->Studio_EventInstance_Start(si2);
+        double snap_rms = click ? render_event_rms(click, 28540, NULL) : 0;
+        printf("snapshot send rms base=%g snap=%g\n", base_rms, snap_rms);
+        CHECK(base_rms > 0.01 && snap_rms < base_rms * 0.01,
+              "snapshot send base=%g snap=%g", base_rms, snap_rms);
+        if (si2) API->Studio_EventInstance_Release(si2);
+    }
+
     free(pcm);
     free(capture);
     if (bank) fsb5_close(bank);

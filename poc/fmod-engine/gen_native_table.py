@@ -378,6 +378,10 @@ def collect_raw(banks, r, lines, stats):
                 ev = r.evtb_by_guid.get(r.guid_by_path[ep])
                 if ev and any(ev['guids'][3]) and ev['guids'][3] in r.ibsb_nested:
                     buspath = r.path_by_guid.get(r.ibsb_nested[ev['guids'][3]], '')
+            if not buspath:
+                ownpath = r.path_by_guid.get(own, '')
+                if ownpath.startswith('bus:/'):
+                    buspath = ownpath
         else:
             buspath = r.path_by_guid.get(nested, '')
         if buspath:

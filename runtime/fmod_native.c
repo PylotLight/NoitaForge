@@ -98,6 +98,9 @@ typedef struct Clip {
     ClipCond cond[2];
     float weight;  /* playlist candidate weight (pass 6); 1 standalone */
     int group;     /* playlist group id; 0 = standalone */
+    unsigned char iguid[16]; /* instrument GUID (pass 7 PROP owner key) */
+    void *ctrls;             /* ClipCtrlDef list (pass 7, opaque here) */
+    int nctrls;
 } Clip;
 
 typedef struct NestedClip {
@@ -130,7 +133,188 @@ typedef struct EventRec {
     int nnested, capnested;
     char *bus_path; /* named bus (BUS line, pass 6); NULL when none */
     void *bus_obj;  /* cached named-bus Obj once resolved (pass 6) */
+    /* Pass 7 modulator graph (resolved at table load, see mod_resolve). */
+    unsigned char mbus_guid[16];  /* EVTB slot 4 */
+    unsigned char snab_guid[16];  /* EVTB slot 1 (snapshots) */
+    void *ahdsr;                  /* AhdsrDef[] on the MBUS (key 0) */
+    int nahdsr;
+    void *snap_ahdsr;             /* AhdsrDef[] on the SNAB (key 3) */
+    int nsnap_ahdsr;
+    void *busctrls;               /* BusCtrlDef[] on the MBUS */
+    int nbusctrls;
+    void *sends;                  /* SnapSendDef[] (snapshot sends) */
+    int nsends;
+    void *lps;                    /* SnapLpDef[] (snapshot lowpass) */
+    int nlps;
 } EventRec;
+
+/* ------------------------------------------------------------------ */
+/* Modulator graph records (pass 7; docs/AUDIO-POC.md pass 7)          */
+/* ------------------------------------------------------------------ */
+
+typedef struct { float x, y; } MapKnotR;
+typedef struct { unsigned char guid[16]; MapKnotR *knots; int nknots, cap; } MapRecR;
+typedef struct { unsigned int w0; float y, tan; unsigned int w3; } CurvKnotR;
+typedef struct { unsigned char guid[16]; CurvKnotR *knots; int nknots, cap; } CurvRecR;
+typedef struct { unsigned char guid[16], target[16], curve[16]; unsigned int prop; } CtrlRecR;
+typedef struct {
+    unsigned char g1[16], g2[16];
+    unsigned int ua, type, uc;
+    float floats[11];
+    int nfloats;
+} ModbRecR;
+typedef struct {
+    unsigned char owner[16], map[16];
+    unsigned int key, h1, h2;
+    unsigned char (*ctrl)[16]; int nctrl, capctrl;
+    unsigned char (*modb)[16]; int nmodb, capmodb;
+} PropRecR;
+typedef struct { unsigned char guid[16], target[16]; float f; unsigned int flag; } SefbRecR;
+typedef struct { unsigned int key; unsigned char guid[16]; unsigned int u; float f; } SnapEntR;
+typedef struct {
+    unsigned char guid[16];
+    unsigned int ua, ub, flag;
+    float f;
+    SnapEntR *ents; int nents, cap;
+} SnabRecR;
+typedef struct { unsigned char guid[16]; unsigned char param[16]; } CtroRecR;
+typedef struct { unsigned char guid[16]; char *path; } StrGuidR;
+typedef struct { unsigned char guid[16]; unsigned int type; char *bus_path; } BefbBusR;
+
+static MapRecR *MAPS; static int NMAPS;
+static CurvRecR *CURVS; static int NCURVS;
+static CtrlRecR *CTRLS; static int NCTRLS;
+static ModbRecR *MODBS; static int NMODBS;
+static PropRecR *PROPS; static int NPROPS;
+static SefbRecR *SEFBS; static int NSEFBS;
+static SnabRecR *SNABS; static int NSNABS;
+static CtroRecR *CTROS; static int NCTROS;
+static StrGuidR *STRGUIDS; static int NSTRGUIDS;
+static BefbBusR *BEFBBUS; static int NBEFBBUS;
+static int MOD_RESOLVED;
+
+/* AHDSR definition (MODB type 0 resolved through its PROP entry). */
+typedef struct {
+    float A, B, C, D;          /* segment endpoint values (post-MAP if uc) */
+    float tA, tB, tC, tD;      /* attack/hold/decay/release times, seconds */
+    float cv[3];               /* curve values (attack/decay/release) */
+    unsigned int key, combine, mode;
+    MapRecR *map;
+    float scale;               /* mode-0 contribution scale (range*0.01) */
+    int is_snap;               /* SNAP-owned (key 3) vs MBUS-owned (key 0) */
+} AhdsrDef;
+
+/* CTRL/CURV controller definition (resolved input source). */
+typedef struct {
+    unsigned int key, combine, mode;
+    MapRecR *map;
+    CurvRecR *curv;
+    int param_idx;             /* >=0: parameter finalvalue input; -1: timeline samples */
+} CtrlDef;
+typedef CtrlDef BusCtrlDef;
+typedef CtrlDef ClipCtrlDef;
+
+/* Snapshot sends resolved per snapshot event. */
+typedef struct { char *bus_path; float gain; } SnapSendDef;
+typedef struct { char *bus_path; float cutoff; } SnapLpDef;
+
+/* MAP evaluation (DLL 0x100b73c0 forward by y, 0x100b7460 inverse by x,
+ * 0x100b7380 range). Knots are {x,y} pairs; outside range clamps. */
+static float map_fwd(MapRecR *m, float y) {
+    if (!m || !m->nknots) return 0.0f;
+    if (y < m->knots[0].y) return m->knots[0].x;
+    for (int i = 0; i + 1 < m->nknots; i++) {
+        float y0 = m->knots[i].y, y1 = m->knots[i + 1].y;
+        if (y >= y0 && y < y1) {
+            float d = y1 - y0;
+            if (d == 0) return m->knots[i + 1].x;
+            float f = (y - y0) / d;
+            return m->knots[i].x + f * (m->knots[i + 1].x - m->knots[i].x);
+        }
+    }
+    return m->knots[m->nknots - 1].x;
+}
+static float map_inv(MapRecR *m, float x) {
+    if (!m || !m->nknots) return -3.4028234663852886e+38f;
+    if (x < m->knots[0].x) return m->knots[0].y;
+    for (int i = 0; i + 1 < m->nknots; i++) {
+        float x0 = m->knots[i].x, x1 = m->knots[i + 1].x;
+        if (x >= x0 && x < x1) {
+            float d = x1 - x0;
+            if (d == 0) return m->knots[i + 1].y;
+            float f = (x - x0) / d;
+            return m->knots[i].y + f * (m->knots[i + 1].y - m->knots[i].y);
+        }
+    }
+    return m->knots[m->nknots - 1].y;
+}
+static float map_range(MapRecR *m) {
+    if (!m || !m->nknots) return 0.0f;
+    return fabsf(m->knots[m->nknots - 1].x - m->knots[0].x);
+}
+static float db2lin(float db) { return powf(10.0f, db / 20.0f); }
+
+/* Exponential curve shaping (DLL 0x100b6530 setter + 0x100b66e0 eval):
+ * a = 6.95219755*v for |v| >= 0.00578 else 0; shaped(f) =
+ * (exp(a*f)-1)/(exp(a)-1), identity when a == 0. */
+static float curve_shape(float f, float v) {
+    float a = fabsf(v) >= 0.00578f ? 6.952197551727295f * v : 0.0f;
+    if (a == 0.0f) return f;
+    return (expf(a * f) - 1.0f) / (expf(a) - 1.0f);
+}
+
+/* CURV evaluation (DLL 0x100b61b0 float-x / 0x100b6360 int-x):
+ * segment shaping by the segment-start knot's type word (w3):
+ * 0 = exponential via its tangent, 1 = sine/smoothstep blend (the
+ * DLL's sin branch approximated by the cubic smoothstep blend it
+ * uses for negative tangents; only 5 bank knots carry w3==1),
+ * 2 = cosine variant (no bank knots; linear fallback),
+ * 3 = step (hold). Outside the knot range clamps to the end values. */
+static float curv_shape(float f, CurvKnotR *k) {
+    if (k->w3 == 3) return 0.0f;
+    if (k->w3 == 1) {
+        float sm = f * f * (3.0f - 2.0f * f);
+        float s = f + k->tan * (f - sm);
+        return s < 0 ? 0 : s > 1 ? 1 : s;
+    }
+    if (k->w3 == 2) return f;
+    return curve_shape(f, k->tan);
+}
+static float curv_eval_f(CurvRecR *c, float x) {
+    if (!c || !c->nknots) return 0.0f;
+    float x0;
+    memcpy(&x0, &c->knots[0].w0, 4);
+    if (x < x0) return c->knots[0].y;
+    int i = 0;
+    for (int k = 0; k < c->nknots; k++) {
+        float xk;
+        memcpy(&xk, &c->knots[k].w0, 4);
+        if (xk <= x) i = k;
+        else break;
+    }
+    if (i + 1 >= c->nknots || c->knots[i].w3 == 3) return c->knots[i].y;
+    float xa, xb;
+    memcpy(&xa, &c->knots[i].w0, 4);
+    memcpy(&xb, &c->knots[i + 1].w0, 4);
+    float f = xb != xa ? (x - xa) / (xb - xa) : 0.0f;
+    float s = curv_shape(f, &c->knots[i]);
+    return c->knots[i].y + (c->knots[i + 1].y - c->knots[i].y) * s;
+}
+static float curv_eval_t(CurvRecR *c, long pos) {
+    if (!c || !c->nknots) return 0.0f;
+    if (pos < 0) pos = 0;
+    if ((unsigned long)pos < c->knots[0].w0) return c->knots[0].y;
+    int i = 0;
+    for (int k = 0; k < c->nknots; k++) {
+        if (c->knots[k].w0 <= (unsigned int)pos) i = k;
+        else break;
+    }
+    if (i + 1 >= c->nknots || c->knots[i].w3 == 3) return c->knots[i].y;
+    double xa = c->knots[i].w0, xb = c->knots[i + 1].w0;
+    float f = xb != xa ? (float)((pos - xa) / (xb - xa)) : 0.0f;
+    float s = curv_shape(f, &c->knots[i]);
+    return c->knots[i].y + (c->knots[i + 1].y - c->knots[i].y) * s;
+}
 
 typedef struct TlEv {
     double pos; /* samples at 48 kHz */
@@ -140,6 +324,18 @@ typedef struct TlEv {
     unsigned char guid[16];         /* nested beats: target event GUID */
     double aux_pos;                 /* nested beats: position in the nested timeline (samples) */
 } TlEv;
+
+/* Per-instance AHDSR state (DLL 0x10010c60/0x1000fca0 field layout):
+ * phase 0 = attack/hold/decay/sustain cascade, 3 = release, 4 = done. */
+typedef struct {
+    AhdsrDef *def;
+    int phase;
+    int seg_state;
+    double seg_start;
+    double rel_start;
+    float rel_from;
+    float cur;
+} AhdsrState;
 
 typedef struct Obj {
     struct Obj *next;     /* named-object hash chain; system: instance list head */
@@ -160,6 +356,15 @@ typedef struct Obj {
     int nevents, next_ev;
     double pos;           /* instance: timeline position in samples */
     int playing, started;
+    /* pass 7 modulator runtime state */
+    double mod_clock;         /* seconds since Start (trigger base) */
+    AhdsrState *ahdsr_states; /* MBUS AHDSRs, parallel to rec->ahdsr */
+    AhdsrState *snap_states;  /* SNAP AHDSRs, parallel to rec->snap_ahdsr */
+    float ahdsr_gain;         /* cached product, updated in Update */
+    float busctrl_gain;       /* cached bus-controller gain */
+    float snap_env;           /* cached snapshot envelope factor */
+    float *clip_gains;        /* per-clip parameter-curve gains */
+    int releasing;            /* stop-with-fadeout in progress */
     struct Obj *sys_next; /* instance registry link */
     char name[];
 } Obj;
@@ -181,6 +386,7 @@ static Obj *obj_new(int kind, const char *name) {
     Obj *o = calloc(1, sizeof *o + strlen(name) + 1);
     o->kind = kind;
     o->volume = 1.0f; /* stock FMOD default for instances, buses, channel groups */
+    o->ahdsr_gain = o->busctrl_gain = o->snap_env = 1.0f;
     strcpy(o->name, name);
     return o;
 }
@@ -217,18 +423,22 @@ static Obj *bus_find(const char *path) {
     return found;
 }
 
+static float snap_send_gain(const char *bus_path);
+
 /* Event -> named bus gain: the volume of the bus the event routes to
  * (EVTB slot-3 IBSB chain, pass 6), 0 when that bus is paused, 1 when
  * the event has no named bus or the game has not fetched it yet. */
 static float bus_gain_for(EventRec *r) {
     if (!r || !r->bus_path) return 1.0f;
     Obj *b = (Obj *)r->bus_obj;
+    float g;
     if (!b) {
         b = bus_find(r->bus_path);
         if (b) r->bus_obj = b;
-        else return 1.0f;
     }
-    return b->paused ? 0.0f : b->volume;
+    g = b ? (b->paused ? 0.0f : b->volume) : 1.0f;
+    /* Pass 7: active snapshot sends to this bus (dB gains x envelope). */
+    return g * snap_send_gain(r->bus_path);
 }
 
 #define O(p) ((Obj *)(p))
@@ -241,6 +451,15 @@ static char *xstrdup(const char *s) {
     char *p = malloc(strlen(s) + 1);
     strcpy(p, s);
     return p;
+}
+
+static void parse_guid_hex(const char *hex, unsigned char out[16]) {
+    memset(out, 0, 16);
+    if (!hex) return;
+    for (int i = 0; i < 16 && hex[2 * i] && hex[2 * i + 1]; i++) {
+        char byte[3] = {hex[2 * i], hex[2 * i + 1], 0};
+        out[i] = (unsigned char)strtoul(byte, NULL, 16);
+    }
 }
 
 static EventRec *rec_find(const char *path) {
@@ -278,8 +497,8 @@ static void table_parse_stream(FILE *f) {
     while ((len = getline(&line, &capline, f)) >= 0) {
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
         if (!len || line[0] == '#') continue;
-        char *fld[16];
-        int nf = split_tabs(line, fld, 16);
+        char *fld[96];
+        int nf = split_tabs(line, fld, 96);
         if (nf < 2) continue;
         if (!strcmp(fld[0], "EVENT") && nf >= 7) {
             GROW(RECS, n, cap);
@@ -337,6 +556,7 @@ static void table_parse_stream(FILE *f) {
             c->sample = atoi(fld[6]);
             c->weight = 1.0f;
             if (nf >= 11) c->weight = strtof(fld[9], NULL), c->group = atoi(fld[10]);
+            if (nf >= 12) parse_guid_hex(fld[11], c->iguid);
             for (int k = 0; k < 2; k++) {
                 const char *cs = fld[7 + k];
                 if (cs[0] == '-' && !cs[1]) continue;
@@ -383,6 +603,143 @@ static void table_parse_stream(FILE *f) {
                 s->tempo = strtod(fld[6], NULL);
                 break;
             }
+        } else if (!strcmp(fld[0], "EVENTMBUS") && nf >= 5) {
+            EventRec *r = rec_find(fld[1]);
+            if (!r) continue;
+            parse_guid_hex(fld[2], r->snab_guid);
+            parse_guid_hex(fld[4], r->mbus_guid);
+        } else if (!strcmp(fld[0], "MODB") && nf >= 7) {
+            static int capmodb = 0;
+            if (NMODBS >= capmodb) { capmodb = capmodb ? capmodb * 2 : 256; MODBS = realloc(MODBS, capmodb * sizeof *MODBS); }
+            ModbRecR *m = &MODBS[NMODBS++];
+            memset(m, 0, sizeof *m);
+            parse_guid_hex(fld[1], m->g1);
+            parse_guid_hex(fld[2], m->g2);
+            m->ua = (unsigned int)strtoul(fld[3], NULL, 0);
+            m->type = (unsigned int)strtoul(fld[4], NULL, 0);
+            m->uc = (unsigned int)strtoul(fld[5], NULL, 0);
+            m->nfloats = 0;
+            for (int k = 6; k < nf && m->nfloats < 11; k++)
+                m->floats[m->nfloats++] = strtof(fld[k], NULL);
+        } else if (!strcmp(fld[0], "PROP") && nf >= 8) {
+            static int capprop = 0;
+            if (NPROPS >= capprop) { capprop = capprop ? capprop * 2 : 256; PROPS = realloc(PROPS, capprop * sizeof *PROPS); }
+            PropRecR *p = &PROPS[NPROPS++];
+            memset(p, 0, sizeof *p);
+            parse_guid_hex(fld[1], p->owner);
+            p->key = (unsigned int)strtoul(fld[2], NULL, 0);
+            p->h1 = (unsigned int)strtoul(fld[3], NULL, 0);
+            p->h2 = (unsigned int)strtoul(fld[4], NULL, 0);
+            parse_guid_hex(fld[5], p->map);
+            {
+                const char *lists[2] = {fld[6], fld[7]};
+                unsigned char (*arrs[2])[16] = {p->ctrl, p->modb};
+                int *counts[2] = {&p->nctrl, &p->nmodb};
+                int *caps2[2] = {&p->capctrl, &p->capmodb};
+                for (int li = 0; li < 2; li++) {
+                    if (!strcmp(lists[li], "-") || !lists[li][0]) continue;
+                    char *copy = xstrdup(lists[li]);
+                    for (char *tok = strtok(copy, ","); tok; tok = strtok(NULL, ",")) {
+                        if (*counts[li] >= *caps2[li]) {
+                            *caps2[li] = *caps2[li] ? *caps2[li] * 2 : 4;
+                            arrs[li] = realloc(arrs[li], *caps2[li] * sizeof *arrs[li]);
+                        }
+                        parse_guid_hex(tok, arrs[li][*counts[li]]);
+                        (*counts[li])++;
+                    }
+                    free(copy);
+                }
+                p->ctrl = arrs[0];
+                p->modb = arrs[1];
+            }
+        } else if (!strcmp(fld[0], "CTRL") && nf >= 5) {
+            static int capctrl = 0;
+            if (NCTRLS >= capctrl) { capctrl = capctrl ? capctrl * 2 : 256; CTRLS = realloc(CTRLS, capctrl * sizeof *CTRLS); }
+            CtrlRecR *c = &CTRLS[NCTRLS++];
+            memset(c, 0, sizeof *c);
+            parse_guid_hex(fld[1], c->guid);
+            parse_guid_hex(fld[2], c->target);
+            parse_guid_hex(fld[3], c->curve);
+            c->prop = (unsigned int)strtoul(fld[4], NULL, 0);
+        } else if (!strcmp(fld[0], "CURV") && nf >= 2) {
+            static int capcurv = 0;
+            if (NCURVS >= capcurv) { capcurv = capcurv ? capcurv * 2 : 256; CURVS = realloc(CURVS, capcurv * sizeof *CURVS); }
+            CurvRecR *c = &CURVS[NCURVS++];
+            memset(c, 0, sizeof *c);
+            parse_guid_hex(fld[1], c->guid);
+            for (int k = 2; k + 3 < nf; k += 4) {
+                CurvKnotR kn;
+                kn.w0 = (unsigned int)strtoul(fld[k], NULL, 16);
+                kn.y = strtof(fld[k + 1], NULL);
+                kn.tan = strtof(fld[k + 2], NULL);
+                kn.w3 = (unsigned int)strtoul(fld[k + 3], NULL, 0);
+                GROW(c->knots, c->nknots, c->cap);
+                c->knots[c->nknots++] = kn;
+            }
+        } else if (!strcmp(fld[0], "MAP") && nf >= 4) {
+            static int capmap = 0;
+            if (NMAPS >= capmap) { capmap = capmap ? capmap * 2 : 64; MAPS = realloc(MAPS, capmap * sizeof *MAPS); }
+            MapRecR *m = &MAPS[NMAPS++];
+            memset(m, 0, sizeof *m);
+            parse_guid_hex(fld[1], m->guid);
+            for (int k = 2; k + 1 < nf; k += 2) {
+                MapKnotR kn;
+                kn.x = strtof(fld[k], NULL);
+                kn.y = strtof(fld[k + 1], NULL);
+                GROW(m->knots, m->nknots, m->cap);
+                m->knots[m->nknots++] = kn;
+            }
+        } else if (!strcmp(fld[0], "SEFB") && nf >= 5) {
+            static int capsefb = 0;
+            if (NSEFBS >= capsefb) { capsefb = capsefb ? capsefb * 2 : 128; SEFBS = realloc(SEFBS, capsefb * sizeof *SEFBS); }
+            SefbRecR *s = &SEFBS[NSEFBS++];
+            memset(s, 0, sizeof *s);
+            parse_guid_hex(fld[1], s->guid);
+            parse_guid_hex(fld[2], s->target);
+            s->f = strtof(fld[3], NULL);
+            s->flag = (unsigned int)strtoul(fld[4], NULL, 0);
+        } else if (!strcmp(fld[0], "SNAB") && nf >= 6) {
+            static int capsnab = 0;
+            if (NSNABS >= capsnab) { capsnab = capsnab ? capsnab * 2 : 32; SNABS = realloc(SNABS, capsnab * sizeof *SNABS); }
+            SnabRecR *s = &SNABS[NSNABS++];
+            memset(s, 0, sizeof *s);
+            parse_guid_hex(fld[1], s->guid);
+            s->ua = (unsigned int)strtoul(fld[2], NULL, 0);
+            s->flag = (unsigned int)strtoul(fld[3], NULL, 0);
+            s->ub = (unsigned int)strtoul(fld[4], NULL, 0);
+            s->f = strtof(fld[5], NULL);
+            for (int k = 6; k + 3 < nf; k += 4) {
+                SnapEntR e;
+                memset(&e, 0, sizeof e);
+                e.key = (unsigned int)strtoul(fld[k], NULL, 0);
+                parse_guid_hex(fld[k + 1], e.guid);
+                e.u = (unsigned int)strtoul(fld[k + 2], NULL, 0);
+                e.f = strtof(fld[k + 3], NULL);
+                GROW(s->ents, s->nents, s->cap);
+                s->ents[s->nents++] = e;
+            }
+        } else if (!strcmp(fld[0], "CTRO") && nf >= 4) {
+            static int capctro = 0;
+            if (NCTROS >= capctro) { capctro = capctro ? capctro * 2 : 256; CTROS = realloc(CTROS, capctro * sizeof *CTROS); }
+            CtroRecR *c = &CTROS[NCTROS++];
+            memset(c, 0, sizeof *c);
+            parse_guid_hex(fld[3], c->guid);   /* curve guid */
+            parse_guid_hex(fld[2], c->param); /* parameter guid */
+        } else if (!strcmp(fld[0], "STRGUID") && nf >= 3) {
+            static int capstr = 0;
+            if (NSTRGUIDS >= capstr) { capstr = capstr ? capstr * 2 : 32; STRGUIDS = realloc(STRGUIDS, capstr * sizeof *STRGUIDS); }
+            StrGuidR *s = &STRGUIDS[NSTRGUIDS++];
+            memset(s, 0, sizeof *s);
+            parse_guid_hex(fld[1], s->guid);
+            s->path = xstrdup(fld[2]);
+        } else if (!strcmp(fld[0], "BEFBUS") && nf >= 4) {
+            static int capbefb = 0;
+            if (NBEFBBUS >= capbefb) { capbefb = capbefb ? capbefb * 2 : 64; BEFBBUS = realloc(BEFBBUS, capbefb * sizeof *BEFBBUS); }
+            BefbBusR *b = &BEFBBUS[NBEFBBUS++];
+            memset(b, 0, sizeof *b);
+            parse_guid_hex(fld[1], b->guid);
+            b->type = (unsigned int)strtoul(fld[2], NULL, 0);
+            b->bus_path = xstrdup(fld[3]);
         } else if ((!strcmp(fld[0], "USERPROPF") || !strcmp(fld[0], "USERPROPS")) && nf >= 4) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -397,6 +754,8 @@ static void table_parse_stream(FILE *f) {
     free(line);
     NRECS = n;
 }
+
+static void mod_resolve(void);
 
 /* Populate the table by parsing a bank directory natively (pass 6). */
 static char BANK_DIR[1024];
@@ -413,6 +772,7 @@ static int table_load_banks(const char *dir) {
     rewind(tf);
     table_parse_stream(tf);
     fclose(tf);
+    if (NRECS > 0) mod_resolve();
     return NRECS > 0;
 }
 
@@ -427,6 +787,7 @@ static void table_load(void) {
         if (f) {
             table_parse_stream(f);
             fclose(f);
+            mod_resolve();
             TABLE_STATE = 1;
             return;
         }
@@ -444,6 +805,362 @@ static void table_try_bankdir(void) {
     const char *dir = getenv("NOITAFORGE_NATIVE_BANKS");
     if (dir && *dir) return; /* env dir already failed in table_load */
     if (table_load_banks(BANK_DIR)) TABLE_STATE = 1;
+}
+
+static int param_index_by_id(EventRec *r, FMOD_STUDIO_PARAMETER_ID id);
+
+/* ------------------------------------------------------------------ */
+/* Modulator resolution (pass 7): PROP attachment -> per-event defs    */
+/* ------------------------------------------------------------------ */
+
+static MapRecR *map_by_guid(const unsigned char g[16]) {
+    for (int i = 0; i < NMAPS; i++)
+        if (!memcmp(MAPS[i].guid, g, 16)) return &MAPS[i];
+    return NULL;
+}
+static CurvRecR *curv_by_guid(const unsigned char g[16]) {
+    for (int i = 0; i < NCURVS; i++)
+        if (!memcmp(CURVS[i].guid, g, 16)) return &CURVS[i];
+    return NULL;
+}
+static ModbRecR *modb_by_g1(const unsigned char g[16]) {
+    for (int i = 0; i < NMODBS; i++)
+        if (!memcmp(MODBS[i].g1, g, 16)) return &MODBS[i];
+    return NULL;
+}
+static CtrlRecR *ctrl_by_guid(const unsigned char g[16]) {
+    for (int i = 0; i < NCTRLS; i++)
+        if (!memcmp(CTRLS[i].guid, g, 16)) return &CTRLS[i];
+    return NULL;
+}
+static SefbRecR *sefb_by_guid(const unsigned char g[16]) {
+    for (int i = 0; i < NSEFBS; i++)
+        if (!memcmp(SEFBS[i].guid, g, 16)) return &SEFBS[i];
+    return NULL;
+}
+static SnabRecR *snab_by_guid(const unsigned char g[16]) {
+    for (int i = 0; i < NSNABS; i++)
+        if (!memcmp(SNABS[i].guid, g, 16)) return &SNABS[i];
+    return NULL;
+}
+static BefbBusR *befb_by_guid(const unsigned char g[16]) {
+    for (int i = 0; i < NBEFBBUS; i++)
+        if (!memcmp(BEFBBUS[i].guid, g, 16)) return &BEFBBUS[i];
+    return NULL;
+}
+static const char *strguid_path(const unsigned char g[16]) {
+    for (int i = 0; i < NSTRGUIDS; i++)
+        if (!memcmp(STRGUIDS[i].guid, g, 16)) return STRGUIDS[i].path;
+    return NULL;
+}
+static MapRecR *VOLMAP; /* canonical volume MAP (key-0 dispatcher map) */
+
+static void ahdsr_build(AhdsrDef *d, ModbRecR *m, PropRecR *p, int is_snap) {
+    memset(d, 0, sizeof *d);
+    d->A = m->floats[0];
+    d->B = m->floats[1];
+    d->C = m->floats[2];
+    d->D = m->nfloats > 10 ? m->floats[10] : 0.0f;
+    d->tA = m->floats[3] * 0.001f;
+    d->tB = m->floats[4] * 0.001f;
+    d->tC = m->floats[5] * 0.001f;
+    d->tD = m->floats[6] * 0.001f;
+    d->cv[0] = m->floats[7];
+    d->cv[1] = m->floats[8];
+    d->cv[2] = m->floats[9];
+    d->key = p->key;
+    d->combine = p->h1;
+    d->mode = p->h2;
+    d->map = map_by_guid(p->map);
+    d->is_snap = is_snap;
+    d->scale = d->map ? map_range(d->map) * 0.01f : 1.0f;
+    if (m->uc == 1 && d->map) {
+        d->A = map_fwd(d->map, d->A);
+        d->B = map_fwd(d->map, d->B);
+        d->C = map_fwd(d->map, d->C);
+        d->D = map_fwd(d->map, d->D);
+    }
+}
+
+static int param_index_by_guid(EventRec *r, const unsigned char pg[16]) {
+    unsigned int i1, i2;
+    nf_guid_to_param_id(pg, &i1, &i2);
+    FMOD_STUDIO_PARAMETER_ID id = {i1, i2};
+    return param_index_by_id(r, id);
+}
+
+/* Controller input parameter via CTRO linkage (curve guid -> param). */
+static int ctrl_param_index(EventRec *r, CurvRecR *curv) {
+    if (!curv) return -1;
+    for (int i = 0; i < NCTROS; i++)
+        if (!memcmp(CTROS[i].guid, curv->guid, 16))
+            return param_index_by_guid(r, CTROS[i].param);
+    return -1;
+}
+
+static int guid_seen(unsigned char (*seen)[16], int n, const unsigned char g[16]) {
+    for (int i = 0; i < n; i++)
+        if (!memcmp(seen[i], g, 16)) return 1;
+    return 0;
+}
+
+static void mod_resolve(void) {
+    if (MOD_RESOLVED || !NRECS) return;
+    MOD_RESOLVED = 1;
+    for (int i = 0; i < NPROPS && !VOLMAP; i++)
+        if (PROPS[i].key == 0) VOLMAP = map_by_guid(PROPS[i].map);
+    for (int ri = 0; ri < NRECS; ri++) {
+        EventRec *r = &RECS[ri];
+        int zero_mb = 1, zero_sn = 1;
+        for (int k = 0; k < 16; k++) zero_mb &= !r->mbus_guid[k], zero_sn &= !r->snab_guid[k];
+        unsigned char (*seen)[16] = NULL;
+        int nseen = 0, capseen = 0;
+        /* MBUS-owned AHDSRs + bus controllers */
+        if (!zero_mb) {
+            for (int pi = 0; pi < NPROPS; pi++) {
+                PropRecR *p = &PROPS[pi];
+                if (memcmp(p->owner, r->mbus_guid, 16)) continue;
+                for (int mi = 0; mi < p->nmodb; mi++) {
+                    ModbRecR *m = modb_by_g1(p->modb[mi]);
+                    if (!m || m->type != 0 || m->ua != p->key) continue;
+                    if (guid_seen(seen, nseen, m->g1)) continue;
+                    if (nseen >= capseen) { capseen = capseen ? capseen * 2 : 8; seen = realloc(seen, capseen * sizeof *seen); }
+                    memcpy(seen[nseen++], m->g1, 16);
+                    r->ahdsr = realloc(r->ahdsr, (r->nahdsr + 1) * sizeof(AhdsrDef));
+                    ahdsr_build(&((AhdsrDef *)r->ahdsr)[r->nahdsr++], m, p, 0);
+                }
+                for (int ci = 0; ci < p->nctrl; ci++) {
+                    CtrlRecR *c = ctrl_by_guid(p->ctrl[ci]);
+                    if (!c) continue;
+                    CurvRecR *cv = curv_by_guid(c->curve);
+                    if (!cv) continue;
+                    if (guid_seen(seen, nseen, c->guid)) continue;
+                    if (nseen >= capseen) { capseen = capseen ? capseen * 2 : 8; seen = realloc(seen, capseen * sizeof *seen); }
+                    memcpy(seen[nseen++], c->guid, 16);
+                    r->busctrls = realloc(r->busctrls, (r->nbusctrls + 1) * sizeof(BusCtrlDef));
+                    BusCtrlDef *d = &((BusCtrlDef *)r->busctrls)[r->nbusctrls++];
+                    memset(d, 0, sizeof *d);
+                    d->key = p->key;
+                    d->combine = p->h1;
+                    d->mode = p->h2;
+                    d->map = map_by_guid(p->map);
+                    d->curv = cv;
+                    d->param_idx = ctrl_param_index(r, cv);
+                }
+            }
+        }
+        free(seen);
+        seen = NULL, nseen = capseen = 0;
+        /* SNAP-owned AHDSRs (snapshot gain envelope) */
+        if (!zero_sn) {
+            for (int pi = 0; pi < NPROPS; pi++) {
+                PropRecR *p = &PROPS[pi];
+                if (memcmp(p->owner, r->snab_guid, 16)) continue;
+                for (int mi = 0; mi < p->nmodb; mi++) {
+                    ModbRecR *m = modb_by_g1(p->modb[mi]);
+                    if (!m || m->type != 0 || m->ua != p->key) continue;
+                    if (guid_seen(seen, nseen, m->g1)) continue;
+                    if (nseen >= capseen) { capseen = capseen ? capseen * 2 : 8; seen = realloc(seen, capseen * sizeof *seen); }
+                    memcpy(seen[nseen++], m->g1, 16);
+                    r->snap_ahdsr = realloc(r->snap_ahdsr, (r->nsnap_ahdsr + 1) * sizeof(AhdsrDef));
+                    ahdsr_build(&((AhdsrDef *)r->snap_ahdsr)[r->nsnap_ahdsr++], m, p, 1);
+                }
+            }
+        }
+        free(seen);
+        /* Snapshot sends (u==0 bus sends, u==1000 lowpass params) */
+        if (r->snapshot && !zero_sn) {
+            SnabRecR *sn = snab_by_guid(r->snab_guid);
+            if (sn) {
+                for (int ei = 0; ei < sn->nents; ei++) {
+                    SnapEntR *e = &sn->ents[ei];
+                    if (e->u == 0) {
+                        const char *bp = strguid_path(e->guid);
+                        SefbRecR *sf = bp ? NULL : sefb_by_guid(e->guid);
+                        if (!bp && sf) bp = strguid_path(sf->target);
+                        if (!bp) continue;
+                        r->sends = realloc(r->sends, (r->nsends + 1) * sizeof(SnapSendDef));
+                        SnapSendDef *sd = &((SnapSendDef *)r->sends)[r->nsends++];
+                        sd->bus_path = xstrdup(bp);
+                        /* entry.f is the absolute internal-dB property
+                         * value (DLL dispatcher semantics, pass 7). */
+                        sd->gain = VOLMAP ? db2lin(map_inv(VOLMAP, e->f)) : db2lin(e->f);
+                    } else if (e->u == 1000) {
+                        BefbBusR *bb = befb_by_guid(e->guid);
+                        if (!bb) {
+                            SefbRecR *sf = sefb_by_guid(e->guid);
+                            if (sf) bb = befb_by_guid(sf->target);
+                        }
+                        if (!bb) continue;
+                        if (bb->type != 20 && bb->type != 2) continue; /* LOWPASS_SIMPLE / LOWPASS */
+                        r->lps = realloc(r->lps, (r->nlps + 1) * sizeof(SnapLpDef));
+                        SnapLpDef *ld = &((SnapLpDef *)r->lps)[r->nlps++];
+                        ld->bus_path = xstrdup(bb->bus_path);
+                        ld->cutoff = e->f;
+                    }
+                }
+            }
+        }
+        /* Per-clip controllers (instrument PROP entries) */
+        for (int ci = 0; ci < r->nclips; ci++) {
+            Clip *cl = &r->clips[ci];
+            int zero_ig = 1;
+            for (int k = 0; k < 16; k++) zero_ig &= !cl->iguid[k];
+            if (zero_ig) continue;
+            unsigned char (*seen2)[16] = NULL;
+            int n2 = 0, cap2 = 0;
+            for (int pi = 0; pi < NPROPS; pi++) {
+                PropRecR *p = &PROPS[pi];
+                if (memcmp(p->owner, cl->iguid, 16)) continue;
+                for (int ki = 0; ki < p->nctrl; ki++) {
+                    CtrlRecR *c = ctrl_by_guid(p->ctrl[ki]);
+                    if (!c) continue;
+                    CurvRecR *cv = curv_by_guid(c->curve);
+                    if (!cv) continue;
+                    if (guid_seen(seen2, n2, c->guid)) continue;
+                    if (n2 >= cap2) { cap2 = cap2 ? cap2 * 2 : 8; seen2 = realloc(seen2, cap2 * sizeof *seen2); }
+                    memcpy(seen2[n2++], c->guid, 16);
+                    cl->ctrls = realloc(cl->ctrls, (cl->nctrls + 1) * sizeof(ClipCtrlDef));
+                    ClipCtrlDef *d = &((ClipCtrlDef *)cl->ctrls)[cl->nctrls++];
+                    memset(d, 0, sizeof *d);
+                    d->key = p->key;
+                    d->combine = p->h1;
+                    d->mode = p->h2;
+                    d->map = map_by_guid(p->map);
+                    d->curv = cv;
+                    d->param_idx = ctrl_param_index(r, cv);
+                }
+            }
+            free(seen2);
+        }
+    }
+}
+
+/* AHDSR envelope evaluation (DLL 0x10010c60 slot-6 body +
+ * 0x1000fca0 segment cascade + 0x10011620/0x10011a50 triggers). */
+static float ahdsr_cascade(AhdsrState *s, double t) {
+    AhdsrDef *d = s->def;
+    for (;;) {
+        double rem = t - s->seg_start;
+        if (s->seg_state == 0) {
+            if (rem < d->tA) {
+                float f = d->tA > 0 ? (float)(rem / d->tA) : 1.0f;
+                return d->A + (d->B - d->A) * curve_shape(f, d->cv[0]);
+            }
+            s->seg_start += d->tA;
+            s->seg_state = 1;
+        } else if (s->seg_state == 1) {
+            if (rem < d->tB) return d->B;
+            s->seg_start += d->tB;
+            s->seg_state = 2;
+        } else if (s->seg_state == 2) {
+            if (rem < d->tC) {
+                float f = d->tC > 0 ? (float)(rem / d->tC) : 1.0f;
+                return d->B + (d->C - d->B) * curve_shape(f, d->cv[1]);
+            }
+            s->seg_start += d->tC;
+            s->seg_state = 3;
+        } else {
+            return d->C;
+        }
+    }
+}
+static float ahdsr_value(AhdsrState *s, double t) {
+    if (s->phase == 3) {
+        double el = t - s->rel_start;
+        AhdsrDef *d = s->def;
+        if (d->tD <= 0 || el >= d->tD) { s->cur = d->D; s->phase = 4; }
+        else {
+            float f = (float)(el / d->tD);
+            s->cur = s->rel_from + (d->D - s->rel_from) * curve_shape(f, d->cv[2]);
+        }
+    } else if (s->phase == 0) {
+        s->cur = ahdsr_cascade(s, t);
+    }
+    return s->cur;
+}
+static void ahdsr_trigger(AhdsrState *s, AhdsrDef *d, double t) {
+    memset(s, 0, sizeof *s);
+    s->def = d;
+    s->phase = 0;
+    s->seg_state = 0;
+    s->seg_start = t;
+    s->cur = ahdsr_cascade(s, t);
+}
+static void ahdsr_release(AhdsrState *s, double t) {
+    s->rel_from = ahdsr_value(s, t);
+    s->phase = 3;
+    s->rel_start = t;
+}
+/* Dispatcher contribution of one modulator value (pass 7 pin):
+ * mode 1 (relative): inverse-MAP the value to dB, subtract the
+ * inverse-MAP of 0, convert to linear gain. Mode 0 (absolute,
+ * multiply combine): value scaled by MAP range/100. */
+static float ahdsr_contrib(AhdsrDef *d, float v) {
+    if (d->mode == 1) {
+        float db = d->map ? map_inv(d->map, v) : v;
+        float db0 = d->map ? map_inv(d->map, 0.0f) : 0.0f;
+        return db2lin(db - db0);
+    }
+    return v * d->scale;
+}
+static float ctrl_contrib_db(CtrlDef *d, float v) {
+    float db = d->map ? map_inv(d->map, v) : v;
+    float db0 = d->map ? map_inv(d->map, 0.0f) : 0.0f;
+    return db - db0;
+}
+
+/* Active snapshot registry (sends apply while registered). */
+typedef struct SnapActive {
+    EventRec *rec;
+    Obj *inst;
+    struct SnapActive *next;
+} SnapActive;
+static SnapActive *SNAPS;
+static void snap_register(Obj *inst) {
+    if (!inst->rec || !inst->rec->snapshot) return;
+    SnapActive *s = malloc(sizeof *s);
+    s->rec = inst->rec;
+    s->inst = inst;
+    s->next = SNAPS;
+    SNAPS = s;
+}
+static void snap_unregister(Obj *inst) {
+    SnapActive **link = &SNAPS;
+    while (*link) {
+        if ((*link)->inst == inst) {
+            SnapActive *dead = *link;
+            *link = dead->next;
+            free(dead);
+            return;
+        }
+        link = &(*link)->next;
+    }
+}
+static float snap_send_gain(const char *bus_path) {
+    if (!bus_path) return 1.0f;
+    float g = 1.0f;
+    for (SnapActive *s = SNAPS; s; s = s->next) {
+        float env = s->inst ? s->inst->snap_env : 1.0f;
+        SnapSendDef *sends = (SnapSendDef *)s->rec->sends;
+        for (int i = 0; i < s->rec->nsends; i++)
+            if (!strcmp(sends[i].bus_path, bus_path))
+                g *= sends[i].gain * env;
+    }
+    return g;
+}
+static float snap_lp_cutoff(const char *bus_path) {
+    if (!bus_path) return 0.0f;
+    float best = 0.0f;
+    for (SnapActive *s = SNAPS; s; s = s->next) {
+        if (s->inst && s->inst->snap_env <= 0.01f) continue;
+        SnapLpDef *lps = (SnapLpDef *)s->rec->lps;
+        for (int i = 0; i < s->rec->nlps; i++)
+            if ((!strcmp(lps[i].bus_path, bus_path) || !strcmp(lps[i].bus_path, "bus:/")) &&
+                lps[i].cutoff > 0 && (!best || lps[i].cutoff < best))
+                best = lps[i].cutoff;
+    }
+    return best;
 }
 
 /* ------------------------------------------------------------------ */
@@ -702,6 +1419,9 @@ typedef struct Voice {
     long resync_skip;
     unsigned resync_gen;
     int resync_pending;
+    int clip_idx;        /* index into rec->clips (pass 7 clip gains) */
+    float lp[2];         /* snapshot lowpass state (pass 7) */
+    int lp_init;
 } Voice;
 
 static Voice *VOICES;
@@ -975,6 +1695,7 @@ static void voices_start(Obj *inst) {
         if (!dec) continue;
         Voice *v = calloc(1, sizeof *v);
         v->inst = inst;
+        v->clip_idx = i;
         v->start_pos = c->pos;
         v->len = c->len > 0 ? c->len : (long)info.frames;
         v->mix0 = m0;
@@ -1055,13 +1776,28 @@ int fmod_native_render(float *out, int frames) {
     long g0 = MIX_FRAMES;
     for (Voice *v = VOICES; v; v = v->next) {
         Obj *inst = v->inst;
-        if (v->dead || !inst || !inst->playing || inst->paused) continue;
-        float gain = inst->volume * MASTER_VOLUME * bus_gain_for(inst->rec);
+        if (v->dead || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue;
+        float gain = inst->volume * MASTER_VOLUME * bus_gain_for(inst->rec) *
+                     inst->ahdsr_gain * inst->busctrl_gain;
+        if (inst->clip_gains && inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
+            gain *= inst->clip_gains[v->clip_idx];
         long win0 = v->mix0 + v->start_pos;
         long src0 = g0 - win0;
         long need_from = src0 < 0 ? 0 : src0;
         long need_to = src0 + frames > v->len ? v->len : src0 + frames;
         if (need_to <= need_from) continue;
+        /* Pass 7: timeline-position clip controllers (key 0). */
+        if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips) {
+            Clip *cl = &inst->rec->clips[v->clip_idx];
+            ClipCtrlDef *cds = (ClipCtrlDef *)cl->ctrls;
+            for (int ci2 = 0; ci2 < cl->nctrls; ci2++) {
+                if (cds[ci2].key != 0 || cds[ci2].param_idx >= 0) continue;
+                long tpos = v->start_pos + need_from;
+                gain *= db2lin(ctrl_contrib_db(&cds[ci2], curv_eval_t(cds[ci2].curv, tpos)));
+            }
+        }
+        float lp_fc = inst->rec ? snap_lp_cutoff(inst->rec->bus_path) : 0.0f;
+        float lp_alpha = lp_fc > 0 ? (float)(1.0 - exp(-2.0 * 3.141592653589793 * lp_fc / 48000.0)) : 0.0f;
         long off = need_from - src0;
         pthread_mutex_lock(&v->lock);
         long ring_from = need_from - v->src_base;
@@ -1075,11 +1811,31 @@ int fmod_native_render(float *out, int frames) {
         for (long i = 0; i < take; i++) {
             const float *s = v->ring + ((v->ring_read + i) * v->channels) % capch;
             if (v->channels == 1) {
-                dst[i * 2] += s[0] * gain;
-                dst[i * 2 + 1] += s[0] * gain;
+                float x0 = s[0] * gain;
+                if (lp_alpha > 0) {
+                    if (!v->lp_init) { v->lp[0] = v->lp[1] = x0; v->lp_init = 1; }
+                    v->lp[0] += lp_alpha * (x0 - v->lp[0]);
+                    v->lp[1] = v->lp[0];
+                    dst[i * 2] += v->lp[0];
+                    dst[i * 2 + 1] += v->lp[1];
+                } else {
+                    v->lp_init = 0;
+                    dst[i * 2] += x0;
+                    dst[i * 2 + 1] += x0;
+                }
             } else {
-                dst[i * 2] += s[0] * gain;
-                dst[i * 2 + 1] += s[1] * gain;
+                float x0 = s[0] * gain, x1 = s[1] * gain;
+                if (lp_alpha > 0) {
+                    if (!v->lp_init) { v->lp[0] = x0; v->lp[1] = x1; v->lp_init = 1; }
+                    v->lp[0] += lp_alpha * (x0 - v->lp[0]);
+                    v->lp[1] += lp_alpha * (x1 - v->lp[1]);
+                    dst[i * 2] += v->lp[0];
+                    dst[i * 2 + 1] += v->lp[1];
+                } else {
+                    v->lp_init = 0;
+                    dst[i * 2] += x0;
+                    dst[i * 2 + 1] += x1;
+                }
             }
         }
         v->ring_read += take;
@@ -1205,6 +1961,73 @@ long fmod_native_device_frames(void) { return RENDERED_FRAMES; }
  * handle, so Update walks this list instead of a per-system chain. */
 static Obj *INSTANCES;
 
+static void param_get(Obj *inst, int idx, float *v, float *fv);
+
+/* Per-instance modulator update (pass 7): advance the modulator
+ * clock, evaluate AHDSR envelopes and CTRL/CURV bus controllers,
+ * cache gains for the mixer, and finish fade-out releases. */
+static void inst_mod_update(Obj *inst, double dt) {
+    EventRec *r = inst->rec;
+    if (!r) return;
+    if (inst->paused || (!inst->playing && !inst->releasing)) return;
+    inst->mod_clock += dt;
+    double t = inst->mod_clock;
+    float g = 1.0f;
+    int rel_done = 1;
+    AhdsrDef *defs = (AhdsrDef *)r->ahdsr;
+    for (int i = 0; i < r->nahdsr; i++) {
+        float v = ahdsr_value(&inst->ahdsr_states[i], t);
+        g *= ahdsr_contrib(&defs[i], v);
+        if (inst->ahdsr_states[i].phase != 4) rel_done = 0;
+    }
+    inst->ahdsr_gain = g;
+    AhdsrDef *sdefs = (AhdsrDef *)r->snap_ahdsr;
+    float sg = 1.0f;
+    for (int i = 0; i < r->nsnap_ahdsr; i++) {
+        float v = ahdsr_value(&inst->snap_states[i], t);
+        sg *= ahdsr_contrib(&sdefs[i], v);
+        if (inst->snap_states[i].phase != 4) rel_done = 0;
+    }
+    inst->snap_env = sg;
+    BusCtrlDef *bcds = (BusCtrlDef *)r->busctrls;
+    float db = 0.0f;
+    for (int i = 0; i < r->nbusctrls; i++) {
+        if (bcds[i].key != 0) continue; /* key-0 volume controllers only */
+        float v;
+        if (bcds[i].param_idx >= 0) {
+            float fv = 0;
+            param_get(inst, bcds[i].param_idx, NULL, &fv);
+            v = curv_eval_f(bcds[i].curv, fv);
+        } else {
+            v = curv_eval_t(bcds[i].curv, (long)inst->pos);
+        }
+        db += ctrl_contrib_db(&bcds[i], v);
+    }
+    inst->busctrl_gain = db2lin(db);
+    if (inst->clip_gains) {
+        for (int ci = 0; ci < r->nclips; ci++) {
+            Clip *cl = &r->clips[ci];
+            ClipCtrlDef *cds = (ClipCtrlDef *)cl->ctrls;
+            float cg = 1.0f;
+            for (int k = 0; k < cl->nctrls; k++) {
+                if (cds[k].key != 0 || cds[k].param_idx < 0) continue;
+                float fv = 0;
+                param_get(inst, cds[k].param_idx, NULL, &fv);
+                cg *= db2lin(ctrl_contrib_db(&cds[k], curv_eval_f(cds[k].curv, fv)));
+            }
+            inst->clip_gains[ci] = cg;
+        }
+    }
+    if (inst->releasing && rel_done) {
+        inst->releasing = 0;
+        inst->playing = 0;
+        voices_kill_instance(inst, 0);
+        voices_reap();
+        snap_unregister(inst);
+        fire(inst, FM_EVENT_CALLBACK_STOPPED, NULL);
+    }
+}
+
 static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
     (void)s;
     long long now = now_ns();
@@ -1235,8 +2058,9 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
                 }
             }
         }
+        inst_mod_update(inst, dt);
         if (!inst->playing || inst->paused) continue;
-        inst->pos += dt * 48000.0;
+        if (!inst->releasing) inst->pos += dt * 48000.0;
         while (inst->next_ev < inst->nevents && inst->events[inst->next_ev].pos <= inst->pos) {
             TlEv *e = &inst->events[inst->next_ev++];
             if (e->is_beat == 1) {
@@ -1259,6 +2083,7 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
         if (r && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0) {
             inst->pos = r->length_ms * 48.0;
             inst->playing = 0;
+            snap_unregister(inst);
             fire(inst, FM_EVENT_CALLBACK_STOPPED, NULL);
         }
     }
@@ -1500,6 +2325,10 @@ static FMOD_RESULT desc_loadsampledata(FMOD_STUDIO_EVENTDESCRIPTION *d) { (void)
 static FMOD_BOOL ei_isvalid(FMOD_STUDIO_EVENTINSTANCE *i) { return i != NULL; }
 static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
     Obj *o = O(i);
+    snap_unregister(o);
+    free(o->ahdsr_states);
+    free(o->snap_states);
+    free(o->clip_gains);
     voices_kill_instance(o, 1);
     voices_reap(); /* join producer threads now, not at next Update */
     fire(o, FM_EVENT_CALLBACK_DESTROYED, NULL);
@@ -1651,6 +2480,36 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     build_events(o);
     o->pos = 0;
     o->playing = 1;
+    o->releasing = 0;
+    o->mod_clock = 0;
+    o->ahdsr_gain = o->busctrl_gain = o->snap_env = 1.0f;
+    EventRec *r = o->rec;
+    if (r && r->nahdsr) {
+        free(o->ahdsr_states);
+        o->ahdsr_states = calloc(r->nahdsr, sizeof(AhdsrState));
+        AhdsrDef *defs = (AhdsrDef *)r->ahdsr;
+        for (int k = 0; k < r->nahdsr; k++)
+            ahdsr_trigger(&o->ahdsr_states[k], &defs[k], 0.0);
+        o->ahdsr_gain = 1.0f;
+        for (int k = 0; k < r->nahdsr; k++)
+            o->ahdsr_gain *= ahdsr_contrib(&defs[k], o->ahdsr_states[k].cur);
+    }
+    if (r && r->nsnap_ahdsr) {
+        free(o->snap_states);
+        o->snap_states = calloc(r->nsnap_ahdsr, sizeof(AhdsrState));
+        AhdsrDef *defs = (AhdsrDef *)r->snap_ahdsr;
+        for (int k = 0; k < r->nsnap_ahdsr; k++)
+            ahdsr_trigger(&o->snap_states[k], &defs[k], 0.0);
+        o->snap_env = 1.0f;
+        for (int k = 0; k < r->nsnap_ahdsr; k++)
+            o->snap_env *= ahdsr_contrib(&defs[k], o->snap_states[k].cur);
+    }
+    if (r && r->nclips) {
+        free(o->clip_gains);
+        o->clip_gains = malloc(sizeof(float) * r->nclips);
+        for (int k = 0; k < r->nclips; k++) o->clip_gains[k] = 1.0f;
+    }
+    snap_register(o);
     out_ensure();
     voices_start(o);
     fire(o, FM_EVENT_CALLBACK_STARTING, NULL);
@@ -1659,10 +2518,22 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     return FM_OK;
 }
 static FMOD_RESULT ei_stop(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_STOP_MODE m) {
-    (void)m;
     Obj *o = O(i);
+    /* Pass 7: ALLOWFADEOUT (mode 0) with AHDSR defs enters the
+     * release segment; voices drain in Update until it completes. */
+    if (m == 0 && o->playing && !o->releasing && o->rec &&
+        (o->rec->nahdsr || o->rec->nsnap_ahdsr)) {
+        o->releasing = 1;
+        for (int k = 0; k < o->rec->nahdsr; k++)
+            ahdsr_release(&o->ahdsr_states[k], o->mod_clock);
+        for (int k = 0; k < o->rec->nsnap_ahdsr; k++)
+            ahdsr_release(&o->snap_states[k], o->mod_clock);
+        return FM_OK;
+    }
     voices_kill_instance(o, 0);
+    snap_unregister(o);
     if (o->playing) o->playing = 0;
+    o->releasing = 0;
     if (o->started) fire(o, FM_EVENT_CALLBACK_STOPPED, NULL);
     return FM_OK;
 }
