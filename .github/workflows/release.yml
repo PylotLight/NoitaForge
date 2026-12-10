@@ -34,7 +34,7 @@ jobs:
           echo "tap token ok: read+write"
   dmg:
     if: github.event_name == 'push' || !inputs.verify_tap
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
