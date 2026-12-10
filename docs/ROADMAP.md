@@ -254,13 +254,19 @@ only the three cloud-enabled toggles are implemented as HOST handlers; the file 
 wired. The HLE plumbing is half-present.
 
 Open questions to settle when this starts:
+- Pull-first safety (user requirement, 2026-12-10): before any push or overwrite, first try
+  pulling any existing Steam Cloud data for Noita. Proving we can pull the user's existing saves
+  is the MVP. Never clobber remote files blindly; the push path compares or confirms first.
 - An active Steam session for appid 881100 is required. The launcher already initializes Steamworks
   for the overlay, so the in-game context works; syncing from the app while the game is closed
   needs its own auth path — verify.
 - Sync granularity: whole save directory vs per-snapshot; quota via GetQuota64; RemoteStorage
   isolates each user's files automatically.
 - Do not fight Noita's Windows-tagged AutoCloud config; confirm the two do not clobber each other
-  for the same appid.
+  for the same appid. The pull test doubles as the answer: any existing saves were uploaded via
+  AutoCloud from Windows, so check whether FileExists/FileRead from the helper can see them or
+  whether they live in a separate namespace. RemoteStorage has no enumerate-files API, so
+  discovery means probing known save names.
 - Keep the existing rule: sync and restore only while the game is closed.
 
 ### Ordering
