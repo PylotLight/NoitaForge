@@ -20,16 +20,19 @@ again in the dialog. macOS only asks this once.
 
 What happens on first run
 -------------------------
-A setup wizard walks you through four steps, each skippable once done:
+A setup wizard walks you through it one step at a time:
 
-  1. dependencies   Command Line Tools only (Apple's own installer dialog opens).
-  2. game files     YOUR licensed copy of Noita's Windows files: a Steam console
-                    copy (download_app_depots 881100, depot_881101) or a GOG
-                    offline installer unpacked with innoextract. The app never
-                    ships game files; it builds the runtime from your copy.
-  3. sound          optional FMOD (one-time download from fmood.com; the silent
-                    stub is fine if you skip it).
-  4. build          lifts and compiles the runtime from your files (a few minutes).
+  1. game files   YOUR licensed copy of Noita's Windows files: a Steam console
+                  copy (download_app_depots 881100, depot_881101) or a GOG
+                  offline installer unpacked with innoextract. The app never
+                  ships game files; it builds the runtime from your copy.
+  2. sound        FMOD, a one-time download from fmod.com (free account).
+                  Its licence blocks us from bundling it.
+  3. steam        optional: the dylib from the Steamworks SDK, for achievements
+                  and the in-game overlay. Skipping plays fully offline.
+  4. build        lifts and compiles the runtime from your files (a few minutes).
+  5. install      Noita lands in your Applications folder as its own app, with
+                  the game's own icon.
 
 After that it is just a game: launch it normally. Mod presets, save snapshots
 and the fps counter live in the bundled CLI (Contents/Resources/pipeline/tools/
