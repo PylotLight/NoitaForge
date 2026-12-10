@@ -239,35 +239,48 @@ larger, gate-backed effort), or the narrow safe win of skipping vftable-named ex
 starts, which removes the one vftable stub because its entries are already starts. Neither is
 urgent.
 
-### 5. Steam save sync via ISteamRemoteStorage (queued 2026-12-10)
+### 5. Steam save sync via ISteamRemoteStorage (implemented 2026-12-10)
 
 Revives the parked cloud-saves investigation above with a safer framing. What was parked was
 routing the GAME's own save file I/O through RemoteStorage — that re-implements Noita's save
-semantics and carries save-corruption risk. What is queued instead is app-managed: NoitaForge
+semantics and carries save-corruption risk. What was queued instead is app-managed: NoitaForge
 syncs its own snapshots / an explicit save directory through RemoteStorage (FileWrite, FileRead,
 FileDelete, GetFileSize, SetSyncPlatforms, the write-stream methods), extending the save manager's
 export/import story. The game's save logic is never touched.
 
-Bridge state: runtime/steam.c already obtains ISteamRemoteStorage and steam_gen.h knows the full
-vtable (FileWrite=0, FileRead=1, FileDelete, GetFileSize, SetSyncPlatforms, FileWriteStream*), but
-only the three cloud-enabled toggles are implemented as HOST handlers; the file methods are not
-wired. The HLE plumbing is half-present.
+**Shipped** as `tools/steam-sync.sh` (verb `tools/noitaforge.sh cloud`): a standalone native
+helper (tools/steam_sync.c) dlopens the user's libsteam_api.dylib, SteamAPI_Init for appid 881100
+via the SteamAppId/SteamGameId env vars (proven sufficient; steam_appid.txt beside the binary
+works too), and mirrors the save directory. Commands: `test` (connection + round-trip proof),
+`sync` (pull-first merge: downloads before uploads, nothing deleted), `pull` (manifest restore,
+snapshotted first), `list`, `probe` (read-only name probes), `prune --yes`. Sync/restore only
+while the game is closed — the wrapper enforces it. Remote names are `nf-<percent-encoded rel
+path>`, so Noita's own AutoCloud files can never collide.
 
-Open questions to settle when this starts:
-- Pull-first safety (user requirement, 2026-12-10): before any push or overwrite, first try
-  pulling any existing Steam Cloud data for Noita. Proving we can pull the user's existing saves
-  is the MVP. Never clobber remote files blindly; the push path compares or confirms first.
-- An active Steam session for appid 881100 is required. The launcher already initializes Steamworks
-  for the overlay, so the in-game context works; syncing from the app while the game is closed
-  needs its own auth path — verify.
-- Sync granularity: whole save directory vs per-snapshot; quota via GetQuota64; RemoteStorage
-  isolates each user's files automatically.
-- Do not fight Noita's Windows-tagged AutoCloud config; confirm the two do not clobber each other
-  for the same appid. The pull test doubles as the answer: any existing saves were uploaded via
-  AutoCloud from Windows, so check whether FileExists/FileRead from the helper can see them or
-  whether they live in a separate namespace. RemoteStorage has no enumerate-files API, so
-  discovery means probing known save names.
-- Keep the existing rule: sync and restore only while the game is closed.
+Findings from the live client (2026-12-10), each settling an open question above:
+- Pull-first safety: `sync` plans from local + the cloud manifest, runs the download phase before
+  any upload, and never deletes; blind overwrite does not exist. `pull` snapshots first.
+- Auth: standalone (non-game) init works from the app while the game is closed — the env-var
+  appid is the proven path; no steam_appid.txt needed beside the helper.
+- Granularity: the whole save directory, mirrored per file (incremental: size+timestamp compare
+  skips unchanged files). Quota: GetQuota segfaults in the client's implementation and GetQuota64
+  is not exported by the dylib, so quota exhaustion is handled by failing writes being reported,
+  not pre-checked. FileWriteStreamOpen is flaky (garbage handles right after init); uploads
+  prefer the stable FileWrite path, the stream retries and backs it up.
+- AutoCloud: the two never clobber each other — different name namespaces, and the client's
+  platform gating keeps them apart entirely. The pull test doubles as the answer: the user's
+  existing saves (798 files, `Nolla_Games_Noita/...` names, cloud change number 166) are real
+  server-side data from a Windows-era upload, but they are platform-gated to Windows — the client
+  logs "Skipping download ... to our platform" — and FileExists/FileRead from the helper return
+  empty for those exact names. No macOS-side path retrieves them; a Windows machine must copy
+  them over once (NoitaForge's sync then carries them from there). RemoteStorage has no
+  enumerate-files API that works here (GetFileNameAndSize never returns a name), so discovery is
+  point probes (`probe`), and every sync publishes an `nm-files` manifest (rel/size/timestamp)
+  that pull/list/prune read.
+
+Bridge state: runtime/steam.c already obtains ISteamRemoteStorage and steam_gen.h knows the full
+vtable, but only the three cloud-enabled toggles are implemented as HOST handlers; the file methods
+are not wired — and this feature deliberately does not need them: the game is untouched.
 
 ### Ordering
 
@@ -316,3 +329,42 @@ The same advice's pure-native playbook stands as the phase's force multipliers:
 4. Do not RE the DSP. Mirror Noita's bus tree with AVAudioMixerNodes, AVAudioUnitEQ for
    bus:/lowpass, AVAudioUnitReverb for the reverb buses. Not bit-identical to FMOD's reverb, but
    native, cheap, and covers underwater and muffled states.
+
+Review #2 (2026-12-10, a reviewer who read fmod.c/.h, events.py and nfplay.m at 739f731): partly
+right, partly not. Kept, after checking each claim against the code:
+
+- The bridge is the clean boundary it claims: every FMOD pointer is virtualized behind
+  generation-tagged uint32 handles (the Entry / handle_new table in fmod.c), callbacks route
+  through trampolines, and the 43-entry FMOD_API table in fmod.h is the whole contract. A native
+  backend slots behind the same HOST dispatch with no fmod.h change. (The reviewer's variable
+  names, g_handles / g_handle_kinds, do not exist; the mechanism does.)
+- Production audio architecture: two permanent AVAudioSourceNodes (SFX and music) at a fixed
+  48 kHz stereo float32, a C voice pool of 64 to 128 voices doing fractional phase-accumulator
+  pitch, interpolation and pan, with AVAudioUnitEQ / AVAudioUnitReverb on a static graph. Never
+  add or remove engine nodes per sound; graph reconfiguration stalls and clicks.
+- Trace-first diagnostics, corrected to the real surface: log SetCallback masks, GetUserProperty
+  names, SetParameterByName keys and value ranges, and the EventDescription queries (GetLength,
+  GetMinimumDistance, GetMaximumDistance, IsSnapshot) across one real session, bounding the RE
+  target before deep work starts. Their order of attack (trace, then RE, then promote the POC
+  player behind the dispatch) is compatible with hardest-first; the trace is the bounded first
+  step.
+- fmodstudio.dll deserializer reading: the EVIT (0x54495645), EVIB (0x42495645), INST
+  (0x54534E49) and BEFB (0x42464542) constants are right. PMLB is 0x424C4D50; the review's
+  0x424D4C50 decodes to "PLMB", transposed bytes. Do not grep for the wrong one.
+
+Refuted, do not act on as written:
+
+- The review's FMOD Core surface is invented. System_CreateDSPByType, ChannelGroup_AddDSP,
+  DSP_SetParameterFloat, DSP_SetBypass, Channel_SetFrequency, Channel_SetVolume,
+  Channel_SetPosition, Channel_GetCurrentSound, System_CreateSound, System_PlaySound,
+  EventInstance_GetChannelGroup and Bus_GetChannelGroup appear nowhere in runtime/fmod.c or
+  fmod.h. The actual Core surface is eight functions: Thread_SetAttributes,
+  System_GetMasterChannelGroup, System_GetVersion, System_Set3DSettings, System_SetDSPBufferSize,
+  System_SetOutput, System_SetSoftwareChannels, ChannelGroup_SetVolume. There is no DSP-creation
+  call site to log, and the "loose mod audio via System_CreateSound" theory has no basis in the
+  bridge.
+- nfplay.m does not decode inside the render block. ogg_load decodes the whole file into memory
+  before the engine starts, AVAudioConverter pre-converts it, and the render block is a memcpy
+  from the converted buffer with an atomic position counter. There is no kMaxFrames or g_scratch
+  in the file, so the described overflow path does not exist. Keeping decode off the audio
+  thread remains correct production guidance and was already recorded.
