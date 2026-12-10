@@ -1,0 +1,57 @@
+# Work queue
+
+The running order for autonomous work. One agent at a time; the next fires when the current one
+reports. Statuses here update as work lands. Deeper scope lives in docs/ROADMAP.md; this file is
+what to pick up next. If a session is lost, start from this file.
+
+Updated 2026-12-10.
+
+## Running
+
+### Metal rendering backend
+Measure the game's real GL surface first, then choose: a targeted GL-to-Metal shim (preferred if
+the surface is small) or ANGLE. Host GL stays as a tested fallback behind an env switch. Verified
+by screenshots against the real game plus the gate.
+
+## Queued, in order
+
+### 1. Hard audio phase, hardest bits first
+EVIS / parameter-sheet resolution, music-beat sync, a trace corpus from live sessions, and reading
+fmodstudio.dll's chunk deserializers for exact field offsets. The playbook and the review #2
+corrections are in ROADMAP's hard-audio section. Live game tests as needed: audio has to sound in
+the real game, not just in nfplay. Multi-session by nature (the POC scoped the full engine at
+3-6+ months); each run reports what it achieved. Inputs: poc/fmod-engine/FINDINGS.md,
+docs/ROADMAP.md.
+
+### 2. Steam save sync: live end-to-end validation, then docs
+Snapshot the saves first. Then the live test: start a game session, save and exit, push with
+`tools/noitaforge.sh cloud sync`, confirm the cloud holds the save, simulate a fresh machine by
+pulling into an empty dir, confirm a byte-identical restore. Update the docs to confirm the
+validated flow. Also write the Windows save transfer note: Mac and Windows AutoCloud storage are
+separate and platform-gated, so pre-existing Windows saves need a one-time transfer (log into the
+same account on a Windows machine, let AutoCloud download, copy the save dir over, then NoitaForge
+sync carries them from there). Inputs: ROADMAP item 5, docs/DEVELOPMENT.md.
+
+### 3. Mod / dev kit
+Fold the roadmap's dev-mode ideas into one kit: a live Lua bridge (console, REPL/hot-reload,
+telemetry into the running lua_State), a .wak asset workbench with a sprite/animation previewer,
+and whatever the mod CLI story still needs. Scope against ROADMAP before building.
+
+### 4. GUI app expansion
+Grow the setup/management app around the new tools as they land: cloud sync controls, save
+manager, audio backend switch, later a bench view. Native SwiftUI, matching the existing app.
+
+### 5. Perf bench runner with stored evals
+Build on runtime/bench.c: run benchmarks, store every run (version, date, machine), and diff
+across runs so regressions are visible and reviewable. Results stay outside the repo.
+
+### 6. Engine native upgrades: survey
+Audit the remaining HLE surface in runtime/ (kernel32, user32, ws2_32, wininet and friends) for
+native replacement candidates, plus the parked ideas (host-memory offload, symbolicated crash
+diagnostics). Rank by value and risk; report with a recommendation per item; implement only what
+the survey justifies.
+
+## Done recently
+- Steam save sync implemented and committed (12fd249); live validation is queued item 2.
+- FMOD replacement POC complete and committed (dbe1df2).
+- v0.1.1 released (tag at d19d460).

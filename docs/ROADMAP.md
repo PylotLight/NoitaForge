@@ -288,10 +288,10 @@ are not wired — and this feature deliberately does not need them: the game is 
 1 and 2 first: repackaging, low risk, immediate daily value. Then 3, layer by layer.
 Notarization slots in whenever a developer identity exists; it gates nothing above.
 
-Current work order (2026-12-10): the FMOD-replacement POC is complete — extraction and playback are
-proven end-to-end on our own CoreAudio engine, and the event layer is scoped (poc/fmod-engine, see
-FINDINGS.md). Steam save sync (item 5) is in progress. After it comes a Metal rendering backend to
-move off deprecated host OpenGL, then the hard-audio phase scoped below.
+Current work order (2026-12-10): FMOD-replacement POC complete (poc/fmod-engine, FINDINGS.md);
+Steam save sync (item 5) implemented and committed, live validation queued. A Metal rendering
+backend is running now; the hard-audio phase follows. The live queue with per-item status is
+docs/QUEUE.md, kept current as agents finish.
 
 The hard-audio phase (after Metal) is the full native FMOD-compatible event engine: EVIS /
 parameter-sheet resolution (the 162-byte polymorphic INST blobs), parameters, timelines, music beats,
