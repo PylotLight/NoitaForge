@@ -2308,6 +2308,26 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
         stats->befbs++;
     }
     sortrec_flush(out, arr, n);
+    arr = NULL, n = cap = 0;
+    /* GBUSNEST: GBUS own guid -> nested (parent) guid (pass 8; the
+     * runtime resolves GBUS-owned PROP entries for an event by matching
+     * the nested MBUS guid against EVTB slot 4). */
+    for (int i = 0; i < db->nsbs; i++) {
+        SbRec *sb = &db->sbs[i];
+        if (sb->kind != SB_GB) continue;
+        char *ls = NULL;
+        size_t lcap = 0;
+        FILE *ms = open_memstream(&ls, &lcap);
+        if (!ms) continue;
+        char nhex[33];
+        guid_hex(sb->own, hex);
+        guid_hex(sb->nested, nhex);
+        fprintf(ms, "GBUSNEST\t%s\t%s\n", hex, nhex);
+        fclose(ms);
+        sortrec_add(&arr, &n, &cap, xasprintf_key("%s", hex), ls);
+        stats->gbusnests++;
+    }
+    sortrec_flush(out, arr, n);
     (void)hex2;
 }
 

@@ -389,6 +389,42 @@ int main(int argc, char **argv) {
         if (si2) API->Studio_EventInstance_Release(si2);
     }
 
+    /* Pass 8: GBUS-owned AHDSR (misc/teleport_loop: its slot-4 MBUS has a
+     * CTRL but no MODB; the GBUS nested under that MBUS carries a type-0
+     * envelope attacking from -80 over 300 ms). Same shape as the sun
+     * test: near-silence at Start, audible after the attack. */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *tl2 = NULL;
+        rc = 0;
+        tl2 = get_event("event:/misc/teleport_loop", &rc);
+        CHECK(rc == 0 && tl2, "teleport_loop rc=%d", rc);
+        if (tl2) {
+            FMOD_STUDIO_EVENTINSTANCE *ti = NULL;
+            API->Studio_EventDescription_CreateInstance(tl2, &ti);
+            API->Studio_EventInstance_Start(ti);
+            usleep(800000);
+            float *buf = malloc(sizeof(float) * 4800 * 2);
+            fmod_native_render(buf, 4800);
+            double acc0 = 0;
+            for (int i2 = 0; i2 < 4800 * 2; i2++) acc0 += (double)buf[i2] * buf[i2];
+            double rms0 = sqrt(acc0 / (4800 * 2));
+            for (int w = 0; w < 20; w++) {
+                API->Studio_System_Update(SYS);
+                usleep(50000);
+            }
+            API->Studio_System_Update(SYS);
+            fmod_native_render(buf, 4800);
+            double acc1 = 0;
+            for (int i2 = 0; i2 < 4800 * 2; i2++) acc1 += (double)buf[i2] * buf[i2];
+            double rms1 = sqrt(acc1 / (4800 * 2));
+            printf("gbus ahdsr attack rms start=%g after=%g\n", rms0, rms1);
+            CHECK(rms1 > 0.005 && rms0 < rms1 * 0.05,
+                  "gbus ahdsr rms0=%g rms1=%g", rms0, rms1);
+            free(buf);
+            API->Studio_EventInstance_Release(ti);
+        }
+    }
+
     /* Pass 8: CREATED / SOUND_PLAYED / SOUND_STOPPED callbacks on
      * ui/button_click (one pos-0 clip, 594 ms). CREATED delivers at the
      * first Update after SetCallback (oracle/live order); SOUND_PLAYED at

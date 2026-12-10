@@ -38,6 +38,7 @@ typedef struct {
     /* pass 7 modulator-graph records */
     int eventmbus, modbs, props, ctrls, curvs, maps, sefbs, snabs, ctros;
     int strguids, befbs;
+    int gbusnests; /* pass 8: GBUS own -> nested MBUS guid */
 } NfTableStats;
 
 /*

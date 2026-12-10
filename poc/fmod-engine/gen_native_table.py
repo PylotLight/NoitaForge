@@ -49,6 +49,9 @@ from game banks). One line per record, tab-separated fields:
   CTRO\tpmlbownhex\tparamguidhex\tcurvguidhex
       (pass 7 tail section: raw modulator/controller graph records,
       sorted by GUID key; the runtime resolves attachment)
+  GBUSNEST\tgbusownhex\tnestedhex (pass 8: GBUS own -> parent guid;
+      events resolve GBUS-owned PROP entries by matching the nested
+      MBUS guid against EVTB slot 4)
 
 descflags are the FMOD-visible FMOD_STUDIO_PARAMETER_DESCRIPTION flags
 the oracle reports (0 for game params, 3 = READONLY|AUTOMATIC for the
@@ -350,6 +353,7 @@ def collect_raw(banks, r, lines, stats):
             add('strguid', (g.hex(),), 'STRGUID\t%s\t%s' % (g.hex(), p))
     stats['strguids'] = len(seen_str)
     befb_bus = {}
+    gbus_nest = {}  # GBUS own -> nested (parent) guid (pass 8)
     for path in banks:
         data = open(path, 'rb').read()
         bank = fsb5lib.parse_fev(data)
@@ -361,6 +365,8 @@ def collect_raw(banks, r, lines, stats):
                 sb = chunks.parse_gbsb(ch[sbk][0])
                 bus = chunks.parse_bus(ch[b'BUS '][0])
                 own = sb['own_guid']
+                if sec == 'LISTGBSS' and own not in gbus_nest:
+                    gbus_nest[own] = sb['nested_guid']
                 for arr in (bus['a1'], bus['a2'], bus['a3']):
                     for bg in arr:
                         if bg in r.befb_by_guid and bg not in befb_bus:
@@ -388,7 +394,10 @@ def collect_raw(banks, r, lines, stats):
             add('befb', (bg.hex(),), 'BEFBUS\t%s\t%d\t%s' % (
                 bg.hex(), r.befb_by_guid[bg][0], buspath))
             stats['befbs'] += 1
-    for kind in ('modb', 'prop', 'ctrl', 'curv', 'map', 'sefb', 'snab', 'ctro', 'strguid', 'befb'):
+    for own, nested in sorted(gbus_nest.items()):
+        add('gbusnest', (own.hex(),), 'GBUSNEST\t%s\t%s' % (own.hex(), nested.hex()))
+        stats['gbusnests'] += 1
+    for kind in ('modb', 'prop', 'ctrl', 'curv', 'map', 'sefb', 'snab', 'ctro', 'strguid', 'befb', 'gbusnest'):
         for _key, line in sorted(recs[kind], key=lambda kv: kv[0]):
             lines.append(line)
 

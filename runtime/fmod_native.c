@@ -180,6 +180,7 @@ typedef struct {
 typedef struct { unsigned char guid[16]; unsigned char param[16]; } CtroRecR;
 typedef struct { unsigned char guid[16]; char *path; } StrGuidR;
 typedef struct { unsigned char guid[16]; unsigned int type; char *bus_path; } BefbBusR;
+typedef struct { unsigned char gbus[16], nested[16]; } GbusNestR; /* GBUS own -> parent (pass 8) */
 
 static MapRecR *MAPS; static int NMAPS;
 static CurvRecR *CURVS; static int NCURVS;
@@ -191,6 +192,7 @@ static SnabRecR *SNABS; static int NSNABS;
 static CtroRecR *CTROS; static int NCTROS;
 static StrGuidR *STRGUIDS; static int NSTRGUIDS;
 static BefbBusR *BEFBBUS; static int NBEFBBUS;
+static GbusNestR *GBUSNESTS; static int NGBUSNESTS;
 static int MOD_RESOLVED;
 
 /* AHDSR definition (MODB type 0 resolved through its PROP entry). */
@@ -742,6 +744,13 @@ static void table_parse_stream(FILE *f) {
             parse_guid_hex(fld[1], b->guid);
             b->type = (unsigned int)strtoul(fld[2], NULL, 0);
             b->bus_path = xstrdup(fld[3]);
+        } else if (!strcmp(fld[0], "GBUSNEST") && nf >= 3) {
+            static int capgn = 0;
+            if (NGBUSNESTS >= capgn) { capgn = capgn ? capgn * 2 : 256; GBUSNESTS = realloc(GBUSNESTS, capgn * sizeof *GBUSNESTS); }
+            GbusNestR *g = &GBUSNESTS[NGBUSNESTS++];
+            memset(g, 0, sizeof *g);
+            parse_guid_hex(fld[1], g->gbus);
+            parse_guid_hex(fld[2], g->nested);
         } else if ((!strcmp(fld[0], "USERPROPF") || !strcmp(fld[0], "USERPROPS")) && nf >= 4) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -906,6 +915,16 @@ static int guid_seen(unsigned char (*seen)[16], int n, const unsigned char g[16]
     return 0;
 }
 
+/* Pass 8: an event's bus-side PROP entries live on its slot-4 MBUS and on
+ * GBUSes nested under that MBUS (per-event group buses; the 10 GBUS-owned
+ * type-0 AHDSRs belong to loop events this way - teleport_loop et al.). */
+static int owner_is_event_bus(const unsigned char owner[16], EventRec *r) {
+    if (!memcmp(owner, r->mbus_guid, 16)) return 1;
+    for (int i = 0; i < NGBUSNESTS; i++)
+        if (!memcmp(GBUSNESTS[i].gbus, owner, 16) && !memcmp(GBUSNESTS[i].nested, r->mbus_guid, 16)) return 1;
+    return 0;
+}
+
 static void mod_resolve(void) {
     if (MOD_RESOLVED || !NRECS) return;
     MOD_RESOLVED = 1;
@@ -917,11 +936,12 @@ static void mod_resolve(void) {
         for (int k = 0; k < 16; k++) zero_mb &= !r->mbus_guid[k], zero_sn &= !r->snab_guid[k];
         unsigned char (*seen)[16] = NULL;
         int nseen = 0, capseen = 0;
-        /* MBUS-owned AHDSRs + bus controllers */
+        /* MBUS/GBUS-owned AHDSRs + bus controllers (pass 8: GBUS owners
+         * nested under the slot-4 MBUS resolve here too) */
         if (!zero_mb) {
             for (int pi = 0; pi < NPROPS; pi++) {
                 PropRecR *p = &PROPS[pi];
-                if (memcmp(p->owner, r->mbus_guid, 16)) continue;
+                if (!owner_is_event_bus(p->owner, r)) continue;
                 for (int mi = 0; mi < p->nmodb; mi++) {
                     ModbRecR *m = modb_by_g1(p->modb[mi]);
                     if (!m || m->type != 0 || m->ua != p->key) continue;
