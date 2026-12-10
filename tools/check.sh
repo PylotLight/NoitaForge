@@ -203,6 +203,11 @@ if [ -d "$APP" ]; then
         if [ -f build/engine ] && ! cmp -s build/engine "$APP/Contents/Resources/pipeline/build/engine"; then
             echo "bundle: WARNING the bundled engine differs from build/engine -- repack to sync"
         fi
+        # The same drift class for the runtime sources the wizard builds from: a stale copy once
+        # shipped a binary without the mod watcher, and the GOG route died on it.
+        if ! diff -rq runtime "$APP/Contents/Resources/pipeline/runtime" >/dev/null 2>&1; then
+            echo "bundle: WARNING the bundled runtime sources differ from runtime/ -- repack to sync"
+        fi
     fi
 fi
 

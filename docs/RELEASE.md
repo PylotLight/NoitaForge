@@ -96,6 +96,16 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 - **GOG route verified end to end** (2026-12-10): window picker → vendored
   innoextract → pinned gog check → rebuild from the GOG exe → launch to the mods
   menu; the Steam install stays on disk as a backup dir for restores and A/Bs.
+  The first GOG run exposed a real gap the Steam route masked: the GOG exe treats
+  `FindFirstChangeNotificationW` failing as fatal, and once it succeeded the game's
+  mod watcher waited on the handle with `WaitForMultipleObjects`, which did not
+  exist. The runtime now implements the full event/wait set (CreateEvent/Set/Reset/
+  Pulse, WSO/WMO over event, change-notification and thread handles) and the
+  directory watcher; GOG passes the perfbench benchmark (1800 frames) too.
+- **Audio verified on both routes** (2026-12-10): the native FMOD backend loads and
+  the mix is real sound (recorded via `NOITAFORGE_AUDIO_WAV`, peak ~21% full scale).
+  The runtime now logs `audio: native FMOD backend active` on success, so a silent
+  report is diagnosable from the log alone; the dev tree carries `build/fmod_api`.
 - **2026-12-10:** the whole product is native (wizard, launcher, installer in Swift; the shell is
   workshop-only); the verification gate is green after the port; the snowcave benchmark scenes hold
   a flat 60 fps (PLAN5 Phase 19); PGO measured at -6.8% work_ms on a dev build (PROFILE.md) and
