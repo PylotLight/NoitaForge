@@ -8,7 +8,9 @@ Updated 2026-12-10.
 
 Standing directive: no new sh scripts. All new tooling is native: Swift for user-facing tools and
 harnesses, C for runtime pieces. Legacy scripts are retired by queued item 7, and any item below
-that introduces tooling builds it natively from the start.
+that introduces tooling builds it natively from the start. Commit style: short subjects under 72
+chars, one logical change per commit, from this commit onward; the full standard lands with queued
+item 8.
 
 ## Running
 
@@ -64,6 +66,22 @@ make_dmg.sh and the rest). Swift precedent exists (launcher.swift, wizard.swift,
 Rules: each migration keeps behavior identical, proven by running both and diffing outputs; the
 script is deleted only when its replacement is proven; the user-facing entry point stays equally
 ergonomic (one native command, same verbs); docs and README references update as scripts go away.
+
+### 8. Commit style guide, then gated history cleanup
+The current history is the problem: 252 commits, 185 subjects over 72 chars, 126 over 100, worst
+1,023 chars. Deliverables, in order:
+1. docs/COMMIT_STYLE.md, modeled on the LibreChat history the user pointed at
+   (github.com/LibreChat-AI/LibreChat): emoji + type prefix (feat, fix, test, docs, chore,
+   refactor, perf, build), one title-case sentence as the subject, hard cap around 72 chars, no
+   paragraph subjects; optional body wrapped at 72 chars, bullets for lists; one logical change
+   per commit. No PR numbers; we have no PR workflow.
+2. Enforcement: every commit from here on follows it, including every dispatched agent (add it to
+   the brief template).
+3. History cleanup is analysis-first and gated. The history is public on origin/main and pinned by
+   the v0.1 through v0.1.3 tags, the GitHub releases, and the brew cask. Rewriting changes every
+   SHA and collides with the never-re-tag rule. Produce the rewrite analysis and recommendation
+   (expected: published history stays immutable, the style is enforced going forward); do not
+   force-push or migrate tags without explicit user approval.
 
 ## Done recently
 - Steam save sync implemented and committed (12fd249); live validation is queued item 2.
