@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="https://store.steampowered.com/app/881100/"><img src="https://img.shields.io/badge/Noita_on-Steam-171a21?logo=steam&logoColor=white" alt="Noita on Steam"></a>
-  <a href="https://www.gog.com/en/game/noita"><img src="https://img.shields.io/badge/Noita_on-GOG-754085" alt="Noita on GOG"></a>
+  <a href="https://www.gog.com/en/game/noita"><img src="assets/gog-badge.png" alt="Noita on GOG" height="20"></a>
 </p>
 
 <p align="center">
