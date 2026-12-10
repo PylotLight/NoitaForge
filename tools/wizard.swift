@@ -306,7 +306,10 @@ func installFmod(_ dmg: String) -> Bool {
     }
     let DST = ROOT + "/build/fmod_api"
     if DST.hasPrefix(ROOT + "/") {
-        if run(["/usr/bin/git", "check-ignore", "-q", DST], cwd: ROOT).code != 0 {
+        // The ignore check only means something in a dev checkout, where FMOD's proprietary
+        // dylibs must stay uncommittable; an installed app has no repo to ignore them in.
+        let inRepo = run(["/usr/bin/git", "rev-parse", "--is-inside-work-tree"], cwd: ROOT).code == 0
+        if inRepo && run(["/usr/bin/git", "check-ignore", "-q", DST], cwd: ROOT).code != 0 {
             say("refusing: \(DST) is inside the repo but not gitignored")
             return false
         }
@@ -526,6 +529,52 @@ func firstMatch(_ dir: String, prefix: String, suffix: String) -> String? {
     return files.first { $0.hasPrefix(prefix) && $0.hasSuffix(suffix) }.map { dir + "/" + $0 }
 }
 
+// the tag pattern of the working committed icns: every size covered, duplicates tolerated by the reader
+let ICNS_TAGS: [(String, Int)] = [("ic04", 16), ("ic05", 32), ("ic07", 128), ("ic08", 256),
+                                  ("ic09", 512), ("ic10", 1024), ("ic11", 32), ("ic12", 64),
+                                  ("ic13", 256), ("ic14", 512)]
+
+// iconutil's icns writer rejects valid iconsets on current macOS, so the container is written
+// directly: ten PNG blocks under their type tags
+func makeIcns(_ src: String, _ out: String) -> Bool {
+    let tmp = NSTemporaryDirectory() + "noita-icns-" + UUID().uuidString
+    guard (try? FileManager.default.createDirectory(atPath: tmp, withIntermediateDirectories: true)) != nil else { return false }
+    defer { try? FileManager.default.removeItem(atPath: tmp) }
+    guard let img = NSImage(contentsOfFile: src), let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
+    let side = max(cg.width, cg.height)
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
+                               bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                               colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    // wide logos (the Steam wordmark) are letterboxed onto black, the game's own icon background
+    NSColor.black.setFill()
+    NSRect(x: 0, y: 0, width: side, height: side).fill()
+    let scale = min(Double(side) / Double(cg.width), Double(side) / Double(cg.height))
+    let dw = Double(cg.width) * scale, dh = Double(cg.height) * scale
+    NSImage(cgImage: cg, size: NSSize(width: dw, height: dh))
+        .draw(in: NSRect(x: (Double(side) - dw) / 2, y: (Double(side) - dh) / 2, width: dw, height: dh))
+    NSGraphicsContext.restoreGraphicsState()
+    guard let flat = rep.representation(using: .png, properties: [:]),
+          (try? flat.write(to: URL(fileURLWithPath: tmp + "/src.png"))) != nil else { return false }
+    var body = Data()
+    for (tag, size) in ICNS_TAGS {
+        let p = tmp + "/\(tag).png"
+        guard run(["/usr/bin/sips", "-z", String(size), String(size), tmp + "/src.png", "--out", p]).code == 0,
+              let d = FileManager.default.contents(atPath: p) else { return false }
+        var entry = Data(tag.utf8)
+        var len = UInt32(8 + d.count).bigEndian
+        entry.append(Data(bytes: &len, count: 4))
+        entry.append(d)
+        body.append(entry)
+    }
+    var head = Data("icns".utf8)
+    var total = UInt32(8 + body.count).bigEndian
+    head.append(Data(bytes: &total, count: 4))
+    head.append(body)
+    return (try? head.write(to: URL(fileURLWithPath: out))) != nil
+}
+
 func stepInstall() {
     say("installing Noita.app into ~/Applications")
     progress("install", "running")
@@ -569,11 +618,14 @@ func stepInstall() {
 
     let D = GAME_DIR.isEmpty ? resolveGameDir() : GAME_DIR
     var iconDone = false
+    // the Steam client caches the store wordmark locally; sharper than the 65px icon.bmp in the depot
+    let steamLogo = PINNED_BUILD == "steam"
+        ? HOME + "/Library/Application Support/Steam/appcache/librarycache/881100/logo.png" : ""
     for icon in [firstMatch(D, prefix: "goggame-", suffix: ".ico"),
                  firstMatch(D + "/app", prefix: "goggame-", suffix: ".ico"),
+                 fileExists(steamLogo) ? steamLogo : nil,
                  D + "/data/icon.bmp"].compactMap({ $0 }) {
-        if run(["/usr/bin/sips", "-z", "256", "256", "-s", "format", "icns", icon,
-                "--out", C + "/Resources/Noita.icns"]).code == 0 { iconDone = true }
+        iconDone = makeIcns(icon, C + "/Resources/Noita.icns")
         break
     }
     if !iconDone {
