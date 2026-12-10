@@ -47,6 +47,7 @@ them. Every LuaJIT object lives in the guest heap, so the pointers the guest see
 |---|---|
 | `cpu.h` | `CPU`, guest memory accessors and the x87/SSE/atomic helpers used by generated code |
 | `main.c` | the launcher, `build/noitaforge`: maps `noita.exe` and msvcp120.dll, binds imports, runs DllMain and the entry point |
+| `crash.c`/`crash.h` | guest fault reporter: signal handlers for SIGSEGV/BUS/ILL/FPE write symbolicated reports (guest registers, fault address attributed to guest space, host rip mapped to `F_` symbols) to `~/Library/Logs/noitaforge/`; honest exits feed `rt_crash_hook`; launcher-only |
 | `rt.c`/`rt.h` | memory setup, PE mapping (`rt_map_pe`), function lookup, import binding (thunks, or exports of recompiled modules) and tracing, `guest_call` |
 | `host.h` | `HOST_CDECL`/`HOST_STDCALL`/`HOST` declarations and argument/return helpers for host imports |
 | `heap.c`/`heap.h` | the guest heap allocator |
