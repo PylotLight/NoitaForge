@@ -153,6 +153,51 @@ int main(void) {
     CHECK("PollEvent: queue resumes", SDL("SDL_PollEvent", ev), 1);
     CHECK("  type", rd32(ev), SDL_KEYDOWN);
 
+    // SDL_PollEvent can lag a just-pushed event by a call (the game polls in a loop, so live
+    // delivery is unaffected); drain a few calls per expected scripted event.
+    setenv("NOITAFORGE_KEYS", "0:keydown:D;0:keyup:D;0:key:W", 1);
+    int got = 0;
+    for (int i = 0; i < 8 && !got; i++) got = SDL("SDL_PollEvent", ev);
+    CHECK("scripted keydown D", got, 1);
+    CHECK("  type", rd32(ev), SDL_KEYDOWN);
+    CHECK("  keysym.sym", rd32(ev + G_SDL_KeyboardEvent_keysym + 4), SDLK_d);
+    CHECK("  scancode", rd32(ev + G_SDL_KeyboardEvent_keysym), SDL_SCANCODE_D);
+    got = 0;
+    for (int i = 0; i < 8 && !got; i++) got = SDL("SDL_PollEvent", ev);
+    CHECK("scripted keyup D", got, 1);
+    CHECK("  type", rd32(ev), SDL_KEYUP);
+    CHECK("  keysym.sym", rd32(ev + G_SDL_KeyboardEvent_keysym + 4), SDLK_d);
+    got = 0;
+    for (int i = 0; i < 8 && !got; i++) got = SDL("SDL_PollEvent", ev);
+    CHECK("scripted tap W keydown", got, 1);
+    CHECK("  keysym.sym", rd32(ev + G_SDL_KeyboardEvent_keysym + 4), SDLK_w);
+    CHECK("scripted tap release pending", SDL("SDL_PollEvent", ev), 0);
+    SDL_Delay(150);
+    got = 0;
+    for (int i = 0; i < 8 && !got; i++) got = SDL("SDL_PollEvent", ev);
+    CHECK("scripted tap W keyup", got, 1);
+    CHECK("  type", rd32(ev), SDL_KEYUP);
+    CHECK("  scancode", rd32(ev + G_SDL_KeyboardEvent_keysym), SDL_SCANCODE_W);
+
+    setenv("NOITAFORGE_CLICKS", "0:10,20", 1);
+    got = 0;
+    for (int i = 0; i < 8 && !got; i++) got = SDL("SDL_PollEvent", ev);
+    CHECK("scripted click motion", got, 1);
+    CHECK("  type", rd32(ev), SDL_MOUSEMOTION);
+    CHECK("scripted click press pending", SDL("SDL_PollEvent", ev), 0);
+    SDL_Delay(150);
+    got = 0;
+    for (int i = 0; i < 8 && !got; i++) got = SDL("SDL_PollEvent", ev);
+    CHECK("scripted click press", got, 1);
+    CHECK("  type", rd32(ev), SDL_MOUSEBUTTONDOWN);
+    SDL_Delay(150);
+    got = 0;
+    for (int i = 0; i < 8 && !got; i++) got = SDL("SDL_PollEvent", ev);
+    CHECK("scripted click release", got, 1);
+    CHECK("  type", rd32(ev), SDL_MOUSEBUTTONUP);
+    unsetenv("NOITAFORGE_CLICKS");
+    unsetenv("NOITAFORGE_KEYS");
+
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) == 0) {
         uint32_t m = heap_alloc(G_SDL_DisplayMode_SIZE);
         memset(P(m), 0xcc, G_SDL_DisplayMode_SIZE);  // garbage in, as from an uninitialised local

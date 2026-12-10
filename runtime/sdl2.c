@@ -8,6 +8,7 @@
 #include <os/lock.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -286,69 +287,200 @@ static void event_to_guest(SDL_Event *e, uint32_t g) {
     }
 }
 
-// NOITAFORGE_CLICKS logs its own traffic: what was pushed, and what the game's event loop took
-// back out ("guest polled"). The gate's launcher step greps for the first press line to assert a
-// scripted click was delivered to the game instead of only checking the exit code.
-static int clicks_logged(void) {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("NOITAFORGE_CLICKS");
-        on = e && *e;
+// NOITAFORGE_CLICKS / NOITAFORGE_KEYS log their own traffic: what was pushed, and what the game's
+// event loop took back out ("guest polled"). The gate's launcher step greps for the first press
+// line to assert a scripted click was delivered to the game instead of only checking the exit code.
+static int scripted_logged(void) {
+    static int on;  // rechecked until set, so a late setenv (sdltest) still arms logging
+    if (!on) {
+        const char *c = getenv("NOITAFORGE_CLICKS"), *k = getenv("NOITAFORGE_KEYS");
+        on = (c && *c) || (k && *k);
     }
     return on;
 }
 
-static void scripted_input(void) {
-    static const char *next;
-    static uint32_t t0, up;  // up: when a pending click's release is due
-    if (!t0) {
-        t0 = SDL_GetTicks() | 1;
-        next = getenv("NOITAFORGE_CLICKS");
-        if (clicks_logged()) fprintf(stderr, "[input] scripted clicks armed: '%s'\n", next);
+static void push_scripted(SDL_Event *e) {
+    SDL_PushEvent(e);
+    if (!scripted_logged()) return;
+    switch (e->type) {
+    case SDL_MOUSEMOTION:
+        fprintf(stderr, "[input] push motion (%d,%d) windowID %u\n", e->motion.x, e->motion.y, e->motion.windowID);
+        break;
+    case SDL_MOUSEBUTTONDOWN:
+        fprintf(stderr, "[input] push press (%d,%d) windowID %u%s\n", e->button.x, e->button.y, e->button.windowID,
+                e->button.windowID ? "" : " (no current window)");
+        break;
+    case SDL_MOUSEBUTTONUP:
+        fprintf(stderr, "[input] push release (%d,%d) windowID %u\n", e->button.x, e->button.y, e->button.windowID);
+        break;
+    case SDL_KEYDOWN: case SDL_KEYUP: {
+        const char *name = SDL_GetKeyName(e->key.keysym.sym);
+        fprintf(stderr, "[input] push %s %s (scancode %d, sym %d) windowID %u\n",
+                e->type == SDL_KEYDOWN ? "keydown" : "keyup", name && *name ? name : "?",
+                (int)e->key.keysym.scancode, (int)e->key.keysym.sym, e->key.windowID);
+        break;
     }
-    SDL_Window *w = SDL_GL_GetCurrentWindow();
+    case SDL_QUIT:
+        fprintf(stderr, "[input] push quit\n");
+        break;
+    default:
+        break;
+    }
+}
+
+// Scripted key names resolve to both a scancode and a keycode, so a guest checking either field
+// sees the key. SDL's own name tables cover most names ("A", "Space", "Return", "F1"); the alias
+// pass covers the modifier spellings whose SDL names contain a space or differ ("Left Shift").
+static int resolve_key_name(const char *name, SDL_Keycode *sym, SDL_Scancode *scan) {
+    static const struct { const char *want, *sdl; } aliases[] = {
+        {"LSHIFT", "Left Shift"}, {"RShift", "Right Shift"}, {"L_SHIFT", "Left Shift"}, {"R_SHIFT", "Right Shift"},
+        {"LCTRL", "Left Ctrl"}, {"RCTRL", "Right Ctrl"}, {"L_CONTROL", "Left Ctrl"}, {"R_CONTROL", "Right Ctrl"},
+        {"LALT", "Left Alt"}, {"RALT", "Right Alt"}, {"ENTER", "Return"}, {"ESC", "Escape"},
+    };
+    if (!name || !*name) return 0;
+    const char *probe = name;
+    if (!strncasecmp(probe, "SDLK_", 5)) probe += 5;
+    for (size_t i = 0; i < sizeof aliases / sizeof *aliases; i++)
+        if (!strcasecmp(probe, aliases[i].want)) probe = aliases[i].sdl;
+    SDL_Scancode sc = SDL_GetScancodeFromName(probe);
+    SDL_Keycode kc = SDL_GetKeyFromName(probe);
+    if (sc == SDL_SCANCODE_UNKNOWN) sc = SDL_GetScancodeFromKey(kc);
+    if (!kc) kc = SDL_GetKeyFromScancode(sc);
+    if (!kc && sc == SDL_SCANCODE_UNKNOWN) return 0;
+    *sym = kc, *scan = sc;
+    return 1;
+}
+
+static SDL_Event key_event(Uint32 type, Uint32 windowID, SDL_Keycode sym, SDL_Scancode scan) {
     SDL_Event e = {0};
-    e.button.windowID = w ? SDL_GetWindowID(w) : 0;
-    e.button.button = SDL_BUTTON_LEFT;
-    static int x, y;
-    static uint32_t down;  // when a pending click's press is due (the pointer moves there a few frames earlier)
-    if (down) {
-        if (SDL_GetTicks() < down) return;
-        down = 0;
-        e.type = SDL_MOUSEBUTTONDOWN, e.button.x = x, e.button.y = y, e.button.state = SDL_PRESSED, e.button.clicks = 1;
-        SDL_PushEvent(&e);
-        if (clicks_logged())
-            fprintf(stderr, "[input] push press (%d,%d) windowID %u%s\n", x, y, e.button.windowID,
-                    w ? "" : " (no current window)");
-        up = SDL_GetTicks() + 100;
+    e.key.type = type;
+    e.key.state = type == SDL_KEYDOWN ? SDL_PRESSED : SDL_RELEASED;
+    e.key.repeat = 0;
+    e.key.windowID = windowID;
+    e.key.keysym.scancode = scan;
+    e.key.keysym.sym = sym;
+    e.key.keysym.mod = 0;
+    return e;
+}
+
+// Delayed scripted events, fired one per SDL_PollEvent call, due events before new script
+// entries (the order the click press/release pair always had). `follow` is queued when the
+// event fires (a click's release, 100 ms after its press actually fired).
+typedef struct { uint32_t due; SDL_Event e, follow; int has_follow; } Delayed;
+static Delayed delayed[16];
+static int ndelayed;
+
+static void queue_delayed(const SDL_Event *e, uint32_t due, const SDL_Event *follow) {
+    if (ndelayed == 16) {
+        if (scripted_logged()) fprintf(stderr, "[input] scripted queue full, dropping an event\n");
         return;
     }
-    if (up) {
-        if (SDL_GetTicks() < up) return;
-        up = 0;
-        e.type = SDL_MOUSEBUTTONUP, e.button.x = x, e.button.y = y;
-        SDL_PushEvent(&e);
-        if (clicks_logged()) fprintf(stderr, "[input] push release (%d,%d) windowID %u\n", x, y, e.button.windowID);
+    delayed[ndelayed++] = (Delayed){due, *e, follow ? *follow : (SDL_Event){0}, follow != NULL};
+}
+
+static const char *advance_entry(const char *s) { return strchr(s, ';') ? strchr(s, ';') + 1 : ""; }
+
+// Peek at a script source's next entry without consuming it (the two sources merge by time).
+// The action class must include digits: "20:639,352" is a click, "50:quit" is a quit. Without
+// 0-9 in the class the click actions never parse and only quit ever fires (the delivery gap).
+// ':' and '_' join the class for key actions ("30:key:A", "32:keydown:L_SHIFT") without
+// changing any existing action.
+static int peek_entry(const char *s, double *t, char *action, size_t cap) {
+    (void)cap;
+    return s && *s && sscanf(s, "%lf:%47[A-Za-z0-9_,:]", t, action) == 2;
+}
+
+static void fire_key(const char *name, int mode, Uint32 windowID) {  // mode: 0 tap, 1 down, 2 up
+    SDL_Keycode sym;
+    SDL_Scancode scan;
+    if (!resolve_key_name(name, &sym, &scan)) {
+        if (scripted_logged()) fprintf(stderr, "[input] ignored unknown key '%s'\n", name);
         return;
     }
-    double t;
-    char action[16];
-    // the action class must include digits: "20:639,352" is a click, "50:quit" is a quit. Without
-    // 0-9 in the class the click actions never parse and only quit ever fires (the delivery gap).
-    if (!next || !*next || sscanf(next, "%lf:%15[A-Za-z0-9_,]%*[A-Za-z0-9_,]", &t, action) < 2) return;
-    if (SDL_GetTicks() - t0 < t * 1000) return;
-    next = strchr(next, ';') ? strchr(next, ';') + 1 : "";
+    if (mode == 2) {
+        SDL_Event up = key_event(SDL_KEYUP, windowID, sym, scan);
+        push_scripted(&up);
+        return;
+    }
+    SDL_Event down = key_event(SDL_KEYDOWN, windowID, sym, scan);
+    push_scripted(&down);
+    if (!mode) {  // a tap releases 100 ms later, the same shape as a click
+        SDL_Event up = key_event(SDL_KEYUP, windowID, sym, scan);
+        queue_delayed(&up, SDL_GetTicks() + 100, NULL);
+    }
+}
+
+static void fire_action(char *action, int from_keys, Uint32 windowID) {
     if (strcmp(action, "quit") == 0) {
+        SDL_Event e = {0};
         e.type = SDL_QUIT;
-        SDL_PushEvent(&e);
-        if (clicks_logged()) fprintf(stderr, "[input] push quit\n");
+        push_scripted(&e);
         return;
     }
-    if (sscanf(action, "%d,%d", &x, &y) != 2) return;  // not "x,y": nothing to click
+    const char *kname = NULL;
+    int mode = 0;
+    if (!strncmp(action, "keydown:", 8)) kname = action + 8, mode = 1;
+    else if (!strncmp(action, "keyup:", 6)) kname = action + 6, mode = 2;
+    else if (!strncmp(action, "key:", 4)) kname = action + 4;
+    else if (from_keys) kname = action;  // NOITAFORGE_KEYS entries are bare names
+    if (kname) {
+        char *suffix = strrchr(kname, ':');
+        if (suffix && !strcmp(suffix + 1, "up")) *suffix = 0, mode = 2;
+        else if (suffix && !strcmp(suffix + 1, "down")) *suffix = 0, mode = 1;
+        fire_key(kname, mode, windowID);
+        return;
+    }
+    int x, y;
+    if (sscanf(action, "%d,%d", &x, &y) != 2) {
+        if (scripted_logged()) fprintf(stderr, "[input] ignored scripted action '%s'\n", action);
+        return;  // not "x,y" and not a key action: nothing to do
+    }
+    SDL_Event e = {0};
+    e.button.windowID = windowID;
+    e.button.button = SDL_BUTTON_LEFT;
     e.type = SDL_MOUSEMOTION, e.motion.x = x, e.motion.y = y;
-    SDL_PushEvent(&e);
-    if (clicks_logged()) fprintf(stderr, "[input] push motion (%d,%d) windowID %u\n", x, y, e.button.windowID);
-    down = SDL_GetTicks() + 100;  // some widgets (dialog buttons) only take a press they were hovered before
+    push_scripted(&e);
+    // some widgets (dialog buttons) only take a press they were hovered before: the press
+    // follows the motion by 100 ms, its release by another 100 ms.
+    e.type = SDL_MOUSEBUTTONDOWN, e.button.x = x, e.button.y = y, e.button.state = SDL_PRESSED, e.button.clicks = 1;
+    SDL_Event rel = {0};
+    rel.button.windowID = windowID, rel.button.button = SDL_BUTTON_LEFT;
+    rel.type = SDL_MOUSEBUTTONUP, rel.button.x = x, rel.button.y = y;
+    queue_delayed(&e, SDL_GetTicks() + 100, &rel);
+}
+
+static void scripted_input(void) {
+    static const char *next_clicks, *next_keys;
+    static int clicks_read, keys_read;
+    static uint32_t t0;
+    if (!t0) t0 = SDL_GetTicks() | 1;
+    if (!clicks_read && (next_clicks = getenv("NOITAFORGE_CLICKS")) && *next_clicks) {
+        clicks_read = 1;
+        if (scripted_logged()) fprintf(stderr, "[input] scripted clicks armed: '%s'\n", next_clicks);
+    }
+    if (!keys_read && (next_keys = getenv("NOITAFORGE_KEYS")) && *next_keys) {
+        keys_read = 1;
+        if (scripted_logged()) fprintf(stderr, "[input] scripted keys armed: '%s'\n", next_keys);
+    }
+    if (ndelayed) {
+        if (SDL_GetTicks() < delayed[0].due) return;
+        Delayed d = delayed[0];
+        memmove(delayed, delayed + 1, --ndelayed * sizeof *delayed);
+        push_scripted(&d.e);
+        if (d.has_follow) queue_delayed(&d.follow, SDL_GetTicks() + 100, NULL);
+        return;
+    }
+    double tc = 0, tk = 0;
+    char ac[48], ak[48];
+    int hc = peek_entry(next_clicks, &tc, ac, sizeof ac), hk = peek_entry(next_keys, &tk, ak, sizeof ak);
+    if (!hc && !hk) return;
+    int use_keys = hk && (!hc || tk < tc);  // earlier entry wins; clicks win ties (stable order)
+    double t = use_keys ? tk : tc;
+    if (SDL_GetTicks() - t0 < t * 1000) return;
+    if (use_keys) next_keys = advance_entry(next_keys);
+    else next_clicks = advance_entry(next_clicks);
+    SDL_Window *w = SDL_GL_GetCurrentWindow();
+    fire_action(use_keys ? ak : ac, use_keys, w ? SDL_GetWindowID(w) : 0);
 }
 
 static void trace_window_event(const SDL_Event *e) {
@@ -373,8 +505,13 @@ HOST_CDECL(SDL2, SDL_PollEvent) {  // int SDL_PollEvent(SDL_Event *event)
     }
     int r = SDL_PollEvent(ARG(0) ? &e : NULL);
     if (r && e.type == SDL_WINDOWEVENT && ARG(0) && trace) trace_window_event(&e);
-    if (r && clicks_logged() && (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP ||
-                                 e.type == SDL_MOUSEMOTION || e.type == SDL_QUIT))
+    if (r && scripted_logged() && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)) {
+        const char *name = SDL_GetKeyName(e.key.keysym.sym);
+        fprintf(stderr, "[input] guest polled %s %s (scancode %d, sym %d) windowID %u\n",
+                e.type == SDL_KEYDOWN ? "keydown" : "keyup", name && *name ? name : "?",
+                (int)e.key.keysym.scancode, (int)e.key.keysym.sym, e.key.windowID);
+    } else if (r && scripted_logged() && (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP ||
+                                          e.type == SDL_MOUSEMOTION || e.type == SDL_QUIT))
         fprintf(stderr, "[input] guest polled %s (%d,%d) windowID %u\n",
                 e.type == SDL_QUIT ? "quit" : e.type == SDL_MOUSEMOTION ? "motion"
                                                                         : e.type == SDL_MOUSEBUTTONDOWN ? "press"

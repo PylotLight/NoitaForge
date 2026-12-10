@@ -87,6 +87,15 @@ them. Every LuaJIT object lives in the guest heap, so the pointers the guest see
 `SDL_QUIT`. Events go in with `SDL_PushEvent` (CGEvent posting is blocked without Accessibility);
 they carry the current GL window's id, or 0 when no context is current.
 
+Key actions share the same timeline: `t:key:NAME` is a tap (down, then up 100 ms later, the
+click shape), `t:keydown:NAME` / `t:keyup:NAME` hold and release explicitly (walking, diving),
+and `t:key:NAME:down` / `:up` spell the same holds. `NOITAFORGE_KEYS="t:NAME[:down|:up];..."`
+is a second source with the same grammar (bare names; `key:`/`keydown:`/`keyup:` also accepted),
+merged with the clicks timeline by time (clicks win ties). Names resolve through SDL's key and
+scancode name tables plus shift/ctrl/alt/enter/esc aliases, and events carry both fields, so a
+guest checking either sees the key. With either variable set, key pushes and takes log as
+`[input] push keydown|keyup ...` / `[input] guest polled keydown|keyup ...` beside the click lines.
+
 With the variable set the runtime logs its traffic on stderr: `[input] scripted clicks armed`, one
 `[input] push <motion|press|release|quit>` per event pushed (with the windowID), and
 `[input] guest polled <...>` for every event the game's own event loop takes back out. The gate's
