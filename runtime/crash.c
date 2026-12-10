@@ -15,6 +15,7 @@
 
 #include <dlfcn.h>  // dladdr, Dl_info (macOS declares them here, not in a dladdr.h)
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -287,6 +288,12 @@ static void crash_handler(int sig, siginfo_t *si, void *uc) {
     memset(&dfl, 0, sizeof dfl);
     dfl.sa_handler = SIG_DFL;
     sigaction(sig, &dfl, NULL);
+    // The kernel blocks the caught signal during the handler; without unblocking it here the
+    // re-raise stays pending forever and the _exit below runs instead of dying by signal.
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, sig);
+    pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);
     raise(sig);  // the process still dies by signal; the macOS report still happens
     _exit(128 + sig);
 }
