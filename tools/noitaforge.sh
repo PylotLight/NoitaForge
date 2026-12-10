@@ -31,6 +31,8 @@ MODS
   mod <command>           tools/mod-cli.sh (install|remove|enable|disable|list|save-preset|load-preset)
 STATE
   snapshot <command>      tools/save-snapshot.sh (save|restore|list|delete)
+  cloud <command>         tools/steam-sync.sh (test|sync|pull|list|probe|prune): sync the save
+                         dir through Steam RemoteStorage (app-managed; game must be closed)
   shot [out.png] [delay]  tools/screenshot.sh: grab the game window (default build/window.png)
   determinism <command>   tools/determinism.sh (install|remove|diff|run)
 PACKAGE
@@ -92,6 +94,9 @@ mod)
     ;;
 snapshot)
     "$TOOLS/save-snapshot.sh" "$@"
+    ;;
+cloud)
+    "$TOOLS/steam-sync.sh" "$@"
     ;;
 shot)
     "$TOOLS/screenshot.sh" "$@"

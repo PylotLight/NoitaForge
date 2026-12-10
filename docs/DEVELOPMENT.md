@@ -84,8 +84,26 @@ Steam build imports: user, friends, utils, remote-storage cloud queries, user st
 achievement store is logged) and UGC (Workshop). The overlay is injected by the Steam client, so
 the launcher sets DYLD_INSERT_LIBRARIES to the client's gameoverlayrenderer.dylib for Steam builds
 (NOITAFORGE_OVERLAY=off opts out) and keeps caffeinate beside the game rather than wrapping it:
-caffeinate drops DYLD_* variables. Cloud saves do not work on macOS: the game's Steam cloud config
-defines no macOS sync path, so the client never syncs the native install's saves.
+caffeinate drops DYLD_* variables. The game's own AutoCloud does not work on macOS — its Steam
+cloud config defines no macOS sync path, so the client never syncs the native install's saves.
+
+App-managed cloud sync fills that gap (`tools/steam-sync.sh`, verb `tools/noitaforge.sh cloud`):
+a standalone native helper (tools/steam_sync.c) dlopens the same user-supplied dylib, initializes
+Steamworks for appid 881100 on its own (the SteamAppId/SteamGameId env vars carry the appid; no
+steam_appid.txt needed), and mirrors the save directory through ISteamRemoteStorage. The game and
+runtime/steam.c are never involved. Remote files are named `nf-<percent-encoded save-relative
+path>`; a reserved `nm-files` manifest (rel/size/timestamp per line) is published with every sync,
+because this dylib/client pair cannot enumerate the cloud by name (GetFileNameAndSize never
+returns a name) and GetQuota segfaults in the client — so quota is handled by failing writes and
+`list` reflects the manifest. `sync` is a pull-first merge (downloads before uploads, nothing
+deleted); `pull` restores from the manifest (snapshotted first, like save-snapshot's restore);
+`prune --yes` deletes cloud files whose local save is gone; `probe` point-probes names
+read-only. Sync only while the game is closed — the wrapper refuses otherwise. What does NOT work
+from macOS: Noita's own AutoCloud uploads (names like `Nolla_Games_Noita/save00/...`, from a
+Windows install) exist server-side but are platform-gated — the client logs "Skipping download ...
+to our platform" — and the RemoteStorage API does not surface them (FileExists/FileRead empty).
+Getting those saves onto a Mac means going through a Windows machine once; NoitaForge's own sync
+then carries them from there.
 
 ## Troubleshooting
 

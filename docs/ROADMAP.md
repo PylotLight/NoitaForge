@@ -257,7 +257,8 @@ snapshotted first), `list`, `probe` (read-only name probes), `prune --yes`. Sync
 while the game is closed — the wrapper enforces it. Remote names are `nf-<percent-encoded rel
 path>`, so Noita's own AutoCloud files can never collide.
 
-Findings from the live client (2026-12-10), each settling an open question above:
+Findings from the live client (2026-12-10), each settling the open questions raised when this
+item was queued:
 - Pull-first safety: `sync` plans from local + the cloud manifest, runs the download phase before
   any upload, and never deletes; blind overwrite does not exist. `pull` snapshots first.
 - Auth: standalone (non-game) init works from the app while the game is closed — the env-var
