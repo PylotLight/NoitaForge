@@ -18,6 +18,9 @@ from game banks). One line per record, tab-separated fields:
       cond = id1hex,id2hex,lo,hi (INST tail tag-17 GUID + range pair,
       identified by the parameter's spooky ID) or "-"
   NESTEDCLIP\teventpath\tpos\tlen\ttargetpath\ttargetguidhex
+  NSEG\teventpath\ttargetguidhex\tupper\tlower\tpos_samples\ttempo
+      (nested timeline tempo segments; needed because unnamed internal
+      nested targets like intro/00's have no EVENT/SEG records)
 
 descflags are the FMOD-visible FMOD_STUDIO_PARAMETER_DESCRIPTION flags
 the oracle reports (0 for game params, 3 = READONLY|AUTOMATIC for the
@@ -177,15 +180,30 @@ def main(argv):
                 continue
             if res[0] == 'nested':
                 _k, tg, params = res
-                tpath = r.path_by_guid.get(tg)
-                if depth == 0 and tpath:
+                tpath = r.path_by_guid.get(tg, '')
+                # The nested-beat event GUID FMOD reports is the target
+                # event's EVTB slot-2 (timeline) GUID (oracle intro/00:
+                # ev=3c4b486b-ed69-4181 = guids[2] of the unnamed target,
+                # not its EVTB slot-0 GUID). Emit that as the clip GUID.
+                tg_ev = r.evtb_by_guid.get(tg)
+                nguid = tg_ev['guids'][2] if tg_ev else tg
+                if depth == 0:
                     lines.append('NESTEDCLIP\t%s\t%d\t%d\t%s\t%s' % (
-                        top_path, pos, clip['length'], tpath, tg.hex()))
+                        top_path, pos, clip['length'], tpath, nguid.hex()))
                     stats['nestedclips'] += 1
-                if tg in seen or depth > 4 or not tpath:
+                    # Tempo segments of the nested timeline, keyed by GUID:
+                    # unnamed internal targets (e.g. intro/00's) have no
+                    # EVENT/SEG records of their own in the table.
+                    tinfo0 = r.event_info_by_guid(tg)
+                    if tinfo0 and tinfo0['timeline']:
+                        for (_g, upper, lower, spos, tempo) in tinfo0['timeline']['beats']:
+                            lines.append('NSEG\t%s\t%s\t%d\t%d\t%d\t%r' % (
+                                top_path, nguid.hex(), upper, lower, spos, tempo))
+                            stats['nsegs'] += 1
+                if tg in seen or depth > 4:
                     stats['nested_dropped'] += 1
                     continue
-                tinfo = r.event_info(tpath)
+                tinfo = r.event_info_by_guid(tg)
                 if tinfo is None:
                     stats['nested_dropped'] += 1
                     continue

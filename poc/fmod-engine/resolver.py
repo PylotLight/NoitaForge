@@ -125,7 +125,18 @@ class Resolver:
     def event_info(self, path):
         """Resolve one event path to its parameter sheet, clips and length."""
         eg = self.event_guid(path)
-        if eg is None or eg not in self.evtb_by_guid:
+        if eg is None:
+            return None
+        return self._event_info_guid(eg, path)
+
+    def event_info_by_guid(self, eg):
+        """Same as event_info but for unnamed internal events (EVTB bodies
+        with no strings.bank path, e.g. EVIT nested targets): path is
+        None and snapshot classification is False."""
+        return self._event_info_guid(eg, None)
+
+    def _event_info_guid(self, eg, path):
+        if eg not in self.evtb_by_guid:
             return None
         e = self.evtb_by_guid[eg]
         params = []
@@ -180,7 +191,7 @@ class Resolver:
                         min_dist, max_dist = fx[1][12], fx[1][13]
         return {
             'path': path, 'guid': eg, 'evtb': e, 'timeline': tl,
-            'snapshot': path.startswith('snapshot:/'),
+            'snapshot': bool(path) and path.startswith('snapshot:/'),
             'length_ms': length_ms, 'params': params, 'clips': clips,
             'min_dist': min_dist, 'max_dist': max_dist,
         }
