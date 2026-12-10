@@ -50,8 +50,11 @@ scripted clicks do not leave the menu on the host-GL build; click delivery goes 
 (feat/engine-fixes). Pass 2 done (8 commits, pushed): TRNB 541 and CTRL/CURV 2,418 byte-exact,
 BEFB type 27 = FMOD DSP PAN, bus handles cached (99.7% of FMOD traffic absorbed, fmodtest 50/50),
 resolver 100% params/snapshots and 99.19% lengths vs oracle, beat engine exact at 90-122 BPM.
-Pass 3 ranked: BUS parser (min/max distance), MODB modulators, TLNB a1/a2 split, the 8 length
-misses, native backend wiring; scenario corpus still behind the click-delivery lane.
+Pass 3 done (6 commits, pushed): resolver 100% on params, lengths, snapshots and min/max
+(987/987; min/max from the slot-4 MBUS PAN last-wins rule), MODB 956/956 byte-exact, beat engine
+C prototype exact against 84 callbacks, setter discipline at the FmodApi boundary (fmodtest 50/50).
+Pass 4 ranked: parameter-hash function, playback-timeline bodies (TLNB a1/a2), MODB application,
+EVTB slot 3, native backend skeleton; scenario corpus still behind the click-delivery lane.
 
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
