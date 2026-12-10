@@ -101,6 +101,9 @@ over the VM hook) next.
 ### 4. GUI app expansion
 Grow the setup/management app around the new tools as they land: cloud sync controls, save
 manager, audio backend switch, later a bench view. Native SwiftUI, matching the existing app.
+Status 2026-12-11: backend switch landed (Backends card in the setup window, settings file,
+launcher export; graphics toggle verified end-to-end metal vs gl; audio native option gated
+until the merge). Cloud sync controls, save manager and bench view still queued.
 
 ### 5. Perf bench runner with stored evals
 Build on runtime/bench.c: run benchmarks, store every run (version, date, machine), and diff

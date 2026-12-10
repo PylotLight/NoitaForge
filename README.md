@@ -92,10 +92,12 @@ gate. Layout, the Python parity reference, environment variables and the release
 
 ### Metal backend (experimental POC)
 
-An experimental Metal rendering backend lives on the `poc/metal` branch: opt in with
-`NOITAFORGE_GL=metal` from a source build. Main stays on the tested host GL path and the default
-behaviour there is unchanged. The POC is work in progress with known visual defects; the current
-status and the full defect ledger are in [docs/METAL-POC.md](docs/METAL-POC.md).
+An experimental Metal rendering backend lives on the `poc/metal` branch. The setup app's Backends
+card picks it (or set `NOITAFORGE_GL=metal` / the `~/Library/Application Support/noitaforge/settings`
+file): `metal` for the experimental backend, `gl` for the tested host path; the default stays host
+GL. Audio has the parallel picker; the native option unlocks when the native backend merges,
+until then FMOD stays the library path. The POC is work in progress with known visual defects; the
+current status and the full defect ledger are in [docs/METAL-POC.md](docs/METAL-POC.md).
 
 ## License
 
