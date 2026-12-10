@@ -247,6 +247,47 @@ def parse_ctro(body):
     return out
 
 
+def parse_befb(body):
+    """BEFB body (21 bytes in all Noita banks): GUID, u32 effect type,
+    u8 flag. DLL reader 0x10083950."""
+    own, o = guid16(body, 0)
+    etype, o = u32(body, o)
+    flag = body[o]
+    o += 1
+    if o != len(body):
+        raise ValueError('BEFB misaligned: consumed %d of %d' % (o, len(body)))
+    return {'own_guid': own, 'effect_type': etype, 'flag': flag}
+
+
+def parse_pmef(body):
+    """PMEF body (DLL reader in BEFF handler at 0x10083950): u32 count,
+    typed entries {u32 type; 0:f32, 1:u32, 2:u8, 3:string}, trailing u8."""
+    o = 0
+    count, o = u32(body, o)
+    out = []
+    for _ in range(count):
+        t, o = u32(body, o)
+        if t == 0:
+            v, o = f32(body, o)
+        elif t == 1:
+            v, o = u32(body, o)
+        elif t == 2:
+            v = body[o]
+            o += 1
+        elif t == 3:
+            w, o = events.read_varint(body, o)
+            v = body[o:o + w]
+            o += w
+        else:
+            raise ValueError('bad PMEF entry type %d at %d' % (t, o))
+        out.append((t, v))
+    tail = body[o]
+    o += 1
+    if o != len(body):
+        raise ValueError('PMEF misaligned: consumed %d of %d' % (o, len(body)))
+    return {'entries': out, 'tail_u8': tail}
+
+
 def _lists(data, bank, section, list_type):
     """Yield (offset, {fourcc: [body,...]}) for LIST<list_type> items."""
     for p0, sz0 in bank['sections'].get(section, []):
@@ -288,8 +329,12 @@ def cmd_check(args):
         for _, ch in _lists(data, bank, 'LISTPMLS', b'PMLO'):
             note('PMLB', path, lambda ch=ch: parse_pmlb(ch[b'PMLB'][0]))
             note('CTRO', path, lambda ch=ch: parse_ctro(ch[b'CTRO'][0]))
+        for _, ch in _lists(data, bank, 'LISTBEFX', b'BEFF'):
+            note('BEFB', path, lambda ch=ch: parse_befb(ch[b'BEFB'][0]))
+            if b'PMEF' in ch:
+                note('PMEF', path, lambda ch=ch: parse_pmef(ch[b'PMEF'][0]))
     for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB',
-                 'PMLB', 'CTRO'):
+                 'PMLB', 'CTRO', 'BEFB', 'PMEF'):
         print('%-10s ok=%-6d err=%d' % (kind, stats[(kind, 'ok')],
                                         stats[(kind, 'err')]))
     for b in bad:
