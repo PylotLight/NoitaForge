@@ -526,3 +526,191 @@ are timeline milliseconds regardless.
 7. Live trace corpus scenarios 2-5 remain blocked on the separate
    click-delivery lane (deferred per brief); the menu corpus and its
    bus counts above stand as scenario 1.
+
+## Pass 3 (2026-12-11, poc/audio)
+
+Tools landed: GBSB/MBSB/RBSB/IBSB, BUS, MODB, PROP, SPIB and PLST parsers
+in `poc/fmod-engine/chunks.py` (check now also validates 3,528 *SB, 3,528
+BUS, 1,431 PROP, 956 MODB, 16 SPIB and 837 PLST, zero errors on top of the
+pass-1/2 census); MBUS-PAN min/max distance and TRNB track-end lengths in
+`poc/fmod-engine/resolver.py` (oracle check: params, lengths, snapshots
+and min/max all 987/987, 100.00%); a C beat-timeline engine in
+`poc/fmod-engine/beatengine.c` (exact against all nine oracle captures);
+and bus volume/pause state with unchanged-value early-out in the stub
+backend (`runtime/fmod_stub.c`, fmodtest 50/50). The pass-2 `dist_probe2`
+was rerun first and found hung: it read a u32 at BUS offset 20 as an
+effect count, which is garbage for most buses, and looped over it (the
+stale pass-2 instance was still burning a core). Both were killed; the
+probe's slot hypothesis (EVTB slots 3/4 into GBUS) was also wrong - see
+the MBUS chain below.
+
+### 1. BUS parser and min/max distance closed (987/987)
+
+GBUS handler cluster-1 at 0x10083de3: expect GBSB, GUID, nested bounded
+block (0x10085460: bound, GUID, u32, u32), end; expect 'BUS ' at
+0x10083e71: u8 flag (0x100895f0), u32 enum (0x100977a0 = direct u32 at
+fmt>=0x3b; values 2 x1,949 and 3 x563 over GBUS+MBUS), GUID array a1
+(0x1008c170), GUID array a2, bounded float pair (sub-reader 0x10084760:
+u16 bound, two f32, seek start+bound), GUID array a3 (0x1008c950,
+fmt>=0x6c; always empty in Noita, 0/2,512), two gated u32s
+(0x1008e340 @0x42: first is 0x7fffffff in all 2,512, second is 2 in
+2,491 and 0 in 21), two u32 arrays (0x1008abd0, elements read as single
+u32s at 0x1008acb7; values only 2 and 3), gated u32 @0x6f (0xffffffff
+in all 2,512). The float pair is dB-shaped: first float steps by 0.5
+from -80 (x84) to +10 with 0.0 the mode of the 1,213 (0,0) pairs,
+second float is 0.0 except 65 buses with -1.8. *SB bodies are 42 bytes
+in all 3,528 across LISTGBSS (1,482), LISTMBSS (1,030), LISTIBSS
+(1,008) and LISTRBSS (8); MBSB nested GUIDs are all zero (1,030/1,030).
+BUS bodies parse byte-exact for all four bus sections.
+
+Correction to pass 2: EVTB slot 4 is the event's MBUS header GUID
+(MBSB), present for 1,029/1,029 events (1,009 distinct MBUS). EVTB
+bus_guids are GBUS (group bus) GUIDs and are not on the min/max path.
+The min/max rule: walk the slot-4 MBUS BUS arrays a1 -> a2 -> a3 and
+take the last PAN effect (BEFB type 27), PMEF indices 12/13 =
+FMOD_DSP_PAN_3D_MIN/MAX_DISTANCE (header order verified in
+build/fmod_api/inc/fmod_dsp_effects.h); no PAN means oracle (0,0).
+Evidence: 792 events have exactly one PAN, 172 have none (all oracle
+(0,0)), and exactly two events have two PANs in a1 - materials/lava
+(95/550 then 35/10000) and materials/magical (95/400 then 35/10000) -
+and the oracle reports the second in both, hence last-wins. Result:
+min/max exact 987/987 (100.00%) with 1e-5 relative tolerance (float32
+PMEF values such as 6.400000095 vs the oracle's printed 6.4).
+
+### 2. MODB modulators (956 byte-exact)
+
+Reader 0x1008a4e0 (cluster 2; called from the MODU handler at
+0x100877b0 with the 'MODB' fourcc): u16 bound, GUID g1, GUID g2, u32 ua,
+u32 type, gated u32 uc (fmt>=0x55), seek to start+bound where the bound
+covers the 44 fixed bytes after it, then a switch on type with jump
+table at 0x1008a7d4 = [0x1008a61b, 0x1008a632, 0x1008a6bd, 0x1008a6d4]:
+type 0 calls sub-reader 0x10086630 (10 floats + gated float via
+0x1008e480 @0x74 = 44 bytes, body 90); type 1 reads one float (4 bytes,
+body 50); type 2 calls 0x10086ee0 (5 floats + gated bool via 0x1008e620
+@0x7d, 21 bytes, unobserved in Noita); type 3 reads u32, u32, 4 floats
+(24 bytes, unobserved). Census: type 1 x829, type 0 x127, no other
+types. g2 is the target object: an instrument GUID in 822 bodies, an
+MBUS GUID in 116, unresolved in 18 (g1 resolves in none of the
+instrument/bus/effect/PRMB/CTRL sets, consistent with it being the
+MODB's own GUID by the first-field convention). ua takes small
+property-style values {0:163, 1:697, 3:5, 5:15, 6:15, 7:15, 11:46} -
+the same index space as CTRL property indices - and uc is 0 in 793
+and 1 in 163 (counts match ua=0 exactly; correlation untested). The
+MODU PRPS list is always empty (956/956, size 4); PROP bodies occur
+only in bus PRPS lists. PROP (reader 0x100852d0): u32 key, u16, u16,
+GUID, two GUID arrays (0x1008c050/0x1008c5f0); 1,431 bodies byte-exact
+across the bus sections. Modulator *application* semantics (which
+float set is AHDSR vs LFO etc.) were not read this pass; the playback
+consumers are a pass-4 item.
+
+### 3. TLNB a1/a2 split, SPIB and remaining sections
+
+SPIB is parsed (reader 0x10085cb0): GUID, u32, u32, float pair
+(0x10081f70), gated u32 @0x39, gated f32 @0x5e, enum pair (0x100820e0,
+fmt>=0x85) = 48 bytes, 16/16 exact (the fmt<0x68 branch reads two
+legacy floats into stack slots and is skipped at fmt 135). PLST is
+parsed (reader 0x10084fa0): u32 (validated <=4), u32 (<=2), bounded
+array of {GUID, f32} 20-byte items; 837/837 exact (821 MUIT + 16 SPIT).
+All 16 scatterers sit in TLNB a1, never a2.
+
+The three pass-2 sites resolve to log-string pushes (filename
+0x100f3bf8) inside playback-timeline functions: 0x100c792d (line
+0x224), 0x100c90ac (line 0xbb3) inside the function at ~0x100c8fb7
+which iterates the playback object's list at [obj+0xc0]+0x20, and
+0x100ccecb (line 0x3c7) in the schedule helper at 0x100cce80, which
+looks an instrument up by GUID (0x100b5d10) in that [obj+0xc0] list and
+computes its start from the definition. Reading the full bodies of
+those three functions to pin a1-vs-a2 was not completed; the split
+stays unresolved. Data patterns (per distinct timeline GUID: 543 a1
+and 856 a2 entries here vs pass 2's per-bank-body 548/867): a1 is
+MUIT-heavy (401), holds all EVIT (12) and all SPIB (16, unresolved by
+the resolver's instrument table), position 0 in 503/543, INST enum
+always 0; a2 is WAIT-heavy (599), position 0 in 526/856, INST enum =
+2 in 30, nested enum = 3 in 295 (vs 40 in a1). The 24 nonzero-position a1 entries are all MUIT movement loops
+on musical positions, so position does not split the arrays either.
+Both arrays are consumed by the resolver and that uniform treatment
+is already validated by 987/987 lengths.
+
+Section census for the remaining unparsed LIST sections: LISTCMDS,
+LISTPRIS, LISTEFIS, LISTSLNS, LISTLWVS, LISTPEFX and LISTVCAS contain
+no items in any of the 25 banks. LISTSEFX holds 238 SEFF items,
+LISTSNAS 21 SNAP items, LISTSCFX 2 SCEF and LISTMPGS 124 MAP entries -
+all unparsed, ranked for pass 4 (SEFF first by count).
+
+### 4. Length misses closed (987/987)
+
+Open TRNB tracks carry the segment end in samples in both u32s
+(u_a == u_b, gated = 2, empty tail); parameter-gated tracks carry 0.
+Event length is trunc(max(clip ends, track u_b ends) * 1000 / 48000).
+That one rule closes all eight pass-2 misses: the five 1000 ms events
+(fire_wood family, music_reverb) have a single open track ending at
+48000 samples; wizardcave/00's open track ends at 5,063,040 =
+105480 ms; temple/enter's at 7,200,000 = 150000 ms (its one MUIT clip
+ends earlier at 118050 ms); credits/00's at 4,352,000 = 90666 ms (its
+clips end at 78688 ms). Explosions (no clips, no tracks) stay 0.
+
+### 5. Hash pairs and the CTRL anomaly
+
+EVTB param_hash_pairs are consistent per parameter GUID (48 distinct
+pairs over 2,177 sheets, zero params with two pairs), and EVIB's u32
+parameter field is the same kind of ID (consistent per parameter GUID
+over 11 distinct parameters, tested clean). Two different PRMB
+parameters both named "size" (parameter:/size and
+parameter:/explosion/size) carry different IDs, so the ID is per
+parameter object, not per leaf name - consistent with a hash of the
+full path or of the GUID. The full battery tested (crc32, fnv1/fnv1a
+32 and 64 split halves, djb2 32/64, sdbm, jenkins, murmur3-32 seeds
+0/42, murmur3-x64-128 halves, md5/sha1 word splits) over name, full
+path, path without prefix, GUID bytes and GUID string found no match
+for either the EVIB singles or the EVTB pairs, and a byte search of
+fmodstudio.dll finds none of the standard hash constants or a CRC
+table, so the function is FMOD-internal. Lookup entry points for a
+pass-4 read: System::getParameterByName 0x10071d10 and
+getParameterByID 0x10071b10, inner helpers 0x10069610 and 0x100d3940.
+The native engine does not need synthesis to play banks (pairs are
+read from EVTB); it needs it only for by-name runtime parameter sets.
+
+The two anomalous CTRL property indices are explained: both bodies in
+music.bank carry 604729004 = 0x240b6eac, which is exactly the EVIB
+parameter hash for `energy` (parameter:/energy). Their targets are
+instruments (in inst_by_guid), and their CURV knots are timeline
+sample positions (first knots 182119 and 0, with positions up to
+~2M samples), i.e. these CTRLs animate an instrument property over
+timeline position and address it by parameter hash instead of the
+small DSP-property index space (0/1/3/4/22/1000+) used elsewhere.
+
+### 6. Beat engine C port and setter discipline
+
+`poc/fmod-engine/beatengine.c` ports beatengine.py's semantics to C
+(segments sorted by position reset bar/beat, beats every
+48000*60/tempo samples as truncated ms, markers before beats, array
+order preserved). Verified exact against all nine oracle captures
+(84 callbacks: loading00, coalmine/03, potion_mimics/01, menu/main,
+the three _long captures, credits/02, credits/03) via a text harness
+feeding TLNB tempo/marker arrays on stdin. The stub backend
+(`runtime/fmod_stub.c`) now stores bus volume/paused and master
+channel-group volume as fields with unchanged-value early-out,
+implementing pass 2 §4's obligation at the FmodApi boundary
+(Studio_Bus_SetVolume/SetPaused hooks in runtime/fmod.h); fmodtest
+passes 50/50 with the change. There is still no native playback
+backend to wire these into - the C beat engine and the resolver are
+the prototype pieces it will be built from.
+
+## Ranked next steps for pass 4
+
+1. Identify the parameter-hash function (entry points in §5 above).
+   Needed for by-name parameter sets in the native backend; bank
+   playback itself reads IDs from EVTB and does not block on it.
+2. Read the three playback-timeline functions around the §3 sites to
+   pin the TLNB a1/a2 semantic split, and parse the remaining
+   populated sections: SEFF (238), SNAP (21), MAP (124), SCEF (2).
+3. Read MODB modulator application in the playback code (type-0
+   float sets especially) so CTRL/CURV/MODB evaluation can be
+   specified for the native engine; parsers are byte-exact now.
+4. Identify EVTB slot 3 (not an MBUS header, not a GBUS nested GUID,
+   not an instrument/BEFB GUID or a strings path in the cross-tab
+   run) - raw-occurrence search as pass 2 did for slot 4 is the
+   cheap start.
+5. Build the native-backend skeleton (FmodApi subset over the
+   resolver graph + beatengine.c + setter discipline), then the
+   live corpus when the click-delivery lane lands.
