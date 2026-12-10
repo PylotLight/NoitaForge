@@ -113,10 +113,12 @@ target fbo296 now holds content (RGB nz 0.50-0.67); re-check any residual glow s
 GL reference before fully closing. (a)/(f) REOPENED (owner retraction 2026-12-11): the addendum-16 environmental verdict and the
 Finder-occluder story were wrong - Finder had no relevance, and the user sees the flicker in
 normal use; their 120fps recording and eyes are ground truth. The clean-desk nulls and the churn
-correlation were misattribution. A per-present round is live: every-present dumps instead of
-sampled, the star-flip desync pattern as template, and the user's session shape (started-once
-save with Continue, longer sessions, in-world HUD). The addendum-16 config audit stands as data
-but is not a verdict. (e) closed game-side (addendum 16): a full-draw census (NOITAFORGE_DTRACE) over a
+correlation were misattribution. A per-present round ran (every-present dumps, star-flip template,
+user session shape) and did not reproduce locally in either shape. Resolution: the owner reports
+the flicker gone on the latest Metal build (user-confirmed 2026-12-11), so it is treated as
+resolved-for-now, NOT root-caused; the per-present census protocol (NOITAFORGE_FLKCEN=1 paired
+with a recording) is ready if it returns. The addendum-16 config audit stands as data but is not
+a verdict. (e) closed game-side (addendum 16): a full-draw census (NOITAFORGE_DTRACE) over a
 surviving fresh-new-game transition shows zero DrawElements and zero POINTS batches in the
 transition window - the game issues no particle draws there, so nothing is droppable by the
 backend.
