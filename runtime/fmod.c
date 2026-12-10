@@ -1,5 +1,7 @@
 #include <dlfcn.h>
 #include <limits.h>
+#include <stdarg.h>
+#include <time.h>
 #include <mach-o/dyld.h>
 #include <os/lock.h>
 #include <stdbool.h>
@@ -24,7 +26,7 @@ enum { HOST_STACK = 64 << 20 };  // as thread.c: recompiled code keeps its C fra
 
 static const FmodApi *F;
 
-typedef struct { void *host; uint32_t handle, user, cb, mask, next_free; } Entry;
+typedef struct { void *host; uint32_t handle, user, cb, mask, next_free; char path[160]; } Entry;
 static Entry *TAB;
 static uint32_t NEXT_SLOT = 1, FREE_SLOT;
 static os_unfair_lock LOCK = OS_UNFAIR_LOCK_INIT;
@@ -129,8 +131,10 @@ static const char *load_native(void) {
 #undef FMOD_API_SYM
     return NULL;
 }
+static void trace_open(void);
 static void select_backend(void) {
     if (F) return;
+    trace_open();
     const char *mode = getenv("NOITAFORGE_AUDIO");
     if (mode && strcmp(mode, "stub") && strcmp(mode, "fmod")) {
         fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=%s: expected fmod or stub\n", mode);
@@ -165,11 +169,65 @@ static uint32_t stack_copy(CPU *c, const void *p, uint32_t n) {  // below esp, 1
     return c->esp;
 }
 
+// Optional session trace for the native-audio corpus: NOITAFORGE_AUDIO_TRACE
+// names a file (or "-" for stderr) receiving one line per FMOD call and
+// timeline callback. Off entirely when unset.
+static FILE *TRACEF;
+static os_unfair_lock TRACE_LOCK = OS_UNFAIR_LOCK_INIT;
+static void trace_open(void) {
+    const char *p = getenv("NOITAFORGE_AUDIO_TRACE");
+    if (p && !TRACEF) TRACEF = !strcmp(p, "-") ? stderr : fopen(p, "a");
+}
+static void tracef(const char *fmt, ...) {
+    if (!TRACEF) return;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    os_unfair_lock_lock(&TRACE_LOCK);
+    fprintf(TRACEF, "t=%lld.%03lld ", (long long)ts.tv_sec, (long long)(ts.tv_nsec / 1000000));
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(TRACEF, fmt, ap);
+    va_end(ap);
+    fputc('\n', TRACEF);
+    fflush(TRACEF);
+    os_unfair_lock_unlock(&TRACE_LOCK);
+}
+static const char *desc_path(void *desc) {
+    static _Thread_local char buf[256];
+    int n = 0;
+    buf[0] = 0;
+    if (desc && F) F->Studio_EventDescription_GetPath(desc, buf, sizeof buf, &n);
+    return buf[0] ? buf : "?";
+}
+static const char *inst_path(uint32_t h) {
+    Entry *e = entry(h, K_INSTANCE);
+    return e && e->path[0] ? e->path : "?";
+}
+
 static FMOD_RESULT event_callback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE *ev, void *params) {
     void *u = NULL;
     F->Studio_EventInstance_GetUserData(ev, &u);
     uint32_t h = (uint32_t)(uintptr_t)u;
     Entry *e = entry(h, K_INSTANCE);
+    if (TRACEF) {
+        const char *p = e && e->path[0] ? e->path : "?";
+        if (params && type == FM_EVENT_CALLBACK_TIMELINE_BEAT) {
+            const int *b = params;
+            float tempo;
+            memcpy(&tempo, params + 12, 4);
+            tracef("cb_beat %s handle=%#x bar=%d beat=%d pos=%d tempo=%g sig=%d/%d", p, h, b[0], b[1], b[2], tempo, b[4], b[5]);
+        } else if (params && type == FM_EVENT_CALLBACK_TIMELINE_MARKER) {
+            const FMOD_STUDIO_TIMELINE_MARKER_PROPERTIES *m = params;
+            tracef("cb_marker %s handle=%#x name=%s pos=%d", p, h, m->name ? m->name : "?", m->position);
+        } else if (params && type == FM_EVENT_CALLBACK_NESTED_TIMELINE_BEAT) {
+            const int *b = (const int *)((const char *)params + 16);
+            float tempo;
+            memcpy(&tempo, (const char *)params + 28, 4);
+            tracef("cb_nested_beat %s handle=%#x bar=%d beat=%d pos=%d tempo=%g sig=%d/%d", p, h, b[0], b[1], b[2], tempo, b[4], b[5]);
+        } else {
+            tracef("cb_type=%#x %s handle=%#x", type, p, h);
+        }
+    }
     FMOD_RESULT r = FM_OK;
     if (e && e->cb && e->mask & type) {
         CPU *c = callback_cpu();
@@ -231,6 +289,7 @@ HOST(fmod, setSoftwareChannels, "?setSoftwareChannels@System@FMOD@@QAG?AW4FMOD_R
 }
 HOST(fmod, cc_setVolume, "?setVolume@ChannelControl@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", 8) {  // on the master channel group
     OBJ(FMOD_CHANNELGROUP, K_CHANNELGROUP, 0);
+    tracef("master_setVolume val=%g", ARG_F32(1));
     RET(F->ChannelGroup_SetVolume(o, ARG_F32(1)));
 }
 
@@ -247,7 +306,9 @@ HOST(fmodstudio, sys_initialize, "?initialize@System@Studio@FMOD@@QAG?AW4FMOD_RE
     FMOD_SYSTEM *core = NULL;
     if (wav && F->Studio_System_GetCoreSystem(o, &core) == FM_OK && F->System_SetOutput(core, FM_OUTPUTTYPE_WAVWRITER) == FM_OK)
         extra = (void *)wav;
-    RET(F->Studio_System_Initialize(o, (int32_t)ARG(1), ARG(2), ARG(3), extra));
+    FMOD_RESULT r = F->Studio_System_Initialize(o, (int32_t)ARG(1), ARG(2), ARG(3), extra);
+    tracef("sys_initialize channels=%d flags=%#x coreflags=%#x -> %d", (int32_t)ARG(1), ARG(2), ARG(3), r);
+    RET(r);
 }
 HOST(fmodstudio, sys_release, "?release@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
     OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
@@ -270,12 +331,14 @@ HOST(fmodstudio, getBus, "?getBus@System@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAP
     OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
     FMOD_STUDIO_BUS *b = NULL;
     FMOD_RESULT r = F->Studio_System_GetBus(o, ARG_STR(1), &b);
+    tracef("getBus %s -> %d", ARG_STR(1), r);
     out32(ARG(2), wrap(K_BUS, b)), RET(r);
 }
 HOST(fmodstudio, getEvent, "?getEvent@System@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAPAVEventDescription@23@@Z", 12) {
     OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
     FMOD_STUDIO_EVENTDESCRIPTION *d = NULL;
     FMOD_RESULT r = F->Studio_System_GetEvent(o, ARG_STR(1), &d);
+    tracef("getEvent %s -> %d", ARG_STR(1), r);
     out32(ARG(2), wrap(K_DESC, d)), RET(r);
 }
 HOST(fmodstudio, loadBankFile, "?loadBankFile@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@PBDIPAPAVBank@23@@Z", 16) {
@@ -284,15 +347,21 @@ HOST(fmodstudio, loadBankFile, "?loadBankFile@System@Studio@FMOD@@QAG?AW4FMOD_RE
     if (!ARG(1) || !host_path(ARG_STR(1), path, sizeof path)) { ret_i32(c, 18); return; }  // FMOD_ERR_FILE_NOTFOUND
     FMOD_STUDIO_BANK *b = NULL;
     FMOD_RESULT r = F->Studio_System_LoadBankFile(o, path, ARG(2), &b);
+    tracef("loadBankFile %s flags=%#x -> %d", path, ARG(2), r);
     out32(ARG(3), wrap(K_BANK, b)), RET(r);
 }
 HOST(fmodstudio, sys_setCallback, "?setCallback@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@P6G?AW44@PAUFMOD_STUDIO_SYSTEM@@IPAX1@ZI@Z", 12) {
     OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
     __atomic_store_n(&SYS_CB, ARG(1), __ATOMIC_RELEASE);
+    tracef("sys_setCallback cb=%#x mask=%#x", ARG(1), ARG(2));
     RET(F->Studio_System_SetCallback(o, ARG(1) ? system_callback : NULL, ARG(2)));
 }
 HOST(fmodstudio, setListenerAttributes, "?setListenerAttributes@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@HPBUFMOD_3D_ATTRIBUTES@@PBUFMOD_VECTOR@@@Z", 16) {
     OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
+    if (TRACEF && GP(2)) {
+        const FMOD_3D_ATTRIBUTES *a = GP(2);
+        tracef("setListenerAttributes idx=%d pos=%g,%g,%g", (int32_t)ARG(1), a->position.x, a->position.y, a->position.z);
+    }
     RET(F->Studio_System_SetListenerAttributes(o, (int32_t)ARG(1), GP(2), GP(3)));
 }
 
@@ -317,6 +386,12 @@ HOST(fmodstudio, createInstance, "?createInstance@EventDescription@Studio@FMOD@@
     uint32_t h = 0;
     if (i) {
         h = handle_new(K_INSTANCE, i);
+        Entry *e = entry(h, K_INSTANCE);
+        if (e) {
+            const char *p = desc_path(o);
+            snprintf(e->path, sizeof e->path, "%s", p);
+        }
+        tracef("createInstance %s handle=%#x -> %d", desc_path(o), h, r);
         F->Studio_EventInstance_SetUserData(i, (void *)(uintptr_t)h);
         F->Studio_EventInstance_SetCallback(i, event_callback, FM_EVENT_CALLBACK_DESTROYED);
     }
@@ -324,15 +399,21 @@ HOST(fmodstudio, createInstance, "?createInstance@EventDescription@Studio@FMOD@@
 }
 HOST(fmodstudio, getLength, "?getLength@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAH@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
-    RET(F->Studio_EventDescription_GetLength(o, GP(1)));
+    FMOD_RESULT r = F->Studio_EventDescription_GetLength(o, GP(1));
+    if (TRACEF) tracef("getLength %s -> %d val=%d", desc_path(o), r, GP(1) ? *(int *)GP(1) : 0);
+    RET(r);
 }
 HOST(fmodstudio, getMinimumDistance, "?getMinimumDistance@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAM@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
-    RET(F->Studio_EventDescription_GetMinimumDistance(o, GP(1)));
+    FMOD_RESULT r = F->Studio_EventDescription_GetMinimumDistance(o, GP(1));
+    if (TRACEF) tracef("getMinimumDistance %s -> %d val=%g", desc_path(o), r, GP(1) ? *(float *)GP(1) : 0);
+    RET(r);
 }
 HOST(fmodstudio, getMaximumDistance, "?getMaximumDistance@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAM@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
-    RET(F->Studio_EventDescription_GetMaximumDistance(o, GP(1)));
+    FMOD_RESULT r = F->Studio_EventDescription_GetMaximumDistance(o, GP(1));
+    if (TRACEF) tracef("getMaximumDistance %s -> %d val=%g", desc_path(o), r, GP(1) ? *(float *)GP(1) : 0);
+    RET(r);
 }
 HOST(fmodstudio, getPath, "?getPath@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PADHPAH@Z", 16) {
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
@@ -342,6 +423,8 @@ HOST(fmodstudio, getUserProperty, "?getUserProperty@EventDescription@Studio@FMOD
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
     FMOD_STUDIO_USER_PROPERTY p = {0};
     FMOD_RESULT r = F->Studio_EventDescription_GetUserProperty(o, ARG_STR(1), &p);
+    if (TRACEF && r == FM_OK)
+        tracef("getUserProperty %s name=%s type=%d val=%g/%d/%s", desc_path(o), ARG_STR(1), (int)p.type, p.floatvalue, p.intvalue, p.type == FM_USER_PROPERTY_STRING && p.stringvalue ? p.stringvalue : "?");
     if (r == FM_OK && ARG(2)) {
         uint32_t v;
         if (p.type == FM_USER_PROPERTY_STRING) v = intern(p.stringvalue);
@@ -354,6 +437,7 @@ HOST(fmodstudio, isSnapshot, "?isSnapshot@EventDescription@Studio@FMOD@@QBG?AW4F
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
     FMOD_BOOL b = 0;
     FMOD_RESULT r = F->Studio_EventDescription_IsSnapshot(o, &b);
+    if (TRACEF) tracef("isSnapshot %s -> %d snap=%d", desc_path(o), r, b != 0);
     if (ARG(1)) wr8(ARG(1), b != 0);
     RET(r);
 }
@@ -368,6 +452,7 @@ HOST(fmodstudio, ei_isValid, "?isValid@EventInstance@Studio@FMOD@@QBG_NXZ", 4) {
 }
 HOST(fmodstudio, ei_release, "?release@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    tracef("release %s handle=%#x", inst_path(ARG(0)), ARG(0));
     RET(F->Studio_EventInstance_Release(o));  // the handle stays valid until the DESTROYED callback
 }
 HOST(fmodstudio, ei_getUserData, "?getUserData@EventInstance@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAPAX@Z", 8) {
@@ -381,44 +466,62 @@ HOST(fmodstudio, ei_setUserData, "?setUserData@EventInstance@Studio@FMOD@@QAG?AW
 }
 HOST(fmodstudio, getTimelinePosition, "?getTimelinePosition@EventInstance@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAH@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
-    RET(F->Studio_EventInstance_GetTimelinePosition(o, GP(1)));
+    FMOD_RESULT r = F->Studio_EventInstance_GetTimelinePosition(o, GP(1));
+    if (TRACEF) {
+        static volatile uint32_t tl_count;
+        if ((__atomic_add_fetch(&tl_count, 1, __ATOMIC_RELAXED) & 63) == 0)
+            tracef("getTimelinePosition %s handle=%#x -> %d val=%d", inst_path(ARG(0)), ARG(0), r, GP(1) ? *(int *)GP(1) : 0);
+    }
+    RET(r);
 }
 HOST(fmodstudio, set3DAttributes, "?set3DAttributes@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@PBUFMOD_3D_ATTRIBUTES@@@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    if (TRACEF && GP(1)) {
+        const FMOD_3D_ATTRIBUTES *a = GP(1);
+        tracef("set3DAttributes %s handle=%#x pos=%g,%g,%g", inst_path(ARG(0)), ARG(0), a->position.x, a->position.y, a->position.z);
+    }
     RET(F->Studio_EventInstance_Set3DAttributes(o, GP(1)));
 }
 HOST(fmodstudio, ei_setCallback, "?setCallback@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@P6G?AW44@IPAUFMOD_STUDIO_EVENTINSTANCE@@PAX@ZI@Z", 12) {
     Entry *e = entry(ARG(0), K_INSTANCE);
     if (!e) { ret_i32(c, FM_ERR_INVALID_HANDLE); return; }
     e->cb = ARG(1), e->mask = ARG(1) ? ARG(2) : 0;
+    tracef("ei_setCallback %s handle=%#x cb=%#x mask=%#x", inst_path(ARG(0)), ARG(0), ARG(1), ARG(2));
     RET(F->Studio_EventInstance_SetCallback(e->host, event_callback, e->mask | FM_EVENT_CALLBACK_DESTROYED));
 }
 HOST(fmodstudio, setParameterByName, "?setParameterByName@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@PBDM_N@Z", 16) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    tracef("setParameterByName %s handle=%#x name=%s val=%g seek=%d", inst_path(ARG(0)), ARG(0), ARG_STR(1), ARG_F32(2), ARG(3) & 0xff);
     RET(F->Studio_EventInstance_SetParameterByName(o, ARG_STR(1), ARG_F32(2), ARG(3) & 0xff));
 }
 HOST(fmodstudio, ei_setPaused, "?setPaused@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@_N@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    tracef("ei_setPaused %s handle=%#x val=%d", inst_path(ARG(0)), ARG(0), ARG(1) & 0xff);
     RET(F->Studio_EventInstance_SetPaused(o, ARG(1) & 0xff));
 }
 HOST(fmodstudio, ei_setVolume, "?setVolume@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    tracef("ei_setVolume %s handle=%#x val=%g", inst_path(ARG(0)), ARG(0), ARG_F32(1));
     RET(F->Studio_EventInstance_SetVolume(o, ARG_F32(1)));
 }
 HOST(fmodstudio, ei_start, "?start@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    tracef("start %s handle=%#x", inst_path(ARG(0)), ARG(0));
     RET(F->Studio_EventInstance_Start(o));
 }
 HOST(fmodstudio, ei_stop, "?stop@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@W4FMOD_STUDIO_STOP_MODE@@@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    tracef("stop %s handle=%#x mode=%d", inst_path(ARG(0)), ARG(0), (int32_t)ARG(1));
     RET(F->Studio_EventInstance_Stop(o, (FMOD_STUDIO_STOP_MODE)ARG(1)));
 }
 
 HOST(fmodstudio, bus_setPaused, "?setPaused@Bus@Studio@FMOD@@QAG?AW4FMOD_RESULT@@_N@Z", 8) {
     OBJ(FMOD_STUDIO_BUS, K_BUS, 0);
+    tracef("bus_setPaused handle=%#x val=%d", ARG(0), ARG(1) & 0xff);
     RET(F->Studio_Bus_SetPaused(o, ARG(1) & 0xff));
 }
 HOST(fmodstudio, bus_setVolume, "?setVolume@Bus@Studio@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", 8) {
     OBJ(FMOD_STUDIO_BUS, K_BUS, 0);
+    tracef("bus_setVolume handle=%#x val=%g", ARG(0), ARG_F32(1));
     RET(F->Studio_Bus_SetVolume(o, ARG_F32(1)));
 }
