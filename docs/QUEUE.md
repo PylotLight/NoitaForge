@@ -97,8 +97,9 @@ on feat/engine-fixes (7 commits, pushed): the x87 timeout diagnosed as a transie
 reporters for guest faults and honest exits (LAUNCHER-only; two real bugs caught and fixed en
 route); FindNextChangeNotification alias plus ws2_32 ordinals with a full import-table scan and
 KNOWN_MISS ledger in envtest (288 checks); msvcr120 terminal cluster exits 14 with named reports.
-Full gate running in the worktree before the merge to main. The parked ideas have no written
-spec and host-memory offload looks mostly realized; confirm intent before building those.
+Full gate green in the worktree; feat/engine-fixes fast-forward merged to main (2a1469b) plus the
+runtime README line (4fc9cb9), pushed. The parked ideas have no written spec and host-memory
+offload looks mostly realized; confirm intent before building those.
 
 ### 7. Native tooling migration: retire the sh scripts
 The standing directive (no new sh scripts) applies to everything above; this item retires what
