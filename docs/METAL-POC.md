@@ -1,8 +1,9 @@
 # Metal POC: status and defect ledger
 
 The durable pickup doc for the Metal rendering backend (runtime/glmetal.m, runtime/gltrans.c,
-engine/genGl.swift guard). Written 2026-12-11 from primary sources: ember.md (main review +
-addenda 1-12), subq.md, flint.md in build/glmeasure/review-team/, docs/GL-SURFACE.md, docs/QUEUE.md.
+engine/genGl.swift guard). Written 2026-12-11, extended with the tc-state pass outcomes; primary
+sources: ember.md (main review + addenda 1-13 + the tcstate addendum at the tail), subq.md,
+flint.md in build/glmeasure/review-team/, docs/GL-SURFACE.md, docs/QUEUE.md.
 This work sits on the poc/metal branch stack on top of WIP commit 5a4ba27 (see Branch plan).
 
 ## Where things stand
@@ -13,9 +14,10 @@ post-chain (seed set, FBO-target draws at 431x242 and in-world viewports, post-c
 vec4 uniform copy). World captures are recognisable and upright for terrain/HUD/player, and the
 prog204 render-target flip is fixed (addendum 12: flip-at-write for FBO targets, dump-verified
 parity); wand VFX sparks are visible in the world retest. Open: hard rectangular chunk seams
-trace to the still-zero fg target fbo287 (fix12 localization in progress), and menu stars are
-absent from the scene texture even though their source textures are correct in Metal memory
-(fault is downstream in prog24 layer sampling/blend/UV, addenda 11-12). The default path
+trace to the still-zero fg target fbo287; the tcstate ring trace localized it to FF texture-unit
+selection (fix in progress by a fresh Ember pass), and menu stars are absent from the scene
+texture even though their source textures are correct in Metal memory (fault is downstream in
+prog24 layer sampling/blend/UV, addenda 11-12 + tcstate Stage 2). The default path
 (NOITAFORGE_GL unset or =gl) is unchanged by the guard.
 
 ## Verified working (evidence per row)
@@ -62,19 +64,27 @@ flip-at-write for FBO targets (convention A): proj row-1 is flipped only when th
 FBO, so RT memory is GL-ordered and every hop samples with unchanged GL UVs. Dump-verified: 284 and
 308 now share one storage orientation; uploaded textures and drawable draws untouched, menu intact.
 
-### 1c. Open: chunk seams / fg target fbo287 all-zero (addenda 10-12, fix12 in progress)
+### 1c. Open: chunk seams / fg target fbo287 all-zero (addenda 10-12 + tcstate; FF-unit fix in progress)
 
 fbo287 (tex_fg) dumps all-zero including alpha (meanA=0.0, nzfracA=0.0, all 12 dumps), despite
 sampled draws targeting it (prog24 small quads, prog48, prog60 fullscreen, prog0 QUADS batches up
-to 63,084 vertices). The alpha-only-content hypothesis is refuted and FF unit selection is exonerated
-by the ffsamp probe (it never triggers for 287 draws, so the active unit is unit0). Ranked suspects:
-(1) H5 per-array buffer capture for the big QUADS batches (arr_buf at draw time vs pointer-spec
-binding; first-quad positions sane, rest unverified) is the prime suspect; (2) prog24/48-to-287
-sampler content; (3) scissor rect state during 287 passes. The hard rectangular chunk seams in the
-final composite are consistent with fg chunks missing from the zero target (bg showing through in
-chunk rects); the dumps prove the flip parity is no longer the cause. Next probe (fix12): per-draw
-trace for cur_fbo==287 (arr_buf, TC enable per unit, sampler texid/unit, scissor rect, vertex
-positions beyond the first quad).
+to 63,084 vertices). The alpha-only-content hypothesis is refuted. The tcstate ring trace (every
+client-state call recorded with tracked state, dumped around the big fg287 batches) delivers the
+verdict: H5 per-array buffer capture is refuted for these batches (staged positions coherent at
+first/middle/last quads, world coords throughout; arr_buf=1698 at draw matches the VBO offsets
+0/8, stride 12), and scissor is exonerated (sc_on=0 at all 100 sampled big-batch draws). FF unit
+selection is indicted: at those draws both texcoord arrays read OFF in tracking (100/100), yet the
+FF (prog 0) fragment samples unit0tex=1693, a 431x242 post-chain texture rather than the tile
+atlas (prog156 samples it on unit2 in postsamp), with cur_bind=0. GL fixed-function texturing
+samples the texture bound to the enabled texture unit, and the game convention for world sprites
+is unit2 (postsamp prog24 unit=2 throughout), but our FF path unconditionally binds tex_bind[0].
+Texel(0,0) of 1693/279 is transparent-black, so premultiplied writes add nothing and fg287 stays
+all-zero. The earlier "FF unit exonerated" reading (ffsamp never triggers for 287 draws) covered
+the active-client-unit UV selection only; the binding-unit selection is the defect. The hard
+rectangular chunk seams in the final composite are consistent with fg chunks missing from the
+zero target (bg showing through in chunk rects). Fix in progress (fresh Ember pass, not closed):
+track per-unit GL_TEXTURE_2D enable; the FF branch binds tex_bind[enabled_unit] with a unit0
+fallback and stages UVs from that unit's texcoord array when enabled.
 
 ### 2. User-reported visual symptoms: partially reproduced, localized in part
 
@@ -85,10 +95,21 @@ evades screenshots. Status per symptom: (c) reproduced, localized, and its flip 
 (section 1b; the remaining world-side piece is the chunk seams, section 1c). (b) reproduced and
 localized: stars are absent from the scene texture, but tex5-9 contents are correct in Metal memory,
 so the fault is downstream in prog24 layer sampling/blend/UV; the final sky-strip bright census is
-0 px (addenda 11-12). (a), (d), (e), (f) are pending Ember fix12 burst-capture localization; causes
-are not asserted. (f) is notable because ordinary captures do not catch it: controlled menu captures
-show the first-run Release Notes dialog solid and readable (addenda 10, 12), so if flashing persists
-in-world it needs the burst method to localize.
+0 px (addenda 11-12). The tcstate pass exonerated every prog24 layer-draw element individually
+(tc0 on, sane scrolling UV windows, vertex alpha 1.0, premultiplied SRC_ALPHA blend, REPEAT/NEAREST
+samplers at unit2, draw order after the sky quad), so the ranked suspects are now PSO
+creation-time blend state, sampled-subrect transparency, and v-mapping orientation; no bounded fix
+yet. (d) classified (addendum 13): the dominant piece is the fg chunk seams (section 1c, bg
+showing through chunk rects); the lights/shadow target (fbo296/tex295) dumps all-zero, so the
+lights layer is absent rather than blocky, and the visible glow is soft from the 431 mids; the
+symptom is seams plus missing light falloff, not pixelation of a present lights texture. (f)/(a)
+bounded-not-reproduced at the menu: a 30-frame burst at menu idle shows the menu-stack
+bright-pixel count identical (6176) in all 30 frames, and controlled captures show the first-run
+Release Notes dialog solid and readable (addenda 10, 12). The in-world HUD burst and the (e)
+cinematic burst are still owed on a surviving run; the cinematic shares the fg287 prog0 batch
+family by the available traces (no DrawElements/Points batches in any phase) but is unproven
+specifically. If flicker reproduces under a proper burst, the addendum 13 present/clear audit
+suspects stand ranked; treat it as unreproduced, not perception-dismissed.
 
 ### 3. Honest discrepancy on the menu (do not relitigate from thumbnails)
 
@@ -104,8 +125,10 @@ the same save and time of day, full res, blend on, not argue from thumbnails.
   intended-vs-consumed census matches; depth/stencil bits remain no-ops by design).
 - H5 per-array buffer capture: `Arr` stores no buffer id, draw-time `ST.arr_buf` is used for all
   arrays; VBO-offset draws (~3%) break if the binding changes between pointer-spec and draw; stride
-  0 is handled as tightly packed in read_attr (the game never passes it). Prime suspect for the
-  fbo287 zero (section 1c).
+  0 is handled as tightly packed in read_attr (the game never passes it; the tcstate pass
+  confirmed the one-line handling, no behaviour change). Was the prime suspect for the fbo287
+  zero; refuted for the big fg287 batches by the tcstate ring trace (section 1c). Remains a
+  latent risk for VBO-offset draws elsewhere.
 - draw_elements vertex staging: wired via glDrawElements but stages no vertex buffer and sets no
   uniforms/samplers (never called per the measured surface; a trap).
 - tex_upload subimage dims: `t->w/t->h` overwritten with the subimage size; exonerated for the post
@@ -121,9 +144,11 @@ the same save and time of day, full res, blend on, not argue from thumbnails.
   variants, tex 1D/3D, fixed-function lighting/fog/eval/immediate-mode/display-lists): crash
   impossible, semantics absent; 0 hits in menu+world runs so far.
 - Flint items (flint.md): glmetal constructor runs on every launch including the default GL path
-  and exit(2)s if the OpenGL framework dlopen or any GLBIND name fails (decouple it); -Werror
-  warnings in glmetal.m:353 and gltrans.c:1079/1187 block the gate; full gate run (tools/check.sh)
-  still outstanding; object-cache header dep-key (Item 3 of this pass).
+  and exit(2)s if the OpenGL framework dlopen or any GLBIND name fails (decouple it); the
+  gltrans.c:1079/1187 -Werror warnings are fixed (this pass, uncommitted; gltrans.c compiles clean
+  with -Wall -Wextra -Werror), the glmetal.m:353 unused variable is still open (Ember's live
+  pass); full gate run (tools/check.sh) still outstanding; the object-cache header dep-key has
+  landed (engine/build.swift depKey, see Build notes).
 
 ## Branch plan (executed 2026-12-11)
 
@@ -149,11 +174,13 @@ Env knobs (all opt-in; default path untouched):
 | NOITAFORGE_CLICKS="t:x,y;...;t:quit" | scripted clicks, t = seconds after first event poll; canonical fresh-save sequence 20:639,352;27:445,250 (a Continue entry shifts New Game one row: ~640,373) |
 | NOITAFORGE_SAVE=<dir> | scratch save for auto-resume world reproduction: .../T/opencode/nf_gl_measure/Nolla_Games_Noita |
 
-Capture method (hardened, addendum 9 + tools/screenshot.sh): select the window by target pid +
-largest area from `build/winlist <pid>` (never by title: macOS redacts titles without Screen
-Recording permission), log raw winlist output per try, `screencapture -x -o -l <id>`; keep the
-window frontmost (activation loop every 10 s; late-run activation flakes with -10006 and empty
-enumerations, which is environmental).
+Capture method (hardened, addendum 9 + tools/screenshot.sh; tcstate runbook update): select the
+window by target pid + largest area from `build/winlist <pid>` (never by title: macOS redacts
+titles without Screen Recording permission), log raw winlist output per try, `screencapture -x -o
+-l <id>`; make frontmost once at window birth and avoid periodic activation loops: three clean
+exits (no .ips) correlated with clicks or manual window interaction during a periodic frontmost
+loop, while the loop-free tcstate run survived 180 s+ through clicks into world rendering.
+Late-run activation also flakes with -10006 and empty enumerations, which is environmental.
 
 Build notes: world-gen under the lifted runtime takes ~70 s after the mode click; use the FBO
 signature (vp 431x242 / 320x180 draws, post-chain programs) as the in-world trigger. Before the

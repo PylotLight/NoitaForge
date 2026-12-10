@@ -20,12 +20,14 @@ the surface is small) or ANGLE. Host GL stays as a tested fallback behind an env
 by screenshots against the real game plus the gate.
 
 Status 2026-12-11: measurement done (docs/GL-SURFACE.md); the targeted shim is implemented and in
-active fix passes. H1/H2/H3/scissor/generator-guard fixes and the in-world HUD verification landed
-uncommitted on top of WIP commit 5a4ba27; the blend-on menu renders correctly on the real drawable.
-Current frontier: post-chain white in-world output (HUD correct, world white), localization in
-progress (fix9); a controlled in-world screenshot is still outstanding. Full ledger:
-docs/METAL-POC.md. Branch plan: at the next commit point the work moves to branch poc/metal once
-Ember's active pass lands; main stays frozen at 5a4ba27 meanwhile. Done uncommitted this week
+active fix passes. The fix passes (H1/H2/H3/scissor/generator-guard, in-world HUD verification,
+the addenda 10-12 fixes for post-chain white, clears and the RT flip) are committed on branch
+poc/metal, HEAD 210f1d4, pushed; the blend-on menu renders correctly on the real drawable and
+in-world captures are recognisable and upright. Current frontier: the FF texture-unit selection
+fix for the fbo287 zero (indicted by the tcstate ring trace, fresh Ember pass in progress) and the
+stars downstream in prog24 layer sampling/blend/UV (fresh agents, in progress). Full ledger:
+docs/METAL-POC.md. Branch plan (executed): main is rolled back to the pre-WIP parent 595df68 with
+only the generic commits cherry-picked; all Metal-only work stays on poc/metal. Done this week
 (Qwen tooling/doc items): commit style guide (docs/COMMIT_STYLE.md), tooling inventory
 (docs/TOOLING-INVENTORY.md), Windows transfer note (docs/DEVELOPMENT.md), gen_gl.py guard parity,
 gate envtest/sdltest compile+link (tools/gl_metal_stubs.c), GL-SURFACE corrections, capture
