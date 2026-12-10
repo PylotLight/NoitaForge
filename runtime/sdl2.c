@@ -300,9 +300,15 @@ static int clicks_logged(void) {
 
 static void scripted_input(void) {
     static const char *next;
+    static int armed;
     static uint32_t t0, up;  // up: when a pending click's release is due
-    if (!t0) {
-        t0 = SDL_GetTicks() | 1;
+    if (!armed) {
+        /* An armed flag, not t0 != 0: t0 = SDL_GetTicks() | 1 made t0 one
+         * past an even first tick, and the unsigned SDL_GetTicks() - t0 then
+         * wrapped to 2^32-1 on that same call, firing the first action
+         * instantly (pass 9a: every native menu run quit at 3 s). */
+        armed = 1;
+        t0 = SDL_GetTicks();
         next = getenv("NOITAFORGE_CLICKS");
         if (clicks_logged()) fprintf(stderr, "[input] scripted clicks armed: '%s'\n", next);
     }
