@@ -90,6 +90,13 @@ From source, `tools/build_engine.sh` builds the engine and `tools/noitaforge.sh 
 gate. Layout, the Python parity reference, environment variables and the release mechanics live in
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
+### Metal backend (experimental POC)
+
+An experimental Metal rendering backend lives on the `poc/metal` branch: opt in with
+`NOITAFORGE_GL=metal` from a source build. Main stays on the tested host GL path and the default
+behaviour there is unchanged. The POC is work in progress with known visual defects; the current
+status and the full defect ledger are in [docs/METAL-POC.md](docs/METAL-POC.md).
+
 ## License
 
 MIT. No game code or assets are here, and none ever will be: NoitaForge builds from a copy you own

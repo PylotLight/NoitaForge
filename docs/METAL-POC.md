@@ -2,7 +2,7 @@
 
 The durable pickup doc for the Metal rendering backend (runtime/glmetal.m, runtime/gltrans.c,
 engine/genGl.swift guard). Written 2026-12-11 from primary sources: ember.md (main review +
-addenda 1-11), subq.md, flint.md in build/glmeasure/review-team/, docs/GL-SURFACE.md, docs/QUEUE.md.
+addenda 1-12), subq.md, flint.md in build/glmeasure/review-team/, docs/GL-SURFACE.md, docs/QUEUE.md.
 This work sits on the poc/metal branch stack on top of WIP commit 5a4ba27 (see Branch plan).
 
 ## Where things stand
@@ -10,10 +10,13 @@ This work sits on the poc/metal branch stack on top of WIP commit 5a4ba27 (see B
 The blend-on menu renders correctly on the real drawable. In-world rendering reaches the FBO
 post-chain (seed set, FBO-target draws at 431x242 and in-world viewports, post-chain programs
 180/192/204/156, 0 errors), and the post-chain white defect is fixed (addendum 10: a truncated
-vec4 uniform copy). World captures are recognisable and upright for terrain/HUD/player, but layer
-registration is still wrong: prog204 samples render targets flipped, so single-sampled layers
-(statue glyphs) stay upside-down (addendum 11). Menu stars/sparks are absent already in the raw
-scene texture. The default path (NOITAFORGE_GL unset or =gl) is unchanged by the guard.
+vec4 uniform copy). World captures are recognisable and upright for terrain/HUD/player, and the
+prog204 render-target flip is fixed (addendum 12: flip-at-write for FBO targets, dump-verified
+parity); wand VFX sparks are visible in the world retest. Open: hard rectangular chunk seams
+trace to the still-zero fg target fbo287 (fix12 localization in progress), and menu stars are
+absent from the scene texture even though their source textures are correct in Metal memory
+(fault is downstream in prog24 layer sampling/blend/UV, addenda 11-12). The default path
+(NOITAFORGE_GL unset or =gl) is unchanged by the guard.
 
 ## Verified working (evidence per row)
 
@@ -32,6 +35,9 @@ scene texture. The default path (NOITAFORGE_GL unset or =gl) is unchanged by the
 | Generator parity (Python mirror) | tools/gen_gl.py emits the identical guard; scratch-generated output byte-identical to engine-generated build/gen_all/gl_gen.c (575/575 entries, Qwen pass 2026-12-11) |
 | Post-chain white fix (vec4 uniform copy) | Addendum 10: glUniform4fv now copies 16 bytes per vec4; world captures pass (white 98.40% to 0.01%, no smear), menu regression intact |
 | Target-aware clears | Addendum 11: per-target pending clears with colour snapshots; intended-vs-consumed census matches (287 no longer lands on 284); GLRT census matches |
+| prog204 render-target flip (flip-at-write) | Addendum 12: proj row-1 flipped only when the draw target is an FBO (convention A), so RT memory is GL-ordered and RT sampling with unchanged GL UVs is correct at every hop; dump-verified: 284 and 308 now share one storage orientation (pre-fix opposite); uploaded textures and drawable draws untouched, menu regression intact |
+| World retest: upright world + wand VFX sparks | Addendum 12 Stage 1: cavern terrain with moss edges, player firing wand (flame-jet VFX, sparks visible), dog, HUD upright, "Equipped Wand" text, health 100→32 between frames (live damage); pure-white ~0%, 0 errors |
+| Star texture contents + pixel store | Addendum 12 Stage 2: tex5-9 correct in Metal memory (grey starfield mean 178, alpha masks measured per texture); zero glPixelStorei calls in the menu phase, all uploads ran at GL defaults; pixel-store exonerated, fault moved downstream to prog24 sampling/blend/UV |
 
 ## Open defects (graded by evidence state)
 
@@ -44,25 +50,45 @@ white. One-line fix in glmetal.m; retest world captures pass (white fraction 0.0
 regression intact. Target-aware clears were cross-consumed but benign at the observed clear colours;
 they are fixed separately in addendum 11 (per-target pending clears, census matches).
 
-### 1b. Open: prog204 render-target sampling is vertically flipped (addendum 11)
+### 1b. Closed: prog204 render-target sampling flip (addenda 11-12)
 
-Same-frame dumps: fbo284 (scene) is upright and correct, fbo308 (prog204 post_final output) is
-vertically flipped in the dump itself, so the flip is introduced when prog204 samples render-target
+Same-frame dumps: fbo284 (scene) is upright and correct, fbo308 (prog204 post_final output) was
+vertically flipped in the dump itself, so the flip was introduced when prog204 sampled render-target
 textures (Metal RT row 0 is top vs GL UV convention). The FF composite flips again, so terrain that
 is sampled twice ends upright while single-sampled layers (statue/pillar glyphs, evidenced in the
-user's 2026-12-11 world screenshot: duplicated, flipped, ghost rectangles) stay upside-down. Ghost
-rectangles persist after the clears fix, clearing clears as their cause. Fix candidate: flip at
-FBO-target write or flip UVs for RT samplers in prog204; verify by per-layer dump alignment.
+user's 2026-12-11 world screenshot: duplicated, flipped, ghost rectangles) stayed upside-down. Ghost
+rectangles persist after the clears fix, clearing clears as their cause. Fixed in addendum 12 by
+flip-at-write for FBO targets (convention A): proj row-1 is flipped only when the draw target is an
+FBO, so RT memory is GL-ordered and every hop samples with unchanged GL UVs. Dump-verified: 284 and
+308 now share one storage orientation; uploaded textures and drawable draws untouched, menu intact.
+
+### 1c. Open: chunk seams / fg target fbo287 all-zero (addenda 10-12, fix12 in progress)
+
+fbo287 (tex_fg) dumps all-zero including alpha (meanA=0.0, nzfracA=0.0, all 12 dumps), despite
+sampled draws targeting it (prog24 small quads, prog48, prog60 fullscreen, prog0 QUADS batches up
+to 63,084 vertices). The alpha-only-content hypothesis is refuted and FF unit selection is exonerated
+by the ffsamp probe (it never triggers for 287 draws, so the active unit is unit0). Ranked suspects:
+(1) H5 per-array buffer capture for the big QUADS batches (arr_buf at draw time vs pointer-spec
+binding; first-quad positions sane, rest unverified) is the prime suspect; (2) prog24/48-to-287
+sampler content; (3) scissor rect state during 287 passes. The hard rectangular chunk seams in the
+final composite are consistent with fg chunks missing from the zero target (bg showing through in
+chunk rects); the dumps prove the flip parity is no longer the cause. Next probe (fix12): per-draw
+trace for cur_fbo==287 (arr_buf, TC enable per unit, sampler texid/unit, scissor rect, vertex
+positions beyond the first quad).
 
 ### 2. User-reported visual symptoms: partially reproduced, localized in part
 
 User-reported 2026-12-11: (a) flashy, half-visible dialogs/popups/text, "quick render instead of
 solid"; (b) menu background missing effects versus the intended GL menu; (c) world duplicated and
-flipped. Status per symptom: (c) reproduced and localized (section 1b). (b) reproduced: stars are
-absent already in the raw scene texture (addendum 11; texture-upload contents are the prime suspect,
-points/blend/clears exonerated). (a) still pending a controlled dialog-sequence capture; a first-run
-Release Notes dialog rendered solid and readable in the fix9 menu capture, so if flashing persists
-in-world it is likely the same post-sampling layer fault rather than clears (fixed, addendum 11).
+flipped; (d) blocky shadows; (e) the new-game particle cinematic absent; (f) UI/text flashing that
+evades screenshots. Status per symptom: (c) reproduced, localized, and its flip half closed
+(section 1b; the remaining world-side piece is the chunk seams, section 1c). (b) reproduced and
+localized: stars are absent from the scene texture, but tex5-9 contents are correct in Metal memory,
+so the fault is downstream in prog24 layer sampling/blend/UV; the final sky-strip bright census is
+0 px (addenda 11-12). (a), (d), (e), (f) are pending Ember fix12 burst-capture localization; causes
+are not asserted. (f) is notable because ordinary captures do not catch it: controlled menu captures
+show the first-run Release Notes dialog solid and readable (addenda 10, 12), so if flashing persists
+in-world it needs the burst method to localize.
 
 ### 3. Honest discrepancy on the menu (do not relitigate from thumbnails)
 
@@ -78,11 +104,12 @@ the same save and time of day, full res, blend on, not argue from thumbnails.
   intended-vs-consumed census matches; depth/stencil bits remain no-ops by design).
 - H5 per-array buffer capture: `Arr` stores no buffer id, draw-time `ST.arr_buf` is used for all
   arrays; VBO-offset draws (~3%) break if the binding changes between pointer-spec and draw; stride
-  0 unhandled (game never passes it).
+  0 is handled as tightly packed in read_attr (the game never passes it). Prime suspect for the
+  fbo287 zero (section 1c).
 - draw_elements vertex staging: wired via glDrawElements but stages no vertex buffer and sets no
   uniforms/samplers (never called per the measured surface; a trap).
-- tex_upload subimage dims: `t->w/t->h` overwritten with the subimage size; partial updates would
-  shrink recorded dims.
+- tex_upload subimage dims: `t->w/t->h` overwritten with the subimage size; exonerated for the post
+  chain (rec == actual on every dumped texture, addenda 10-12); latent for partial updates elsewhere.
 - Encoder-per-draw perf: one encoder per draw inside one command buffer; revisit for perf, not
   correctness.
 - SubQ translator latents (subq.md): `continue` emitted as `break`; uniform size/alignment table
