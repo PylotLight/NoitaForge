@@ -92,7 +92,9 @@ list/extract, verification pass, previewer, eval/reload last); the mod CLI stays
 contract for item 7's parity migration; owner adopted the recommended defaults for the seven
 open questions (socket transport, read-only before eval, out-of-process reload first,
 container-only .wak until verified, existing build targets, PNG/GIF before GUI, host API growth
-waits). Slice 1a implementing in the main tree.
+waits). Slice 1a landed (registry, ring, dev preload, socket server, Swift client; 73 luatest
+checks; live-run evidence in build/glmeasure/review-team/modkit-1a/); slice 1b (read-only inspect
+over the VM hook) next.
 
 ### 4. GUI app expansion
 Grow the setup/management app around the new tools as they land: cloud sync controls, save
