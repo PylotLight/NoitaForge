@@ -293,3 +293,26 @@ intractable. The POC's hybrid recommendation still applies: land incrementally b
 NOITAFORGE_AUDIO=native, growing the resolved-event subset by tracing real sessions (the HOST()
 handlers in runtime/fmod.c already log every FMOD call). Full format spec and repro commands:
 poc/fmod-engine/FINDINGS.md.
+
+External advice (2026-12-10, a reviewer who read FINDINGS.md) proposed a shortcut and it is
+rejected: lifting the game's own x86 fmod.dll / fmodstudio.dll into the recompiler and tapping
+FMOD's software mixer output into AVAudioSourceNode. That would skip the event-graph RE entirely,
+but the native audio work exists precisely to move away from FMOD; a lifted 32-bit FMOD in the
+guest arena is the same black box with new plumbing (Win32 imports, TLS, critical sections,
+device-enumeration stubs). Do not revisit unless the native engine fails outright.
+
+The same advice's pure-native playbook stands as the phase's force multipliers:
+1. Read the deserializers, do not hex-diff. The game folder ships fmodstudio.dll, the exact
+   v2.01.05 parser for bank format 0x87. Its EVIT / EVIB / PMLB / TLNS / BEFB chunk readers are
+   separated by MSVC RTTI and vtables, so exact field offsets come out of Ghidra in days instead
+   of months.
+2. Trace before implementing. Instrument the HOST() handlers across real sessions (biomes,
+   combat, underwater, music transitions) and dump every event path, parameter range, and
+   snapshot / bus / callback actually used. Noita likely exercises a small slice of FMOD's full
+   instrument set across the 1,053 strings.bank entries.
+3. Build an audio test gate. An oracle against the user's FMOD for Mac dylibs dumps ground truth
+   for every strings.bank entry (lengths, distance model, parameter sweeps); the native resolver
+   diffs its resolved graph against that JSON, the same way the CPU gate diffs lifted code.
+4. Do not RE the DSP. Mirror Noita's bus tree with AVAudioMixerNodes, AVAudioUnitEQ for
+   bus:/lowpass, AVAudioUnitReverb for the reverb buses. Not bit-identical to FMOD's reverb, but
+   native, cheap, and covers underwater and muffled states.
