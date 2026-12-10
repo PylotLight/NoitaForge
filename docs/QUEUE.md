@@ -60,9 +60,13 @@ Pass 5 done (6 commits, pushed): C FSB5+Vorbis decoder verified vs oracle (<=1-2
 bit-exact; 29/29 ui.bank sweep), sample playback in the native backend with an AUHAL device run
 and audible menu beats; MODB vtables pinned (slot 6 eval = AHDSR phase machines); directional
 seek and automatic Distance implemented; no global parameters exist in Noita; nested beats via
-slot-2 GUID; native C FEV walk landed (engine link fix). Pass 6 ranked: C bank-parser port,
-modulator factory + AHDSR evaluation, per-event bus gains, live corpus native-vs-fmod, voice
-hardening, EVIB-key consumer; scenario corpus still behind the click-delivery lane.
+slot-2 GUID; native C FEV walk landed (engine link fix). Pass 6 done (8 commits, pushed): C
+bank-parser ported record-for-record (0 mismatches vs the Python generator, 5,818 records; native
+load without TSV), MODB factory + slot 7 pinned, per-event bus gains 956/956 with mixer gain,
+voice cap + backward-seek resync (two real bugs caught and fixed), EVIB/SNAP keys accepted as
+bank-stored triples permanently. Pass 7 ranked: modulator pin completion + AHDSR ducking +
+CTRL/CURV evaluation, live native-vs-fmod menu diff, snapshot evaluation, fx_underwater anomaly;
+scenario corpus still behind the click-delivery lane.
 
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
