@@ -174,6 +174,17 @@ wait "$LPID"
 rc=$?
 stop=$(grep -m1 -E '^(unimplemented|unimpl|no function|guest)' "$LOG/launcher.log" || tail -1 "$LOG/launcher.log")
 echo "launcher: exit $rc, $stop"
+# The exit code proves the quit action fired, not that the clicks landed: a parse bug once made
+# every "t:x,y" action a silent no-op while quit still worked, and this step passed anyway. The
+# runtime logs each push and each event the game's loop polls back; require the first press to
+# have been consumed. Delivery is independent of what the menu shows at the time, so the
+# first-launch release-notes dialog does not mask a delivery failure here.
+if grep -q "\[input\] guest polled press" "$LOG/launcher.log"; then
+    echo "launcher: ok scripted click delivered to the game loop"
+else
+    echo "launcher: FAIL no scripted click reached the game loop, see $LOG/launcher.log"
+    status=1
+fi
 
 # Bundle integrity: the shipped product runs no shell scripts. When a bundle exists, its MacOS
 # holds only the native launcher and the setup window, and the pipeline carries the native wizard,
