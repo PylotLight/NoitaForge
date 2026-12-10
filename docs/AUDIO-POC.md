@@ -1197,3 +1197,201 @@ without a table is unchanged.
    site for node+0x1c, or accept bank-stored pairs permanently
    and synthesize nothing.
 
+## Pass 6 (2026-12-11, poc/audio)
+
+Tools landed: the C bank parser `runtime/fmodbank.c` (+ harness
+`poc/fmod-engine/banktest.c`) behind `NOITAFORGE_NATIVE_BANKS` so
+the TSV is a cache; BUS records and playlist weight/group CLIP
+fields in the table format (generator, C emitter and native
+parser together); per-event bus gains and weighted playlist
+picks in the mixer; voice hardening (cap, reap, backward-seek
+resync); and the direct-host smoke harness
+`poc/fmod-engine/nativetest.c` (27/27 in banks and table modes,
+ASan/UBSan clean; fmodtest 50/50 in FMOD_REAL_HEADERS mode).
+
+### 1. C bank-parser port: TSV verification record-for-record
+
+`runtime/fmodbank.c` ports chunks.py + resolver.py + the
+generator's ClipResolver: STDT strings (events.py's node/parent
+walk), EVTB, TLNB (+TRNB track ends), PMLB (+CTRO), PRMB,
+GBSB/MBSB/RBSB/IBSB + BUS, BEFB/PMEF (MBUS PAN min/max), INST
+tail conditions, EVIB, WAIT/MUIT/SPIT playlists, PLST, WAV
+counting, plus CTRL/CURV/MODB/PROP/SEFB/SNAB/SCEF/MAP/SPIB
+parsed and stored for the evaluation follow-up. Every parser
+asserts exact consumption at fmt 135; deduplication is
+first-wins in sorted-basename order like the Python resolver.
+
+Record targets (Python TSV regenerated this pass): 966 events,
+2,158 params, 191 segs, 573 markers, 1,334 clips, 12 nested
+clips, 2 nsegs, 580+2 user props, 16 unresolved (SPIB). Chunk
+census vs `chunks.py check` over all 25 banks: identical ok
+counts with zero errors (INST-wait 3,729 / muit 821 / evis 76,
+EVIB 76, TLNB 1,029, PMLB 2201, CTRO 2201, BEFB 701, PMEF 701,
+PRMB 157, TRNB 541, TRTL 541, CTRL 2418, CURV 2418, EVTB 1029,
+*SB/BUS 3528, PROP 1658, MODB 956, SPIB 16, PLST 837, SEFB 238,
+SNAB 21, SCEF 2, MAP 124). Parameter IDs: the C SpookyHash port
+matches every stored EVTB pair over the distinct EVTB records
+(2,177/2,177; the Python oracle check counts 2,182/2,182 over
+the 987 oracle events - different denominators, both 100%).
+Field-by-field TSV comparison (C emitter vs Python generator):
+5,818 records and 52,674 fields, zero mismatches (floats
+compared float32-exact after the %.9g formatting). With the
+pass-6 format extension: 8,451 records, 75,311 fields, zero
+mismatches. The resolver oracle check after the
+resolver/generator changes stays 987/987 on all four axes.
+
+Integration: `table_load` prefers a readable
+NOITAFORGE_NATIVE_TABLE (the cache), else parses
+NOITAFORGE_NATIVE_BANKS through fmodbank into a tmpfile stream
+fed to the existing TSV parser, with a lazy retry from the
+directory a LoadBankFile path names. Permissive mode without
+either is unchanged.
+
+### 2. MODB type-to-class factory and slot 7 pinned; evaluation scoped
+
+The factory is the function at 0x100b9610: it switches on the
+MODB inner object's type field (+0x3c) through the jump table
+at 0x100b9818 = [0x100b96bf, 0x100b973e, 0x100b9702, 0x100b9777]
+for types 0..3. Mapping (alloc size, constructor, main vtable,
+slot 6, slot 7):
+
+- type 0 -> 0x90, ctor 0x1000f570, vtable 0x100eeb08,
+  slot6 0x10010a60 -> 0x10010c60 (AHDSR-A phase machine),
+  slot7 0x10011c30 (clocked: elapsed time from the linked
+  object's +8/+0xc/+0x10/+0x14 timestamp pair, divided by the
+  rate at +0x20; on change, stores the delta at +0x6c against
+  +0x68 and calls the slot-6 body with this-0xc)
+- type 1 -> 0x68, ctor 0x1000f890, vtable 0x100eeb60,
+  slot6 0x10010aa0 (interpolation: mode at +0x64 - 0 = linear
+  lerp +0x58 -> +0x5c by fraction +0x60; 1 = exponential via
+  log/exp helpers 0x100d97d8/0x100d92a2 scaled by the
+  constants at 0x100eec7c/0x100eec94; writes +0x38 and
+  dispatches through 0x10013360 when a target is linked at
+  +0x3c and the value changed), slot7 0x10011e80 (no-op,
+  returns 0)
+- type 2 -> 0x74, ctor 0x1000f630, vtable 0x100eebb8,
+  slot6 0x10010a70 -> 0x10010dc0 (AHDSR-B), slot7 0x10011cb0
+  (thunk: this-0xc then directly the slot-6 body)
+- type 3 -> 0x80, ctor 0x1000f6b0, vtable 0x100eec10,
+  slot6 0x10010a80 (ua gate: returns helper 0x100112f0's
+  result unless [+0x34] == 4, then 0), slot7 0x10011cc0
+  (clocked variant with the same elapsed-time head as type 0)
+
+Base ctor 0x1000f750 initialises +0x34 = 4 (idle), +0x38 = 0
+(current value), +0x3c = 0 (no target); the type-1 ctor sets
+the interp mode from [holder+0x30] == 6. Data-side this matches
+the pass-4 census: type 0 (AHDSR) targets are MBUS/GBUS
+(111 + 10 of 127) - the snapshot ducking family - and type 1
+(interp) targets instruments (821 of 829) with the rate-like
+float.
+
+Evaluation is NOT implemented this pass. Three pins remain:
+(a) how a MODB attaches to its owner - g1 is referenced by no
+*SB/BUS/PMLB set and MODU PRPS lists are empty, so attachment
+likely rides the factory's holder argument ([edi+4]), not a
+bank GUID; (b) where MODB floats are copied into playback
+fields (slot 5 at 0x100105e0 is a list-link helper, not it);
+(c) dispatcher 0x10013360's property semantics (over 600 bytes:
+target-desc property enum word at desc+0x38 with jump table
+0x100139ac, CTRL property indices addressing desc+0x30).
+The C parser stores CTRL/CURV/MODB/CTRO records, so the
+follow-up is runtime-only. The fx_underwater intensity snap
+anomaly from pass 5 is still noted, unexplained (no new oracle
+evidence this pass).
+
+### 3. Per-event bus gains: slot-3 IBSB chain resolves 956/956
+
+The chain the pass-5 notes left open is EVTB slot 3 ->
+IBSB *SB record -> nested GUID -> strings path. Coverage over
+the 956 named event:/ paths is complete: bus:/game_sfx 788,
+bus:/music 96, bus:/Ui 51, bus:/music_intro_etc 14,
+bus:/ambient 4, bus:/ (master) 3. The ten snapshots have a
+zero slot 3. The named RBUS buses (lowpass, ambience+reverb,
+reverb, distant_reverb, music_reverb, UNASSIGNED 2/3/4) nest
+directly under master and are send/reverb siblings, not event
+ancestors. BUS records (956) carry the path in the table; the
+mixer applies instance x master x bus (0 when the bus is
+paused), resolving the bus object the guest fetched by path,
+case-insensitively (bank strings carry bus:/Ui, the guest asks
+for bus:/ui). Harness: quarter bus volume scales the click
+render to 0.15-0.35x RMS, paused bus renders silence.
+
+### 4. Voice hardening
+
+- Cap: NOITAFORGE_NATIVE_MAX_VOICES (default 64) bounds live
+  producer threads; restarting an instance kills and reaps its
+  previous voices first, and release joins producers
+  immediately instead of waiting for the next System_Update.
+- Backward seek: voices restart their rings from the clip
+  sample at the seek point (producer reopens the decoder and
+  skips, counters rebased via src_base; producers idle at EOF
+  instead of exiting so a later resync still lands). The
+  callback cursor rewinds in both directions.
+- Weighted playlists: one weighted-random pick per group per
+  Start (661 playlist sites, ~2,969 items, all equal-weight
+  per site in Noita; NOITAFORGE_NATIVE_PLAYLIST_SEED pins the
+  RNG). Seeded harness tally over 60 starts of
+  acidshooter/death: 22/8/30 across its three candidates.
+- Two bugs the new harness caught on first run and this pass
+  fixed: the playlist "decided" mark (2) read as chosen in the
+  creation loop, voicing every candidate; and producer exit at
+  EOF making backward-seek resync a no-op. Both verified by
+  the tally and the seek-render comparison (maxdiff < 1e-3 vs
+  the direct decode from frame 4800).
+
+### 5. Live corpus: stood down (another lane running)
+
+No live run this pass: `pgrep -fl noitaforge` showed another
+lane's instances (the noitaforge-engine clickfix runs in the
+main tree) for the whole window, and the brief's run rule is
+no instance, scratch save, frontmost once. The click lane
+still does not leave the menu on main-based builds, so
+scenarios 2-5 stay blocked there as well. The pass-5 native
+menu evidence (beats at 491/492 ms, bus polling absorbed)
+stands; the native-vs-fmod menu diff in banks mode is the
+first live item for pass 7. Offline equivalence is covered by
+nativetest in both load modes. The launcher itself relinked
+cleanly with fmodbank.c in the LAUNCHER lists (rebuilt engine
+tool, `build/engine build`: 100,216 functions, link stage
+passed), and fmodtest passes 50/50 against the real FMOD
+headers with the new file linked in.
+
+### 6. EVIB/SNAP key: bank-stored pairs accepted permanently
+
+New data points: EVIB keys are 11 distinct u32s, consistent
+per parameter GUID, equal to neither the sheet index nor
+either parameter-ID half in the target event (23/23 entries
+tested). SNAP entry keys cluster per SEFB GUID around a base
+value XORed with a small property-derived delta - e.g. base
+2373591830 for properties 1000..1012 with XOR deltas
+0,1,2,3,4,5,6,7,24,25,26,27,28 - consistent with a per-(guid,
+property) map key computed at load. The runtime consumer of
+the EVIB node key (+0x1c, reader 0x1008e660; 0x100cdf00 is the
+bank-load insert) is still not pinned.
+
+Decision: accept bank-stored pairs permanently for playback.
+The C parser preserves EVIB (key, GUID, value) triples
+verbatim and the generator seeds clip gates by GUID; the
+runtime never synthesizes or compares the key. The only known
+key consumers are the two anomalous energy CTRLs, which any
+future evaluation maps key->parameter through the bank-stored
+EVIB entries. SNAP entries are parsed and count-validated but
+not stored (no snapshot evaluation exists yet).
+
+## Ranked next steps for pass 7
+
+1. Finish the modulator pin: MODB attachment (factory holder
+   argument), the MODB-float to playback-field copy site, and
+   dispatcher 0x10013360 property semantics (desc+0x38 enum /
+   desc+0x30 indices); then implement type-0 AHDSR bus
+   ducking and CTRL/CURV property evaluation in the skeleton.
+2. Live corpus: native-vs-fmod menu diff in banks mode (no
+   TSV) once no other instance is running, then scenarios 2-5
+   when the click-delivery lane lands.
+3. Snapshot evaluation on top of (1): SNAP/SEFB sends
+   (music_duck, underwater through the lowpass bus).
+4. Re-probe the fx_underwater intensity seek anomaly against
+   the oracle with the automation model in place.
+5. EVIB-key consumer hunt only if (1) needs it; bank-stored
+   triples suffice otherwise (pass-6 decision above).
+
