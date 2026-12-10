@@ -692,6 +692,16 @@ typedef struct Voice {
     int eof, stop, dead;
     pthread_mutex_t lock;
     pthread_cond_t cond;
+    /* resync (backward seek, pass 6): the producer reopens the decoder
+     * and discards resync_skip frames; ring counters restart at 0,
+     * which then corresponds to src frame src_base. */
+    char *bankname;
+    int fsb, sample;
+    char *dllpath;
+    long src_base;
+    long resync_skip;
+    unsigned resync_gen;
+    int resync_pending;
 } Voice;
 
 static Voice *VOICES;
@@ -737,6 +747,49 @@ static void *voice_producer(void *arg) {
     Voice *v = arg;
     float buf[2048 * 2];
     for (;;) {
+        /* Backward-seek resync: reopen + skip (pass 6 voice hardening). */
+        pthread_mutex_lock(&v->lock);
+        int do_resync = v->resync_pending && !v->stop;
+        unsigned gen = v->resync_gen;
+        long skip = v->resync_skip;
+        if (do_resync) v->resync_pending = 0;
+        pthread_mutex_unlock(&v->lock);
+        if (do_resync) {
+            if (v->dec) fsb5_decoder_close(v->dec);
+            v->dec = NULL;
+            Fsb5Bank *b = v->bankname ? bank_lookup(v->bankname) : NULL;
+            char err[128] = {0};
+            if (b) v->dec = fsb5_decoder_open(b, v->fsb, v->sample, v->dllpath, err, sizeof err);
+            if (!v->dec) {
+                pthread_mutex_lock(&v->lock);
+                v->eof = 1;
+                pthread_cond_broadcast(&v->cond);
+                pthread_mutex_unlock(&v->lock);
+                break;
+            }
+            long left = skip;
+            int bad = 0, stopped = 0;
+            while (left > 0) {
+                int want = left > 2048 ? 2048 : (int)left;
+                int r = fsb5_decoder_read(v->dec, buf, want);
+                if (r <= 0) { bad = 1; break; }
+                left -= r;
+                pthread_mutex_lock(&v->lock);
+                stopped = v->stop;
+                pthread_mutex_unlock(&v->lock);
+                if (stopped) break;
+            }
+            pthread_mutex_lock(&v->lock);
+            unsigned g2 = v->resync_gen;
+            stopped = v->stop;
+            if (bad) v->eof = 1;
+            pthread_cond_broadcast(&v->cond);
+            pthread_mutex_unlock(&v->lock);
+            if (stopped) break;
+            if (bad) break;
+            if (g2 != gen) continue; /* a newer seek landed mid-skip */
+            continue;
+        }
         pthread_mutex_lock(&v->lock);
         int stop = v->stop;
         pthread_mutex_unlock(&v->lock);
@@ -750,14 +803,14 @@ static void *voice_producer(void *arg) {
             break;
         }
         pthread_mutex_lock(&v->lock);
-        while (!v->stop && v->ring_write - v->ring_read + r > v->ring_cap) {
+        while (!v->stop && !v->resync_pending && v->ring_write - v->ring_read + r > v->ring_cap) {
             struct timespec ts;
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_nsec += 20000000L;
             if (ts.tv_nsec >= 1000000000L) ts.tv_sec++, ts.tv_nsec -= 1000000000L;
             pthread_cond_timedwait(&v->cond, &v->lock, &ts);
         }
-        if (!v->stop) {
+        if (!v->stop && !v->resync_pending) {
             for (int i = 0; i < r * v->channels; i++)
                 v->ring[(v->ring_write * v->channels + i) % (v->ring_cap * v->channels)] = buf[i];
             v->ring_write += r;
@@ -821,9 +874,29 @@ static void playlist_pick(EventRec *r, char *chosen) {
     }
 }
 
+/* Voice cap (pass 6): producer threads are the scarce resource.
+ * NOITAFORGE_NATIVE_MAX_VOICES, default 64. */
+static int voice_cap(void) {
+    const char *e = getenv("NOITAFORGE_NATIVE_MAX_VOICES");
+    int cap = e ? atoi(e) : 64;
+    return cap > 0 ? cap : 64;
+}
+
+static int voice_count_locked(void) {
+    int n = 0;
+    for (Voice *v = VOICES; v; v = v->next)
+        if (!v->dead) n++;
+    return n;
+}
+
+static void voices_reap(void);
+
 static void voices_start(Obj *inst) {
     EventRec *r = inst->rec;
     if (!r || !r->nclips) return;
+    /* Restarting an instance replaces its previous voices. */
+    voices_kill_instance(inst, 0);
+    voices_reap();
     char *chosen = calloc(r->nclips, 1);
     for (int i = 0; i < r->nclips; i++)
         if (r->clips[i].group <= 0) chosen[i] = 1;
@@ -847,6 +920,12 @@ static void voices_start(Obj *inst) {
             /* Unknown parameter on this event: gate passes (v1). */
         }
         if (!pass) continue;
+        {
+            pthread_mutex_lock(&VOICE_LOCK);
+            int atcap = voice_count_locked() >= voice_cap();
+            pthread_mutex_unlock(&VOICE_LOCK);
+            if (atcap) continue;
+        }
         Fsb5Bank *bank = bank_lookup(c->bank);
         if (!bank) continue;
         Fsb5SampleInfo info;
@@ -862,12 +941,16 @@ static void voices_start(Obj *inst) {
         v->mix0 = m0;
         v->channels = info.channels;
         v->dec = dec;
+        v->bankname = xstrdup(c->bank);
+        v->fsb = c->fsb;
+        v->sample = c->sample;
+        v->dllpath = dll ? xstrdup(dll) : NULL;
         v->ring_cap = 48000L * 2;
         v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)info.channels);
         pthread_mutex_init(&v->lock, NULL);
         pthread_cond_init(&v->cond, NULL);
         if (pthread_create(&v->th, NULL, voice_producer, v)) {
-            fsb5_decoder_close(dec), free(v->ring), free(v);
+            fsb5_decoder_close(dec), free(v->ring), free(v->bankname), free(v->dllpath), free(v);
             continue;
         }
         v->started = 1;
@@ -913,6 +996,8 @@ static void voices_reap(void) {
         if (v->started) pthread_join(v->th, NULL);
         fsb5_decoder_close(v->dec);
         free(v->ring);
+        free(v->bankname);
+        free(v->dllpath);
         pthread_mutex_destroy(&v->lock);
         pthread_cond_destroy(&v->cond);
         free(v);
@@ -940,7 +1025,9 @@ int fmod_native_render(float *out, int frames) {
         if (need_to <= need_from) continue;
         long off = need_from - src0;
         pthread_mutex_lock(&v->lock);
-        if (v->ring_read < need_from) v->ring_read = need_from;
+        long ring_from = need_from - v->src_base;
+        if (ring_from < 0) ring_from = 0;
+        if (v->ring_read < ring_from) v->ring_read = ring_from;
         long avail = v->ring_write - v->ring_read;
         long take = avail < need_to - need_from ? avail : need_to - need_from;
         if (take < 0) take = 0;
@@ -970,6 +1057,29 @@ long fmod_native_mix_frames(void) {
     long m = MIX_FRAMES;
     pthread_mutex_unlock(&VOICE_LOCK);
     return m;
+}
+
+/* Harness introspection (pass 6): live voice count and per-voice
+ * sample identity (list order, newest first). */
+int fmod_native_active_voices(void) {
+    pthread_mutex_lock(&VOICE_LOCK);
+    int n = voice_count_locked();
+    pthread_mutex_unlock(&VOICE_LOCK);
+    return n;
+}
+
+int fmod_native_voice_info(int idx, char *bankbuf, size_t bankcap, int *fsb, int *sample) {
+    pthread_mutex_lock(&VOICE_LOCK);
+    Voice *v = VOICES;
+    while (v && idx-- > 0) v = v->next;
+    int ok = v && !v->dead;
+    if (ok) {
+        if (bankbuf && bankcap) snprintf(bankbuf, bankcap, "%s", v->bankname ? v->bankname : "");
+        if (fsb) *fsb = v->fsb;
+        if (sample) *sample = v->sample;
+    }
+    pthread_mutex_unlock(&VOICE_LOCK);
+    return ok ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1352,6 +1462,7 @@ static FMOD_BOOL ei_isvalid(FMOD_STUDIO_EVENTINSTANCE *i) { return i != NULL; }
 static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
     Obj *o = O(i);
     voices_kill_instance(o, 1);
+    voices_reap(); /* join producer threads now, not at next Update */
     fire(o, FM_EVENT_CALLBACK_DESTROYED, NULL);
     {
         Obj **link = &INSTANCES;
@@ -1375,10 +1486,31 @@ static FMOD_RESULT ei_settimelineposition(FMOD_STUDIO_EVENTINSTANCE *i, int p) {
     double newpos = (double)p * 48.0;
     double delta = newpos - o->pos;
     o->pos = newpos;
+    /* Resync the callback cursor in both directions. */
+    o->next_ev = 0;
     while (o->next_ev < o->nevents && o->events[o->next_ev].pos < o->pos) o->next_ev++;
     /* Shift voice windows by the seek delta in mix-frame space. */
     pthread_mutex_lock(&VOICE_LOCK);
-    for (Voice *v = (Voice *)o->voices; v; v = v->inext) v->mix0 -= (long)delta;
+    for (Voice *v = (Voice *)o->voices; v; v = v->inext) {
+        v->mix0 -= (long)delta;
+        if (delta < 0) {
+            /* Backward seek: the ring holds stale audio ahead of the
+             * new position. Restart it from the clip sample at the
+             * seek point (producer reopens + skips; pass 6). */
+            long nsrc = (long)newpos - v->start_pos;
+            long skip = nsrc < 0 ? 0 : nsrc > v->len ? v->len : nsrc;
+            pthread_mutex_lock(&v->lock);
+            v->src_base = skip;
+            v->resync_skip = skip;
+            v->resync_pending = 1;
+            v->resync_gen++;
+            v->ring_write = 0;
+            v->ring_read = 0;
+            v->eof = 0;
+            pthread_cond_broadcast(&v->cond);
+            pthread_mutex_unlock(&v->lock);
+        }
+    }
     pthread_mutex_unlock(&VOICE_LOCK);
     return FM_OK;
 }
