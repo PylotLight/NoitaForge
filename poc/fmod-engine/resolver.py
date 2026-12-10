@@ -55,6 +55,7 @@ class Resolver:
         self.inst_by_guid = {}     # guid -> (kind, INST dict)
         self.inst_by_track = collections.defaultdict(list)
         self.mbus_by_guid = {}     # MBSB guid -> BUS dict (EVTB slot 4)
+        self.ibsb_nested = {}      # IBSB guid -> nested GUID (named parent bus)
         self.befb_by_guid = {}     # BEFB guid -> (effect type, PMEF values)
         self.tracks_by_tl = collections.defaultdict(list)  # TLNB guid -> [TRNB]
         for path in bank_paths:
@@ -112,6 +113,9 @@ class Resolver:
             sb = chunks.parse_gbsb(ch[b'MBSB'][0])
             self.mbus_by_guid.setdefault(sb['own_guid'],
                                          chunks.parse_bus(ch[b'BUS '][0]))
+        for ch in _lists(data, bank, 'LISTIBSS', b'IBUS'):
+            sb = chunks.parse_gbsb(ch[b'IBSB'][0])
+            self.ibsb_nested.setdefault(sb['own_guid'], sb['nested_guid'])
         for ch in _lists(data, bank, 'LISTBEFX', b'BEFF'):
             be = chunks.parse_befb(ch[b'BEFB'][0])
             pm = chunks.parse_pmef(ch[b'PMEF'][0])

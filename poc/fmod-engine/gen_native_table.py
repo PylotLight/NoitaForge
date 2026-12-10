@@ -14,9 +14,18 @@ from game banks). One line per record, tab-separated fields:
   MARKER\teventpath\tpos_samples\tname        (named markers only)
   USERPROPF\teventpath\tname\tvalue
   USERPROPS\teventpath\tname\tvalue
-  CLIP\teventpath\tpos\tlen\tbank\tfsb\tsample\tcond1\tcond2
+  CLIP\teventpath\tpos\tlen\tbank\tfsb\tsample\tcond1\tcond2[\tweight\tgroup]
       cond = id1hex,id2hex,lo,hi (INST tail tag-17 GUID + range pair,
       identified by the parameter's spooky ID) or "-"
+      weight/group (pass 6): playlist-origin clips emit one CLIP line
+      per candidate sample with the item weight and a group id shared
+      by the candidates of one clip site; the native backend picks
+      weighted-random within a group per Start.
+  BUS\teventpath\tbuspath
+      named bus for the event: EVTB slot-3 (IBSB) nested GUID resolved
+      through the strings bank (bus:/game_sfx, bus:/music, bus:/Ui,
+      bus:/music_intro_etc, bus:/ambient, or bus:/ for master).
+      Snapshots have a zero slot 3 and emit no BUS line.
   NESTEDCLIP\teventpath\tpos\tlen\ttargetpath\ttargetguidhex
   NSEG\teventpath\ttargetguidhex\tupper\tlower\tpos_samples\ttempo
       (nested timeline tempo segments; needed because unnamed internal
@@ -33,9 +42,10 @@ direction means snap); see docs/AUDIO-POC.md pass 5.
 
 CLIP lines resolve TLNB instruments to FSB5 samples: WAIT waveform
 GUIDs through WAV (fsb, sample) with events.py's counting rule,
-MUIT/SPIT playlists deterministically to their highest-weight item
-(stock FMOD picks weighted-random per spawn; a documented v1
-approximation), EVIT nested events flattened recursively with EVIB
+MUIT/SPIT playlists to all candidate samples with their weights
+(pass 5 picked the highest-weight item deterministically; pass 6
+emits the group and the backend picks weighted-random per Start,
+as stock FMOD does), EVIT nested events flattened recursively with EVIB
 parameter assignments seeding inner INST-tail gates. NESTEDCLIP
 lines keep the unflattened nesting for nested-beat callbacks.
 
@@ -143,6 +153,40 @@ class ClipResolver:
             return ('nested', tg, params)
         return None
 
+    def resolve_all(self, ig, depth=0):
+        """-> ('samples', [(bank, fsb, sample, weight)...], from_playlist)
+        | ('nested', target_guid, params) | None
+
+        Playlist instruments expand to every candidate sample with
+        product weights through nested playlists (pass 6 weighted
+        pick). A playlist item that resolves nested falls back to the
+        pass-5 highest-weight single resolution for the whole clip;
+        that case does not occur in Noita's banks (all 2,969 playlist
+        items resolve to samples)."""
+        if ig in self.wait_wg:
+            bn, wg = self.wait_wg[ig]
+            loc = self.wav_loc.get(wg)
+            return ('samples', [(loc[0], loc[1], loc[2], 1.0)], False) if loc else None
+        if ig in self.playlist:
+            out = []
+            for wig, w in self.playlist[ig]:
+                sub = self.resolve_all(wig, depth + 1) if depth < 8 else None
+                if sub is None:
+                    continue
+                if sub[0] == 'nested':
+                    r = self.resolve(ig)
+                    if r is None:
+                        return None
+                    if r[0] == 'nested':
+                        return r
+                    return ('samples', [(r[1], r[2], r[3], 1.0)], False)
+                out.extend((b, f, s, w * sw) for b, f, s, sw in sub[1])
+            return ('samples', out, True) if out else None
+        if ig in self.evit:
+            tg, params = self.evit[ig]
+            return ('nested', tg, params)
+        return None
+
 
 def main(argv):
     if len(argv) < 3:
@@ -168,13 +212,15 @@ def main(argv):
             bank_of.setdefault(e['guids'][0], os.path.basename(path))
     cr = ClipResolver(banks, r)
 
+    group_counter = [0]
+
     def emit_clips(top_path, info, lines, stats, offset=0, seeded=None,
                    outer_conds=(), seen=frozenset(), depth=0):
         for clip in info['clips']:
             ig = clip['guid']
             pos = offset + clip['position']
             cond = cr.inst_cond(ig)
-            res = cr.resolve(ig)
+            res = cr.resolve_all(ig)
             if res is None:
                 stats['clip_unresolved'] += 1
                 continue
@@ -215,7 +261,7 @@ def main(argv):
                            outer_conds=outer_conds + ((cond,) if cond else ()),
                            seen=seen | {tg}, depth=depth + 1)
                 continue
-            _k, bn2, fsb_i, samp_i = res
+            _k, candidates, from_playlist = res
             conds = []
             drop = False
             for c in list(outer_conds) + ([cond] if cond else []):
@@ -231,11 +277,22 @@ def main(argv):
                 continue
             cond1 = conds[0] if conds else '-'
             cond2 = conds[1] if len(conds) > 1 else '-'
-            lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s' % (
-                top_path, pos, clip['length'], bn2, fsb_i, samp_i, cond1, cond2))
-            stats['clips'] += 1
-            if conds:
-                stats['clips_cond'] += 1
+            if from_playlist:
+                stats['playlist_clips'] += 1
+                group_counter[0] += 1
+                gid = group_counter[0]
+            for bn2, fsb_i, samp_i, wt in candidates:
+                if from_playlist:
+                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d' % (
+                        top_path, pos, clip['length'], bn2, fsb_i, samp_i,
+                        cond1, cond2, wt, gid))
+                else:
+                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s' % (
+                        top_path, pos, clip['length'], bn2, fsb_i, samp_i,
+                        cond1, cond2))
+                stats['clips'] += 1
+                if conds:
+                    stats['clips_cond'] += 1
 
     lines = []
     stats = collections.Counter()
@@ -259,6 +316,14 @@ def main(argv):
                 p['minimum'], p['maximum'], p['default'], p['type'],
                 descflags, prm['f4'], prm['f5']))
             stats['params'] += 1
+        # Named bus: EVTB slot 3 (IBSB) nested GUID -> strings path.
+        slot3 = info['evtb']['guids'][3]
+        buspath = ''
+        if any(slot3) and slot3 in r.ibsb_nested:
+            buspath = r.path_by_guid.get(r.ibsb_nested[slot3], '')
+        if buspath:
+            lines.append('BUS\t%s\t%s' % (path, buspath))
+            stats['buses'] += 1
         tl = info['timeline']
         if tl:
             for (_g, upper, lower, pos, tempo) in tl['beats']:

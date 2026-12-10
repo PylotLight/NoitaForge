@@ -61,11 +61,12 @@ int main(int argc, char **argv) {
     printf("MAP        ok=%-6ld\n", counts.map);
     printf("errors     err=%ld\n", counts.errors);
     printf("paramid    ok=%d/%d\n", stats.paramid_ok, stats.paramid_checked);
-    printf("events=%d params=%d segs=%d markers=%d clips=%d clips_cond=%d "
+    printf("events=%d params=%d buses=%d segs=%d markers=%d clips=%d clips_cond=%d "
+           "playlist_clips=%d "
            "nestedclips=%d nsegs=%d props_f=%d props_s=%d unresolved=%d "
            "nested_dropped=%d gated_drop=%d\n",
-           stats.events, stats.params, stats.segs, stats.markers, stats.clips,
-           stats.clips_cond, stats.nestedclips, stats.nsegs, stats.props_f,
+           stats.events, stats.params, stats.buses, stats.segs, stats.markers, stats.clips,
+           stats.clips_cond, stats.playlist_clips, stats.nestedclips, stats.nsegs, stats.props_f,
            stats.props_s, stats.clip_unresolved, stats.nested_dropped,
            stats.clip_gated_drop);
     nf_banks_free(db);

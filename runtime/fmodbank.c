@@ -1299,6 +1299,7 @@ static int item_bus_common(PCtx *pc, size_t off, uint32_t sz, const char *sbcid,
         }
     } else note_err(pc, &pc->counts->bus);
     if (have_sb && !find_sb(pc->db, srec.own)) {
+        srec.kind = kind; /* parse_sb_body memsets; restore kind */
         GROW(pc->db->sbs, pc->db->nsbs, pc->db->capsbs);
         pc->db->sbs[pc->db->nsbs++] = srec;
     }
@@ -1748,6 +1749,7 @@ typedef struct {
     NfBankDb *db;
     FILE *out;
     NfTableStats *stats;
+    int next_group;
 } EmitCtx;
 
 static void guid_hex(const Guid g, char hex[33]) {
@@ -1788,6 +1790,58 @@ static InstCond *inst_cond_of(NfBankDb *db, const Guid ig) {
     return (r && r->cond.has) ? &r->cond : NULL;
 }
 
+typedef struct { char *bank; int fsb, sample; float w; } Cand;
+
+/* Collect playlist candidates (gen_native_table.ClipResolver.resolve_all). */
+static int collect_rec(NfBankDb *db, const Guid ig, int depth, float wmul,
+                       Cand **arr, int *n, int *cap, int *from_pl,
+                       Guid target, const EvitRec **ev_out) {
+    WaitWg *w = find_waitwg(db, ig);
+    if (w) {
+        WavLoc *loc = find_wavloc(db, w->wg);
+        if (!loc) return 0;
+        GROW(*arr, *n, *cap);
+        (*arr)[*n].bank = loc->bank, (*arr)[*n].fsb = loc->fsb,
+        (*arr)[*n].sample = loc->sample, (*arr)[*n].w = wmul;
+        (*n)++;
+        return 1;
+    }
+    Playlist *pl = find_playlist(db, ig);
+    if (pl) {
+        if (depth > 8) return 0;
+        *from_pl = 1;
+        for (int i = 0; i < pl->nitems; i++) {
+            int r = collect_rec(db, pl->items[i].ig, depth + 1, wmul * pl->items[i].w,
+                                arr, n, cap, from_pl, target, ev_out);
+            if (r == 2) {
+                /* nested item: fall back to pass-5 single resolution */
+                *n = 0;
+                *from_pl = 0;
+                char *b = NULL; int f = 0, s = 0;
+                Guid t2; memset(t2, 0, 16);
+                const EvitRec *ev2 = NULL;
+                int rr = resolve_clip(db, ig, &b, &f, &s, t2, &ev2, 0);
+                if (rr == 1) {
+                    GROW(*arr, *n, *cap);
+                    (*arr)[*n].bank = b, (*arr)[*n].fsb = f, (*arr)[*n].sample = s, (*arr)[*n].w = 1.0f;
+                    (*n)++;
+                    return 1;
+                }
+                if (rr == 2) { memcpy(target, t2, 16), *ev_out = ev2; return 2; }
+                return 0;
+            }
+        }
+        return *n > 0 ? 1 : 0;
+    }
+    EvitRec *ev = find_evit(db, ig);
+    if (ev) {
+        memcpy(target, ev->target, 16);
+        *ev_out = ev;
+        return 2;
+    }
+    return 0;
+}
+
 static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long offset,
                        const Seed *seeded, int nseeded,
                        const Cond *outer, int nouter,
@@ -1800,13 +1854,14 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
             const TlClip *clip = &arrs[ai][ci];
             long pos = offset + (long)clip->pos;
             InstCond *ic = inst_cond_of(db, clip->guid);
-            char *bank = NULL;
-            int fsb = 0, sample = 0;
             Guid target;
             memset(target, 0, 16);
             const EvitRec *ev = NULL;
-            int res = resolve_clip(db, clip->guid, &bank, &fsb, &sample, target, &ev, 0);
-            if (!res) { ec->stats->clip_unresolved++; continue; }
+            Cand *cands = NULL;
+            int ncands = 0, capcands = 0, from_pl = 0;
+            int res = collect_rec(db, clip->guid, 0, 1.0f, &cands, &ncands, &capcands,
+                                  &from_pl, target, &ev);
+            if (!res) { ec->stats->clip_unresolved++; free(cands); continue; }
             if (res == 2) {
                 char hex[33];
                 Evtb *tev = find_evtb(db, target);
@@ -1832,7 +1887,7 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 int inseen = 0;
                 for (int i = 0; i < nseen; i++)
                     if (!memcmp(seen[i], target, 16)) inseen = 1;
-                if (inseen || depth > 4 || !tev) { ec->stats->nested_dropped++; continue; }
+                if (inseen || depth > 4 || !tev) { ec->stats->nested_dropped++; free(cands); continue; }
                 Tl *ttl = find_tl(db, tev->guids[2]);
                 Seed seed2[64];
                 int ns2 = nseeded < 64 ? nseeded : 64;
@@ -1858,6 +1913,7 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 for (int i = 0; i < nsn2; i++) memcpy(seen2[i], seen[i], 16);
                 memcpy(seen2[nsn2++], target, 16);
                 if (ttl) emit_clips(ec, top_path, ttl, pos, seed2, ns2, outer2, no2, seen2, nsn2, depth + 1);
+                free(cands);
                 continue;
             }
             /* sample: evaluate conditions */
@@ -1884,12 +1940,31 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 if (nconds < 2) snprintf(condstr[nconds], sizeof condstr[0], "%08x,%08x,%s,%s", i1, i2, lob, hib);
                 nconds++;
             }
-            if (drop) { ec->stats->clip_gated_drop++; continue; }
-            fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\n",
-                    top_path, pos, clip->len, bank, fsb, sample,
-                    nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-");
-            ec->stats->clips++;
-            if (nconds > 0) ec->stats->clips_cond++;
+            if (drop) { ec->stats->clip_gated_drop++; free(cands); continue; }
+            int gid = 0;
+            if (from_pl) {
+                ec->stats->playlist_clips++;
+                gid = ++ec->next_group;
+            }
+            for (int ci2 = 0; ci2 < ncands; ci2++) {
+                if (from_pl) {
+                    char wb[64];
+                    fmt_f(wb, sizeof wb, cands[ci2].w);
+                    fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\n",
+                            top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
+                            cands[ci2].sample,
+                            nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
+                            wb, gid);
+                } else {
+                    fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\n",
+                            top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
+                            cands[ci2].sample,
+                            nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-");
+                }
+                ec->stats->clips++;
+                if (nconds > 0) ec->stats->clips_cond++;
+            }
+            free(cands);
         }
     }
 }
@@ -1901,7 +1976,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
     memset(stats, 0, sizeof *stats);
     stats->paramid_checked = db->paramid_checked;
     stats->paramid_ok = db->paramid_ok;
-    EmitCtx ec = {db, out, stats};
+    EmitCtx ec = {db, out, stats, 0};
     fprintf(out, "# noitaforge native resolver table (generated, do not commit)\n");
     /* stable order: sort pointers by (path, original index) */
     StrEnt **order = malloc(sizeof *order * (db->nstrings ? db->nstrings : 1));
@@ -1966,6 +2041,16 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
                     path, prm->name, path_of(db, pm->param), i1, i2,
                     b1, b2, b3, prm->type, prm->type == 1 ? 3 : 0, b4, b5);
             stats->params++;
+        }
+        {   /* named bus via EVTB slot-3 IBSB nested GUID */
+            SbRec *ib = find_sb(db, e->guids[3]);
+            if (ib && ib->kind == SB_IB) {
+                const char *bp = path_of(db, ib->nested);
+                if (*bp) {
+                    fprintf(out, "BUS\t%s\t%s\n", path, bp);
+                    stats->buses++;
+                }
+            }
         }
         if (tl) {
             for (int i = 0; i < tl->nbeats; i++) {

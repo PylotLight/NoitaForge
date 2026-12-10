@@ -92,6 +92,8 @@ typedef struct Clip {
     char *bank;
     int fsb, sample;
     ClipCond cond[2];
+    float weight;  /* playlist candidate weight (pass 6); 1 standalone */
+    int group;     /* playlist group id; 0 = standalone */
 } Clip;
 
 typedef struct NestedClip {
@@ -122,6 +124,7 @@ typedef struct EventRec {
     int nclips, capclips;
     NestedClip *nested;
     int nnested, capnested;
+    char *bus_path; /* named bus (BUS line, pass 6); NULL when none */
 } EventRec;
 
 typedef struct TlEv {
@@ -293,6 +296,8 @@ static void table_parse_stream(FILE *f) {
             c->bank = xstrdup(fld[4]);
             c->fsb = atoi(fld[5]);
             c->sample = atoi(fld[6]);
+            c->weight = 1.0f;
+            if (nf >= 11) c->weight = strtof(fld[9], NULL), c->group = atoi(fld[10]);
             for (int k = 0; k < 2; k++) {
                 const char *cs = fld[7 + k];
                 if (cs[0] == '-' && !cs[1]) continue;
@@ -301,6 +306,11 @@ static void table_parse_stream(FILE *f) {
                 if (sscanf(cs, "%x,%x,%f,%f", &i1, &i2, &lo, &hi) == 4)
                     c->cond[k].id1 = i1, c->cond[k].id2 = i2, c->cond[k].lo = lo, c->cond[k].hi = hi, c->cond[k].present = 1;
             }
+        } else if (!strcmp(fld[0], "BUS") && nf >= 3) {
+            EventRec *r = rec_find(fld[1]);
+            if (!r) continue;
+            free(r->bus_path);
+            r->bus_path = xstrdup(fld[2]);
         } else if (!strcmp(fld[0], "NESTEDCLIP") && nf >= 6) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
