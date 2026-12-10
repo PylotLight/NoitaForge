@@ -9,21 +9,21 @@ jobs:
   dmg:
     runs-on: macos-26 # needs the 26 SDK: the setup window uses .glassEffect
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
       - run: brew install sdl2 sdl3 boost
       - run: tools/package_app.sh --setup-app
       - run: tools/make_dmg.sh build/NoitaForge.app build/NoitaForge-setup.dmg
       - name: upload DMG
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: NoitaForge-setup
           path: build/NoitaForge-setup.dmg
           if-no-files-found: error
       - name: attach DMG to the release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: build/NoitaForge-setup.dmg
       - name: refresh the Homebrew tap

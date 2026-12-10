@@ -78,8 +78,10 @@ cp build/noitaforge "$C/MacOS/noitaforge"
 sdl=$(otool -L build/noitaforge | awk '/libSDL2/ {print $1}')
 cp -L "$sdl" "$C/Frameworks/"
 chmod u+w "$C/Frameworks/$(basename "$sdl")"
+codesign --remove-signature "$C/Frameworks/$(basename "$sdl")" 2>/dev/null || true # strip brew's sig first: patching a signed dylib warns
 install_name_tool -id "@executable_path/../Frameworks/$(basename "$sdl")" "$C/Frameworks/$(basename "$sdl")"
-codesign -s - -f "$C/Frameworks/$(basename "$sdl")" # re-sign now: patching invalidated brew's signature
+codesign -s - -f "$C/Frameworks/$(basename "$sdl")"
+codesign --remove-signature "$C/MacOS/noitaforge" 2>/dev/null || true
 install_name_tool -change "$sdl" "@executable_path/../Frameworks/$(basename "$sdl")" "$C/MacOS/noitaforge"
 fi
 # A setup app bundles SDL itself (dylibs for the runtime, headers+lib for the wizard's build): the
@@ -95,6 +97,7 @@ cp -R "$sdlincl/." "$C/Resources/pipeline/sdl/include/"
 cp -L "$sdl" "$C/Resources/pipeline/sdl/lib/libSDL2.dylib"
 cp -L "$sdl" "$C/Frameworks/"
 chmod u+w "$C/Frameworks/$(basename "$sdl")"
+codesign --remove-signature "$C/Frameworks/$(basename "$sdl")" 2>/dev/null || true
 install_name_tool -id "@executable_path/../Frameworks/$(basename "$sdl")" "$C/Frameworks/$(basename "$sdl")"
 codesign -s - -f "$C/Frameworks/$(basename "$sdl")"
 fi
@@ -106,6 +109,7 @@ if strings "$sdl" | grep -q '@loader_path/libSDL3.dylib'; then
     [ -f "$sdl3" ] || { echo "$sdl is sdl2-compat, but there is no SDL3 to bundle (brew install sdl3)"; exit 1; }
     cp -L "$sdl3" "$C/Frameworks/libSDL3.dylib"
     chmod u+w "$C/Frameworks/libSDL3.dylib"
+    codesign --remove-signature "$C/Frameworks/libSDL3.dylib" 2>/dev/null || true
     install_name_tool -id "@loader_path/libSDL3.dylib" "$C/Frameworks/libSDL3.dylib"
     codesign -s - -f "$C/Frameworks/libSDL3.dylib"
 fi
