@@ -1831,3 +1831,95 @@ db2lin = 1e-4). Fixed to direct dB (all bank send values lie in
    over the snapshot envelope attack) and MULTIBAND_EQ on
    non-master buses once (2) lands a per-bus stage.
 
+
+## Pass 9b (2026-12-11, poc/audio2)
+
+Worktree `noitaforge-audio2` (branch poc/audio2 off 5bee2d0). The
+sibling poc/audio lane was left untouched throughout.
+
+### 1. Scripted keyboard injection (item 1: done, proven live)
+
+`sdl2.c` `scripted_input` now speaks keys beside the unchanged click
+grammar: `t:key:NAME` tap (down, up +100 ms), `t:keydown:NAME` /
+`t:keyup:NAME` holds, `t:key:NAME:down|:up` suffix forms, all also in
+NOITAFORGE_CLICKS. A new NOITAFORGE_KEYS source ("t:NAME[:down|:up]")
+merges with clicks by time (clicks win ties). Names resolve via
+SDL_GetScancodeFromName/GetKeyFromName plus LSHIFT/ENTER/ESC-style
+aliases; events fill both scancode and sym (the game imports no
+GetKeyboardState - PollEvent is its only keyboard path). Delayed
+events (click press/release, tap keyup) now share one queue fired one
+per PollEvent, due events first, as before. `[input]` logging gains
+push/guest-polled keydown/keyup lines; click lines are unchanged.
+sdltest covers keydown/keyup/tap timing and the click queue (ok, 0
+failed; the harness drains polls because SDL_PollEvent can lag a
+just-pushed event by one call).
+
+Live proof (both backends, same script, scratch started-once save,
+75 s): clicks at 20/27 leave the menu; keydown D held 40-52 s, W taps
+at 52/56, A held 60-68 s. Guest-polled log shows every scripted key.
+Trace timing (t0 = first trace line): zero step/jetpack creates
+before 40 s in both backends; 27 (fmod) / 34 (native) step+jetpack
+creates in the 40-60 s window; jetpack creates at 52.4/56.4 s,
+0.4 s after the W taps; 25/27 more steps while A held. Distinct
+getEvent-ok 59 fmod / 62 native, params near-identical (17/18,
+startN timing aside). Movement is proven; the owner's real T keys
+and mouse presses also appear in the logs (pass-8 caveat).
+
+### 2. Scenarios 2-5 (item 2: proof pair only; paired runs not run)
+
+The proof pair above is a wander+music segment in both backends
+(menu -> mountain/enter music at 46.5 s fmod, steps in water
+(step_water x8/x18) while walking). The dedicated paired
+wander/combat/water/music runs were NOT executed: the sibling lane
+held a live game at the first attempt (pgrep gate), and the pass was
+cut short. Water beyond step_water (player/underwater create,
+snapshot:/underwater) was not reached in either proof run; fx_underwater
+traffic at spawn only, as in pass 8. Queued scripts (scratch
+audio10/run9b.sh): menu clicks + D-walk through cast clicks every
+6 s + W taps + S-descend dive attempt + A return, fmod/native pair.
+
+### 3. MODB type-1 ramp (item 3: semantics pinned, implemented for key 1)
+
+The "ramp" is not a time ramp. Type-1 slot 0 (trigger, 0x100119c0)
+applies the def float through the slot-1 setter (0x100109b0 keys
+12/13): uc=0 builds range [-f/2, +f/2], uc=1 builds
+[MAPfwd(-f), MAPfwd(0)] (no MAP: [-f, 0]); the fraction is a uniform
+draw in [0,1) from the owner xorshift128 at holder+0x2d0 scaled by
+2^-31 (constant 0x100eec68); slot 6 (0x10010aa0, twin 0x10011460)
+interpolates linearly (mode 0) or geometrically via logf/expf with
+the pi/100 scaling cancelling (mode 1, ctor gate descriptor key==6;
+slot 7 is a no-op, slot 1 a no-op). So each trigger picks one random
+value in the range, held for the voice. Pass 8's steady-state file
+float was wrong: e.g. centipede/open_mouth f=20 uc=0 gives rate
+uniform in [0.8,1.2], not constant 1.4.
+
+Implemented for the applied case (key 1 clip modulators):
+ClipModb1Def gains uc; ei_start draws one output per clip modulator
+(shared seeded PRNG - same uniform distribution as stock, different
+sequence; NOITAFORGE_NATIVE_PLAYLIST_SEED pins it) and the Update
+rate path consumes the draw. Harness evidence (nativetest banks):
+12 open_mouth starts fit rates in [0.87,1.18], 11 distinct, mean
+1.024 - the distribution landed. HONEST LIMIT: the correlation-fit
+check itself fails (corr_ok 0/12, best corrs 0.22-0.84 vs pass 8's
+single-render 1.0 at constant 1.4); the fitted-rate scan is kept as
+the failing check rather than tuned. Likely window contamination or
+render-alignment drift across repeated starts - unresolved.
+Key-6 geometric mode is implemented in the draw helper but no
+key-6 modulator is applied by the mixer today (keys 5/6/7 PAN-style
+triplets, 15 banks bodies, f=100: stock logf of the negative uc=0
+end is NaN there; guarded to linear). Type-0 AHDSR was already
+modelled (pass 7); its slot-7 clocked advance was not re-read.
+
+### Ranked next steps for pass 10
+
+1. Paired scenario runs (wander/combat/water/music) with keyboard
+   scripts above; publish exercised subset + trace diffs. Water
+   dive (S-descend in the mines pool) is the open scenario.
+2. MODB type-1 fit: why repeated-start renders correlate weakly
+   (isolate one render's alignment; check for extra clips/voices
+   in the window) before trusting the draw distribution beyond
+   the rate scan.
+3. PAN keys 5/6/7 (and with them mixer PAN application) if the
+   key-6 geometric path is ever to be exercised against stock.
+4. Voice-start trigger fidelity: stock draws per clip spawn;
+   native draws per instance Start (approximation, documented).
