@@ -20,12 +20,13 @@ the surface is small) or ANGLE. Host GL stays as a tested fallback behind an env
 by screenshots against the real game plus the gate.
 
 Status 2026-12-11: measurement done (docs/GL-SURFACE.md); the targeted shim is implemented and in
-active fix passes. The fix passes (H1/H2/H3/scissor/generator-guard, in-world HUD verification,
-the addenda 10-12 fixes for post-chain white, clears and the RT flip) are committed on branch
-poc/metal, HEAD 210f1d4, pushed; the blend-on menu renders correctly on the real drawable and
-in-world captures are recognisable and upright. Current frontier: the FF texture-unit selection
-fix for the fbo287 zero (indicted by the tcstate ring trace, fresh Ember pass in progress) and the
-stars downstream in prog24 layer sampling/blend/UV (fresh agents, in progress). Full ledger:
+active fix passes. The fix passes (H1/H2/H3/scissor/generator-guard, addenda 10-12 for post-chain
+white, clears and the RT flip, addendum 14 for FF texture-unit binding, the 377-frame star
+flicker and per-texture sampler params) are committed on branch poc/metal; the blend-on menu
+matches the GL reference full-res and in-world captures are recognisable, upright and seam-free.
+Current frontier: the UI flicker the user captured on video (frames extracted under
+build/glmeasure/review-team/flicker-vid/), fbo290 alpha via a wand-firing capture, the post-fix
+cinematic burst, and Flint ship-safety (constructor exit decoupling). Full ledger:
 docs/METAL-POC.md. Branch plan (executed): main is rolled back to the pre-WIP parent 595df68 with
 only the generic commits cherry-picked; all Metal-only work stays on poc/metal. Done this week
 (Qwen tooling/doc items): commit style guide (docs/COMMIT_STYLE.md), tooling inventory

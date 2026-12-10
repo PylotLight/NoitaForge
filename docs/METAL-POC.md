@@ -1,24 +1,20 @@
 # Metal POC: status and defect ledger
 
 The durable pickup doc for the Metal rendering backend (runtime/glmetal.m, runtime/gltrans.c,
-engine/genGl.swift guard). Written 2026-12-11, extended with the tc-state pass outcomes; primary
-sources: ember.md (main review + addenda 1-13 + the tcstate addendum at the tail), subq.md,
+engine/genGl.swift guard). Written 2026-12-11, extended with the FF-unit fix pass outcomes; primary
+sources: ember.md (main review + addenda 1-14), subq.md,
 flint.md in build/glmeasure/review-team/, docs/GL-SURFACE.md, docs/QUEUE.md.
 This work sits on the poc/metal branch stack on top of WIP commit 5a4ba27 (see Branch plan).
 
 ## Where things stand
 
-The blend-on menu renders correctly on the real drawable. In-world rendering reaches the FBO
-post-chain (seed set, FBO-target draws at 431x242 and in-world viewports, post-chain programs
-180/192/204/156, 0 errors), and the post-chain white defect is fixed (addendum 10: a truncated
-vec4 uniform copy). World captures are recognisable and upright for terrain/HUD/player, and the
-prog204 render-target flip is fixed (addendum 12: flip-at-write for FBO targets, dump-verified
-parity); wand VFX sparks are visible in the world retest. Open: hard rectangular chunk seams
-trace to the still-zero fg target fbo287; the tcstate ring trace localized it to FF texture-unit
-selection (fix in progress by a fresh Ember pass), and menu stars are absent from the scene
-texture even though their source textures are correct in Metal memory (fault is downstream in
-prog24 layer sampling/blend/UV, addenda 11-12 + tcstate Stage 2). The default path
-(NOITAFORGE_GL unset or =gl) is unchanged by the guard.
+The blend-on menu now matches the GL reference full-res: stable stars, left slope streaks,
+centre rounded hills, right peaks, no band or slab edges (addendum 14). In-world rendering
+reaches the FBO post-chain with 0 errors; the post-chain white defect, the prog204 flip, and the
+fg287 zero behind the chunk seams are fixed, and the lights target fbo296 now holds content.
+Open: fbo290 alpha (a wand-firing capture is owed to prove sparks), the post-fix cinematic
+burst, and two known FF compromises (multi-unit fallback to unit0, prog-branch unbound sampler
+still the black dummy). The default path (NOITAFORGE_GL unset or =gl) is unchanged by the guard.
 
 ## Verified working (evidence per row)
 
@@ -40,6 +36,9 @@ prog24 layer sampling/blend/UV, addenda 11-12 + tcstate Stage 2). The default pa
 | prog204 render-target flip (flip-at-write) | Addendum 12: proj row-1 flipped only when the draw target is an FBO (convention A), so RT memory is GL-ordered and RT sampling with unchanged GL UVs is correct at every hop; dump-verified: 284 and 308 now share one storage orientation (pre-fix opposite); uploaded textures and drawable draws untouched, menu regression intact |
 | World retest: upright world + wand VFX sparks | Addendum 12 Stage 1: cavern terrain with moss edges, player firing wand (flame-jet VFX, sparks visible), dog, HUD upright, "Equipped Wand" text, health 100→32 between frames (live damage); pure-white ~0%, 0 errors |
 | Star texture contents + pixel store | Addendum 12 Stage 2: tex5-9 correct in Metal memory (grey starfield mean 178, alpha masks measured per texture); zero glPixelStorei calls in the menu phase, all uploads ran at GL defaults; pixel-store exonerated, fault moved downstream to prog24 sampling/blend/UV |
+| FF texture-unit binding + white identity | Addendum 14: per-unit GL_TEXTURE_2D enable tracking with per-unit GL_TEXTURE_BIT push/pop masks; exactly-one-enabled binds that unit's texture+sampler+tc array, multiple falls back to unit0, none-enabled binds a white identity (vertex-colour terrain); enabled-but-unbound also white identity. fg287 meanR 24.2-32.7, nz 0.38-0.59, meanA 96-150 (was all-zero in 12 dumps); fbo296 lights RGB meanR 8-25.7, nz 0.50-0.67 (was all-zero); chunk seams gone; 0 errors |
+| Star toggle flicker (377-frame mask flip) | Addendum 14: visible stars are a prog0 batch n=12000 (3000 white quads, uv≡0) whose enable mask flips 0↔0x1 at 377-frame intervals; enabled+unbound unit0 bound the black dummy, giving ~6 s star-off blocks; GL control census stable 2132-2264 with no toggle; post-fix metal census stable 2049-2164 ≈ GL |
+| Per-texture sampler params | Addendum 14: game sets tex5-9 wrap=REPEAT+LINEAR finally on unit0 while sampling happened from unit2 whose per-unit state stayed init CLAMP/NEAREST, flattening negative-U regions (slate band, black slab); sampler params now live on Tex with per-unit fallback; menu matches GL reference (left slope streaks, centre rounded hills, right peaks, no band/slab) |
 
 ## Open defects (graded by evidence state)
 
@@ -64,7 +63,7 @@ flip-at-write for FBO targets (convention A): proj row-1 is flipped only when th
 FBO, so RT memory is GL-ordered and every hop samples with unchanged GL UVs. Dump-verified: 284 and
 308 now share one storage orientation; uploaded textures and drawable draws untouched, menu intact.
 
-### 1c. Open: chunk seams / fg target fbo287 all-zero (addenda 10-12 + tcstate; FF-unit fix in progress)
+### 1c. Closed: chunk seams / fg target fbo287 all-zero (addenda 10-12, tcstate, fix addendum 14)
 
 fbo287 (tex_fg) dumps all-zero including alpha (meanA=0.0, nzfracA=0.0, all 12 dumps), despite
 sampled draws targeting it (prog24 small quads, prog48, prog60 fullscreen, prog0 QUADS batches up
@@ -82,42 +81,43 @@ Texel(0,0) of 1693/279 is transparent-black, so premultiplied writes add nothing
 all-zero. The earlier "FF unit exonerated" reading (ffsamp never triggers for 287 draws) covered
 the active-client-unit UV selection only; the binding-unit selection is the defect. The hard
 rectangular chunk seams in the final composite are consistent with fg chunks missing from the
-zero target (bg showing through in chunk rects). Fix in progress (fresh Ember pass, not closed):
-track per-unit GL_TEXTURE_2D enable; the FF branch binds tex_bind[enabled_unit] with a unit0
-fallback and stages UVs from that unit's texcoord array when enabled.
+zero target (bg showing through in chunk rects). Fix (addendum 14): per-unit GL_TEXTURE_2D
+enable tracking with per-unit GL_TEXTURE_BIT push/pop masks; the FF branch binds the
+exactly-one-enabled unit's texture, sampler and tc array, falls back to unit0 on multiple, and
+binds a white identity when none is enabled (the big fg287 batches run mask=0: vertex-colour
+terrain); enabled-but-unbound also uses the white identity, matching host GL sampling of unbound
+unit 0. Retest: fbo287 meanR 24.2-32.7, nz 0.38-0.59, meanA 96-150 across 11 dump sets (was 0.0
+everywhere); fbo296 lights RGB meanR 8-25.7, nz 0.50-0.67; world frames continuous with no seam
+patches or statue ghosts; menu and world captures pass, 0 errors.
 
 ### 2. User-reported visual symptoms: partially reproduced, localized in part
 
 User-reported 2026-12-11: (a) flashy, half-visible dialogs/popups/text, "quick render instead of
 solid"; (b) menu background missing effects versus the intended GL menu; (c) world duplicated and
 flipped; (d) blocky shadows; (e) the new-game particle cinematic absent; (f) UI/text flashing that
-evades screenshots. Status per symptom: (c) reproduced, localized, and its flip half closed
-(section 1b; the remaining world-side piece is the chunk seams, section 1c). (b) reproduced and
-localized: stars are absent from the scene texture, but tex5-9 contents are correct in Metal memory,
-so the fault is downstream in prog24 layer sampling/blend/UV; the final sky-strip bright census is
-0 px (addenda 11-12). The tcstate pass exonerated every prog24 layer-draw element individually
-(tc0 on, sane scrolling UV windows, vertex alpha 1.0, premultiplied SRC_ALPHA blend, REPEAT/NEAREST
-samplers at unit2, draw order after the sky quad), so the ranked suspects are now PSO
-creation-time blend state, sampled-subrect transparency, and v-mapping orientation; no bounded fix
-yet. (d) classified (addendum 13): the dominant piece is the fg chunk seams (section 1c, bg
-showing through chunk rects); the lights/shadow target (fbo296/tex295) dumps all-zero, so the
-lights layer is absent rather than blocky, and the visible glow is soft from the 431 mids; the
-symptom is seams plus missing light falloff, not pixelation of a present lights texture. (f)/(a)
-bounded-not-reproduced at the menu: a 30-frame burst at menu idle shows the menu-stack
-bright-pixel count identical (6176) in all 30 frames, and controlled captures show the first-run
-Release Notes dialog solid and readable (addenda 10, 12). The in-world HUD burst and the (e)
-cinematic burst are still owed on a surviving run; the cinematic shares the fg287 prog0 batch
-family by the available traces (no DrawElements/Points batches in any phase) but is unproven
-specifically. If flicker reproduces under a proper burst, the addendum 13 present/clear audit
-suspects stand ranked; treat it as unreproduced, not perception-dismissed.
+evades screenshots. Status per symptom: (c) reproduced, localized, and closed (section 1b; the
+chunk-seam piece closed in 1c). (b) closed (addendum 14): the visible stars are a prog0 white-quad
+batch (n=12000, uv≡0) whose enable mask flips 0↔0x1 at 377-frame intervals; when enabled it
+sampled unbound unit0 (our black dummy) while host GL samples unbound textures as white,
+producing the ~6 s on/off star toggle the user reported; the slate band and black slab were
+negative-U regions of the same fullscreen quads clamped by stale per-unit CLAMP/NEAREST sampler
+state. White identity for enabled-but-unbound plus per-texture sampler params restore both, and
+the post-fix menu matches the GL reference full-res with a stable star census (2049-2164 vs GL
+2132-2264). (d) largely resolved: the fg chunk seams are gone with the 1c fix and the lights
+target fbo296 now holds content (RGB nz 0.50-0.67); re-check any residual glow softness against a
+GL reference before fully closing. (a)/(f) bounded-not-reproduced at menu (30-frame burst,
+identical bright count 6176) and in-world post-fix (30-frame HUD burst identical); the (e)
+cinematic burst is still owed on a surviving post-fix run (click races; Continue-resume has no
+cinematic by design). If flicker reappears under a proper burst, the addendum 13 present/clear
+audit suspects stand ranked; treat it as unreproduced, not perception-dismissed.
 
-### 3. Honest discrepancy on the menu (do not relitigate from thumbnails)
+### 3. Menu discrepancy method (closed by the addendum 14 fix)
 
-Ember's full-res blend-on crops (addendum 6) show the gradient and mountains present and the stars
-faint; the user at normal viewing distance reports missing effects and a missing left peak. Both
-observations can be true at once: thumbnail-scale reads and display scaling hide low-contrast
-content. The next visual pass must compare side-by-side against a GL reference frame captured at
-the same save and time of day, full res, blend on, not argue from thumbnails.
+The pre-fix discrepancy was real on both sides: thumbnail-scale reads and display scaling hid
+low-contrast content, while the Metal frame genuinely lacked layers. The standing method is
+unchanged and now passing: compare full-res side-by-side against a GL reference frame at the same
+save and time of day, blend on, not argue from thumbnails. The post-fix Metal menu matches that
+reference (stable stars, left slope streaks, centre rounded hills, right peaks, no band/slab).
 
 ## Deferred list (known, not defects-in-waiting, ranked by plausibility)
 
@@ -143,6 +143,12 @@ the same save and time of day, full res, blend on, not argue from thumbnails.
 - Guard-stubbed tail (~450 entries incl. glBlitFramebuffer, copy-tex family, draw-range/multi-draw
   variants, tex 1D/3D, fixed-function lighting/fog/eval/immediate-mode/display-lists): crash
   impossible, semantics absent; 0 hits in menu+world runs so far.
+- fbo290 alpha still zero in idle captures: the wand-firing capture that would prove sparks is
+  owed (addendum 14).
+- prog-branch unbound sampler still binds the black dummy; the white identity fix is FF-only
+  (addendum 14).
+- Multi-unit FF enable falls back to unit0 by rule; no evidence yet that the game enables
+  multiple units in Metal mode (addendum 14).
 - Flint items (flint.md): glmetal constructor runs on every launch including the default GL path
   and exit(2)s if the OpenGL framework dlopen or any GLBIND name fails (decouple it); the
   gltrans.c:1079/1187 -Werror warnings are fixed (this pass, uncommitted; gltrans.c compiles clean
