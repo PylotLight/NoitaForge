@@ -401,7 +401,13 @@ func installSteam(_ src: String) -> Bool {
     }
     let syms = run(["/usr/bin/nm", "-gU", "-arch", "arm64", src]).out
     let lines = syms.split(separator: "\n").map(String.init)
-    func has(_ s: String) -> Bool { lines.contains { $0.hasSuffix(" " + s) } }
+    // macOS C symbols carry a leading underscore in nm output
+    func has(_ s: String) -> Bool {
+        lines.contains { line in
+            let last = line.split(separator: " ").last.map(String.init) ?? ""
+            return last == s || last == "_" + s
+        }
+    }
     guard has("SteamAPI_Init") || has("SteamAPI_InitSafe") else {
         say("\(src) has neither SteamAPI_Init nor SteamAPI_InitSafe: not a Steamworks SDK mac library")
         return false
