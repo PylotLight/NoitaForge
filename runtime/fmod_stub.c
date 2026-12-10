@@ -149,6 +149,7 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
 static FMOD_RESULT ei_getuserdata(FMOD_STUDIO_EVENTINSTANCE *i, void **u) { *u = O(i)->user; return FM_OK; }
 static FMOD_RESULT ei_setuserdata(FMOD_STUDIO_EVENTINSTANCE *i, void *u) { O(i)->user = u; return FM_OK; }
 static FMOD_RESULT ei_gettimelineposition(FMOD_STUDIO_EVENTINSTANCE *i, int *p) { (void)i, *p = 0; return FM_OK; }
+static FMOD_RESULT ei_settimelineposition(FMOD_STUDIO_EVENTINSTANCE *i, int p) { (void)i, (void)p; return FM_OK; }
 static FMOD_RESULT ei_set3dattributes(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_3D_ATTRIBUTES *a) { (void)i, (void)a; return FM_OK; }
 static FMOD_RESULT ei_setcallback(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_EVENT_CALLBACK cb, FMOD_STUDIO_EVENT_CALLBACK_TYPE m) {
     O(i)->cb = cb, O(i)->mask = m;
@@ -238,6 +239,7 @@ const FmodApi FMOD_STUB = {
     .Studio_EventInstance_GetUserData = ei_getuserdata,
     .Studio_EventInstance_SetUserData = ei_setuserdata,
     .Studio_EventInstance_GetTimelinePosition = ei_gettimelineposition,
+    .Studio_EventInstance_SetTimelinePosition = ei_settimelineposition,
     .Studio_EventInstance_Set3DAttributes = ei_set3dattributes,
     .Studio_EventInstance_SetCallback = ei_setcallback,
     .Studio_EventDescription_GetParameterDescriptionCount = desc_getparamcount,

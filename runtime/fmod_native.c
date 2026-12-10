@@ -1,26 +1,46 @@
 /*
- * fmod_native.c - native FMOD Studio backend skeleton (poc/audio pass 4).
+ * fmod_native.c - native FMOD Studio backend (poc/audio passes 4-5).
  *
- * A silent (no samples played yet), resolver-backed implementation of the
- * FmodApi table (runtime/fmod.h): event metadata, parameters, and the
- * playback-callback surface the stub lacks (timeline beats/markers,
- * started/stopped, timeline position advancing on Studio_System_Update).
+ * A resolver-backed implementation of the FmodApi table
+ * (runtime/fmod.h): event metadata, parameters, the playback-callback
+ * surface the stub lacks (timeline beats/markers, started/stopped,
+ * timeline position advancing on Studio_System_Update), and since
+ * pass 5 actual sample playback behind clips plus measurement-backed
+ * parameter semantics (directional seek smoothing, automatic Distance,
+ * description flags, shared globals, nested beats, timeline seek).
  *
  * Event data comes from a resolver table: NOITAFORGE_NATIVE_TABLE names a
  * TSV file produced by poc/fmod-engine/gen_native_table.py (EVENT / PARAM
- * / SEG / MARKER / USERPROP lines, tab-separated, generated offline from
- * the banks). Without a table every event lookup succeeds with an empty
- * description (stub-compatible permissive mode); with one, unknown event
- * paths return FM_ERR_EVENT_NOTFOUND like stock FMOD.
+ * / SEG / MARKER / USERPROP / CLIP / NESTEDCLIP lines, tab-separated,
+ * generated offline from the banks). Without a table every event lookup
+ * succeeds with an empty description (stub-compatible permissive mode);
+ * with one, unknown event paths return FM_ERR_EVENT_NOTFOUND like stock
+ * FMOD.
  *
  * Parameter IDs are FMOD_STUDIO_PARAMETER_ID values synthesized from the
  * parameter GUID (chunks.guid_to_param_id, DLL 0x100b7c40); the table
  * carries them precomputed. SetParameterByName accepts the bare parameter
  * name, the full parameter:/path, or a leaf name. Values are clamped to
- * the PRMB range and stored per instance (stock FMOD shares global
- * parameters process-wide; that sharing is a pass-5 item). CTRL/CURV/MODB
- * automation is not evaluated yet, so GetParameter* finalvalue equals the
- * stored value.
+ * the PRMB range. finalvalue seeks toward value in Studio_System_Update
+ * at the parameter's directional seek speeds (PRMB floats 4/5, measured
+ * against the oracle in pass 5); ignoreseekspeed snaps. Automatic
+ * (type-1 Distance) parameters reject sets (FM_ERR_INVALID_PARAM) and
+ * their finalvalue is the clamped listener distance, seek-smoothed the
+ * same way. No Noita parameter carries the GLOBAL flag (oracle flags
+ * census, pass 5), but sharing is implemented for flags&4 parameters
+ * keyed by parameter ID, for fidelity if bank data ever gains one.
+ *
+ * Sample playback: CLIP lines map timeline instruments to FSB5 samples
+ * (bank file, FSB index, sample index) with INST-tail conditions. On
+ * Start, a voice decodes each gated-in clip on a producer thread into a
+ * bounded ring (runtime/fsb5.c) and fmod_native_render() mixes audible
+ * windows into 48 kHz stereo float32. Bank files are resolved under
+ * NOITAFORGE_NATIVE_BANKS (or the directory a LoadBankFile path named);
+ * Vorbis setup packets are harvested from NOITAFORGE_NATIVE_FMOD_DLL.
+ * Device output (AUHAL, dlopen'd AudioToolbox) runs only when
+ * NOITAFORGE_NATIVE_AUDIO_OUT is set; the offline render entry point is
+ * always available to harnesses. Per-event bus gains are not applied
+ * yet (instance and master gains only; see pass-5 notes).
  *
  * Setter discipline (docs/AUDIO-POC.md pass 2 section 4): bus, channel
  * group, instance and parameter setters are plain field stores with an
@@ -30,13 +50,17 @@
  * Selected with NOITAFORGE_AUDIO=native in runtime/fmod.c. The default
  * and fmod modes are unaffected.
  */
+#include <dlfcn.h>
+#include <math.h>
 #include <os/lock.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "fmod.h"
+#include "fsb5.h"
 
 enum { FMOD_VERSION_NATIVE = 0x00020105 };
 enum { K_SYSTEM = 1, K_CORE, K_CHANNELGROUP, K_BANK, K_BUS, K_DESC, K_INSTANCE };
@@ -48,7 +72,29 @@ typedef struct Param {
     float minimum, maximum, defaultvalue;
     int type;
     unsigned int flags;
+    float seek_up, seek_down; /* PRMB floats 4/5; 0 = snap (oracle-measured) */
 } Param;
+
+typedef struct ClipCond {
+    unsigned int id1, id2;
+    float lo, hi;
+    int present;
+} ClipCond;
+
+typedef struct Clip {
+    long pos, len; /* timeline samples at 48 kHz */
+    char *bank;
+    int fsb, sample;
+    ClipCond cond[2];
+} Clip;
+
+typedef struct NestedClip {
+    long pos, len;
+    char *target_path;
+    unsigned char guid[16]; /* raw FMOD_GUID bytes of the nested event */
+    struct Seg *segs;       /* nested timeline tempo segments (NSEG lines) */
+    int nsegs, capsegs;
+} NestedClip;
 
 typedef struct Seg { int upper, lower; long pos; double tempo; } Seg;
 typedef struct Marker { long pos; char *name; } Marker;
@@ -66,13 +112,19 @@ typedef struct EventRec {
     int nmarkers, capmarkers;
     UserProp *props;
     int nprops, capprops;
+    Clip *clips;
+    int nclips, capclips;
+    NestedClip *nested;
+    int nnested, capnested;
 } EventRec;
 
 typedef struct TlEv {
     double pos; /* samples at 48 kHz */
-    int is_beat, seq, bar, beat, upper, lower;
+    int is_beat, seq, bar, beat, upper, lower; /* is_beat: 0 marker, 1 beat, 2 nested beat */
     float tempo;
-    const char *name; /* markers only (owned by the EventRec) */
+    const char *name;               /* markers only (owned by the EventRec) */
+    unsigned char guid[16];         /* nested beats: target event GUID */
+    double aux_pos;                 /* nested beats: position in the nested timeline (samples) */
 } TlEv;
 
 typedef struct Obj {
@@ -86,7 +138,10 @@ typedef struct Obj {
     int paused;
     /* native additions */
     EventRec *rec;        /* desc: table record (NULL in permissive mode) */
-    float *values;        /* instance: parameter values parallel to rec->params */
+    float *values;        /* instance: parameter target values parallel to rec->params */
+    float *finals;        /* instance: seek-smoothed finalvalues, same layout */
+    float pos3d[3];       /* instance: last Set3DAttributes position */
+    void *voices;         /* instance: Voice list head (opaque, see below) */
     TlEv *events;         /* instance: precomputed beat/marker sequence */
     int nevents, next_ev;
     double pos;           /* instance: timeline position in samples */
@@ -111,6 +166,7 @@ static long long now_ns(void) {
 static Obj *obj_new(int kind, const char *name) {
     Obj *o = calloc(1, sizeof *o + strlen(name) + 1);
     o->kind = kind;
+    o->volume = 1.0f; /* stock FMOD default for instances, buses, channel groups */
     strcpy(o->name, name);
     return o;
 }
@@ -208,6 +264,7 @@ static void table_load(void) {
             p->defaultvalue = strtof(fld[8], NULL);
             p->type = atoi(fld[9]);
             p->flags = (unsigned int)strtoul(fld[10], NULL, 0);
+            if (nf >= 13) p->seek_up = strtof(fld[11], NULL), p->seek_down = strtof(fld[12], NULL);
         } else if (!strcmp(fld[0], "SEG") && nf >= 6) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -224,6 +281,58 @@ static void table_load(void) {
             Marker *m = &r->markers[r->nmarkers++];
             m->pos = atol(fld[2]);
             m->name = xstrdup(fld[3]);
+        } else if (!strcmp(fld[0], "CLIP") && nf >= 9) {
+            EventRec *r = rec_find(fld[1]);
+            if (!r) continue;
+            GROW(r->clips, r->nclips, r->capclips);
+            Clip *c = &r->clips[r->nclips++];
+            memset(c, 0, sizeof *c);
+            c->pos = atol(fld[2]);
+            c->len = atol(fld[3]);
+            c->bank = xstrdup(fld[4]);
+            c->fsb = atoi(fld[5]);
+            c->sample = atoi(fld[6]);
+            for (int k = 0; k < 2; k++) {
+                const char *cs = fld[7 + k];
+                if (cs[0] == '-' && !cs[1]) continue;
+                unsigned int i1 = 0, i2 = 0;
+                float lo = 0, hi = 0;
+                if (sscanf(cs, "%x,%x,%f,%f", &i1, &i2, &lo, &hi) == 4)
+                    c->cond[k].id1 = i1, c->cond[k].id2 = i2, c->cond[k].lo = lo, c->cond[k].hi = hi, c->cond[k].present = 1;
+            }
+        } else if (!strcmp(fld[0], "NESTEDCLIP") && nf >= 6) {
+            EventRec *r = rec_find(fld[1]);
+            if (!r) continue;
+            GROW(r->nested, r->nnested, r->capnested);
+            NestedClip *nc = &r->nested[r->nnested++];
+            memset(nc, 0, sizeof *nc);
+            nc->pos = atol(fld[2]);
+            nc->len = atol(fld[3]);
+            nc->target_path = xstrdup(fld[4]);
+            const char *gh = fld[5];
+            for (int i = 0; i < 16 && gh[2 * i] && gh[2 * i + 1]; i++) {
+                char byte[3] = {gh[2 * i], gh[2 * i + 1], 0};
+                nc->guid[i] = (unsigned char)strtoul(byte, NULL, 16);
+            }
+        } else if (!strcmp(fld[0], "NSEG") && nf >= 7) {
+            EventRec *r = rec_find(fld[1]);
+            if (!r) continue;
+            unsigned char want[16] = {0};
+            for (int i = 0; i < 16 && fld[2][2 * i] && fld[2][2 * i + 1]; i++) {
+                char byte[3] = {fld[2][2 * i], fld[2][2 * i + 1], 0};
+                want[i] = (unsigned char)strtoul(byte, NULL, 16);
+            }
+            for (int i = 0; i < r->nnested; i++) {
+                if (memcmp(r->nested[i].guid, want, 16)) continue;
+                NestedClip *nc = &r->nested[i];
+                GROW(nc->segs, nc->nsegs, nc->capsegs);
+                Seg *s = &nc->segs[nc->nsegs++];
+                s->upper = atoi(fld[3]);
+                s->lower = atoi(fld[4]);
+                s->pos = atol(fld[5]);
+                s->tempo = strtod(fld[6], NULL);
+                break;
+            }
         } else if ((!strcmp(fld[0], "USERPROPF") || !strcmp(fld[0], "USERPROPS")) && nf >= 4) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -239,6 +348,54 @@ static void table_load(void) {
     fclose(f);
     NRECS = n;
     TABLE_STATE = 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Shared (global) parameters and seek smoothing                       */
+/*                                                                     */
+/* Oracle-measured in pass 5 (docs/AUDIO-POC.md): finalvalue moves    */
+/* toward value per update quantum at seek_up units/s rising and      */
+/* seek_down falling (PRMB floats 4/5); a zero speed in a direction   */
+/* snaps. Parameters with the GLOBAL flag (0x04) share one storage    */
+/* slot across instances, keyed by parameter ID; no Noita parameter   */
+/* carries the flag today, so this is fidelity for future banks.      */
+/* Automatic (type-1) parameters reject sets and their finalvalue is  */
+/* the listener distance clamped to [minimum, maximum].               */
+/* ------------------------------------------------------------------ */
+
+typedef struct GlobalParam {
+    unsigned int id1, id2;
+    float value, final, seek_up, seek_down, minimum, maximum;
+    int init;
+    struct GlobalParam *next;
+} GlobalParam;
+
+static GlobalParam *GLOBALS;
+static float LISTENER_POS[3];
+static float MASTER_VOLUME = 1.0f;
+static char BANK_DIR[1024];
+
+static GlobalParam *global_find(unsigned int id1, unsigned int id2, int create) {
+    for (GlobalParam *g = GLOBALS; g; g = g->next)
+        if (g->id1 == id1 && g->id2 == id2) return g;
+    if (!create) return NULL;
+    GlobalParam *g = calloc(1, sizeof *g);
+    g->id1 = id1, g->id2 = id2, g->next = GLOBALS, GLOBALS = g;
+    return g;
+}
+
+static int is_global(Param *p) { return (p->flags & 0x04) != 0; }
+static int is_automatic(Param *p) { return p->type == 1; }
+
+static int param_index_by_id(EventRec *r, FMOD_STUDIO_PARAMETER_ID id);
+
+static float seek_step(float final, float target, Param *p, double dt) {
+    if (final == target) return final;
+    float speed = target > final ? p->seek_up : p->seek_down;
+    if (speed <= 0) return target;
+    double step = speed * dt;
+    if (target > final) return (float)fmin(final + step, target);
+    return (float)fmax(final - step, target);
 }
 
 /* ------------------------------------------------------------------ */
@@ -260,6 +417,7 @@ static FMOD_RESULT cg_setvolume(FMOD_CHANNELGROUP *g, float v) {
     Obj *o = O(g);
     if (o->volume == v) return FM_OK;
     o->volume = v;
+    MASTER_VOLUME = v; /* the only channel group the skeleton creates is master */
     return FM_OK;
 }
 
@@ -293,7 +451,12 @@ static void fire(Obj *inst, unsigned int type, void *params) {
 static int tl_ev_cmp(const void *a, const void *b) {
     const TlEv *ea = a, *eb = b;
     if (ea->pos != eb->pos) return ea->pos < eb->pos ? -1 : 1;
-    if (ea->is_beat != eb->is_beat) return ea->is_beat - eb->is_beat; /* markers first */
+    /* At equal positions: markers, then nested beats, then beats (the
+     * oracle's nested/beat order at equal positions varies between
+     * instances; this is the deterministic skeleton choice). */
+    int ra = ea->is_beat == 0 ? 0 : ea->is_beat == 2 ? 1 : 2;
+    int rb = eb->is_beat == 0 ? 0 : eb->is_beat == 2 ? 1 : 2;
+    if (ra != rb) return ra - rb;
     return ea->seq - eb->seq;
 }
 
@@ -354,10 +517,401 @@ static void build_events(Obj *inst) {
         e->seq = i;
         e->name = r->markers[i].name;
     }
+    /* Nested beats: EVIT clips spawn a nested instance whose own tempo
+     * segments fire NESTED_TIMELINE_BEAT (oracle-verified pass 5:
+     * intro/00track beats at the outer clip offset, positions in the
+     * nested event's timeline). Bounded to the clip window. */
+    for (int ci = 0; ci < r->nnested; ci++) {
+        NestedClip *nc = &r->nested[ci];
+        const Seg *src = nc->segs;
+        int nsrc = nc->nsegs;
+        if (!nsrc) {
+            EventRec *tr = rec_find(nc->target_path);
+            if (!tr) continue;
+            src = tr->segs, nsrc = tr->nsegs;
+        }
+        if (!nsrc) continue;
+        Seg *tsegs = malloc(sizeof *tsegs * (size_t)nsrc);
+        memcpy(tsegs, src, sizeof *tsegs * (size_t)nsrc);
+        qsort(tsegs, nsrc, sizeof *tsegs, seg_cmp);
+        long win_end = nc->pos + nc->len;
+        if (end && win_end > end) win_end = end;
+        int nseq = 100000 + ci * 100000;
+        for (int i = 0; i < nsrc; i++) {
+            Seg *s = &tsegs[i];
+            if (s->tempo <= 0) continue;
+            long seg_end = (i + 1 < nsrc) ? nc->pos + tsegs[i + 1].pos : win_end;
+            if (seg_end > win_end) seg_end = win_end;
+            double spb = 48000.0 * 60.0 / s->tempo;
+            int lo = s->lower > 0 ? s->lower : 4;
+            for (int k = 0;; k++) {
+                double p = nc->pos + s->pos + k * spb;
+                if (p >= seg_end) break;
+                GROW(evs, n, cap);
+                TlEv *e = &evs[n++];
+                memset(e, 0, sizeof *e);
+                e->pos = p;
+                e->is_beat = 2;
+                e->seq = nseq++;
+                e->bar = 1 + k / lo;
+                e->beat = 1 + k % lo;
+                e->upper = s->upper;
+                e->lower = s->lower;
+                e->tempo = (float)s->tempo;
+                memcpy(e->guid, nc->guid, 16);
+                e->aux_pos = s->pos + k * spb;
+            }
+        }
+        free(tsegs);
+    }
     qsort(evs, n, sizeof *evs, tl_ev_cmp);
     inst->events = evs;
     inst->nevents = n;
 }
+
+/* ------------------------------------------------------------------ */
+/* Sample playback voices (pass 5)                                     */
+/*                                                                     */
+/* Each CLIP of a started instance becomes a Voice: a producer thread */
+/* decodes the FSB5 sample (runtime/fsb5.c) into a 2-second ring      */
+/* buffer; fmod_native_render() mixes the clip's audible window       */
+/* [mix0+pos, mix0+pos+len) at 48 kHz stereo. The render clock (mix    */
+/* frames) advances only inside render(), driven by the AUHAL         */
+/* callback when device output is enabled or by offline harnesses.    */
+/* Voices whose instance is paused/stopped/released stop consuming.   */
+/* ------------------------------------------------------------------ */
+
+typedef struct Voice {
+    struct Voice *next;  /* global active list */
+    struct Voice *inext; /* owning instance's list */
+    Obj *inst;           /* NULLed under VOICE_LOCK when the instance dies */
+    long start_pos, len; /* timeline window, samples */
+    long mix0;           /* MIX_FRAMES at creation */
+    int channels;
+    Fsb5Decoder *dec;
+    pthread_t th;
+    int started;
+    float *ring;
+    long ring_cap; /* frames */
+    long ring_write, ring_read;
+    int eof, stop, dead;
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+} Voice;
+
+static Voice *VOICES;
+static pthread_mutex_t VOICE_LOCK = PTHREAD_MUTEX_INITIALIZER;
+static long MIX_FRAMES;
+static long RENDERED_FRAMES; /* frames actually handed out by the device callback */
+static int OUT_STATE;        /* 0 unprobed, 1 device on, -1 failed/disabled */
+
+typedef struct BankEnt {
+    char *base;
+    Fsb5Bank *bank;
+    struct BankEnt *next;
+} BankEnt;
+
+static BankEnt *BANKS;
+static os_unfair_lock BANK_LOCK = OS_UNFAIR_LOCK_INIT;
+
+static Fsb5Bank *bank_lookup(const char *basename) {
+    os_unfair_lock_lock(&BANK_LOCK);
+    for (BankEnt *e = BANKS; e; e = e->next)
+        if (!strcmp(e->base, basename)) {
+            Fsb5Bank *b = e->bank;
+            os_unfair_lock_unlock(&BANK_LOCK);
+            return b;
+        }
+    os_unfair_lock_unlock(&BANK_LOCK);
+    char path[2048];
+    const char *dir = getenv("NOITAFORGE_NATIVE_BANKS");
+    if (!dir || !*dir) dir = BANK_DIR;
+    if (dir && *dir) snprintf(path, sizeof path, "%s/%s", dir, basename);
+    else snprintf(path, sizeof path, "%s", basename);
+    char err[128] = {0};
+    Fsb5Bank *b = fsb5_open(path, err, sizeof err);
+    if (!b) return NULL;
+    os_unfair_lock_lock(&BANK_LOCK);
+    BankEnt *e = malloc(sizeof *e);
+    e->base = xstrdup(basename), e->bank = b, e->next = BANKS, BANKS = e;
+    os_unfair_lock_unlock(&BANK_LOCK);
+    return b;
+}
+
+static void *voice_producer(void *arg) {
+    Voice *v = arg;
+    float buf[2048 * 2];
+    for (;;) {
+        pthread_mutex_lock(&v->lock);
+        int stop = v->stop;
+        pthread_mutex_unlock(&v->lock);
+        if (stop) break;
+        int r = fsb5_decoder_read(v->dec, buf, 2048);
+        if (r <= 0) {
+            pthread_mutex_lock(&v->lock);
+            v->eof = 1;
+            pthread_cond_broadcast(&v->cond);
+            pthread_mutex_unlock(&v->lock);
+            break;
+        }
+        pthread_mutex_lock(&v->lock);
+        while (!v->stop && v->ring_write - v->ring_read + r > v->ring_cap) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_nsec += 20000000L;
+            if (ts.tv_nsec >= 1000000000L) ts.tv_sec++, ts.tv_nsec -= 1000000000L;
+            pthread_cond_timedwait(&v->cond, &v->lock, &ts);
+        }
+        if (!v->stop) {
+            for (int i = 0; i < r * v->channels; i++)
+                v->ring[(v->ring_write * v->channels + i) % (v->ring_cap * v->channels)] = buf[i];
+            v->ring_write += r;
+            pthread_cond_broadcast(&v->cond);
+        }
+        int stop2 = v->stop;
+        pthread_mutex_unlock(&v->lock);
+        if (stop2) break;
+    }
+    return NULL;
+}
+
+static void voices_kill_instance(Obj *inst, int detach) {
+    pthread_mutex_lock(&VOICE_LOCK);
+    for (Voice *v = (Voice *)inst->voices; v; v = v->inext) {
+        pthread_mutex_lock(&v->lock);
+        v->dead = 1, v->stop = 1;
+        pthread_cond_broadcast(&v->cond);
+        pthread_mutex_unlock(&v->lock);
+        if (detach) v->inst = NULL;
+    }
+    if (detach) inst->voices = NULL;
+    pthread_mutex_unlock(&VOICE_LOCK);
+}
+
+static void voices_start(Obj *inst) {
+    EventRec *r = inst->rec;
+    if (!r || !r->nclips) return;
+    const char *dll = getenv("NOITAFORGE_NATIVE_FMOD_DLL");
+    pthread_mutex_lock(&VOICE_LOCK);
+    long m0 = MIX_FRAMES;
+    pthread_mutex_unlock(&VOICE_LOCK);
+    for (int i = 0; i < r->nclips; i++) {
+        Clip *c = &r->clips[i];
+        int pass = 1;
+        for (int k = 0; k < 2 && pass; k++) {
+            if (!c->cond[k].present) continue;
+            FMOD_STUDIO_PARAMETER_ID id = {c->cond[k].id1, c->cond[k].id2};
+            int idx = param_index_by_id(r, id);
+            if (idx >= 0 && inst->values) {
+                float val = inst->values[idx];
+                if (val < c->cond[k].lo || val > c->cond[k].hi) pass = 0;
+            }
+            /* Unknown parameter on this event: gate passes (v1). */
+        }
+        if (!pass) continue;
+        Fsb5Bank *bank = bank_lookup(c->bank);
+        if (!bank) continue;
+        Fsb5SampleInfo info;
+        if (fsb5_sample_info(bank, c->fsb, c->sample, &info)) continue;
+        if (!info.frames || info.channels < 1 || info.channels > 2) continue;
+        char err[128] = {0};
+        Fsb5Decoder *dec = fsb5_decoder_open(bank, c->fsb, c->sample, dll, err, sizeof err);
+        if (!dec) continue;
+        Voice *v = calloc(1, sizeof *v);
+        v->inst = inst;
+        v->start_pos = c->pos;
+        v->len = c->len > 0 ? c->len : (long)info.frames;
+        v->mix0 = m0;
+        v->channels = info.channels;
+        v->dec = dec;
+        v->ring_cap = 48000L * 2;
+        v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)info.channels);
+        pthread_mutex_init(&v->lock, NULL);
+        pthread_cond_init(&v->cond, NULL);
+        if (pthread_create(&v->th, NULL, voice_producer, v)) {
+            fsb5_decoder_close(dec), free(v->ring), free(v);
+            continue;
+        }
+        v->started = 1;
+        pthread_mutex_lock(&VOICE_LOCK);
+        v->next = VOICES, VOICES = v;
+        v->inext = (Voice *)inst->voices, inst->voices = v;
+        pthread_mutex_unlock(&VOICE_LOCK);
+    }
+}
+
+static void voices_reap(void) {
+    Voice *dead = NULL;
+    pthread_mutex_lock(&VOICE_LOCK);
+    long mf = MIX_FRAMES;
+    Voice **link = &VOICES;
+    while (*link) {
+        Voice *v = *link;
+        int finished = v->dead;
+        if (!finished) {
+            pthread_mutex_lock(&v->lock);
+            finished = v->eof && (mf >= v->mix0 + v->start_pos + v->len);
+            pthread_mutex_unlock(&v->lock);
+        }
+        if (finished) {
+            *link = v->next;
+            v->next = dead, dead = v;
+            if (v->inst) {
+                Voice **il = (Voice **)&v->inst->voices;
+                while (*il && *il != v) il = &(*il)->inext;
+                if (*il) *il = v->inext;
+            }
+        } else link = &v->next;
+    }
+    pthread_mutex_unlock(&VOICE_LOCK);
+    while (dead) {
+        Voice *v = dead;
+        dead = v->next;
+        pthread_mutex_lock(&v->lock);
+        v->stop = 1;
+        pthread_cond_broadcast(&v->cond);
+        pthread_mutex_unlock(&v->lock);
+        if (v->started) pthread_join(v->th, NULL);
+        fsb5_decoder_close(v->dec);
+        free(v->ring);
+        pthread_mutex_destroy(&v->lock);
+        pthread_cond_destroy(&v->cond);
+        free(v);
+    }
+}
+
+/*
+ * Mix frames of 48 kHz stereo float32 into out (zeroed first). Offline
+ * harnesses call this directly; the AUHAL callback calls it from the
+ * render thread. Returns frames mixed.
+ */
+int fmod_native_render(float *out, int frames) {
+    if (!out || frames <= 0) return 0;
+    memset(out, 0, sizeof(float) * (size_t)frames * 2);
+    pthread_mutex_lock(&VOICE_LOCK);
+    long g0 = MIX_FRAMES;
+    for (Voice *v = VOICES; v; v = v->next) {
+        Obj *inst = v->inst;
+        if (v->dead || !inst || !inst->playing || inst->paused) continue;
+        float gain = inst->volume * MASTER_VOLUME;
+        long win0 = v->mix0 + v->start_pos;
+        long src0 = g0 - win0;
+        long need_from = src0 < 0 ? 0 : src0;
+        long need_to = src0 + frames > v->len ? v->len : src0 + frames;
+        if (need_to <= need_from) continue;
+        long off = need_from - src0;
+        pthread_mutex_lock(&v->lock);
+        if (v->ring_read < need_from) v->ring_read = need_from;
+        long avail = v->ring_write - v->ring_read;
+        long take = avail < need_to - need_from ? avail : need_to - need_from;
+        if (take < 0) take = 0;
+        float *dst = out + off * 2;
+        long capch = v->ring_cap * v->channels;
+        for (long i = 0; i < take; i++) {
+            const float *s = v->ring + ((v->ring_read + i) * v->channels) % capch;
+            if (v->channels == 1) {
+                dst[i * 2] += s[0] * gain;
+                dst[i * 2 + 1] += s[0] * gain;
+            } else {
+                dst[i * 2] += s[0] * gain;
+                dst[i * 2 + 1] += s[1] * gain;
+            }
+        }
+        v->ring_read += take;
+        pthread_cond_broadcast(&v->cond);
+        pthread_mutex_unlock(&v->lock);
+    }
+    MIX_FRAMES += frames;
+    pthread_mutex_unlock(&VOICE_LOCK);
+    return frames;
+}
+
+long fmod_native_mix_frames(void) {
+    pthread_mutex_lock(&VOICE_LOCK);
+    long m = MIX_FRAMES;
+    pthread_mutex_unlock(&VOICE_LOCK);
+    return m;
+}
+
+/* ------------------------------------------------------------------ */
+/* AUHAL device output (dlopen'd AudioToolbox; env-gated)              */
+/* ------------------------------------------------------------------ */
+
+#include <AudioUnit/AudioUnit.h>
+
+typedef AudioComponent (*AUNextFn)(AudioComponent, AudioComponentDescription *);
+typedef OSStatus (*AUCompNewFn)(AudioComponent, AudioUnit *);
+typedef OSStatus (*AUSetPropFn)(AudioUnit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement, const void *, UInt32);
+typedef OSStatus (*AUGetPropFn)(AudioUnit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement, void *, UInt32 *);
+typedef OSStatus (*AUInitFn)(AudioUnit);
+typedef OSStatus (*AUStartFn)(AudioUnit);
+
+static OSStatus auhal_render(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts,
+                             UInt32 bus, UInt32 frames, AudioBufferList *io) {
+    (void)ref, (void)flags, (void)ts, (void)bus;
+    if (io && io->mNumberBuffers >= 1 && io->mBuffers[0].mData && io->mBuffers[0].mDataByteSize >= frames * 8)
+        fmod_native_render((float *)io->mBuffers[0].mData, (int)frames);
+    __sync_fetch_and_add(&RENDERED_FRAMES, frames);
+    return noErr;
+}
+
+static void out_ensure(void) {
+    if (OUT_STATE) return;
+    OUT_STATE = -1;
+    const char *env = getenv("NOITAFORGE_NATIVE_AUDIO_OUT");
+    if (!env || !*env || !strcmp(env, "0")) return;
+    void *h = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_LAZY);
+    if (!h) { fprintf(stderr, "[noitaforge-native] AudioToolbox dlopen failed\n"); return; }
+    AUNextFn find_next = (AUNextFn)dlsym(h, "AudioComponentFindNext");
+    AUCompNewFn comp_new = (AUCompNewFn)dlsym(h, "AudioComponentInstanceNew");
+    AUSetPropFn set_prop = (AUSetPropFn)dlsym(h, "AudioUnitSetProperty");
+    AUGetPropFn get_prop = (AUGetPropFn)dlsym(h, "AudioUnitGetProperty");
+    AUInitFn init_fn = (AUInitFn)dlsym(h, "AudioUnitInitialize");
+    AUStartFn start_fn = (AUStartFn)dlsym(h, "AudioOutputUnitStart");
+    if (!find_next || !comp_new || !set_prop || !get_prop || !init_fn || !start_fn) {
+        fprintf(stderr, "[noitaforge-native] AudioUnit symbols missing\n");
+        return;
+    }
+    AudioComponentDescription desc;
+    memset(&desc, 0, sizeof desc);
+    desc.componentType = kAudioUnitType_Output;
+    desc.componentSubType = kAudioUnitSubType_HALOutput;
+    desc.componentManufacturer = kAudioUnitManufacturer_Apple;
+    AudioComponent comp = find_next(NULL, &desc);
+    if (!comp) { fprintf(stderr, "[noitaforge-native] no AUHAL component\n"); return; }
+    AudioUnit au = NULL;
+    if (comp_new(comp, &au) || !au) { fprintf(stderr, "[noitaforge-native] AUHAL create failed\n"); return; }
+    UInt32 enable = 1;
+    set_prop(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enable, sizeof enable);
+    AudioStreamBasicDescription fmt;
+    memset(&fmt, 0, sizeof fmt);
+    fmt.mSampleRate = 48000.0;
+    fmt.mFormatID = kAudioFormatLinearPCM;
+    fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+    fmt.mBytesPerPacket = 8;
+    fmt.mFramesPerPacket = 1;
+    fmt.mBytesPerFrame = 8;
+    fmt.mChannelsPerFrame = 2;
+    fmt.mBitsPerChannel = 32;
+    UInt32 fsz = sizeof fmt;
+    if (get_prop(au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &fmt, &fsz) == noErr)
+        fprintf(stderr, "[noitaforge-native] device format %.0f Hz %u ch\n", fmt.mSampleRate, (unsigned)fmt.mChannelsPerFrame);
+    OSStatus r = set_prop(au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &fmt, sizeof fmt);
+    if (r) { fprintf(stderr, "[noitaforge-native] AUHAL set 48k format failed (%d)\n", (int)r); return; }
+    r = set_prop(au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &fmt, sizeof fmt);
+    if (r) { fprintf(stderr, "[noitaforge-native] AUHAL set input format failed (%d)\n", (int)r); return; }
+    AURenderCallbackStruct cb = {auhal_render, NULL};
+    r = set_prop(au, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
+    if (r) { fprintf(stderr, "[noitaforge-native] AUHAL render callback failed (%d)\n", (int)r); return; }
+    r = init_fn(au);
+    if (r) { fprintf(stderr, "[noitaforge-native] AUHAL init failed (%d)\n", (int)r); return; }
+    r = start_fn(au);
+    if (r) { fprintf(stderr, "[noitaforge-native] AUHAL start failed (%d)\n", (int)r); return; }
+    OUT_STATE = 1;
+    fprintf(stderr, "[noitaforge-native] AUHAL output running (48 kHz stereo)\n");
+}
+
+long fmod_native_device_frames(void) { return RENDERED_FRAMES; }
 
 /* Process-wide instance registry: desc_createinstance has no system
  * handle, so Update walks this list instead of a per-system chain. */
@@ -366,16 +920,48 @@ static Obj *INSTANCES;
 static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
     (void)s;
     long long now = now_ns();
-    double dt = (now - LAST_NS) / 1e9;
+    double dt = LAST_NS ? (now - LAST_NS) / 1e9 : 0.0;
+    if (dt < 0) dt = 0;
+    if (dt > 0.5) dt = 0.5;
     LAST_NS = now;
     for (Obj *inst = INSTANCES; inst; inst = inst->sys_next) {
+        /* Seek smoothing + automatic parameters (oracle-measured). */
+        if (inst->rec && inst->values && inst->finals) {
+            for (int k = 0; k < inst->rec->nparams; k++) {
+                Param *p = &inst->rec->params[k];
+                if (is_global(p)) {
+                    GlobalParam *g = global_find(p->id.data1, p->id.data2, 0);
+                    if (g) inst->finals[k] = g->final;
+                    continue;
+                }
+                if (is_automatic(p)) {
+                    double dx = inst->pos3d[0] - LISTENER_POS[0];
+                    double dy = inst->pos3d[1] - LISTENER_POS[1];
+                    double dz = inst->pos3d[2] - LISTENER_POS[2];
+                    float target = (float)sqrt(dx * dx + dy * dy + dz * dz);
+                    if (target < p->minimum) target = p->minimum;
+                    if (target > p->maximum) target = p->maximum;
+                    inst->finals[k] = seek_step(inst->finals[k], target, p, dt);
+                } else {
+                    inst->finals[k] = seek_step(inst->finals[k], inst->values[k], p, dt);
+                }
+            }
+        }
         if (!inst->playing || inst->paused) continue;
         inst->pos += dt * 48000.0;
         while (inst->next_ev < inst->nevents && inst->events[inst->next_ev].pos <= inst->pos) {
             TlEv *e = &inst->events[inst->next_ev++];
-            if (e->is_beat) {
+            if (e->is_beat == 1) {
                 BeatProps bp = {e->bar, e->beat, (int)(e->pos * 1000.0 / 48000.0), e->tempo, e->upper, e->lower};
                 fire(inst, FM_EVENT_CALLBACK_TIMELINE_BEAT, &bp);
+            } else if (e->is_beat == 2) {
+                struct { unsigned char guid[16]; BeatProps bp; } np;
+                memcpy(np.guid, e->guid, 16);
+                np.bp.bar = e->bar, np.bp.beat = e->beat;
+                /* Position within the nested event's own timeline. */
+                np.bp.position = (int)(e->aux_pos * 1000.0 / 48000.0);
+                np.bp.tempo = e->tempo, np.bp.upper = e->upper, np.bp.lower = e->lower;
+                fire(inst, FM_EVENT_CALLBACK_NESTED_TIMELINE_BEAT, &np);
             } else {
                 FMOD_STUDIO_TIMELINE_MARKER_PROPERTIES mp = {e->name, (int)(e->pos * 1000.0 / 48000.0)};
                 fire(inst, FM_EVENT_CALLBACK_TIMELINE_MARKER, &mp);
@@ -388,6 +974,13 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
             fire(inst, FM_EVENT_CALLBACK_STOPPED, NULL);
         }
     }
+    for (GlobalParam *g = GLOBALS; g; g = g->next) {
+        Param tmp;
+        memset(&tmp, 0, sizeof tmp);
+        tmp.seek_up = g->seek_up, tmp.seek_down = g->seek_down;
+        g->final = seek_step(g->final, g->value, &tmp, dt);
+    }
+    voices_reap();
     return FM_OK;
 }
 static FMOD_BOOL studio_isvalid(FMOD_STUDIO_SYSTEM *s) { return s != NULL; }
@@ -408,6 +1001,17 @@ static FMOD_RESULT studio_getevent(FMOD_STUDIO_SYSTEM *s, const char *p, FMOD_ST
 }
 static FMOD_RESULT studio_loadbank(FMOD_STUDIO_SYSTEM *s, const char *p, FMOD_STUDIO_LOAD_BANK_FLAGS f, FMOD_STUDIO_BANK **b) {
     (void)s, (void)f, *b = (FMOD_STUDIO_BANK *)named(K_BANK, p);
+    /* Remember the bank directory for clip sample lookup (the guest
+     * passes Desktop bank files by relative path; the host-side
+     * bridge resolves the game dir, and NOITAFORGE_NATIVE_BANKS wins
+     * in bank_lookup when set). */
+    if (p) {
+        const char *slash = strrchr(p, '/');
+        if (slash && slash != p) {
+            size_t n = (size_t)(slash - p);
+            if (n < sizeof BANK_DIR) memcpy(BANK_DIR, p, n), BANK_DIR[n] = 0;
+        }
+    }
     return FM_OK;
 }
 static FMOD_RESULT studio_setcallback(FMOD_STUDIO_SYSTEM *s, FMOD_STUDIO_SYSTEM_CALLBACK cb, FMOD_STUDIO_SYSTEM_CALLBACK_TYPE m) {
@@ -415,7 +1019,8 @@ static FMOD_RESULT studio_setcallback(FMOD_STUDIO_SYSTEM *s, FMOD_STUDIO_SYSTEM_
     return FM_OK;
 }
 static FMOD_RESULT studio_setlistener(FMOD_STUDIO_SYSTEM *s, int i, const FMOD_3D_ATTRIBUTES *a, const FMOD_VECTOR *v) {
-    (void)s, (void)i, (void)a, (void)v;
+    (void)s, (void)i, (void)v;
+    if (a) LISTENER_POS[0] = a->position.x, LISTENER_POS[1] = a->position.y, LISTENER_POS[2] = a->position.z;
     return FM_OK;
 }
 
@@ -531,7 +1136,19 @@ static FMOD_RESULT desc_createinstance(FMOD_STUDIO_EVENTDESCRIPTION *d, FMOD_STU
     INSTANCES = i;
     if (i->rec && i->rec->nparams > 0) {
         i->values = malloc(sizeof(float) * i->rec->nparams);
-        for (int k = 0; k < i->rec->nparams; k++) i->values[k] = i->rec->params[k].defaultvalue;
+        i->finals = malloc(sizeof(float) * i->rec->nparams);
+        for (int k = 0; k < i->rec->nparams; k++) {
+            Param *p = &i->rec->params[k];
+            i->values[k] = p->defaultvalue;
+            i->finals[k] = p->defaultvalue;
+            if (is_global(p)) {
+                GlobalParam *g = global_find(p->id.data1, p->id.data2, 1);
+                if (!g->init)
+                    g->init = 1, g->value = g->final = p->defaultvalue, g->seek_up = p->seek_up,
+                    g->seek_down = p->seek_down, g->minimum = p->minimum, g->maximum = p->maximum;
+                i->values[k] = g->value, i->finals[k] = g->final;
+            }
+        }
     }
     *out = (FMOD_STUDIO_EVENTINSTANCE *)i;
     return FM_OK;
@@ -593,6 +1210,7 @@ static FMOD_RESULT desc_loadsampledata(FMOD_STUDIO_EVENTDESCRIPTION *d) { (void)
 static FMOD_BOOL ei_isvalid(FMOD_STUDIO_EVENTINSTANCE *i) { return i != NULL; }
 static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
     Obj *o = O(i);
+    voices_kill_instance(o, 1);
     fire(o, FM_EVENT_CALLBACK_DESTROYED, NULL);
     {
         Obj **link = &INSTANCES;
@@ -600,6 +1218,7 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
         if (*link) *link = o->sys_next;
     }
     free(o->values);
+    free(o->finals);
     free(o->events);
     free(o);
     return FM_OK;
@@ -610,53 +1229,97 @@ static FMOD_RESULT ei_gettimelineposition(FMOD_STUDIO_EVENTINSTANCE *i, int *p) 
     *p = (int)(O(i)->pos * 1000.0 / 48000.0);
     return FM_OK;
 }
-static FMOD_RESULT ei_set3dattributes(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_3D_ATTRIBUTES *a) { (void)i, (void)a; return FM_OK; }
+static FMOD_RESULT ei_settimelineposition(FMOD_STUDIO_EVENTINSTANCE *i, int p) {
+    Obj *o = O(i);
+    double newpos = (double)p * 48.0;
+    double delta = newpos - o->pos;
+    o->pos = newpos;
+    while (o->next_ev < o->nevents && o->events[o->next_ev].pos < o->pos) o->next_ev++;
+    /* Shift voice windows by the seek delta in mix-frame space. */
+    pthread_mutex_lock(&VOICE_LOCK);
+    for (Voice *v = (Voice *)o->voices; v; v = v->inext) v->mix0 -= (long)delta;
+    pthread_mutex_unlock(&VOICE_LOCK);
+    return FM_OK;
+}
+static FMOD_RESULT ei_set3dattributes(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_3D_ATTRIBUTES *a) {
+    if (a) {
+        Obj *o = O(i);
+        o->pos3d[0] = a->position.x, o->pos3d[1] = a->position.y, o->pos3d[2] = a->position.z;
+    }
+    return FM_OK;
+}
 static FMOD_RESULT ei_setcallback(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_EVENT_CALLBACK cb, FMOD_STUDIO_EVENT_CALLBACK_TYPE m) {
     O(i)->cb = cb, O(i)->mask = m;
     return FM_OK;
 }
 
-static FMOD_RESULT param_set(Obj *inst, int idx, float v) {
+static FMOD_RESULT param_set(Obj *inst, int idx, float v, int ignore_seek) {
     Param *p = &inst->rec->params[idx];
+    if (is_automatic(p)) return FM_ERR_INVALID_PARAM; /* oracle: set Distance -> 31 */
     if (v < p->minimum) v = p->minimum;
     if (v > p->maximum) v = p->maximum;
-    if (inst->values[idx] == v) return FM_OK; /* unchanged-value early-out */
+    if (is_global(p)) {
+        GlobalParam *g = global_find(p->id.data1, p->id.data2, 1);
+        if (!g->init)
+            g->init = 1, g->value = g->final = p->defaultvalue, g->seek_up = p->seek_up,
+            g->seek_down = p->seek_down, g->minimum = p->minimum, g->maximum = p->maximum;
+        if (g->value == v && (ignore_seek || g->final == v)) {
+            inst->values[idx] = g->value, inst->finals[idx] = g->final;
+            return FM_OK; /* unchanged-value early-out */
+        }
+        g->value = v;
+        if (ignore_seek) g->final = v;
+        inst->values[idx] = v, inst->finals[idx] = g->final;
+        return FM_OK;
+    }
+    if (inst->values[idx] == v && (ignore_seek || inst->finals[idx] == v)) return FM_OK;
     inst->values[idx] = v;
+    if (ignore_seek) inst->finals[idx] = v;
     return FM_OK;
 }
 
+static void param_get(Obj *inst, int idx, float *v, float *fv) {
+    Param *p = &inst->rec->params[idx];
+    if (is_global(p)) {
+        GlobalParam *g = global_find(p->id.data1, p->id.data2, 0);
+        if (g) {
+            if (v) *v = g->value;
+            if (fv) *fv = g->final;
+            return;
+        }
+    }
+    if (v) *v = inst->values[idx];
+    if (fv) *fv = inst->finals[idx];
+}
+
 static FMOD_RESULT ei_setparameterbyname(FMOD_STUDIO_EVENTINSTANCE *i, const char *n, float v, FMOD_BOOL s) {
-    (void)s;
     Obj *o = O(i);
     if (!o->values) return FM_ERR_EVENT_NOTFOUND;
     int idx = param_index_by_name(o->rec, n);
     if (idx < 0) return FM_ERR_EVENT_NOTFOUND;
-    return param_set(o, idx, v);
+    return param_set(o, idx, v, s != 0);
 }
 static FMOD_RESULT ei_getparameterbyname(FMOD_STUDIO_EVENTINSTANCE *i, const char *n, float *v, float *fv) {
     Obj *o = O(i);
     if (!o->values) return FM_ERR_EVENT_NOTFOUND;
     int idx = param_index_by_name(o->rec, n);
     if (idx < 0) return FM_ERR_EVENT_NOTFOUND;
-    if (v) *v = o->values[idx];
-    if (fv) *fv = o->values[idx];
+    param_get(o, idx, v, fv);
     return FM_OK;
 }
 static FMOD_RESULT ei_setparameterbyid(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_PARAMETER_ID id, float v, FMOD_BOOL s) {
-    (void)s;
     Obj *o = O(i);
     if (!o->values) return FM_ERR_EVENT_NOTFOUND;
     int idx = param_index_by_id(o->rec, id);
     if (idx < 0) return FM_ERR_EVENT_NOTFOUND;
-    return param_set(o, idx, v);
+    return param_set(o, idx, v, s != 0);
 }
 static FMOD_RESULT ei_getparameterbyid(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_PARAMETER_ID id, float *v, float *fv) {
     Obj *o = O(i);
     if (!o->values) return FM_ERR_EVENT_NOTFOUND;
     int idx = param_index_by_id(o->rec, id);
     if (idx < 0) return FM_ERR_EVENT_NOTFOUND;
-    if (v) *v = o->values[idx];
-    if (fv) *fv = o->values[idx];
+    param_get(o, idx, v, fv);
     return FM_OK;
 }
 static FMOD_RESULT ei_setpaused(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_BOOL p) {
@@ -676,6 +1339,8 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     build_events(o);
     o->pos = 0;
     o->playing = 1;
+    out_ensure();
+    voices_start(o);
     fire(o, FM_EVENT_CALLBACK_STARTING, NULL);
     fire(o, FM_EVENT_CALLBACK_STARTED, NULL);
     o->started = 1;
@@ -684,6 +1349,7 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
 static FMOD_RESULT ei_stop(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_STOP_MODE m) {
     (void)m;
     Obj *o = O(i);
+    voices_kill_instance(o, 0);
     if (o->playing) o->playing = 0;
     if (o->started) fire(o, FM_EVENT_CALLBACK_STOPPED, NULL);
     return FM_OK;
@@ -741,6 +1407,7 @@ const FmodApi FMOD_NATIVE_SKELETON = {
     .Studio_EventInstance_GetUserData = ei_getuserdata,
     .Studio_EventInstance_SetUserData = ei_setuserdata,
     .Studio_EventInstance_GetTimelinePosition = ei_gettimelineposition,
+    .Studio_EventInstance_SetTimelinePosition = ei_settimelineposition,
     .Studio_EventInstance_Set3DAttributes = ei_set3dattributes,
     .Studio_EventInstance_SetCallback = ei_setcallback,
     .Studio_EventInstance_GetParameterByName = ei_getparameterbyname,

@@ -39,7 +39,7 @@ typedef FMOD_RESULT (*FMOD_STUDIO_EVENT_CALLBACK)(FMOD_STUDIO_EVENT_CALLBACK_TYP
 #endif
 
 enum {
-    FM_OK = 0, FM_ERR_INVALID_HANDLE = 30, FM_ERR_EVENT_NOTFOUND = 74,
+    FM_OK = 0, FM_ERR_INVALID_HANDLE = 30, FM_ERR_INVALID_PARAM = 31, FM_ERR_EVENT_NOTFOUND = 74,
     FM_USER_PROPERTY_STRING = 3, FM_OUTPUTTYPE_WAVWRITER = 3,
     FM_SYSTEM_CALLBACK_BANK_UNLOAD = 0x4,
     FM_EVENT_CALLBACK_CREATED = 0x1, FM_EVENT_CALLBACK_STARTING = 0x4, FM_EVENT_CALLBACK_STARTED = 0x8,
@@ -86,6 +86,7 @@ enum {
     X(FMOD_RESULT, Studio_EventInstance_GetUserData, (FMOD_STUDIO_EVENTINSTANCE *, void **))                         \
     X(FMOD_RESULT, Studio_EventInstance_SetUserData, (FMOD_STUDIO_EVENTINSTANCE *, void *))                          \
     X(FMOD_RESULT, Studio_EventInstance_GetTimelinePosition, (FMOD_STUDIO_EVENTINSTANCE *, int *))                   \
+    X(FMOD_RESULT, Studio_EventInstance_SetTimelinePosition, (FMOD_STUDIO_EVENTINSTANCE *, int))                     \
     X(FMOD_RESULT, Studio_EventInstance_Set3DAttributes, (FMOD_STUDIO_EVENTINSTANCE *, FMOD_3D_ATTRIBUTES *))        \
     X(FMOD_RESULT, Studio_EventInstance_SetCallback, (FMOD_STUDIO_EVENTINSTANCE *, FMOD_STUDIO_EVENT_CALLBACK, FMOD_STUDIO_EVENT_CALLBACK_TYPE)) \
     X(FMOD_RESULT, Studio_EventDescription_GetParameterDescriptionCount, (FMOD_STUDIO_EVENTDESCRIPTION *, int *)) \

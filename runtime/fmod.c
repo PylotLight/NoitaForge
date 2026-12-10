@@ -564,6 +564,12 @@ HOST(fmodstudio, getTimelinePosition, "?getTimelinePosition@EventInstance@Studio
     }
     RET(r);
 }
+HOST(fmodstudio, setTimelinePosition, "?setTimelinePosition@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@H@Z", 8) {
+    OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    FMOD_RESULT r = F->Studio_EventInstance_SetTimelinePosition(o, (int32_t)ARG(1));
+    tracef("setTimelinePosition %s handle=%#x -> %d pos=%d", inst_path(ARG(0)), ARG(0), r, (int32_t)ARG(1));
+    RET(r);
+}
 HOST(fmodstudio, set3DAttributes, "?set3DAttributes@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@PBUFMOD_3D_ATTRIBUTES@@@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     if (TRACEF && GP(1)) {
