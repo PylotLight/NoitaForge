@@ -821,9 +821,41 @@ int main(int argc, char **argv) {
     if (wtf) fclose(wtf);
     CHECK("FindNextChangeNotificationW reports a real change",
           wrote && wwh != 0xffffffff && K32("FindNextChangeNotificationW", wwh), 1);
+    // A change handle is waitable too (the game's watcher waits on it with
+    // WaitForMultipleObjects): the next change makes WMO report it, FindNext consumes it.
+    char wfile2[512];
+    snprintf(wfile2, sizeof wfile2, "%s/y", wdir);
+    uint32_t narr1 = heap_calloc(1, 4);
+    wr32(narr1, wwh);
+    FILE *wtf2 = fopen(wfile2, "w");
+    CHECK("WaitForMultipleObjects on a change handle", wtf2 && K32("WaitForMultipleObjects", 1, narr1, 0, 2000), 0);
+    if (wtf2) fclose(wtf2);
+    CHECK("FindNextChangeNotificationW consumes the wait's finding", K32("FindNextChangeNotificationW", wwh), 1);
     K32("FindCloseChangeNotificationW", wwh);
     remove(wfile);
+    remove(wfile2);
     rmdir(wdir);
+    // Events: create, set/reset, auto vs manual reset, multi-object waits.
+    uint32_t ev_auto = K32("CreateEventW", 0, 0, 0, 0);
+    uint32_t ev_man = K32("CreateEventW", 0, 1, 1, 0);  // manual-reset, initially signalled
+    CHECK("CreateEventW (auto + manual)", ev_auto && ev_man && ev_auto != 0xffffffffu && ev_man != 0xffffffffu, 1);
+    CHECK("WaitForSingleObject (manual, signalled)", K32("WaitForSingleObject", ev_man, 0), 0);
+    CHECK("... a manual event stays signalled", K32("WaitForSingleObject", ev_man, 0), 0);
+    CHECK("ResetEvent", K32("ResetEvent", ev_man), 1);
+    CHECK("WaitForSingleObject (reset, ms=0)", K32("WaitForSingleObject", ev_man, 0), 0x102);
+    CHECK("SetEvent", K32("SetEvent", ev_auto), 1);
+    CHECK("WaitForSingleObject (auto-reset consumes)", K32("WaitForSingleObject", ev_auto, 0), 0);
+    CHECK("WaitForSingleObject (auto now consumed)", K32("WaitForSingleObject", ev_auto, 0), 0x102);
+    CHECK("WaitForSingleObject (invalid handle)", K32("WaitForSingleObject", 0x12345678, 0), 0xffffffffu);
+    uint32_t narr2 = heap_calloc(2, 4);
+    wr32(narr2, ev_auto);
+    wr32(narr2 + 4, ev_man);
+    CHECK("WaitForMultipleObjects (any, none signalled)", K32("WaitForMultipleObjects", 2, narr2, 0, 0), 0x102);
+    K32("SetEvent", ev_man);
+    CHECK("WaitForMultipleObjects (any -> index 1)", K32("WaitForMultipleObjects", 2, narr2, 0, 0), 1);
+    CHECK("WaitForMultipleObjects (all, one missing)", K32("WaitForMultipleObjects", 2, narr2, 1, 0), 0x102);
+    K32("SetEvent", ev_auto);
+    CHECK("WaitForMultipleObjects (all)", K32("WaitForMultipleObjects", 2, narr2, 1, 0), 0);
     uint32_t wbuf = heap_calloc(2, 16), ab2 = gs("a\xc3\xa9");  // "aé"
     CHECK("MultiByteToWideChar size (with NUL)", K32("MultiByteToWideChar", 0, 0, ab2, -1, 0, 0), 3);
     CHECK("MultiByteToWideChar", K32("MultiByteToWideChar", 0, 0, ab2, 4, wbuf, 16) == 3 && gwstreq(wbuf, "a\xc3\xa9"), 1);

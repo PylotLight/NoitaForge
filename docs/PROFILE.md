@@ -340,3 +340,10 @@ Interleaved A/B, Steam exe, perfbench, n=2, isolated save:
 Sub-noise on the heavy scene, a small win on flood, and a compile-time cost:
 -O2 stays the default. The knob (`--opt O3`) stays for anyone who wants to
 re-measure on different hardware.
+
+## Contiguous chunking measured: no difference (2026-12-10)
+
+Interleaved A/B, Steam exe, same runtime, n=2-3: flood and heavy work/fps flat
+to +0.2%. One heavy session showed cpu -3.4% with clean ranges; a fresh n=3
+reproduction did not (both sides ~6.2 ms, overlapping) -- a session outlier, not
+a win. Roundrobin stays the default; `--chunking contiguous` stays available.
