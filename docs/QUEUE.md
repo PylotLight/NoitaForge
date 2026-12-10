@@ -77,6 +77,13 @@ queued and remains this item's core.
 Fold the roadmap's dev-mode ideas into one kit: a live Lua bridge (console, REPL/hot-reload,
 telemetry into the running lua_State), a .wak asset workbench with a sprite/animation previewer,
 and whatever the mod CLI story still needs. Scope against ROADMAP before building.
+Status 2026-12-11: scoped (docs/MOD-KIT.md): bridge-first build order (slice 1a registry +
+telemetry ring + dev preload + read-only console verbs, then inspect-over-hook, then .wak
+list/extract, verification pass, previewer, eval/reload last); the mod CLI stays a frozen verb
+contract for item 7's parity migration; owner adopted the recommended defaults for the seven
+open questions (socket transport, read-only before eval, out-of-process reload first,
+container-only .wak until verified, existing build targets, PNG/GIF before GUI, host API growth
+waits). Slice 1a implementing in the main tree.
 
 ### 4. GUI app expansion
 Grow the setup/management app around the new tools as they land: cloud sync controls, save
