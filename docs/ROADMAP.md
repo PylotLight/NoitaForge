@@ -268,6 +268,16 @@ Open questions to settle when this starts:
 1 and 2 first: repackaging, low risk, immediate daily value. Then 3, layer by layer.
 Notarization slots in whenever a developer identity exists; it gates nothing above.
 
-Current work order (2026-12-10): the FMOD-replacement POC is running now; once it reports, item 5
-(Steam save sync) is next — the smallest of the queued work — followed by a Metal rendering backend
-to move off deprecated host OpenGL.
+Current work order (2026-12-10): the FMOD-replacement POC is complete — extraction and playback are
+proven end-to-end on our own CoreAudio engine, and the event layer is scoped (poc/fmod-engine, see
+FINDINGS.md). Steam save sync (item 5) is in progress. After it comes a Metal rendering backend to
+move off deprecated host OpenGL, then the hard-audio phase scoped below.
+
+The hard-audio phase (after Metal) is the full native FMOD-compatible event engine: EVIS /
+parameter-sheet resolution (the 162-byte polymorphic INST blobs), parameters, timelines, music beats,
+snapshots, nested events, and FMOD's reverb / low-pass DSP. The POC scoped it at 3–6+ months,
+dominated by reverse-engineering undocumented FMOD serialization; music-beat sync is the
+highest-risk correctness item. Its hybrid recommendation: land it incrementally behind
+NOITAFORGE_AUDIO=native, growing the resolved-event subset by tracing real sessions (the HOST()
+handlers in runtime/fmod.c already log every FMOD call). Full format spec and repro commands:
+poc/fmod-engine/FINDINGS.md.
