@@ -44,8 +44,11 @@
  * Vorbis setup packets are harvested from NOITAFORGE_NATIVE_FMOD_DLL.
  * Device output (AUHAL, dlopen'd AudioToolbox) runs only when
  * NOITAFORGE_NATIVE_AUDIO_OUT is set; the offline render entry point is
- * always available to harnesses. Per-event bus gains are not applied
- * yet (instance and master gains only; see pass-5 notes).
+ * always available to harnesses. Mixer gain is instance x master x
+ * named-bus (pass 6): the event's EVTB slot-3 IBSB chain resolves to
+ * a bus path whose volume (0 when paused) scales the event. Playlist
+ * clips pick weighted-random per Start (NOITAFORGE_NATIVE_PLAYLIST_SEED
+ * pins the RNG for tests).
  *
  * Setter discipline (docs/AUDIO-POC.md pass 2 section 4): bus, channel
  * group, instance and parameter setters are plain field stores with an
@@ -62,6 +65,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include "fmod.h"
@@ -125,6 +129,7 @@ typedef struct EventRec {
     NestedClip *nested;
     int nnested, capnested;
     char *bus_path; /* named bus (BUS line, pass 6); NULL when none */
+    void *bus_obj;  /* cached named-bus Obj once resolved (pass 6) */
 } EventRec;
 
 typedef struct TlEv {
@@ -190,6 +195,40 @@ static Obj *named(int kind, const char *name) {
     if (!n) n = obj_new(kind, name), n->next = *b, *b = n;
     os_unfair_lock_unlock(&LOCK);
     return n;
+}
+
+/* Named-bus lookup without creating (pass 6 per-event bus gains).
+ * Exact match first, then case-insensitive: bank strings carry
+ * "bus:/Ui" while the guest asks for "bus:/ui". */
+static Obj *bus_find(const char *path) {
+    if (!path) return NULL;
+    uint32_t hash = K_BUS;
+    for (const char *s = path; *s; s++) hash = hash * 31 + (uint8_t)*s;
+    os_unfair_lock_lock(&LOCK);
+    Obj *found = NULL;
+    for (Obj *n = NAMED[hash % 256]; n; n = n->next)
+        if (n->kind == K_BUS && !strcmp(n->name, path)) { found = n; break; }
+    if (!found) {
+        for (int b = 0; b < 256 && !found; b++)
+            for (Obj *n = NAMED[b]; n; n = n->next)
+                if (n->kind == K_BUS && !strcasecmp(n->name, path)) { found = n; break; }
+    }
+    os_unfair_lock_unlock(&LOCK);
+    return found;
+}
+
+/* Event -> named bus gain: the volume of the bus the event routes to
+ * (EVTB slot-3 IBSB chain, pass 6), 0 when that bus is paused, 1 when
+ * the event has no named bus or the game has not fetched it yet. */
+static float bus_gain_for(EventRec *r) {
+    if (!r || !r->bus_path) return 1.0f;
+    Obj *b = (Obj *)r->bus_obj;
+    if (!b) {
+        b = bus_find(r->bus_path);
+        if (b) r->bus_obj = b;
+        else return 1.0f;
+    }
+    return b->paused ? 0.0f : b->volume;
 }
 
 #define O(p) ((Obj *)(p))
@@ -744,14 +783,57 @@ static void voices_kill_instance(Obj *inst, int detach) {
     pthread_mutex_unlock(&VOICE_LOCK);
 }
 
+/* Weighted-random playlist picks (stock FMOD picks per spawn). */
+static uint32_t PRNG_STATE;
+static float prng_float(void) {
+    if (!PRNG_STATE) {
+        const char *seed = getenv("NOITAFORGE_NATIVE_PLAYLIST_SEED");
+        PRNG_STATE = seed ? (uint32_t)strtoul(seed, NULL, 0) : (uint32_t)(now_ns() ^ (now_ns() >> 32));
+        if (!PRNG_STATE) PRNG_STATE = 0x9e3779b9u;
+    }
+    uint32_t x = PRNG_STATE;
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    PRNG_STATE = x;
+    return (float)(x >> 8) / 16777216.0f;
+}
+
+/* Mark one chosen clip index per playlist group in chosen[]. */
+static void playlist_pick(EventRec *r, char *chosen) {
+    for (int i = 0; i < r->nclips; i++) {
+        if (r->clips[i].group <= 0 || chosen[i] == 2) continue;
+        int g = r->clips[i].group;
+        double total = 0;
+        for (int j = i; j < r->nclips; j++)
+            if (r->clips[j].group == g && r->clips[j].weight > 0) total += r->clips[j].weight;
+        double pick = total > 0 ? prng_float() * total : 0;
+        int sel = -1;
+        for (int j = i; j < r->nclips; j++) {
+            if (r->clips[j].group != g) continue;
+            chosen[j] = 2; /* decided */
+            if (sel < 0) {
+                double w = r->clips[j].weight > 0 ? r->clips[j].weight : 0;
+                if (pick < w) sel = j;
+                else pick -= w;
+            }
+        }
+        if (sel < 0) sel = i; /* all-zero weights: first candidate */
+        chosen[sel] = 1;
+    }
+}
+
 static void voices_start(Obj *inst) {
     EventRec *r = inst->rec;
     if (!r || !r->nclips) return;
+    char *chosen = calloc(r->nclips, 1);
+    for (int i = 0; i < r->nclips; i++)
+        if (r->clips[i].group <= 0) chosen[i] = 1;
+    playlist_pick(r, chosen);
     const char *dll = getenv("NOITAFORGE_NATIVE_FMOD_DLL");
     pthread_mutex_lock(&VOICE_LOCK);
     long m0 = MIX_FRAMES;
     pthread_mutex_unlock(&VOICE_LOCK);
     for (int i = 0; i < r->nclips; i++) {
+        if (!chosen[i]) continue;
         Clip *c = &r->clips[i];
         int pass = 1;
         for (int k = 0; k < 2 && pass; k++) {
@@ -794,6 +876,7 @@ static void voices_start(Obj *inst) {
         v->inext = (Voice *)inst->voices, inst->voices = v;
         pthread_mutex_unlock(&VOICE_LOCK);
     }
+    free(chosen);
 }
 
 static void voices_reap(void) {
@@ -849,7 +932,7 @@ int fmod_native_render(float *out, int frames) {
     for (Voice *v = VOICES; v; v = v->next) {
         Obj *inst = v->inst;
         if (v->dead || !inst || !inst->playing || inst->paused) continue;
-        float gain = inst->volume * MASTER_VOLUME;
+        float gain = inst->volume * MASTER_VOLUME * bus_gain_for(inst->rec);
         long win0 = v->mix0 + v->start_pos;
         long src0 = g0 - win0;
         long need_from = src0 < 0 ? 0 : src0;
