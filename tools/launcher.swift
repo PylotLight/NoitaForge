@@ -63,9 +63,15 @@ if !fm.isExecutableFile(atPath: BIN) || !fm.fileExists(atPath: D + "/noita.exe")
 
 if fm.fileExists(atPath: C + "/Frameworks/libfmodstudio.dylib"), env["NOITAFORGE_FMOD"] == nil {
     setenv("NOITAFORGE_FMOD", C + "/Frameworks", 1)
+} else if fm.fileExists(atPath: C + "/Resources/pipeline/build/fmod_api/libfmodstudio.dylib"),
+          env["NOITAFORGE_FMOD"] == nil {
+    setenv("NOITAFORGE_FMOD", C + "/Resources/pipeline/build/fmod_api", 1)
 }
 if fm.fileExists(atPath: C + "/Frameworks/libsteam_api.dylib"), env["NOITAFORGE_STEAM"] == nil {
     setenv("NOITAFORGE_STEAM", C + "/Frameworks", 1)
+} else if fm.fileExists(atPath: C + "/Resources/pipeline/build/steam_api/libsteam_api.dylib"),
+          env["NOITAFORGE_STEAM"] == nil {
+    setenv("NOITAFORGE_STEAM", C + "/Resources/pipeline/build/steam_api", 1)
 }
 // the client only injects its overlay into games it launched; NOITAFORGE_OVERLAY=off opts out
 if fm.fileExists(atPath: D + "/steam_appid.txt"), env["DYLD_INSERT_LIBRARIES"] == nil, env["NOITAFORGE_OVERLAY"] != "off" {
