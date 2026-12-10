@@ -1677,8 +1677,9 @@ static void voices_reap(void);
 
 /* Per-clip sound callbacks (pass 8). Stock FMOD fires SOUND_PLAYED when a
  * clip's sound starts on the timeline and SOUND_STOPPED when it ends (clip
- * end, instance stop, or restart replacing the voices); Release fires
- * neither - DESTROYED is final. The parameters are an
+ * end, instance stop, release mid-playback - oracle-verified pass 8 - or
+ * restart replacing the voices), always before STOPPED/DESTROYED. The
+ * parameters are an
  * FMOD_STUDIO_SOUND_INFO: sample name, CREATESAMPLE mode (LOOP_NORMAL when
  * the sample loops), subsoundindex = the sample's index in its FSB. The
  * exinfo blob stays zeroed: oracle probes (docs/AUDIO-POC.md pass 8) show
@@ -2423,6 +2424,9 @@ static FMOD_RESULT desc_loadsampledata(FMOD_STUDIO_EVENTDESCRIPTION *d) { (void)
 static FMOD_BOOL ei_isvalid(FMOD_STUDIO_EVENTINSTANCE *i) { return i != NULL; }
 static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
     Obj *o = O(i);
+    /* Stock FMOD fires SOUND_STOPPED per sounding clip on release
+     * mid-playback (oracle probe, pass 8), before DESTROYED. */
+    voices_fire_stopped_pending(o);
     snap_unregister(o);
     free(o->ahdsr_states);
     free(o->snap_states);

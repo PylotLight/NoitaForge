@@ -468,6 +468,18 @@ int main(int argc, char **argv) {
               CB_CREATED_F, CB_PLAYED_F, CB_SOUNDSTOPPED_F, CB_STOPPED_F);
         API->Studio_EventInstance_Release(ki2);
 
+        /* release mid-playback: SOUND_STOPPED per clip, no STOPPED */
+        FMOD_STUDIO_EVENTINSTANCE *ki4 = NULL;
+        API->Studio_EventDescription_CreateInstance(click, &ki4);
+        cb_reset(ki4);
+        API->Studio_EventInstance_SetCallback(ki4, test_cb, 0xffffffffu);
+        API->Studio_System_Update(SYS);
+        API->Studio_EventInstance_Start(ki4);
+        API->Studio_EventInstance_Release(ki4);
+        CHECK(CB_PLAYED_F == 1 && CB_SOUNDSTOPPED_F == 1 && CB_STOPPED_F == 0 && CB_DESTROYED_F == 1,
+              "release-mid-play played=%d soundstopped=%d stopped=%d destroyed=%d",
+              CB_PLAYED_F, CB_SOUNDSTOPPED_F, CB_STOPPED_F, CB_DESTROYED_F);
+
         FMOD_STUDIO_EVENTINSTANCE *ki3 = NULL;
         API->Studio_EventDescription_CreateInstance(click, &ki3);
         cb_reset(ki3);
