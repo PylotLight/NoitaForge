@@ -389,10 +389,25 @@ def collect_raw(banks, r, lines, stats):
                 if ownpath.startswith('bus:/'):
                     buspath = ownpath
         else:
-            buspath = r.path_by_guid.get(nested, '')
+            # GBUS/RBUS chains: the effect's bus is the owner's own named
+            # path when it has one (bus:/reverb, bus:/music, ...), else
+            # the nested parent (pass 8: reverb returns resolved to
+            # bus:/ via the parent before this fix).
+            ownpath = r.path_by_guid.get(own, '')
+            if ownpath.startswith('bus:/'):
+                buspath = ownpath
+            else:
+                buspath = r.path_by_guid.get(nested, '')
         if buspath:
-            add('befb', (bg.hex(),), 'BEFBUS\t%s\t%d\t%s' % (
-                bg.hex(), r.befb_by_guid[bg][0], buspath))
+            # PMEF typed entries: strings carry no numeric value (the C
+            # parser emits 0, keeping param alignment); bools are 0/1.
+            def _num(v):
+                if isinstance(v, bool):
+                    return int(v)
+                return v if isinstance(v, (int, float)) else 0
+            vals = ''.join('\t%r' % (_num(v),) for v in r.befb_by_guid[bg][1])
+            add('befb', (bg.hex(),), 'BEFBUS\t%s\t%d\t%s%s' % (
+                bg.hex(), r.befb_by_guid[bg][0], buspath, vals))
             stats['befbs'] += 1
     for own, nested in sorted(gbus_nest.items()):
         add('gbusnest', (own.hex(),), 'GBUSNEST\t%s\t%s' % (own.hex(), nested.hex()))

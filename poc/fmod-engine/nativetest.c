@@ -681,6 +681,97 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* Pass 8: master-bus snapshot DSP stage.
+     * - teleport_nearby sets LOWPASS (type 3) cutoff 850 on master:
+     *   click RMS must drop vs base.
+     * - hills sets SFXREVERB (decay 1500 ms) on master: click render
+     *   gains a reverb tail after the 28540-frame source ends.
+     * - drugged sets ECHO (delay 280 ms, fb 73%) on master: echo tail
+     *   repeats land after the source ends. */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *snapd2 = NULL, *mount2 = NULL;
+        float *cap1 = malloc(sizeof(float) * 60000 * 2);
+        rc = 0;
+        mount2 = get_event("event:/music/mountain/enter", &rc);
+        CHECK(rc == 0 && mount2, "mountain/enter rc=%d", rc);
+        rc = 0;
+        snapd2 = get_event("snapshot:/teleport_nearby", &rc);
+        CHECK(rc == 0 && snapd2, "teleport_nearby rc=%d", rc);
+        if (snapd2 && mount2) {
+            /* teleport LOWPASS (850 Hz) sits on bus:/music: mountain/enter
+             * (bus:/music) must lose HF energy while the snapshot is on. */
+            double hf0 = 0, hf1 = 0, r0 = 0, r1 = 0;
+            render_event_rms(mount2, 48000, cap1);
+            for (int i2 = 1; i2 < 48000; i2++) {
+                double d = (double)cap1[i2 * 2] - cap1[(i2 - 1) * 2];
+                hf0 += d * d; r0 += (double)cap1[i2 * 2] * cap1[i2 * 2];
+            }
+            FMOD_STUDIO_EVENTINSTANCE *si3 = NULL;
+            API->Studio_EventDescription_CreateInstance(snapd2, &si3);
+            if (si3) API->Studio_EventInstance_Start(si3);
+            render_event_rms(mount2, 48000, cap1);
+            for (int i2 = 1; i2 < 48000; i2++) {
+                double d = (double)cap1[i2 * 2] - cap1[(i2 - 1) * 2];
+                hf1 += d * d; r1 += (double)cap1[i2 * 2] * cap1[i2 * 2];
+            }
+            printf("teleport lp hf base=%g snap=%g rms base=%g snap=%g\n",
+                   sqrt(hf0), sqrt(hf1), sqrt(r0 / 48000), sqrt(r1 / 48000));
+            CHECK(hf1 < hf0 * 0.85, "teleport lp hf base=%g snap=%g", sqrt(hf0), sqrt(hf1));
+            if (si3) API->Studio_EventInstance_Release(si3);
+        }
+        /* reverb tail (hills) */
+        rc = 0;
+        snapd2 = get_event("snapshot:/hills", &rc);
+        CHECK(rc == 0 && snapd2, "hills rc=%d", rc);
+        if (snapd2 && click) {
+            render_event_rms(click, 48000, cap1);
+            double acc = 0;
+            for (int i2 = 30000; i2 < 40000; i2++) acc += (double)cap1[i2 * 2] * cap1[i2 * 2];
+            double tail0 = sqrt(acc / 10000.0);
+            FMOD_STUDIO_EVENTINSTANCE *si4 = NULL;
+            API->Studio_EventDescription_CreateInstance(snapd2, &si4);
+            if (si4) API->Studio_EventInstance_Start(si4);
+            for (int w = 0; w < 25; w++) {
+                API->Studio_System_Update(SYS);
+                usleep(50000);
+            }
+            render_event_rms(click, 48000, cap1);
+            acc = 0;
+            for (int i2 = 30000; i2 < 40000; i2++) acc += (double)cap1[i2 * 2] * cap1[i2 * 2];
+            double tail1 = sqrt(acc / 10000.0);
+            printf("hills reverb tail base=%g snap=%g\n", tail0, tail1);
+            CHECK(tail1 > 0.0001 && tail1 > tail0 * 5 + 0.0001,
+                  "reverb tail base=%g snap=%g", tail0, tail1);
+            if (si4) API->Studio_EventInstance_Release(si4);
+        }
+        /* echo tail (drugged) */
+        rc = 0;
+        snapd2 = get_event("snapshot:/drugged", &rc);
+        CHECK(rc == 0 && snapd2, "drugged rc=%d", rc);
+        if (snapd2 && click) {
+            render_event_rms(click, 60000, cap1);
+            double acc = 0;
+            for (int i2 = 40000; i2 < 47000; i2++) acc += (double)cap1[i2 * 2] * cap1[i2 * 2];
+            double tail0 = sqrt(acc / 7000.0);
+            FMOD_STUDIO_EVENTINSTANCE *si5 = NULL;
+            API->Studio_EventDescription_CreateInstance(snapd2, &si5);
+            if (si5) API->Studio_EventInstance_Start(si5);
+            for (int w = 0; w < 25; w++) {
+                API->Studio_System_Update(SYS);
+                usleep(50000);
+            }
+            render_event_rms(click, 60000, cap1);
+            acc = 0;
+            for (int i2 = 40000; i2 < 47000; i2++) acc += (double)cap1[i2 * 2] * cap1[i2 * 2];
+            double tail1 = sqrt(acc / 7000.0);
+            printf("drugged echo tail base=%g snap=%g\n", tail0, tail1);
+            CHECK(tail1 > 0.0003 && tail1 > tail0 * 5 + 0.0002,
+                  "echo tail base=%g snap=%g", tail0, tail1);
+            if (si5) API->Studio_EventInstance_Release(si5);
+        }
+        free(cap1);
+    }
+
     free(pcm);
     free(capture);
     if (bank) fsb5_close(bank);

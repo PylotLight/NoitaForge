@@ -148,6 +148,8 @@ typedef struct EventRec {
     int nsends;
     void *lps;                    /* SnapLpDef[] (snapshot lowpass) */
     int nlps;
+    void *fxs;                    /* SnapFxDef[] (pass 8 snapshot DSP) */
+    int nfxs;
 } EventRec;
 
 /* ------------------------------------------------------------------ */
@@ -181,7 +183,7 @@ typedef struct {
 } SnabRecR;
 typedef struct { unsigned char guid[16]; unsigned char param[16]; } CtroRecR;
 typedef struct { unsigned char guid[16]; char *path; } StrGuidR;
-typedef struct { unsigned char guid[16]; unsigned int type; char *bus_path; } BefbBusR;
+typedef struct { unsigned char guid[16]; unsigned int type; char *bus_path; float vals[24]; int nvals; } BefbBusR;
 typedef struct { unsigned char gbus[16], nested[16]; } GbusNestR; /* GBUS own -> parent (pass 8) */
 
 static MapRecR *MAPS; static int NMAPS;
@@ -231,6 +233,15 @@ typedef struct {
 /* Snapshot sends resolved per snapshot event. */
 typedef struct { char *bus_path; float gain; } SnapSendDef;
 typedef struct { char *bus_path; float cutoff; } SnapLpDef;
+/* Snapshot DSP effect (pass 8): BEFB base params (PMEF) overlaid with the
+ * snapshot's u>=1000 parameter entries (index = u-1000). */
+typedef struct {
+    unsigned char guid[16];
+    unsigned int type;
+    char *bus_path;
+    float params[24];
+    int nparams;
+} SnapFxDef;
 
 /* MAP evaluation (DLL 0x100b73c0 forward by y, 0x100b7460 inverse by x,
  * 0x100b7380 range). Knots are {x,y} pairs; outside range clamps. */
@@ -758,6 +769,7 @@ static void table_parse_stream(FILE *f) {
             parse_guid_hex(fld[1], b->guid);
             b->type = (unsigned int)strtoul(fld[2], NULL, 0);
             b->bus_path = xstrdup(fld[3]);
+            for (int vi = 4; vi < nf && b->nvals < 24; vi++) b->vals[b->nvals++] = strtof(fld[vi], NULL);
         } else if (!strcmp(fld[0], "GBUSNEST") && nf >= 3) {
             static int capgn = 0;
             if (NGBUSNESTS >= capgn) { capgn = capgn ? capgn * 2 : 256; GBUSNESTS = realloc(GBUSNESTS, capgn * sizeof *GBUSNESTS); }
@@ -1023,18 +1035,46 @@ static void mod_resolve(void) {
                          * -80 MAP-inverse clamp - pass 8). All bank send
                          * values lie in [-80, 0]. */
                         sd->gain = db2lin(e->f < -80.0f ? -80.0f : (e->f > 0.0f ? 0.0f : e->f));
-                    } else if (e->u == 1000) {
+                    } else if (e->u >= 1000) {
                         BefbBusR *bb = befb_by_guid(e->guid);
                         if (!bb) {
                             SefbRecR *sf = sefb_by_guid(e->guid);
                             if (sf) bb = befb_by_guid(sf->target);
                         }
                         if (!bb) continue;
-                        if (bb->type != 20 && bb->type != 2) continue; /* LOWPASS_SIMPLE / LOWPASS */
-                        r->lps = realloc(r->lps, (r->nlps + 1) * sizeof(SnapLpDef));
-                        SnapLpDef *ld = &((SnapLpDef *)r->lps)[r->nlps++];
-                        ld->bus_path = xstrdup(bb->bus_path);
-                        ld->cutoff = e->f;
+                        if (bb->type == 20 || bb->type == 3) {
+                            /* LOWPASS_SIMPLE / LOWPASS param 0 = cutoff.
+                             * (Disk type 3 is LOWPASS per the header enum
+                             * and the 2-param PMEF census; type 2 bodies
+                             * do not occur in the banks - pass 8.) */
+                            if (e->u != 1000) continue;
+                            r->lps = realloc(r->lps, (r->nlps + 1) * sizeof(SnapLpDef));
+                            SnapLpDef *ld = &((SnapLpDef *)r->lps)[r->nlps++];
+                            ld->bus_path = xstrdup(bb->bus_path);
+                            ld->cutoff = e->f;
+                        } else {
+                            /* Pass 8: other DSP types resolve to a
+                             * SnapFxDef (BEFB base params overlaid). */
+                            SnapFxDef *found = NULL;
+                            SnapFxDef *fxs = (SnapFxDef *)r->fxs;
+                            for (int fi = 0; fi < r->nfxs; fi++)
+                                if (!memcmp(fxs[fi].guid, bb->guid, 16)) found = &fxs[fi];
+                            if (!found) {
+                                r->fxs = realloc(r->fxs, (r->nfxs + 1) * sizeof(SnapFxDef));
+                                found = &((SnapFxDef *)r->fxs)[r->nfxs++];
+                                memset(found, 0, sizeof *found);
+                                memcpy(found->guid, bb->guid, 16);
+                                found->type = bb->type;
+                                found->bus_path = xstrdup(bb->bus_path);
+                                found->nparams = bb->nvals;
+                                for (int vi = 0; vi < bb->nvals; vi++) found->params[vi] = bb->vals[vi];
+                            }
+                            int pi2 = (int)e->u - 1000;
+                            if (pi2 >= 0 && pi2 < 24) {
+                                found->params[pi2] = e->f;
+                                if (pi2 + 1 > found->nparams) found->nparams = pi2 + 1;
+                            }
+                        }
                     }
                 }
             }
@@ -1897,6 +1937,209 @@ static void voices_reap(void) {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Master-bus snapshot DSP stage (pass 8)                              */
+/*                                                                     */
+/* Snapshot u>=1000 entries in the banks target master-bus effects     */
+/* (SFXREVERB on hills/snowcave/vault/cave, ECHO/FLANGE/CHORUS on      */
+/* drugged, MULTIBAND_EQ on cave). The mixer sums voices directly, so  */
+/* these apply as a stage on the summed mix per render block, with     */
+/* persistent state. Wet paths scale by the owning snapshot's          */
+/* envelope (snap_env); EQ gains apply unscaled. This is the           */
+/* snapshot-driven half of the bus effect chains; static bank chains   */
+/* (PAN aside from min/max, bus EQ/compression) remain unimplemented   */
+/* (see docs/AUDIO-POC.md pass 8). Approximations: reverb early/late   */
+/* delays and HF shelf params are ignored (Schroeder combs only);      */
+/* flange depth <1 reads as depth*10 ms.                              */
+/* ------------------------------------------------------------------ */
+
+enum { MX_REVERB = 19, MX_ECHO = 6, MX_FLANGE = 8, MX_CHORUS = 14, MX_MBEQ = 36 };
+
+typedef struct { float buf[2][4][2048]; int idx[4]; float fs[2][4]; } RevState;
+typedef struct { float buf[2][2][1024]; int idx[2]; } ApState;
+static RevState REV;
+static ApState RAP;
+static float *ECHO_BUF; static long ECHO_CAP, ECHO_IDX;
+typedef struct { float *buf; long cap, idx; double phase; } ModDlyState;
+static ModDlyState FLNG, CHOR;
+typedef struct { float x1, x2, y1, y2; } BqState;
+static BqState EQST[5][2][4];
+
+static float rev_allpass(int ch, int ap, float in, float fb) {
+    long ix = RAP.idx[ap];
+    float out = -in + RAP.buf[ch][ap][ix];
+    RAP.buf[ch][ap][ix] = in + out * fb;
+    return out;
+}
+static void mx_reverb(float *out, int frames, float *p, float env, int parallel) {
+    static const int combd[4] = {1215, 1293, 1391, 1476}; /* 44.1k primes scaled */
+    float decay_s = p[0] > 10.0f ? p[0] * 0.001f : 2.0f;
+    float damp = 0.5f - 0.004f * p[6]; /* density % -> comb damping */
+    if (damp < 0.05f) damp = 0.05f;
+    if (damp > 0.9f) damp = 0.9f;
+    float wet = db2lin(p[11]) * env, dry = db2lin(p[12]);
+    for (int i = 0; i < frames; i++) {
+        int base = REV.idx[0];
+        for (int ch = 0; ch < 2; ch++) {
+            float in = out[i * 2 + ch];
+            float w = 0;
+            for (int c = 0; c < 4; c++) {
+                /* exponent 2.0 (not 3.0): the per-pass damping filter
+                 * eats roughly another third of the decay (measured
+                 * pass 8: RT60 ~0.84 s at exponent 3.0 for 1.5 s nominal) */
+                float fb = powf(10.0f, -2.0f * (combd[c] / 48000.0f) / decay_s);
+                int rd = (base - combd[c]) & 2047;
+                float co = REV.buf[ch][c][rd];
+                float f = co * (1.0f - damp) + REV.fs[ch][c] * damp;
+                REV.fs[ch][c] = f;
+                REV.buf[ch][c][base] = in + f * fb;
+                w += co;
+            }
+            w *= 0.25f;
+            w = rev_allpass(ch, 0, w, 0.5f);
+            w = rev_allpass(ch, 1, w, 0.5f);
+            out[i * 2 + ch] = parallel ? in + w * wet : in * dry + w * wet;
+        }
+        REV.idx[0] = (base + 1) & 2047;
+        RAP.idx[0] = (RAP.idx[0] + 1) & 1023;
+        RAP.idx[1] = RAP.idx[0];
+    }
+}
+static void mx_echo(float *out, int frames, float *p, float env, int parallel) {
+    if (!ECHO_BUF) { ECHO_CAP = 96000; ECHO_BUF = calloc((size_t)ECHO_CAP * 2, sizeof(float)); }
+    long dframes = (long)(p[0] * 48.0f);
+    if (dframes < 1) dframes = 1;
+    if (dframes > ECHO_CAP) dframes = ECHO_CAP;
+    float fb = fabsf(p[1]) > 1.0f ? p[1] * 0.01f : p[1];
+    if (fb > 0.95f) fb = 0.95f;
+    if (fb < -0.95f) fb = -0.95f;
+    float dry = db2lin(p[2]), wet = db2lin(p[3]) * env;
+    for (int i = 0; i < frames; i++) {
+        long rd = (ECHO_IDX - dframes) % ECHO_CAP;
+        if (rd < 0) rd += ECHO_CAP;
+        for (int ch = 0; ch < 2; ch++) {
+            float in = out[i * 2 + ch];
+            float d = ECHO_BUF[rd * 2 + ch];
+            ECHO_BUF[ECHO_IDX * 2 + ch] = in + d * fb;
+            out[i * 2 + ch] = parallel ? in + d * wet : in * dry + d * wet;
+        }
+        ECHO_IDX = (ECHO_IDX + 1) % ECHO_CAP;
+    }
+}
+static void mx_moddly(ModDlyState *s, float *out, int frames, float mixfrac, float depth_ms, float rate_hz, float env, int parallel) {
+    if (!s->buf) { s->cap = 24000; s->buf = calloc((size_t)s->cap * 2, sizeof(float)); }
+    float wet = mixfrac * env;
+    double phinc = 2.0 * 3.141592653589793 * rate_hz / 48000.0;
+    for (int i = 0; i < frames; i++) {
+        double depth = depth_ms * 48.0;
+        double d = 240.0 + depth * (0.5 + 0.5 * sin(s->phase)); /* base 5ms */
+        long di = (long)d;
+        if (di < 1) di = 1;
+        if (di > s->cap - 1) di = s->cap - 1;
+        long rd = (s->idx - di) % s->cap;
+        if (rd < 0) rd += s->cap;
+        for (int ch = 0; ch < 2; ch++) {
+            float in = out[i * 2 + ch];
+            float dv = s->buf[rd * 2 + ch];
+            s->buf[s->idx * 2 + ch] = in;
+            out[i * 2 + ch] = parallel ? in + dv * wet : in * (1.0f - wet) + dv * wet;
+        }
+        s->idx = (s->idx + 1) % s->cap;
+        s->phase += phinc;
+        if (s->phase > 6.283185307179586) s->phase -= 6.283185307179586;
+    }
+}
+static void biquad(float *out1, BqState *s, float x, float b0, float b1, float b2, float a1, float a2) {
+    float y = b0 * x + b1 * s->x1 + b2 * s->x2 - a1 * s->y1 - a2 * s->y2;
+    s->x2 = s->x1; s->x1 = x;
+    s->y2 = s->y1; s->y1 = y;
+    *out1 = y;
+}
+static void mx_mbeq(float *out, int frames, float *p) {
+    for (int i = 0; i < frames; i++) {
+        for (int ch = 0; ch < 2; ch++) {
+            float x = out[i * 2 + ch];
+            for (int band = 0; band < 5; band++) {
+                float ft = p[band * 4], fq = p[band * 4 + 1], qq = p[band * 4 + 2], gn = p[band * 4 + 3];
+                if (ft < 0.5f || fq < 20.0f) continue;
+                float w0 = 2.0f * 3.141592653589793f * fq / 48000.0f;
+                float cw = cosf(w0), sw = sinf(w0);
+                float alpha = sw / (2.0f * (qq > 0.01f ? qq : 0.01f));
+                float A = powf(10.0f, gn / 40.0f);
+                float b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0;
+                int stages = 1;
+                int t = (int)(ft + 0.5f);
+                if (t == 1 || t == 2 || t == 3) { /* lowpass 12/24/48 */
+                    b0 = (1 - cw) * 0.5f; b1 = 1 - cw; b2 = (1 - cw) * 0.5f;
+                    a0 = 1 + cw; a1 = -2 * cw; a2 = 1 - cw;
+                    stages = t == 1 ? 1 : (t == 2 ? 2 : 4);
+                } else if (t == 4 || t == 5 || t == 6) { /* highpass */
+                    b0 = (1 + cw) * 0.5f; b1 = -(1 + cw); b2 = (1 + cw) * 0.5f;
+                    a0 = 1 + cw; a1 = -2 * cw; a2 = 1 - cw;
+                    stages = t == 4 ? 1 : (t == 5 ? 2 : 4);
+                } else if (t == 7) { /* lowshelf */
+                    float sq = 2 * sqrtf(A) * alpha;
+                    b0 = A * ((A + 1) - (A - 1) * cw + sq);
+                    b1 = 2 * A * ((A - 1) - (A + 1) * cw);
+                    b2 = A * ((A + 1) - (A - 1) * cw - sq);
+                    a0 = (A + 1) + (A - 1) * cw + sq;
+                    a1 = -2 * ((A - 1) + (A + 1) * cw);
+                    a2 = (A + 1) + (A - 1) * cw - sq;
+                } else if (t == 8) { /* highshelf */
+                    float sq = 2 * sqrtf(A) * alpha;
+                    b0 = A * ((A + 1) + (A - 1) * cw + sq);
+                    b1 = -2 * A * ((A - 1) + (A + 1) * cw);
+                    b2 = A * ((A + 1) + (A - 1) * cw - sq);
+                    a0 = (A + 1) - (A - 1) * cw + sq;
+                    a1 = 2 * ((A - 1) - (A + 1) * cw);
+                    a2 = (A + 1) - (A - 1) * cw - sq;
+                } else if (t == 9) { /* peaking */
+                    b0 = 1 + alpha * A; b1 = -2 * cw; b2 = 1 - alpha * A;
+                    a0 = 1 + alpha / A; a1 = -2 * cw; a2 = 1 - alpha / A;
+                } else if (t == 10) { /* bandpass */
+                    b0 = alpha; b1 = 0; b2 = -alpha; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+                } else if (t == 11) { /* notch */
+                    b0 = 1; b1 = -2 * cw; b2 = 1; a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+                } else if (t == 12) { /* allpass */
+                    b0 = 1 - alpha; b1 = -2 * cw; b2 = 1 + alpha;
+                    a0 = 1 + alpha; a1 = -2 * cw; a2 = 1 - alpha;
+                } else {
+                    continue;
+                }
+                for (int st = 0; st < stages; st++)
+                    biquad(&x, &EQST[band][ch][st], x, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+            }
+            out[i * 2 + ch] = x;
+        }
+    }
+}
+
+static void mx_master_stage(float *out, int frames) {
+    for (SnapActive *s = SNAPS; s; s = s->next) {
+        if (!s->inst) continue;
+        SnapFxDef *fxs = (SnapFxDef *)s->rec->fxs;
+        float env = s->inst->snap_env;
+        for (int i = 0; i < s->rec->nfxs; i++) {
+            SnapFxDef *fx = &fxs[i];
+            if (!fx->bus_path) continue;
+            /* bus:/ effects are serial in the master chain; effects on
+             * named return buses (bus:/reverb etc.) add wet in parallel,
+             * fed by the full mix (per-voice send routing is not modelled
+             * - see pass 8 notes). */
+            int parallel = strcmp(fx->bus_path, "bus:/") != 0;
+            float *p = fx->params;
+            if (fx->type == MX_REVERB && fx->nparams > 12) mx_reverb(out, frames, p, env, parallel);
+            else if (fx->type == MX_ECHO && fx->nparams > 3) mx_echo(out, frames, p, env, parallel);
+            else if (fx->type == MX_FLANGE && fx->nparams > 2)
+                mx_moddly(&FLNG, out, frames, p[0] * 0.01f, p[1] < 1.0f ? p[1] * 10.0f : p[1], p[2], env, parallel);
+            else if (fx->type == MX_CHORUS && fx->nparams > 2)
+                mx_moddly(&CHOR, out, frames, p[0] * 0.01f, p[2], p[1], env, parallel);
+            else if (fx->type == MX_MBEQ && fx->nparams > 19 && !parallel) mx_mbeq(out, frames, p);
+            /* other types: resolved but not applied (documented scope) */
+        }
+    }
+}
+
 /*
  * Mix frames of 48 kHz stereo float32 into out (zeroed first). Offline
  * harnesses call this directly; the AUHAL callback calls it from the
@@ -2006,6 +2249,7 @@ int fmod_native_render(float *out, int frames) {
         pthread_cond_broadcast(&v->cond);
         pthread_mutex_unlock(&v->lock);
     }
+    mx_master_stage(out, frames);
     MIX_FRAMES += frames;
     pthread_mutex_unlock(&VOICE_LOCK);
     return frames;

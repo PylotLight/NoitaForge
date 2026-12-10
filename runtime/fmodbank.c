@@ -2292,8 +2292,14 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
                     if (!strncmp(op, "bus:/", 5)) buspath = op;
                 }
             } else {
-                const char *bp = path_of(db, sb->nested);
-                if (*bp) buspath = bp;
+                /* GBUS/RBUS: prefer the owner's own named bus path
+                 * (bus:/reverb, bus:/music) over the nested parent. */
+                const char *op = path_of(db, sb->own);
+                if (!strncmp(op, "bus:/", 5)) buspath = op;
+                else {
+                    const char *bp = path_of(db, sb->nested);
+                    if (*bp) buspath = bp;
+                }
             }
         }
         if (!buspath) continue;
@@ -2302,7 +2308,13 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
         FILE *ms = open_memstream(&ls, &lcap);
         if (!ms) continue;
         guid_hex(fx->own, hex);
-        fprintf(ms, "BEFBUS\t%s\t%u\t%s\n", hex, fx->type, buspath);
+        fprintf(ms, "BEFBUS\t%s\t%u\t%s", hex, fx->type, buspath);
+        for (int vi = 0; vi < fx->nvals; vi++) {
+            char vb[40];
+            fmt_f(vb, sizeof vb, fx->vals[vi]);
+            fprintf(ms, "\t%s", vb);
+        }
+        fprintf(ms, "\n");
         fclose(ms);
         sortrec_add(&arr, &n, &cap, xasprintf_key("%s", hex), ls);
         stats->befbs++;
