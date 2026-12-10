@@ -1831,3 +1831,93 @@ db2lin = 1e-4). Fixed to direct dB (all bank send values lie in
    over the snapshot envelope attack) and MULTIBAND_EQ on
    non-master buses once (2) lands a per-bus stage.
 
+## Pass 9a (2026-12-11, poc/audio)
+
+Wrapped mid-pass at the owner's call: one verified fix plus the
+menu-scenario live diff landed; the world-scenario pair, the
+voice-cap implementation, and the send-routing scoping remain
+(ranked below). Scratch: T/opencode/noitaforge-audio9/ (traces,
+run9.sh, analyze9.py, save copies); worktree clean at 5bee2d0
+before the fix below.
+
+### 0. Blocker found and fixed: the scripted-input tick sentinel
+
+The first three native menu runs died at 3-4 s (exit 0, identical
+59-line traces; the fmod menu run on the same binary idled the
+full 45 s). Instrumented build: `t=3320 armed` and
+`t=3320 push quit (t0=3321)` on the same call. Root cause in
+runtime/sdl2.c scripted_input: `t0 = SDL_GetTicks() | 1` as the
+not-yet-armed sentinel. When the first SDL_PollEvent lands on an
+even tick, t0 = ticks+1, and the unsigned `SDL_GetTicks() - t0`
+wraps to 2^32-1 on that same call - the time gate passes and the
+first scripted action fires instantly (quit, or a click if one
+were scripted first). Native boots ~2 s faster than fmod (no
+FMOD dylib load), shifting first-poll parity; the three native
+runs all landed even ticks, the fmod run an odd one. The trick
+dates from the COVEN era (pre-rename). Fixed with an explicit
+`armed` flag and `t0 = SDL_GetTicks()`; verified by the clean
+45 s native menu run below. The click lane (poc/audio2) owns
+scripted input on its tree; it should pick this up there.
+
+### 1. Menu scenario, native vs fmod (pass-8 code + fix 0)
+
+45 s idle, `45:quit`, started-once scratch save (copy of the
+pass-7 lane's), pgrep-gated before every run (sibling-lane
+builds present, no live game instance; frontmost once at birth
+per the launcher, no periodic activation), caffeinate-wrapped.
+fmod: 43,301 lines / 45.4 s span. native (banks mode, AUHAL
+out): 43,432 lines / 45.2 s. Both clean exits.
+
+Diff: timeline beats 92/92 with identical (event, bar, position)
+- the menu beat engine is exact. Bus polling absorbed at the same
+rate (18,879 vs 18,837 cached getBus, <0.3%). Callbacks: fmod
+menu/main CREATED/STARTING/STARTED 1 each, SOUND_PLAYED 10,
+SOUND_STOPPED 7. Native fires the full pass-8 callback set live
+for the first time: CREATED 16, STARTING/STARTED 16, STOPPED 15,
+DESTROYED 15, cb_sound PLAYED 17 / STOPPED 15. Two diffs left
+open (neither proven yet): native spawned 15 event:/ui/button_select
+one-shots in the menu that the fmod trace shows none of
+(callback-mask registration difference vs menu-state difference),
+and native menu/main SOUND_PLAYED 2 vs fmod 10 (later-starting
+music layers: unvoiced or unfired). The world-scenario pair
+(cast clicks, the voice-cap comparison) did not run - owner
+wrap-up; it is the top remaining item.
+
+### 2. Voice-cap / START_FAILED parity: not implemented (scoped)
+
+No code landed. Analysis stands as the plan: native skips clips
+at the 64-voice cap (voices_start atcap continue), FMOD steals
+voices and keeps playing (pass-8 cast trace: FMOD PLAYED 1789 /
+STOPPED 1742 vs native 353/214). START_FAILED is SDK value 0x40
+(FMOD_STUDIO_EVENT_CALLBACK_START_FAILED, verified against
+build/fmod_api/inc/fmod_studio_common.h); runtime/fmod.h lacks
+it, native never emits it. Plan: steal the oldest finite voice
+at cap (SOUND_STOPPED on the stolen clip), fire START_FAILED
+when a Start voices no gated-in clip; verify in nativetest with
+NOITAFORGE_NATIVE_MAX_VOICES=2 before any live rerun.
+
+### 3. Per-voice send routing: not implemented
+
+Pass 8's scoping stands: the snapshot DSP stage feeds returns
+from the full mix; per-voice SEFB routing needs a per-bus
+summing stage the per-voice mixer does not have. The runtime
+data is in place for the follow-up: SEFB records {guid, target,
+level, flag}, BEFBUS effect-to-bus records, per-event IBSB
+bus_path resolution (956/956). No object-offset hunt was run
+this pass.
+
+## Ranked next steps for pass 9b
+
+1. World-scenario pair with the pass-8 backend + fix 0 (cast
+   clicks every 6 s, the pass-8 scenario 3 script) - the
+   voice-cap comparison and marker delivery on loading/music
+   instances are the point; the menu diff above bounds the
+   surface.
+2. Voice-cap stealing + START_FAILED emission per the scoped
+   plan in (2) above, harness-verified, then the live rerun.
+3. The two open menu diffs: ui/button_select one-shot surplus
+   in native, and menu/main SOUND_PLAYED 2 vs 10 (later-start
+   music layers).
+4. Per-voice send routing scoping (object offsets in the bank
+   objects) per (3) above, then the per-bus summing stage.
+
