@@ -136,8 +136,11 @@ else
 fi
 
 # luatest needs build/luajit/src/libluajit.a, which engine build builds from third_party/luajit.
+# devkit.c is the mod/dev kit's state registry / telemetry ring / dev preload (docs/MOD-KIT.md
+# slice 1a); its registry/ring/preload cases run offline here. The console server itself needs a
+# live game (NOITAFORGE_DEV=1) and is exercised by that run, not by luatest.
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -fexceptions -I runtime -I third_party/luajit/src \
-        runtime/lua_test.c runtime/lua51.c runtime/rt.c runtime/proc.c runtime/heap.c runtime/hle.c build/luajit/src/libluajit.a \
+        runtime/lua_test.c runtime/lua51.c runtime/devkit.c runtime/rt.c runtime/proc.c runtime/heap.c runtime/hle.c build/luajit/src/libluajit.a \
         -o build/luatest >"$LOG/luatest.log" 2>&1 && build/luatest >>"$LOG/luatest.log" 2>&1; then
     echo "luatest: ok $(grep -c ' ok ' "$LOG/luatest.log") checks; $(grep '^jit: [0-9]' "$LOG/luatest.log")"
 else

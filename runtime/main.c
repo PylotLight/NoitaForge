@@ -14,6 +14,8 @@
 #include "sched.h"
 #include "opengl32.h"
 
+#include "devkit.h"  // mod/dev kit slice 1a: the console server (no-op unless NOITAFORGE_DEV=1)
+
 enum { EXE_BASE = 0x400000, EXIT_RET = 0x0badf000 };
 extern const uint32_t EXE_ENTRY;  // of the noita.exe build_all.py recompiled (table.c)
 extern const unsigned char EXE_SHA256[32];
@@ -131,12 +133,14 @@ int main(int argc, char **argv) {
     crt_init(argc, argv);
     if (chdir(dir)) { perror(dir); return 2; }  // the game finds data/ etc. relative to its own directory
     if (rt_trace) fprintf(stderr, "[noitaforge] mapped %s, bound %d import slots, entry %#x\n", path, slots, entry);
+    devkit_server_start();  // devkit A4: the console thread; no-op unless NOITAFORGE_DEV=1
 
     for (int i = 0; i < NDLLS; i++) {  // DllMain(hinstDLL, DLL_PROCESS_ATTACH, lpReserved)
         uint32_t args[] = {DLLS[i].base, DLL_PROCESS_ATTACH, 1};  // non-NULL: a static load
         if (rt_trace) fprintf(stderr, "[noitaforge] %s DllMain\n", DLLS[i].file);
         if (!call_guest(&c, DLLS[i].entry, 3, args)) {
             fprintf(stderr, "%s: DllMain failed\n", DLLS[i].file);
+            devkit_server_stop();
             return 2;
         }
     }
@@ -144,6 +148,7 @@ int main(int argc, char **argv) {
     c.esp -= 4;
     wr32(c.esp, EXIT_RET);
     guest_call(&c, entry);
+    devkit_server_stop();  // clean exit: the server thread joins and dev.sock goes away with it
     fprintf(stderr, "[noitaforge] entry point returned %#x\n", c.eax);
     return (int)c.eax;
 }

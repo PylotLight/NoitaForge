@@ -13,6 +13,8 @@
 #include "host.h"
 #include "proc.h"
 
+#include "devkit.h"  // mod/dev kit slice 1a (docs/MOD-KIT.md): registry, ring, dev preload; all no-ops unless NOITAFORGE_DEV=1
+
 static uint32_t gp(const void *p) {
     if (!p) return 0;
     uint64_t d = (uint64_t)((const uint8_t *)p - MEM);
@@ -167,6 +169,7 @@ static int telemetry(lua_State *L) {
     os_unfair_lock_lock(&TELEMETRY_LOCK);
     snprintf(TELEMETRY, sizeof TELEMETRY, "%s", s);
     os_unfair_lock_unlock(&TELEMETRY_LOCK);
+    devkit_telemetry_push(s);  // the ring beside the single buffer (devkit A2); no-op unless NOITAFORGE_DEV=1
     return 0;
 }
 void lua_telemetry(char *out, size_t n) {
@@ -192,6 +195,7 @@ static void add_telemetry(lua_State *L) {
     lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_telemetry");
     lua_pushcfunction(L, host_exit);
     lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_exit");
+    devkit_preload(L);  // NOITAFORGE_DEV=1: the noitaforge_dev table (devkit A3), on both init paths
 }
 static int open_base(lua_State *L) {
     int r = luaopen_base(L);
@@ -224,9 +228,14 @@ HOST_CDECL(lua51, luaL_newstate) {
     pthread_once(&THUNKS_ONCE, thunks_init);
     lua_State *L = lua_newstate(guest_alloc, NULL);
     if (L) lua_atpanic(L, panic);
+    devkit_state_register(L);  // devkit A1: the state registry (no-op unless NOITAFORGE_DEV=1)
     ret_i32(c, gp(L));
 }
-HOST_CDECL(lua51, lua_close) { lua_close(LS(0)); }
+HOST_CDECL(lua51, lua_close) {
+    lua_State *L = LS(0);
+    devkit_state_unregister(L);  // devkit A1: drop it from the registry before it goes away
+    lua_close(L);
+}
 HOST_CDECL(lua51, luaL_openlibs) {
     pthread_once(&THUNKS_ONCE, thunks_init);
     if (sandbox_patched(OPENLIBS_THUNK)) sandbox_abort("luaL_openlibs");

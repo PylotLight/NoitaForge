@@ -6,7 +6,7 @@ let LAUNCHER = ["main.c", "heap.c", "proc.c", "msvcr120.c", "msvcr120_stdio.c", 
                 "fmod_stub.c", "opengl32.c", "glmetal.m", "gltrans.c", "thread.c", "sdl2_stdlib.c", "joblog.c",
                 "sched.c"]
 let SDL_FILES = ["sdl2.c"]  // runtime files of the SDL2 bridge (launcher only; host SDL2's flags)
-let LUA_FILES = ["lua51.c"]  // the LuaJIT bridge (launcher only; LUA_CFLAGS, LUAJIT_LIB)
+let LUA_FILES = ["lua51.c", "devkit.c"]  // the LuaJIT bridge + mod/dev kit (launcher only; LUA_CFLAGS, LUAJIT_LIB)
 let CHUNKS = 128
 
 let LIFT_VERSION = 2
@@ -432,6 +432,26 @@ func engineBuild(_ args: [String]) {
         guard sg.code == 0 else { fail("codesign \(target) failed:\n" + String(sg.err.suffix(500))) }
     }
     let t3 = Date()
+
+    // devkit: the Swift console client (MOD-KIT.md A4), a target beside the launcher. Recompile
+    // only on source change, the build_setup_gui.sh policy for the wizard (no -O on purpose --
+    // a swiftc literal-pooling bug once dropped GUI button literals; the client has no hot path).
+    let devkitSrc = root + "/tools/devkit.swift"
+    let devkit = root + "/build/devkit"
+    if FileManager.default.fileExists(atPath: devkitSrc) {
+        let devkitSha = fileSha8(devkitSrc) ?? "?"
+        let stamp = devkit + ".sha256"
+        let stamped = ((try? String(contentsOfFile: stamp, encoding: .utf8)) ?? "").trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if !FileManager.default.fileExists(atPath: devkit) || stamped != devkitSha {
+            bprog(99, "devkit", "compiling")
+            let r = runProc(["xcrun", "swiftc", devkitSrc, "-o", devkit])
+            guard r.code == 0 else { fail("swiftc devkit failed:\n" + String(r.err.suffix(2000))) }
+            let sg = runProc(["codesign", "-s", "-", "-f", devkit])
+            guard sg.code == 0 else { fail("codesign devkit failed:\n" + String(sg.err.suffix(500))) }
+            try? devkitSha.write(toFile: stamp, atomically: true, encoding: .utf8)
+        }
+    }
 
     let srcBytes = chunkSrcs.reduce(0) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1)[.size] as? Int) ?? 0) }
     let exeSize = (try? FileManager.default.attributesOfItem(atPath: launcher)[.size] as? Int)
