@@ -335,3 +335,194 @@ menu corpus above is scenario 1 of the plan, captured and analyzed.
    bar/beat/position/tempo callbacks in milliseconds against a sample
    position clock. Verify against oracle beats captures for three music
    events with different tempos (90, 110, 120).
+
+## Pass 2 (2026-12-11, poc/audio)
+
+Tools landed: TRNB/TRTL, CTRL/CURV and EVTB parsers in
+`poc/fmod-engine/chunks.py` (check now also validates 541 TRNB/TRTL,
+2,418 CTRL, 2,418 CURV and 1,029 EVTB, zero errors on top of the pass-1
+census); `poc/fmod-engine/resolver.py` (EVTB->PMLB->PRMB parameter
+sheets + TLNB clip lengths, diffed against a fresh oracle dump that is
+byte-identical to pass 1's); `poc/fmod-engine/beatengine.py` (verified
+against six fresh oracle beat captures); and a getBus handle cache in
+`runtime/fmod.c` (fmodtest 50/50 with and without trace). A public
+FMOD bank-format spec was used only as a hypothesis source; every layout
+below was re-verified against the 2.01.05 DLL readers and all 25 banks.
+Its EVTB field order and CURV header claim do not match this DLL.
+
+### 1. TRNB/TRNS and TLNB arrays 1-2
+
+TRNB reader 0x100863e0 (expect TRAN, then TRNB): GUID own track, GUID
+segment marker, u32, u32, tagged tail (sub-reader 0x10093950, which at
+fmt >= 0x82 is the tagged reader 0x100822b0), enum<=2 plus u32
+(0x100820e0), f32, gated u32 >= 0x7f (0x1008e3c0). Bodies are 60 bytes
+(empty tail, 233) or 92 bytes (tail = tag 17 parameter GUID + tag 0x5020
+float range, 308). The sibling TRTL chunk is 0 bytes in 541/541 tracks;
+the reader only parses its sub-object when nonempty or fmt < 0x44, so
+TRTL carries nothing in Noita. TRNS holds an LCNT (1 or 5) plus TRAN
+lists: 233 of 1,029 timelines have tracks (156 with one, 77 with five).
+
+Track shapes split cleanly in two: 230 open tracks have an empty tail,
+gated u32 = 2 and both u32s equal to the segment end in samples
+(coalmine/03's long track: 3,277,091 = 240,000 + 3,037,091); 308 gated
+segment tracks (the start1..4 tracks) have both u32s 0, a parameter
+condition tail (startN in [1.0, 1.0]) and gated u32 = 1. Enum is 0 and the float is
+100.0 in all 541. The marker GUID matches the TLNB marker GUID for
+segment-start markers exactly (538 entries: empty name x230, start1-4
+x77 each); the remaining 265 markers (end_fast x234, end_fade x31) have
+unique GUIDs matching nothing else. Beat element GUIDs are likewise
+unique per entry (192/192 distinct).
+
+TLNB arrays 1 and 2 are both instrument clip arrays
+{GUID, u32 position samples, u32 length samples}: every GUID resolves
+to an instrument definition - array 1 (548 entries): WAIB 117, MUIB 402,
+EVIB 13, SPIB scatterer 16; array 2 (867): WAIB 605, MUIB 262; zero
+overlap between the arrays, and every referenced instrument's
+INST.track_guid equals the TLNB own GUID. Array 1 positions are 0 in
+524/548, array 2 in 536/867. The semantic split between the two arrays
+is not resolved by bank data alone (both occur on single-track
+timelines); the resolver consumes both, which the length coverage
+below validates. Playback-side consumers to read in pass 3:
+fmod_playback_timeline.cpp references at 0x100c792d, 0x100c90ac,
+0x100ccecb.
+
+### 2. CTRL/CURV: the automation half of parameter sheets
+
+CTRL reader 0x10083f90: GUID, GUID, GUID, u32 property index, 52 bytes
+fixed (the third GUID is only stored at fmt < 0x5a; at fmt 135 field 1
+equals field 3 in all 2,418 bodies). Field 2 is the target object:
+1,889 distinct GUIDs spanning buses (508), WAIB/MUIB/EVIB instruments
+(152/148/55), BEFB effects (30) and PMLB instruments (161). Property
+index census: 0 x1,890, 4 x277, 1 x184, 1000 x20, 3 x16, 22 x13,
+1011 x7, 1002/1001 x4, 1012 x1, and one anomaly value (604,729,004) in
+2 music.bank bodies.
+
+CURV reader (cluster at 0x1008fc26, array reader 0x1008b060): GUID,
+owner GUID (equal to GUID in all bodies), bounded array of 16-byte
+knots {raw word0, f32, f32, u32}; sizes 36 + 16*knots (k = 1..8, 15, 16;
+uniform bound 16 in all 2,418). Word3 is 0 in 5,534 knots and 1 in 5.
+Knot word0 is a union: on the 2,180 CTRO/PMLB-linked curves it is a
+float parameter value inside the linked PRMB range (2,162 float-in,
+18 both-in, 0 float-out against PRMB min/max); on the remaining 204
+timeline curves it is a u32 sample position (e.g. ambience fade knots
+at 5,952,000 and 6,336,000 samples targeting clip instruments).
+
+The GUID sets are identical: CTRL field 1/3 == CURV GUID == 2,384
+distinct values (2,418 bodies each with cross-bank duplicates). CTRO
+lists 2,180 of them under their PMLB sheet, giving the full chain
+PRMB parameter <- PMLB (CTRO curve GUIDs) <- CURV knots <- CTRL
+(target GUID + property index). MODB modulators (956 MODU bodies,
+50/90 bytes) are not parsed yet; that is the remaining piece.
+
+EVTB also parsed this pass (reader 0x10089770, 1,029 exact): five GUIDs
+(event, mostly-zero, timeline - all 1,029, correcting events.py's
+"track" label for slot 0x20 - , GUID, GUID), scalars, then a GUID array
+that is exactly the event's PMLB parameter-sheet list (2,201 entries;
+ambience has 16, matching its oracle parameter count), {string,f32}
+user properties (stealing_policy_custom, group, priority, ...),
+{string,string} user properties (2 in the whole game), gated scalars,
+a bus GUID array (PMLB-style GBSB GUIDs), a {u32,u32} pair array with
+one pair per parameter sheet (consistent per parameter GUID, 48
+distinct pairs; hash function unresolved), and an empty GUID array.
+
+### 3. BEFB effect types are FMOD DSP types (2.01.05 identity)
+
+The BEFB reader's jump table at DLL 0x10083d4c maps disk types 0..36
+to runtime values identically (each case block loads its own index),
+and the 2.01.05 header order in build/fmod_api/inc/fmod_dsp_effects.h
+gives the names. Type 27 (606/701) is FMOD_DSP_TYPE_PAN - not lowpass.
+Evidence beyond the jump table: PMEF entry counts match the header
+parameter counts for every type present - PAN 22 (all 606 bodies:
+int mode 1, 2D position/direction 0, extent 360, stereo mode int 1,
+...), THREE_EQ 6 (35), LOWPASS_SIMPLE 1 (21 bodies, a lone cutoff
+such as 1500.0), LOWPASS 2 (2 bodies on bus:/music with cutoff
+22000.0 + gain 1.0), HIGHPASS_SIMPLE 1 (220.0), COMPRESSOR 7, SFXREVERB
+13, MULTIBAND_EQ 20 (= 5 bands x 4), ECHO 4, CHORUS 3, FLANGE 3,
+DISTORTION 1, LIMITER 4, LOUDNESS_METER 3. `chunks.dsp_type_name`
+carries the table; `check` validates all 701 types are in range.
+
+### 4. Bus polling decision: cache getBus, absorb the setters
+
+Pass-1 menu trace recount (85.4 s, 5,074 frames at ~59 fps, 81,410
+lines): getBus 35,518 (7/frame, 416/s, seven distinct paths),
+bus_setPaused 20,296 (4/frame), bus_setVolume 20,296 (4/frame),
+master_setVolume 5,074 (1/frame) - 81,184 bus calls, 99.7% of all
+FMOD traffic, 16.0 bridge crossings per frame.
+
+Decision: cache getBus in the bridge, absorb setters in the backend.
+getBus is a pure path-to-object lookup with no side effects (wrap()
+already dedupes handles by host pointer), so only successful results
+are cached by (system, path) - implemented this pass, taking backend
+GetBus calls from 35,518 to 7 per session. Setters stay pass-through
+in the bridge: they are the conduit for snapshot- and
+automation-applied values in stock FMOD semantics, and deduplicating
+them in the bridge to save ~550 trivial calls/s is not worth the
+semantic risk. The native backend obligation is that
+Bus_SetVolume/SetPaused are plain field stores with an
+unchanged-value early-out (no DSP rebuild, no curve re-evaluation) -
+at 238+238 calls/s that is negligible against a 16.7 ms frame.
+
+### 5. Resolver prototype coverage
+
+`resolver.py check` against a fresh oracle dump (byte-identical to
+pass 1's 987 entries): parameters exact 987/987 (100.00%), snapshot
+(by path prefix) 987/987, length exact 979/987 (99.19%), all three
+979/987. Parameters resolve EVTB param_sheets -> PMLB -> PRMB
+(name/min/max/default/type, tolerance 1e-5 - this includes the
+duplicate-name Distance parameters at max 400/1000/1500 and the
+literal PRMB name "Distance (2)"). Length is trunc(max clip
+pos+len * 1000 / 48000) over TLNB arrays 1+2, 0 when there are no
+clips. The 8 length misses: five events with oracle length 1000 ms
+and no clips/instruments on their timeline (fire_wood family,
+music_reverb), music/wizardcave/00 (oracle 105480 ms, no clips;
+gated-track instruments), music/temple/enter (150000 vs clip-derived
+118050, one MUIT clip) and music/credits/00 (90666 vs 78688).
+Min/max distance is not yet resolved: the oracle values (e.g.
+wizard/damage/projectile 25/200, explosion 100/650) appear nowhere in
+the EVTB or INST bodies; the likely source is the PAN chain on the
+event's A4 bus, which needs the BUS chunk sub-parser (reader at
+0x10083e71: bool, 0x100977a0 field, two GUID arrays via 0x1008c170,
+sub-reader 0x10084760, gated u32s/arrays).
+
+### 6. Beat engine
+
+`beatengine.py` generates callbacks from TLNB tempo segments and
+markers: segments sorted by sample position reset bar/beat to 1/1 at
+the segment position (no beats before the first segment - credits/02
+first beat at 3000 ms, credits/03 at 1500 ms), subsequent beats every
+48000*60/tempo samples reported as truncated milliseconds, markers
+fire only when named (empty-name markers never fired in any capture),
+and at equal positions markers fire before the beat, in array order.
+Exact against six fresh oracle captures, 60 callbacks total:
+menu/loading00 90 BPM (12, incl. start1 marker + reset at 5000 ms),
+coalmine/03 110 BPM (16, start1 at 5000 ms), potion_mimics/01 120 BPM
+(15, start1+start2 both at 5000 ms before the reset beat), menu/main
+122 BPM (9, matching the pass-1 live trace positions 491/492 ms steps
+from the game itself), credits/02 (3) and credits/03 (5). Note the
+oracle NRT clock advances at roughly half wall-clock speed; positions
+are timeline milliseconds regardless.
+
+## Ranked next steps for pass 3
+
+1. Parse the BUS chunk and bus->effect chains (reader 0x10083e71
+   cluster above). This closes resolver min/max distance (PAN
+   3D_MIN/MAX_DISTANCE on the A4 bus) and gives the native mixer its
+   effect-chain source; BEFB/PMEF are already mapped.
+2. Parse MODB modulators (956 in LISTMODS; bodies 50/90 bytes with
+   PRPS property lists). CTRL/CURV are done; modulators are the last
+   unparsed segment of parameter sheets.
+3. Resolve the TLNB array 1 vs array 2 split in the playback timeline
+   code (fmod_playback_timeline.cpp sites above) and parse SPIB
+   scatterer instruments (the 16 array-1 entries not in WAIB/MUIT/EVIT).
+4. Close the 8 resolver length misses (playlist instrument length for
+   temple/enter, gated-track length for wizardcave/00, the five
+   1000 ms no-clip events).
+5. Identify the EVTB {u32,u32} hash pairs (one per parameter sheet,
+   consistent per parameter GUID) and the two anomalous CTRL property
+   indices in music.bank.
+6. Wire the beat engine and bus-setter discipline (plain stores,
+   unchanged early-out) into the native backend design; the getBus
+   cache already landed in the bridge.
+7. Live trace corpus scenarios 2-5 remain blocked on the separate
+   click-delivery lane (deferred per brief); the menu corpus and its
+   bus counts above stand as scenario 1.
