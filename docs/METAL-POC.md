@@ -110,13 +110,13 @@ state. White identity for enabled-but-unbound plus per-texture sampler params re
 the post-fix menu matches the GL reference full-res with a stable star census (2049-2164 vs GL
 2132-2264). (d) largely resolved: the fg chunk seams are gone with the 1c fix and the lights
 target fbo296 now holds content (RGB nz 0.50-0.67); re-check any residual glow softness against a
-GL reference before fully closing. (a)/(f) closed environmental (addendum 16): the clean-desk census is 34/34 captures and 24/24
-presented dumps full, induced-churn runs 37/37 full plus 12/12 on-screen census full, and the
-CAMetalLayer config audit exonerates every presentation element (presentsWithTransaction=NO,
-drawsAsynchronously=NO, whole-drawable atomic present, dump-verified drawable size); the only
-partial-state records correlate with external activation/occlusion churn, including a Finder
-window occluding the game window, i.e. window-server stale-surface composition, not our draw
-path. (e) closed game-side (addendum 16): a full-draw census (NOITAFORGE_DTRACE) over a
+GL reference before fully closing. (a)/(f) REOPENED (owner retraction 2026-12-11): the addendum-16 environmental verdict and the
+Finder-occluder story were wrong - Finder had no relevance, and the user sees the flicker in
+normal use; their 120fps recording and eyes are ground truth. The clean-desk nulls and the churn
+correlation were misattribution. A per-present round is live: every-present dumps instead of
+sampled, the star-flip desync pattern as template, and the user's session shape (started-once
+save with Continue, longer sessions, in-world HUD). The addendum-16 config audit stands as data
+but is not a verdict. (e) closed game-side (addendum 16): a full-draw census (NOITAFORGE_DTRACE) over a
 surviving fresh-new-game transition shows zero DrawElements and zero POINTS batches in the
 transition window - the game issues no particle draws there, so nothing is droppable by the
 backend.
