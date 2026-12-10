@@ -143,8 +143,10 @@ AutoCloud at a different directory.
 
 The only API that syncs regardless of config is ISteamRemoteStorage, but Noita saves with ordinary
 file I/O; bridging saves onto RemoteStorage would mean re-implementing the game's save semantics on
-top of it, a save-corruption-grade risk for a cosmetic win. Parked unless save export/import ever
-proves insufficient; until then whole-save snapshots are the product's answer.
+top of it, a save-corruption-grade risk for a cosmetic win. Parked as a bridge of the game's own
+save I/O; whole-save snapshots remain the product's answer. Revisited 2026-12-10 as an
+app-managed RemoteStorage sync — see "Scope: the next stage" item 5, which avoids the corruption
+risk by leaving the game's save logic untouched.
 
 ## Scope: the next stage (scoped 2026-12-10)
 
@@ -236,6 +238,30 @@ matters, the clean routes are a real code/data separation for merged .rdata-in-.
 larger, gate-backed effort), or the narrow safe win of skipping vftable-named exports as function
 starts, which removes the one vftable stub because its entries are already starts. Neither is
 urgent.
+
+### 5. Steam save sync via ISteamRemoteStorage (queued 2026-12-10)
+
+Revives the parked cloud-saves investigation above with a safer framing. What was parked was
+routing the GAME's own save file I/O through RemoteStorage — that re-implements Noita's save
+semantics and carries save-corruption risk. What is queued instead is app-managed: NoitaForge
+syncs its own snapshots / an explicit save directory through RemoteStorage (FileWrite, FileRead,
+FileDelete, GetFileSize, SetSyncPlatforms, the write-stream methods), extending the save manager's
+export/import story. The game's save logic is never touched.
+
+Bridge state: runtime/steam.c already obtains ISteamRemoteStorage and steam_gen.h knows the full
+vtable (FileWrite=0, FileRead=1, FileDelete, GetFileSize, SetSyncPlatforms, FileWriteStream*), but
+only the three cloud-enabled toggles are implemented as HOST handlers; the file methods are not
+wired. The HLE plumbing is half-present.
+
+Open questions to settle when this starts:
+- An active Steam session for appid 881100 is required. The launcher already initializes Steamworks
+  for the overlay, so the in-game context works; syncing from the app while the game is closed
+  needs its own auth path — verify.
+- Sync granularity: whole save directory vs per-snapshot; quota via GetQuota64; RemoteStorage
+  isolates each user's files automatically.
+- Do not fight Noita's Windows-tagged AutoCloud config; confirm the two do not clobber each other
+  for the same appid.
+- Keep the existing rule: sync and restore only while the game is closed.
 
 ### Ordering
 
