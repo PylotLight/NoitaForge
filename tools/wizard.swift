@@ -426,6 +426,9 @@ func installSteam(_ src: String) -> Bool {
         say("copy failed: \(src)")
         return false
     }
+    // The SDK is the user's own download, so the copy carries macOS's quarantine flag, and Gatekeeper
+    // would refuse to dlopen it ("Apple could not verify ..."). Clearing it marks the copy as trusted.
+    _ = run(["/usr/bin/xattr", "-d", "com.apple.quarantine", dst + "/libsteam_api.dylib"])
     say("libsteam_api (\(arch)): \(src) -> build/steam_api")
     return true
 }
