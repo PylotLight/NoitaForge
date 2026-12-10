@@ -441,6 +441,36 @@ def parse_evtb(body):
     return r
 
 
+# FMOD DSP types in FMOD 2.01.05 header order (build/fmod_api/inc/
+# fmod_dsp_effects.h). In the 2.01.05 DLL the BEFB reader's jump table at
+# 0x10083d4c is the identity map for disk types 0..36, and PMEF entry
+# counts match these types' parameter counts (PAN 22, THREE_EQ 6,
+# LOWPASS_SIMPLE 1, MULTIBAND_EQ 20), so disk type == this index.
+FMOD_DSP_TYPE_NAMES = [
+    'UNKNOWN', 'MIXER', 'OSCILLATOR', 'LOWPASS', 'ITLOWPASS', 'HIGHPASS',
+    'ECHO', 'FADER', 'FLANGE', 'DISTORTION', 'NORMALIZE', 'LIMITER',
+    'PARAMEQ', 'PITCHSHIFT', 'CHORUS', 'VSTPLUGIN', 'WINAMPPLUGIN',
+    'ITECHO', 'COMPRESSOR', 'SFXREVERB', 'LOWPASS_SIMPLE', 'DELAY',
+    'TREMOLO', 'LADSPAPLUGIN', 'SEND', 'RETURN', 'HIGHPASS_SIMPLE', 'PAN',
+    'THREE_EQ', 'FFT', 'LOUDNESS_METER', 'ENVELOPEFOLLOWER',
+    'CONVOLUTIONREVERB', 'CHANNELMIX', 'TRANSCEIVER', 'OBJECTPAN',
+    'MULTIBAND_EQ',
+]
+
+
+def _check_dsp(body):
+    etype = parse_befb(body)['effect_type']
+    if etype >= len(FMOD_DSP_TYPE_NAMES):
+        raise ValueError('unknown DSP disk type %d' % etype)
+    return dsp_type_name(etype)
+
+
+def dsp_type_name(disk_type):
+    if 0 <= disk_type < len(FMOD_DSP_TYPE_NAMES):
+        return FMOD_DSP_TYPE_NAMES[disk_type]
+    return 'TYPE_%d' % disk_type
+
+
 def _lists(data, bank, section, list_type):
     """Yield (offset, {fourcc: [body,...]}) for LIST<list_type> items."""
     for p0, sz0 in bank['sections'].get(section, []):
@@ -484,6 +514,7 @@ def cmd_check(args):
             note('CTRO', path, lambda ch=ch: parse_ctro(ch[b'CTRO'][0]))
         for _, ch in _lists(data, bank, 'LISTBEFX', b'BEFF'):
             note('BEFB', path, lambda ch=ch: parse_befb(ch[b'BEFB'][0]))
+            note('BEFB-DSP', path, lambda ch=ch: _check_dsp(ch[b'BEFB'][0]))
             if b'PMEF' in ch:
                 note('PMEF', path, lambda ch=ch: parse_pmef(ch[b'PMEF'][0]))
         for _, ch in _lists(data, bank, 'LISTPRMS', b'PARM'):
@@ -510,7 +541,7 @@ def cmd_check(args):
         for _, ch in _lists(data, bank, 'LISTEVTS', b'EVNT'):
             note('EVTB', path, lambda ch=ch: parse_evtb(ch[b'EVTB'][0]))
     for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB',
-                 'PMLB', 'CTRO', 'BEFB', 'PMEF', 'PRMB', 'TRNB', 'TRTL',
+                 'PMLB', 'CTRO', 'BEFB', 'BEFB-DSP', 'PMEF', 'PRMB', 'TRNB', 'TRTL',
                  'CTRL', 'CURV', 'EVTB'):
         print('%-10s ok=%-6d err=%d' % (kind, stats[(kind, 'ok')],
                                         stats[(kind, 'err')]))
