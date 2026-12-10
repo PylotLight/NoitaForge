@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive # third_party/luajit ships inside the bundle
-      - run: brew install sdl2 sdl3
+      - run: brew install sdl2 sdl3 boost # boost: the vendored innoextract's CMake requires it
       - run: tools/package_app.sh --setup-app
       - run: tools/make_dmg.sh build/NoitaForge.app build/NoitaForge-setup.dmg
       - name: upload DMG (every run; tagged runs also attach it to the release)
