@@ -321,7 +321,22 @@ Picked through the glass window's open panel (the only path that can read
 5.6.2), the pinned check reported `supported gog build`, and the runtime rebuilt
 from the GOG exe (100,129 functions, vs 100,216 on Steam). Noita.app launches to
 the mods menu on the GOG-derived runtime, and the user's mods came back with
-mod-cli. Open item: with the perfbench mod installed the GOG build dies right
-after the seed line with `ERROR: FindFirstChangeNotification function failed 50.`
--- the Steam build tolerates the same unsupported-call failure -- so perfbench
-scenes currently only run against a Steam install.
+mod-cli. The perfbench mod initially killed the GOG build right after the seed
+line with `ERROR: FindFirstChangeNotification function failed 50.`: the GOG exe
+treats that call failing as fatal while the Steam exe tolerates it, and the
+runtime's "not supported" stub failed it by design. Fixed by implementing real
+First/Next/Close over an mtime poll (Close unblocks a pending Next), with
+change-detection coverage in envtest.
+
+## -O3 measured and declined (2026-12-10)
+
+Interleaved A/B, Steam exe, perfbench, n=2, isolated save:
+
+| scene | work_ms | fps | cpu_ms |
+|-------|---------|-----|--------|
+| flood uncapped | -2.4% | +0.1% | -1.4% |
+| heavy | +0.1% | -0.0% | +2.3% |
+
+Sub-noise on the heavy scene, a small win on flood, and a compile-time cost:
+-O2 stays the default. The knob (`--opt O3`) stays for anyone who wants to
+re-measure on different hardware.
