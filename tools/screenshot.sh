@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Run the launcher, wait for its "Noita" window and save a screenshot of that window (screencapture -l).
+# Run the launcher, wait for the game's window and save a screenshot of that window (screencapture -l).
+# Window selection is by pid + largest area, never by title: macOS redacts window titles (empty)
+# without Screen Recording permission in some contexts, so a title filter breaks there (Ember
+# addendum 9). Raw winlist output per try lands in build/screenshot-winlist.log.
 # The launcher is killed afterwards if it's still running, on every exit path (a leaked window
 # stalls the next run the same way an occluded one does).
 # Usage: tools/screenshot.sh [out.png] [delay seconds after the window appears]   (default build/window.png, 0.3)
@@ -22,11 +25,15 @@ stop() {
 }
 trap stop EXIT
 win=""
+: >build/screenshot-winlist.log
 for _ in $(seq 1 1000); do
-    win=$(build/winlist "$pid" Noita | head -1)
+    raw=$(build/winlist "$pid")
+    printf '%s\n' "$raw" >>build/screenshot-winlist.log
+    # winlist is already pid-filtered; pick the largest-area window (id + WxH), titles ignored
+    win=$(printf '%s\n' "$raw" | awk 'NF >= 2 { split($2, wh, "x"); a = wh[1] * wh[2]; if (a > best) { best = a; sel = $1 " " $2 } } END { if (best > 0) print sel }')
     [ -n "$win" ] || { kill -0 "$pid" 2>/dev/null && sleep 0.02 && continue; }
     break
 done
-if [ -z "$win" ]; then echo "no Noita window (launcher log: build/screenshot.log)"; exit 1; fi
+if [ -z "$win" ]; then echo "no window for pid $pid (launcher log: build/screenshot.log, winlist log: build/screenshot-winlist.log)"; exit 1; fi
 sleep "$DELAY"
 screencapture -x -o -l "${win%% *}" "$OUT" && echo "window ${win}: saved $OUT"
