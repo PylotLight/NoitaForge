@@ -159,8 +159,10 @@ reference (stable stars, left slope streaks, centre rounded hills, right peaks, 
 - fbo290 is written by prog0 QUADS draws but stays all-zero (zero-content mirror of the 287
   stream); fbo293 is never written; neither is sampled into the composite. Identify the zero
   mechanism or retire both (addendum 16).
-- Host-GL control runs could not be driven off the menu by scripted clicks; the click-delivery
-  gap is tracked with the audio lane's engine work (addendum 16).
+- Click delivery gap closed (feat/click-delivery): the sscanf action class in scripted_input
+  lacked digits, so coordinate clicks never parsed on main-based builds; poc/metal already
+  carried the parse fix, which made the backend framing a red herring. The gate's launcher step
+  now asserts the first scripted click was consumed.
 - Flint items (flint.md): all closed. Constructor decoupled (returns immediately unless
   NOITAFORGE_GL=metal; fatal GLBIND/exit(2) replaced by lazy non-fatal forwarders with capped
   log-once drops; init failure resets to GL; verified unset and =gl both launch and render on
@@ -190,7 +192,7 @@ Env knobs (all opt-in; default path untouched):
 | NOITAFORGE_GLNOBLEND | alpha ignored: black/white texture boxes, flat slate background, "inverted glyphs" at thumbnail scale; visual-truth runs must have blend ON |
 | NOITAFORGE_GLTRACE | sampled-draw trace (every 499th draw: v0/v1/v2/first/vp/arr/prog/mode/fbo/ndc) |
 | NOITAFORGE_GLPPM=<file> | GLRT readback PPM dumps (gate: 85-115 s after first present, every 20th present) |
-| NOITAFORGE_CLICKS="t:x,y;...;t:quit" | scripted clicks, t = seconds after first event poll; canonical fresh-save sequence 20:639,352;27:445,250 (a Continue entry shifts New Game one row: ~640,373) |
+| NOITAFORGE_CLICKS="t:x,y;...;t:quit" | scripted clicks, t = seconds after first event poll; canonical fresh-save sequence 20:639,352;27:445,250 (a Continue entry shifts New Game one row: ~640,373). A pristine scratch save shows the first-launch release-notes dialog ~20 s after boot, covering the menu: use a started-once scratch dir or click Ok near (80,667); DEBUG_SKIP_RELEASE_NOTES is inert |
 | NOITAFORGE_SAVE=<dir> | scratch save for auto-resume world reproduction: .../T/opencode/nf_gl_measure/Nolla_Games_Noita |
 
 Capture method (hardened, addendum 9 + tools/screenshot.sh; tcstate runbook update): select the
