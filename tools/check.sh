@@ -145,8 +145,11 @@ else
 fi
 
 # gltest needs build/gen_all/gl_gen.c; it draws into a framebuffer object of a hidden window's GL context.
+# tools/gl_metal_stubs.c supplies the inert gl_host_fn/gl_metal_current definitions that opengl32.c and
+# gl_gen.c reference, same as the envtest and sdltest links.
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime $(sdl2-config --cflags) \
         runtime/gl_test.c runtime/opengl32.c build/gen_all/gl_gen.c runtime/rt.c runtime/heap.c runtime/hle.c \
+        tools/gl_metal_stubs.c \
         $(sdl2-config --libs) -framework OpenGL -o build/gltest >"$LOG/gltest.log" 2>&1 && build/gltest >>"$LOG/gltest.log" 2>&1; then
     echo "gltest: ok $(grep -c ' ok ' "$LOG/gltest.log") checks"
 else
