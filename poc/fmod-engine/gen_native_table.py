@@ -9,11 +9,32 @@ TABLE_OUT is a TSV file (scratch output, never committed: it is derived
 from game banks). One line per record, tab-separated fields:
 
   EVENT\tbank\tpath\tlen_ms\tmin\tmax\tsnap
-  PARAM\teventpath\tname\tfullpath\tid1hex\tid2hex\tmin\tmax\tdef\ttype\tflags
+  PARAM\teventpath\tname\tfullpath\tid1hex\tid2hex\tmin\tmax\tdef\ttype\tdescflags\tseek_up\tseek_down
   SEG\teventpath\tupper\tlower\tpos_samples\ttempo
   MARKER\teventpath\tpos_samples\tname        (named markers only)
   USERPROPF\teventpath\tname\tvalue
   USERPROPS\teventpath\tname\tvalue
+  CLIP\teventpath\tpos\tlen\tbank\tfsb\tsample\tcond1\tcond2
+      cond = id1hex,id2hex,lo,hi (INST tail tag-17 GUID + range pair,
+      identified by the parameter's spooky ID) or "-"
+  NESTEDCLIP\teventpath\tpos\tlen\ttargetpath\ttargetguidhex
+
+descflags are the FMOD-visible FMOD_STUDIO_PARAMETER_DESCRIPTION flags
+the oracle reports (0 for game params, 3 = READONLY|AUTOMATIC for the
+automatic Distance params), NOT the raw PRMB u32: every type-0 param
+reports 0 and every type-1 reports 3 across all 987 oracle events,
+and no Noita parameter is GLOBAL. seek_up/seek_down are PRMB floats
+4/5: measured against the oracle, finalvalue seeks toward the target
+at seek_up units/s when rising and seek_down when falling (0 in a
+direction means snap); see docs/AUDIO-POC.md pass 5.
+
+CLIP lines resolve TLNB instruments to FSB5 samples: WAIT waveform
+GUIDs through WAV (fsb, sample) with events.py's counting rule,
+MUIT/SPIT playlists deterministically to their highest-weight item
+(stock FMOD picks weighted-random per spawn; a documented v1
+approximation), EVIT nested events flattened recursively with EVIB
+parameter assignments seeding inner INST-tail gates. NESTEDCLIP
+lines keep the unflattened nesting for nested-beat callbacks.
 
 Event paths come from the strings bank, lengths/min/max/parameters from
 the resolver graph, tempo segments and markers from TLNB, user
@@ -24,10 +45,100 @@ pairs - the resolver check verifies this independently.
 import collections
 import glob
 import os
+import struct
 import sys
 
 import chunks
 import resolver
+
+
+class ClipResolver:
+    """Instrument GUID -> (bank, fsb, sample) plus INST-tail conditions,
+    and EVIT nesting. Per-bank maps are built with events.py's WAV
+    counting rule ((seen-1, index>>16) -> (fsb, sample)), verified
+    against the FSB5 name tables on every bank in pass 5."""
+
+    def __init__(self, banks, r):
+        self.r = r
+        self.wait_wg = {}    # ig -> (bank, waveform guid)
+        self.playlist = {}   # ig -> [(wait ig, weight)]
+        self.evit = {}       # ig -> (target guid, [(key, param guid, value)])
+        self.wav_loc = {}    # waveform guid -> (bank, fsb, sample idx)
+        import fsb5lib
+        for path in banks:
+            bn = os.path.basename(path)
+            data = open(path, 'rb').read()
+            bank = fsb5lib.parse_fev(data)
+            seen = {}
+            # WAV descriptors: LISTWAVS items are bare 'WAV ' chunks.
+            for p0, sz0 in bank['sections'].get('LISTWAVS', []):
+                for p, cid, sz, _t in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+                    if cid == b'WAV ' and sz >= 24:
+                        body = data[p + 8:p + 8 + sz]
+                        wg = body[0:16]
+                        idx = struct.unpack_from('<I', body, 20)[0] >> 16
+                        seen[idx] = seen.get(idx, 0) + 1
+                        self.wav_loc.setdefault(wg, (bn, seen[idx] - 1, idx))
+            for ch in resolver._lists(data, bank, 'LISTWAIS', b'WAIT'):
+                waib = ch[b'WAIB'][0]
+                if len(waib) >= 32:
+                    self.wait_wg.setdefault(waib[0:16], (bn, waib[16:32]))
+            for sec, lt in (('LISTMUIS', b'MUIT'), ('LISTSPIS', b'SPIT')):
+                for ch in resolver._lists(data, bank, sec, lt):
+                    head = ch.get(b'MUIB') or ch.get(b'SPIB')
+                    if not head or b'PLST' not in ch:
+                        continue
+                    pl = chunks.parse_plst(ch[b'PLST'][0])
+                    self.playlist.setdefault(head[0][:16], list(pl['items']))
+            for ch in resolver._lists(data, bank, 'LISTEVIS', b'EVIT'):
+                ev = chunks.parse_evib(ch[b'EVIB'][0])
+                self.evit.setdefault(ev['own_guid'],
+                                     (ev['target_guid'], list(ev['params'])))
+
+    def inst_cond(self, ig):
+        """(param guid, lo, hi) from the instrument's INST tagged tail
+        (tag 17 GUID + following range pair), or None."""
+        ent = self.r.inst_by_guid.get(ig)
+        if not ent:
+            return None
+        tail = ent[1].get('tail') or []
+        pg = None
+        for tag, val in tail:
+            if (tag & 0xff) == 17:
+                pg = val
+            elif (tag & 0xff) == 32 and pg is not None:
+                return (pg, val[0], val[1])
+        return None
+
+    def cond_str(self, cond, seeded):
+        """Format a runtime condition, or b'?' sentinel handled by caller:
+        returns ('drop',) when a seeded value fails the gate, ('static',)
+        when it passes, else the formatted cond string."""
+        if cond is None:
+            return None
+        pg, lo, hi = cond
+        if seeded is not None and pg in seeded:
+            return ('static',) if lo <= seeded[pg] <= hi else ('drop',)
+        i1, i2 = chunks.guid_to_param_id(pg)
+        return '%08x,%08x,%r,%r' % (i1, i2, lo, hi)
+
+    def resolve(self, ig):
+        """-> ('sample', bank, fsb, sample) | ('nested', target_guid, params) | None"""
+        if ig in self.wait_wg:
+            bn, wg = self.wait_wg[ig]
+            loc = self.wav_loc.get(wg)
+            return ('sample',) + loc if loc else None
+        if ig in self.playlist:
+            items = self.playlist[ig]
+            if not items:
+                return None
+            # Highest weight wins (ties: first); documented v1 choice.
+            wig = max(range(len(items)), key=lambda i: items[i][1])
+            return self.resolve(items[wig][0])
+        if ig in self.evit:
+            tg, params = self.evit[ig]
+            return ('nested', tg, params)
+        return None
 
 
 def main(argv):
@@ -52,6 +163,62 @@ def main(argv):
             # of each); the first bank in sorted order wins, matching the
             # resolver's setdefault behaviour.
             bank_of.setdefault(e['guids'][0], os.path.basename(path))
+    cr = ClipResolver(banks, r)
+
+    def emit_clips(top_path, info, lines, stats, offset=0, seeded=None,
+                   outer_conds=(), seen=frozenset(), depth=0):
+        for clip in info['clips']:
+            ig = clip['guid']
+            pos = offset + clip['position']
+            cond = cr.inst_cond(ig)
+            res = cr.resolve(ig)
+            if res is None:
+                stats['clip_unresolved'] += 1
+                continue
+            if res[0] == 'nested':
+                _k, tg, params = res
+                tpath = r.path_by_guid.get(tg)
+                if depth == 0 and tpath:
+                    lines.append('NESTEDCLIP\t%s\t%d\t%d\t%s\t%s' % (
+                        top_path, pos, clip['length'], tpath, tg.hex()))
+                    stats['nestedclips'] += 1
+                if tg in seen or depth > 4 or not tpath:
+                    stats['nested_dropped'] += 1
+                    continue
+                tinfo = r.event_info(tpath)
+                if tinfo is None:
+                    stats['nested_dropped'] += 1
+                    continue
+                seed2 = dict(seeded or {})
+                for _key, pg, val in params:
+                    seed2[pg] = val
+                emit_clips(top_path, tinfo, lines, stats, offset=pos,
+                           seeded=seed2,
+                           outer_conds=outer_conds + ((cond,) if cond else ()),
+                           seen=seen | {tg}, depth=depth + 1)
+                continue
+            _k, bn2, fsb_i, samp_i = res
+            conds = []
+            drop = False
+            for c in list(outer_conds) + ([cond] if cond else []):
+                s = cr.cond_str(c, seeded)
+                if s == ('drop',):
+                    drop = True
+                    break
+                if s is None or s == ('static',):
+                    continue
+                conds.append(s)
+            if drop:
+                stats['clip_gated_drop'] += 1
+                continue
+            cond1 = conds[0] if conds else '-'
+            cond2 = conds[1] if len(conds) > 1 else '-'
+            lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s' % (
+                top_path, pos, clip['length'], bn2, fsb_i, samp_i, cond1, cond2))
+            stats['clips'] += 1
+            if conds:
+                stats['clips_cond'] += 1
+
     lines = []
     stats = collections.Counter()
     for guid, path in sorted(r.path_by_guid.items(), key=lambda kv: kv[1]):
@@ -65,10 +232,14 @@ def main(argv):
         stats['events'] += 1
         for p in info['params']:
             full = r.path_by_guid.get(p['param_guid'], '')
-            lines.append('PARAM\t%s\t%s\t%s\t%08x\t%08x\t%r\t%r\t%r\t%d\t%d' % (
+            prm = r.prmb_by_guid[p['param_guid']]
+            # FMOD-visible description flags (oracle-verified): 3 for the
+            # automatic Distance params, else 0. Never PRMB u_a.
+            descflags = 3 if p['type'] == 1 else 0
+            lines.append('PARAM\t%s\t%s\t%s\t%08x\t%08x\t%r\t%r\t%r\t%d\t%d\t%r\t%r' % (
                 path, p['name'], full, p['id'][0], p['id'][1],
                 p['minimum'], p['maximum'], p['default'], p['type'],
-                p['flags']))
+                descflags, prm['f4'], prm['f5']))
             stats['params'] += 1
         tl = info['timeline']
         if tl:
@@ -81,6 +252,7 @@ def main(argv):
                     lines.append('MARKER\t%s\t%d\t%s' % (
                         path, pos, name.decode('utf-8', 'replace')))
                     stats['markers'] += 1
+        emit_clips(path, info, lines, stats)
         for name, val in info['evtb']['user_props_f']:
             lines.append('USERPROPF\t%s\t%s\t%r' % (
                 path, name.decode('utf-8', 'replace'), val))
