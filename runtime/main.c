@@ -13,6 +13,7 @@
 
 enum { EXE_BASE = 0x400000, EXIT_RET = 0x0badf000 };
 extern const uint32_t EXE_ENTRY;  // of the noita.exe build_all.py recompiled (table.c)
+void steam_env_init(void);  // steam.c
 
 static const struct { const char *file; uint32_t base, entry; } DLLS[] = {
     {"msvcp120.dll", 0x18000000, 0x1803b707},
@@ -69,6 +70,8 @@ int main(int argc, char **argv) {
         rt_icprof(icprof);
         signal(SIGTERM, icprof_term);
     }
+
+    steam_env_init();  // before any guest thread: setenv isn't thread-safe
 
     sched_init();
     rt_init();

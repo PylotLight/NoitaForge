@@ -1,5 +1,6 @@
 #include <pthread.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #include "host.h"
 #include "msvcr120.h"
 #include "proc.h"
+#include "steam_gen.h"
 
 enum { G_A = 0x300000, G_B = 0x300010, G_SEVEN = 0x300020 };
 static char CALLS[16];
@@ -93,6 +95,36 @@ static uint32_t call(CPU *c, const char *dll, const char *name, int n, const uin
 #define CRT(name, ...) (call(&c, "MSVCR120.dll", name, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__}), c.eax)
 #define SDL(name, ...) (call(&c, "SDL2.dll", name, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__}), c.eax)
 #define K32(name, ...) (call(&c, "KERNEL32.dll", name, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__}), c.eax)
+
+void steam_test_online(void *const objs[], bool (*next)(int32_t, void *), void (*free_last)(int32_t));
+static char ACH[64];
+static int STORED;
+static bool fake_set_achievement(void *self, const char *name) { (void)self; snprintf(ACH, sizeof ACH, "%s", name); return true; }
+static bool fake_store_stats(void *self) { (void)self; STORED++; return true; }
+static void *USER_STATS_VT[128], *USER_STATS_OBJ[1] = {USER_STATS_VT};
+typedef struct { int32_t user, id; uint8_t *param; int32_t size; } FakeMsg;
+static uint8_t QPARAM[16];  // DownloadItemResult_t, macOS layout (pack 4): app id @0, file id @4, result @12
+static int QLEFT;
+static int32_t QID;
+static bool fake_next(int32_t pipe, void *m) {
+    (void)pipe;
+    if (!QLEFT) return false;
+    QLEFT--;
+    *(FakeMsg *)m = (FakeMsg){1, QID, QPARAM, sizeof QPARAM};
+    return true;
+}
+static void fake_free(int32_t pipe) { (void)pipe; }
+static const SteamCallback *steam_cb(const char *name) {
+    for (int i = 0; i < STEAM_NCALLBACKS; i++) if (!strcmp(STEAM_CALLBACKS[i].name, name)) return &STEAM_CALLBACKS[i];
+    return NULL;
+}
+static uint32_t steam_method(CPU *c, uint32_t obj, const char *name, int n, const uint32_t *args) {
+    const SteamIface *f = &STEAM_IFACES[4];  // ISteamUserStats
+    int k = 0;
+    while (k < f->n && strcmp(f->m[k].name, name)) k++;
+    c->ecx = obj;
+    return call_guest(c, rd32(rd32(obj) + 4 * k), n, args);
+}
 
 static int all(uint32_t p, uint8_t v, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) if (rd8(p + i) != v) return 0;
@@ -491,6 +523,47 @@ static void sdl_main_imports(CPU *cp) {
     CHECK("RegisterCallback: flag and id", rd8(scb + 4) * 10000 + rd32(scb + 8), 11101);
     call(&c, "steam_api.dll", "SteamAPI_UnregisterCallback", 1, (uint32_t[]){scb});
     CHECK("UnregisterCallback clears the flag", rd8(scb + 4), 0);
+    const SteamCallback *dl = steam_cb("DownloadItemResult_t");
+    CHECK("DownloadItemResult_t sizes (Windows, macOS)", dl ? dl->win_size * 100 + dl->mac_size : 0, 2416);
+    CHECK("DownloadItemResult_t file id offsets", dl ? dl->f[1].win * 10 + dl->f[1].mac : 0, 84);
+    CHECK("DownloadItemResult_t result offsets", dl ? dl->f[2].win * 100 + dl->f[2].mac : 0, 1612);
+    USER_STATS_VT[ISteamUserStats_SetAchievement] = (void *)fake_set_achievement;
+    USER_STATS_VT[ISteamUserStats_StoreStats] = (void *)fake_store_stats;
+    void *objs[STEAM_NIFACES] = {0};
+    objs[4] = USER_STATS_OBJ;
+    steam_test_online(objs, fake_next, fake_free);
+    uint32_t sver = guest_strdup(STEAM_IFACES[4].version), sname = guest_strdup("ACH_TEST");
+    uint32_t proxy = (call(&c, "steam_api.dll", "SteamInternal_FindOrCreateUserInterface", 2, (uint32_t[]){1, sver}), c.eax);
+    CHECK("FindOrCreateUserInterface online: a proxy", proxy != 0, 1);
+    CHECK("proxy SetAchievement reaches the native method", steam_method(&c, proxy, "SetAchievement", 1, (uint32_t[]){sname}) && !strcmp(ACH, "ACH_TEST"), 1);
+    uint32_t sctx2 = heap_calloc(1, 12);
+    wr32(sctx2, rt_thunk("KERNEL32.dll", "SetLastError"));
+    K32("SetLastError", 0);
+    call(&c, "steam_api.dll", "SteamInternal_ContextInit", 1, (uint32_t[]){sctx2});
+    CHECK("ContextInit online runs init on &ctx[2]", K32("GetLastError"), sctx2 + 8);
+    K32("SetLastError", 0);
+    call(&c, "steam_api.dll", "SteamInternal_ContextInit", 1, (uint32_t[]){sctx2});
+    CHECK("ContextInit runs init only once", K32("GetLastError"), 0);
+    uint32_t svt = heap_calloc(4, 3), ssize = heap_calloc(1, 8), scb2 = heap_calloc(1, 12);
+    wr32(svt + 4, rt_thunk("KERNEL32.dll", "SetLastError"));
+    wr32(svt + 8, ssize);
+    wr32(scb2, svt);
+    wr8(ssize, 0xb8), wr32(ssize + 1, dl ? dl->win_size : 0), wr8(ssize + 5, 0xc3);
+    call(&c, "steam_api.dll", "SteamAPI_RegisterCallback", 2, (uint32_t[]){scb2, dl ? dl->id : 0});
+    QID = dl ? dl->id : 0, QLEFT = 1;
+    K32("SetLastError", 0);
+    call(&c, "steam_api.dll", "SteamAPI_RunCallbacks", 0, NULL);
+    CHECK("RunCallbacks delivers a registered callback", K32("GetLastError") != 0, 1);
+    wr32(ssize + 1, 99);  // the game's size disagrees with the layout: not delivered
+    QLEFT = 1;
+    K32("SetLastError", 0);
+    call(&c, "steam_api.dll", "SteamAPI_RunCallbacks", 0, NULL);
+    CHECK("RunCallbacks skips a callback whose size disagrees", K32("GetLastError"), 0);
+    call(&c, "steam_api.dll", "SteamAPI_UnregisterCallback", 1, (uint32_t[]){scb2});
+    call(&c, "steam_api.dll", "SteamAPI_Shutdown", 0, NULL);
+    ACH[0] = 0;
+    CHECK("proxy after Shutdown returns false", steam_method(&c, proxy, "SetAchievement", 1, (uint32_t[]){sname}), 0);
+    CHECK("proxy after Shutdown doesn't reach Steam", ACH[0], 0);
     setenv("NOITAFORGE_AUDIO", "stub", 1);
 #define FS(name, ...) (call(&c, "fmodstudio.dll", name, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__}), c.eax)
     uint32_t fo = heap_calloc(4, 4), fsys, fev, fev2, finst, fbuf = heap_alloc(64);
