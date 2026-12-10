@@ -1,0 +1,136 @@
+# Metal POC: status and defect ledger
+
+The durable pickup doc for the Metal rendering backend (runtime/glmetal.m, runtime/gltrans.c,
+engine/genGl.swift guard). Written 2026-12-11 from primary sources: ember.md (main review +
+addenda 1-11), subq.md, flint.md in build/glmeasure/review-team/, docs/GL-SURFACE.md, docs/QUEUE.md.
+This work sits on the poc/metal branch stack on top of WIP commit 5a4ba27 (see Branch plan).
+
+## Where things stand
+
+The blend-on menu renders correctly on the real drawable. In-world rendering reaches the FBO
+post-chain (seed set, FBO-target draws at 431x242 and in-world viewports, post-chain programs
+180/192/204/156, 0 errors), and the post-chain white defect is fixed (addendum 10: a truncated
+vec4 uniform copy). World captures are recognisable and upright for terrain/HUD/player, but layer
+registration is still wrong: prog204 samples render targets flipped, so single-sampled layers
+(statue glyphs) stay upside-down (addendum 11). Menu stars/sparks are absent already in the raw
+scene texture. The default path (NOITAFORGE_GL unset or =gl) is unchanged by the guard.
+
+## Verified working (evidence per row)
+
+| What | Evidence (ember.md unless noted) |
+| --- | --- |
+| Blend-on menu correct on the drawable | Addendum 6 Stage A, full-res crops (ember-normal/crop_logo/menu/footer.png): gradient sky (near-black zenith to mauve horizon), layered mountain silhouettes, faint stars, transparent logo (no black box, no white border), upright stack Continue/New Game/Options/Mods/Release Notes/Credits/Quit, upright footer; 0 differing px on static elements over 75 s |
+| H1 matrix offsets, corpus 88/88 | Addendum 3 + subq-corpus harness: after `off_mv = off_proj + 64`, 88/88 program pairs compile as MSL and satisfy off_mv == off_proj+64; 176/176 stage sources accepted |
+| H2 viewport restore | Addendum 1: pop loop order fixed, push guard sp<=60; 1,629 sampled draws at vp=0,0,1280,720, 0 reversed, 0 zero-area |
+| H3 staging lifetime (arena ring + CB-completion fence) | Addendum 2: SELFV flood 217 to 906,840 nonzero (98.40%), 0 errors, pacing unchanged |
+| Normal (non-SELFV) rendering | Addendum 3 acceptance probe: 906,840 nonzero, 0 errors, recognisable menu geometry and palette (128 colours, structured occupancy) |
+| Orientation: translated-flip + tex-upload flip removed | Addenda 4-5: GLRT probe upright (flip confined to logo/buttons/footer content, placement byte-identical); Stage 2 drawable capture: upright menu on the live window, 2560x1504, colour counts mirror the PPM at Retina 4x |
+| glScissor + state/query/Delete family | Addendum 7: glScissor real (state + per-encoder setScissorRect, Y-converted, clamped; the world-transition path that crashed now survives minutes into world gen); glGetIntegerv extended; glGetBooleanv/Floatv/Doublev, glIsEnabled, glIs{Texture,Buffer,Framebuffer,Program,Shader}, glGetError, glGetPointerv; scissor in the Push/Pop frame-mask; glDelete{Buffers,Framebuffers} real; state-family log-once stubs with GL-mode forwarding (41 forwards) |
+| Generator guard (crash-proof tail) | Addendum 8: all 575 generated thunks guarded; ~125 probe through to glmetal impls, ~450 unimplemented entries log once + return instead of calling libGL; menu regression 0 guard hits; ~165 s world/transition run 0 hits, 0 errors. The first probe variant (RTLD_DEFAULT dlsym) black-screened the menu; address comparison against the framework symbol is the authoritative form |
+| Blend-equation + BufferSubData impls | Addendum 8: glBlendEquation(Separate) in the PSO key + MTLBlendOperation, glBlendColor state + setBlendColor, glBufferSubData bounds-clamped; defaults preserve prior behaviour exactly |
+| In-world HUD (prog-0 direct draws) correct | Addendum 9 Phase A capture (auto-resumed world): hotbar slots, wand/potion icons, status bars, footer all upright and correct over the white void |
+| Generator parity (Python mirror) | tools/gen_gl.py emits the identical guard; scratch-generated output byte-identical to engine-generated build/gen_all/gl_gen.c (575/575 entries, Qwen pass 2026-12-11) |
+| Post-chain white fix (vec4 uniform copy) | Addendum 10: glUniform4fv now copies 16 bytes per vec4; world captures pass (white 98.40% to 0.01%, no smear), menu regression intact |
+| Target-aware clears | Addendum 11: per-target pending clears with colour snapshots; intended-vs-consumed census matches (287 no longer lands on 284); GLRT census matches |
+
+## Open defects (graded by evidence state)
+
+### 1. Closed: post-chain white output in-world (addendum 10)
+
+Evidence state: was reproducible under controlled capture (98.40% pure white, HUD correct). Same-frame
+FBO dumps localized it in one pass: scene and mid targets held content, fbo308 (prog204 output) was
+pure white because glUniform4fv copied only 4 of 16 bytes per vec4, collapsing the colour grade to
+white. One-line fix in glmetal.m; retest world captures pass (white fraction 0.01%, no smear), menu
+regression intact. Target-aware clears were cross-consumed but benign at the observed clear colours;
+they are fixed separately in addendum 11 (per-target pending clears, census matches).
+
+### 1b. Open: prog204 render-target sampling is vertically flipped (addendum 11)
+
+Same-frame dumps: fbo284 (scene) is upright and correct, fbo308 (prog204 post_final output) is
+vertically flipped in the dump itself, so the flip is introduced when prog204 samples render-target
+textures (Metal RT row 0 is top vs GL UV convention). The FF composite flips again, so terrain that
+is sampled twice ends upright while single-sampled layers (statue/pillar glyphs, evidenced in the
+user's 2026-12-11 world screenshot: duplicated, flipped, ghost rectangles) stay upside-down. Ghost
+rectangles persist after the clears fix, clearing clears as their cause. Fix candidate: flip at
+FBO-target write or flip UVs for RT samplers in prog204; verify by per-layer dump alignment.
+
+### 2. User-reported visual symptoms: partially reproduced, localized in part
+
+User-reported 2026-12-11: (a) flashy, half-visible dialogs/popups/text, "quick render instead of
+solid"; (b) menu background missing effects versus the intended GL menu; (c) world duplicated and
+flipped. Status per symptom: (c) reproduced and localized (section 1b). (b) reproduced: stars are
+absent already in the raw scene texture (addendum 11; texture-upload contents are the prime suspect,
+points/blend/clears exonerated). (a) still pending a controlled dialog-sequence capture; a first-run
+Release Notes dialog rendered solid and readable in the fix9 menu capture, so if flashing persists
+in-world it is likely the same post-sampling layer fault rather than clears (fixed, addendum 11).
+
+### 3. Honest discrepancy on the menu (do not relitigate from thumbnails)
+
+Ember's full-res blend-on crops (addendum 6) show the gradient and mountains present and the stars
+faint; the user at normal viewing distance reports missing effects and a missing left peak. Both
+observations can be true at once: thumbnail-scale reads and display scaling hide low-contrast
+content. The next visual pass must compare side-by-side against a GL reference frame captured at
+the same save and time of day, full res, blend on, not argue from thumbnails.
+
+## Deferred list (known, not defects-in-waiting, ranked by plausibility)
+
+- Target-aware clears: closed in addendum 11 (per-target pending table with colour snapshots;
+  intended-vs-consumed census matches; depth/stencil bits remain no-ops by design).
+- H5 per-array buffer capture: `Arr` stores no buffer id, draw-time `ST.arr_buf` is used for all
+  arrays; VBO-offset draws (~3%) break if the binding changes between pointer-spec and draw; stride
+  0 unhandled (game never passes it).
+- draw_elements vertex staging: wired via glDrawElements but stages no vertex buffer and sets no
+  uniforms/samplers (never called per the measured surface; a trap).
+- tex_upload subimage dims: `t->w/t->h` overwritten with the subimage size; partial updates would
+  shrink recorded dims.
+- Encoder-per-draw perf: one encoder per draw inside one command buffer; revisit for perf, not
+  correctness.
+- SubQ translator latents (subq.md): `continue` emitted as `break`; uniform size/alignment table
+  wrong for vec3/int/bool/mat (no such uniforms in shipped shaders); locals/parameters resolve
+  after uniforms/varyings (shadowing); gl_ModelViewProjectionMatrix promised in gltrans.h but
+  unmapped; 3-arg texture2D drops bias; vertex builtins zero-seeded instead of from inputs; empty
+  UF struct / zero-length fragment buffer unverified.
+- Guard-stubbed tail (~450 entries incl. glBlitFramebuffer, copy-tex family, draw-range/multi-draw
+  variants, tex 1D/3D, fixed-function lighting/fog/eval/immediate-mode/display-lists): crash
+  impossible, semantics absent; 0 hits in menu+world runs so far.
+- Flint items (flint.md): glmetal constructor runs on every launch including the default GL path
+  and exit(2)s if the OpenGL framework dlopen or any GLBIND name fails (decouple it); -Werror
+  warnings in glmetal.m:353 and gltrans.c:1079/1187 block the gate; full gate run (tools/check.sh)
+  still outstanding; object-cache header dep-key (Item 3 of this pass).
+
+## Branch plan (executed 2026-12-11)
+
+- The full Metal stack (WIP commit 5a4ba27 plus the hardening commits on top) lives on branch
+  poc/metal. All further Metal POC work commits there until the gate passes.
+- Main is rolled back to the pre-WIP parent (595df68) with only the generic commits cherry-picked
+  (style guide, tooling inventory, Windows transfer note, queue refresh, cache dep-key, screenshot
+  hardening). The Metal-only commits stay on poc/metal.
+- Release tags v0.1.0/v0.1.1 are unaffected: they point at ancestors below the WIP commit and no
+  tag was moved.
+
+## Test/runbook essentials
+
+Env knobs (all opt-in; default path untouched):
+
+| Knob | Effect |
+| --- | --- |
+| NOITAFORGE_GL=metal | sets gl_backend_metal (only the exact string "metal"); gl_metal_init failure resets to 0 and falls back to host GL |
+| NOITAFORGE_GLRT=1 | draws go to the gl_dbg_rt readback target; the presented drawable is never drawn to, so the live window is BLACK BY CONSTRUCTION under GLRT (window screenshots in GLRT runs prove nothing) |
+| NOITAFORGE_GLNOBLEND | alpha ignored: black/white texture boxes, flat slate background, "inverted glyphs" at thumbnail scale; visual-truth runs must have blend ON |
+| NOITAFORGE_GLTRACE | sampled-draw trace (every 499th draw: v0/v1/v2/first/vp/arr/prog/mode/fbo/ndc) |
+| NOITAFORGE_GLPPM=<file> | GLRT readback PPM dumps (gate: 85-115 s after first present, every 20th present) |
+| NOITAFORGE_CLICKS="t:x,y;...;t:quit" | scripted clicks, t = seconds after first event poll; canonical fresh-save sequence 20:639,352;27:445,250 (a Continue entry shifts New Game one row: ~640,373) |
+| NOITAFORGE_SAVE=<dir> | scratch save for auto-resume world reproduction: .../T/opencode/nf_gl_measure/Nolla_Games_Noita |
+
+Capture method (hardened, addendum 9 + tools/screenshot.sh): select the window by target pid +
+largest area from `build/winlist <pid>` (never by title: macOS redacts titles without Screen
+Recording permission), log raw winlist output per try, `screencapture -x -o -l <id>`; keep the
+window frontmost (activation loop every 10 s; late-run activation flakes with -10006 and empty
+enumerations, which is environmental).
+
+Build notes: world-gen under the lifted runtime takes ~70 s after the mode click; use the FBO
+signature (vp 431x242 / 320x180 draws, post-chain programs) as the in-world trigger. Before the
+object-cache dep-key fix landed, header-only or .m edits could hide behind stale objects:
+`rm build/gen_all/glmetal.*.o gltrans.*.o gl_gen.*.o` before `./build/engine build` (the exact
+commands are in flint.md section 5). TERM then KILL escalation on stop; `pgrep` clean before/after
+every run; do not run the gate and a Metal run in parallel (shared game dir).

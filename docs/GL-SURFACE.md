@@ -15,10 +15,13 @@ Three instrumented runs and one static pass:
 - `NOITAFORGE_GLSURVEY=<file>` (runtime/rt.c): every opengl32.dll call's first 8 raw stack
   slots, deduplicated with counts — the state census, full argument visibility.
 - `NOITAFORGE_SHADER_DIR=<dir>` (runtime/opengl32.c glShaderSource): every shader source the
-  game compiles, dumped as compiled.
+  game compiles, dumped as compiled. The dump is gated on a current GL context (the thunk
+  returns early without one), so it only records while the game is rendering.
 - Sessions: a scripted play session (menu, new game, world, movement, wand fire, UI keys) and
   three perfbench scenes (`SCENE=heavy`, `jungle`, `snow_fire` via tools/perfbench.sh, which
-  start a loaded world directly with `-no_logo_splashes -gamemode 0`): lava/oil/acid floods
+  start a loaded world directly with `-no_logo_splashes -gamemode 0`; the scenes need
+  `tools/perfbench.sh install` first, the benchmark mod is not in a fresh game dir):
+  lava/oil/acid floods
   with fire, steam and explosions; jungle mobs with damage and fire; snow cave fires. 1800+
   measured frames each.
 - Static: noita.exe's PE import table, its loader name table (the null-terminated `gl*` strings
@@ -63,6 +66,10 @@ All four sessions called exactly this set (heavy ⊇ jungle ⊇ snow_fire ⊇ pl
 hand-written bridge entries glMapBuffer/glUnmapBuffer/glGetBufferPointerv/
 glMultiDrawElements(BaseVertex) and the sync family (glFenceSync/glClientWaitSync/glIsSync)
 were never called in any session, and neither was glReadPixels or any drawElements variant.
+
+Scope caveat: that set is what the menu and perfbench scenes reach. glScissor, outside it,
+shows up on the world-transition path and is implemented in the Metal backend (it tracks the
+scissor rect in Metal mode and forwards to libGL otherwise).
 
 ## Static reconciliation: what the game *can* call
 
@@ -128,7 +135,8 @@ were never called in any session, and neither was glReadPixels or any drawElemen
   glMapBuffer/glReadPixels calls observed). Vertex data mostly comes from client-side arrays:
   interleaved strides 12/20/28/36 bytes (pos vec2 float, color 4x ubyte, uv vec2/vec4 float),
   also VBO-offset pointers.
-- Draw calls: glDrawArrays with GL_TRIANGLES / GL_TRIANGLE_STRIP / GL_TRIANGLE_FAN only.
+- Draw calls: glDrawArrays with GL_TRIANGLES / GL_TRIANGLE_STRIP / GL_QUADS (mode 0x7, ~8% of
+  heavy-scene draws; build/glmeasure/heavy/glsurvey.tsv).
 - Blend: GL_BLEND on; glBlendFunc (SRC_ALPHA, ONE_MINUS_SRC_ALPHA), (SRC_ALPHA, ONE),
   (ONE, ONE); glBlendFuncSeparate (SRC_ALPHA, ONE_MINUS_SRC_ALPHA, SRC_ALPHA, ONE) premultiplied,
   (SRC_ALPHA, ONE, ZERO, ONE), (ZERO, ONE, ONE, ONE).
@@ -152,4 +160,6 @@ fixed-function built-ins anyway, so the translation has to be written either way
 therefore implements the measured set natively on Metal, translates the arriving GLSL with a
 small translator covering the measured dialect, and keeps host GL one env switch away
 (NOITAFORGE_GL=gl). Names outside the measured set keep behaving as they do today for the 461
-the loader already tolerates as NULL, and log on first use.
+the loader already tolerates as NULL. The generated bridge guards the rest in Metal mode:
+each thunk probes for a glmetal implementation (weak gl_host_fn address comparison) and, when
+the backend has none, logs the name once and returns instead of calling libGL.
