@@ -344,6 +344,48 @@ def parse_trtl(body):
     return []
 
 
+def parse_ctrl(body):
+    """CTRL body (DLL reader 0x10083f90, fmt 135): GUID, GUID, GUID and a
+    u32 property index - 52 bytes fixed. The third GUID is only stored when
+    fmt < 0x5a; at fmt 135 the stored GUIDs are the curve GUID, the target
+    GUID and the curve GUID again (field 1 == field 3 in every Noita body).
+    Property index 0 dominates (1,890), then 4, 1, 3, 22 and DSP parameter
+    indices >= 1000."""
+    o = 0
+    g1, o = guid16(body, o)
+    g2, o = guid16(body, o)
+    g3, o = guid16(body, o)
+    prop, o = u32(body, o)
+    if o != len(body):
+        raise ValueError('CTRL misaligned: consumed %d of %d' % (o, len(body)))
+    return {'guid': g1, 'target_guid': g2, 'curve_guid': g3,
+            'property_index': prop}
+
+
+def _curv_knot(body, o):
+    """CURV knot (DLL array reader 0x1008b060): raw word0, f32, f32, u32.
+    Word0 is a float parameter value on CTRO-linked curves and a u32 sample
+    position on the 204 timeline curves; the raw word is kept here."""
+    w0, o = u32(body, o)
+    y, o = f32(body, o)
+    tan, o = f32(body, o)
+    w3, o = u32(body, o)
+    return (w0, y, tan, w3), o
+
+
+def parse_curv(body):
+    """CURV body (DLL reader at 0x1008fc26 cluster): GUID, owner GUID (same
+    value in every Noita body), bounded array of 16-byte knots. Sizes are
+    36 + 16*knots in Noita (52..292 bytes)."""
+    o = 0
+    g1, o = guid16(body, o)
+    g2, o = guid16(body, o)
+    knots, o = read_array(body, o, _curv_knot)
+    if o != len(body):
+        raise ValueError('CURV misaligned: consumed %d of %d' % (o, len(body)))
+    return {'guid': g1, 'owner_guid': g2, 'knots': knots}
+
+
 def _lists(data, bank, section, list_type):
     """Yield (offset, {fourcc: [body,...]}) for LIST<list_type> items."""
     for p0, sz0 in bank['sections'].get(section, []):
@@ -404,8 +446,15 @@ def cmd_check(args):
                                         note('TRNB', path, lambda b=data[q4 + 8:q4 + 8 + s4]: parse_trnb(b))
                                     elif c4 == b'TRTL':
                                         note('TRTL', path, lambda b=data[q4 + 8:q4 + 8 + s4]: parse_trtl(b))
+        for sec, kind, fn in (('LISTCTRS', 'CTRL', parse_ctrl),
+                              ('LISTCRVS', 'CURV', parse_curv)):
+            for p0, sz0 in bank['sections'].get(sec, []):
+                for p, cid, s, typ in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+                    if cid == kind.encode():
+                        note(kind, path, lambda b=data[p + 8:p + 8 + s]: fn(b))
     for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB',
-                 'PMLB', 'CTRO', 'BEFB', 'PMEF', 'PRMB', 'TRNB', 'TRTL'):
+                 'PMLB', 'CTRO', 'BEFB', 'PMEF', 'PRMB', 'TRNB', 'TRTL',
+                 'CTRL', 'CURV'):
         print('%-10s ok=%-6d err=%d' % (kind, stats[(kind, 'ok')],
                                         stats[(kind, 'err')]))
     for b in bad:
