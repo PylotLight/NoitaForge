@@ -61,6 +61,11 @@ if fm.fileExists(atPath: C + "/Frameworks/libfmodstudio.dylib"), env["NOITAFORGE
 if fm.fileExists(atPath: C + "/Frameworks/libsteam_api.dylib"), env["NOITAFORGE_STEAM"] == nil {
     setenv("NOITAFORGE_STEAM", C + "/Frameworks", 1)
 }
+// the client only injects its overlay into games it launched; NOITAFORGE_OVERLAY=off opts out
+if fm.fileExists(atPath: D + "/steam_appid.txt"), env["DYLD_INSERT_LIBRARIES"] == nil, env["NOITAFORGE_OVERLAY"] != "off" {
+    let ovl = home + "/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/gameoverlayrenderer.dylib"
+    if fm.isExecutableFile(atPath: ovl) { setenv("DYLD_INSERT_LIBRARIES", ovl, 0) }
+}
 
 let LOG = home + "/Library/Logs/noitaforge.log"
 try? fm.createDirectory(atPath: home + "/Library/Logs", withIntermediateDirectories: true)
@@ -75,10 +80,15 @@ if fm.fileExists(atPath: LOG) {
     try? fm.moveItem(atPath: LOG, toPath: LOG + ".1")
 }
 let p = Process()
-p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
-p.arguments = ["-d", "-u", BIN] + Array(CommandLine.arguments.dropFirst())
+p.executableURL = URL(fileURLWithPath: BIN)
+p.arguments = Array(CommandLine.arguments.dropFirst())
 try? Data().write(to: URL(fileURLWithPath: LOG))  // create/truncate, like the shell's >"$LOG"
 if let log = FileHandle(forWritingAtPath: LOG) { p.standardOutput = log; p.standardError = log }
 do { try p.run() } catch { alert("Noita failed to start", "\(error.localizedDescription)"); exit(1) }
+// the display assertion rides beside the game: wrapping it in caffeinate would drop DYLD_* on the way in
+let cp = Process()
+cp.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
+cp.arguments = ["-d", "-u", "-w", String(p.processIdentifier)]
+try? cp.run()
 p.waitUntilExit()
 exit(p.terminationStatus)

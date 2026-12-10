@@ -77,6 +77,16 @@ prints the version/sha and leaves the tap alone. `Actions → release → Run wo
 The release runner needs a macOS 26 SDK: the setup window uses `.glassEffect`, which macOS 15's
 SDK predates. Hence `runs-on: macos-26`.
 
+## Steam integration
+
+The bridge (runtime/steam.c) dlopens the user's libsteam_api.dylib and forwards the interfaces the
+Steam build imports: user, friends, utils, remote-storage cloud queries, user stats (every
+achievement store is logged) and UGC (Workshop). The overlay is injected by the Steam client, so
+the launcher sets DYLD_INSERT_LIBRARIES to the client's gameoverlayrenderer.dylib for Steam builds
+(NOITAFORGE_OVERLAY=off opts out) and keeps caffeinate beside the game rather than wrapping it:
+caffeinate drops DYLD_* variables. Cloud saves do not work on macOS: the game's Steam cloud config
+defines no macOS sync path, so the client never syncs the native install's saves.
+
 ## Troubleshooting
 
 - **"not a supported build"** — your `noita.exe` isn't one of the two verified builds. On Steam:

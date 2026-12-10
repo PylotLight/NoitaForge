@@ -29,7 +29,7 @@ from your files, which is why this project is free and open.
 | 🛠 **Native build** | around 100k functions lifted from x86 to ARM64 and compiled with ThinLTO. A few minutes the first time, seconds afterwards. |
 | 🧙 **Setup without a manual** | point it at Steam, GOG or a folder and it walks you through one step at a time. Command Line Tools is the only thing you ever install by hand. |
 | 🔊 **Sound** | Noita uses FMOD and we are not allowed to ship it, so setup asks once for your own installer. |
-| ♨️ **Steam** | your own Steam client does the talking: achievements, overlay, cloud saves and Workshop mods. |
+| ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client. Cloud saves: see Status. |
 | 💾 **Saves and mods** | per-save mod flags, named presets, whole-save snapshots and one-click rollback. |
 | 🧭 **Limits** | nine instruction patterns the lifter cannot translate are stubbed and counted. Nothing is ever guessed. |
 
@@ -67,9 +67,13 @@ supported: the pipeline is address-bound, so other builds are refused instead of
 
 ## Status
 
-Pre-1.0. Setup → build → play works end to end on both Steam and GOG, Steam integration has been
-tested on a real account, and the test gate (full survey, three differencing modes, eleven suites)
-runs on every change. The app is not notarized yet; that is on the list.
+Pre-1.0. Setup → build → play works end to end on both Steam and GOG, and the test gate (full
+survey, three differencing modes, eleven suites) runs on every change. On the Steam side: Workshop
+mod downloads and the in-game overlay are verified working (the overlay attaches a few seconds
+after launch); achievements are bridged and every store is logged, but none confirmed end to end
+yet; cloud saves cannot work on macOS, because this game's Steam cloud config defines no macOS
+sync path, so the client never sees the native install's saves. The app is not notarized yet; that
+is on the list.
 
 ## Development
 
