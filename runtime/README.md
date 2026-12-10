@@ -47,6 +47,7 @@ them. Every LuaJIT object lives in the guest heap, so the pointers the guest see
 |---|---|
 | `cpu.h` | `CPU`, guest memory accessors and the x87/SSE/atomic helpers used by generated code |
 | `main.c` | the launcher, `build/noitaforge`: maps `noita.exe` and msvcp120.dll, binds imports, runs DllMain and the entry point |
+| `crash.c`/`crash.h` | guest fault reporter: signal handlers for SIGSEGV/BUS/ILL/FPE write symbolicated reports (guest registers, fault address attributed to guest space, host rip mapped to `F_` symbols) to `~/Library/Logs/noitaforge/`; honest exits feed `rt_crash_hook`; launcher-only |
 | `rt.c`/`rt.h` | memory setup, PE mapping (`rt_map_pe`), function lookup, import binding (thunks, or exports of recompiled modules) and tracing, `guest_call` |
 | `host.h` | `HOST_CDECL`/`HOST_STDCALL`/`HOST` declarations and argument/return helpers for host imports |
 | `heap.c`/`heap.h` | the guest heap allocator |
@@ -76,3 +77,26 @@ them. Every LuaJIT object lives in the guest heap, so the pointers the guest see
 | `sync.c`/`sync.h` | pool of host mutex/condvar objects behind guest critical sections and ConcRT objects |
 | `undname.c`/`undname.h` | MSVC RTTI type name undecoration for `type_info::name` (checked by `tools/undnametest.py`) |
 | `*_test.c`, `harness.c`, `bench.c` | tests and benchmarks, run by `tools/check.sh` |
+
+## Scripted input (NOITAFORGE_CLICKS)
+
+`NOITAFORGE_CLICKS="t:action;..."` scripts the game's input from the runtime (`sdl2.c`
+`scripted_input`, driven from the `SDL_PollEvent` stub): `t` is seconds after the first poll, an
+`x,y` action is a left click in window points (a motion, then a press 100 ms later, then a release
+100 ms after that; some widgets only take a press they were hovered before), `quit` is an
+`SDL_QUIT`. Events go in with `SDL_PushEvent` (CGEvent posting is blocked without Accessibility);
+they carry the current GL window's id, or 0 when no context is current.
+
+With the variable set the runtime logs its traffic on stderr: `[input] scripted clicks armed`, one
+`[input] push <motion|press|release|quit>` per event pushed (with the windowID), and
+`[input] guest polled <...>` for every event the game's own event loop takes back out. The gate's
+launcher step (`tools/check.sh`) requires the first `guest polled press`: the exit code alone only
+proves the quit action fired, and once a parse bug made every `x,y` action a silent no-op (the
+action character class lacked digits) while the gate stayed green.
+
+One caveat is the game's, not the bridge's: a save directory the game has never started
+(`has_been_started_before="0"` in `save_shared/config.xml`) gets the first-launch release-notes
+dialog ~20 s after boot, which covers the menu and swallows clicks aimed at it. Scripted sequences
+that assume a plain menu (the canonical fresh-save `20:639,352;27:445,250`) need a save directory
+that has started once, or a first action that acknowledges the dialog. Delivery is backend
+independent: host GL and the Metal backend share this code path.

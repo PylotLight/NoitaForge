@@ -289,6 +289,14 @@ HOST_STDCALL(kernel32, FindCloseChangeNotificationW, 4) {
     return ret_i32(c, 1);
 }
 
+// noita.exe imports the no-suffix legacy alias, not the W name (the PE import table says so);
+// rt.c matches import names exactly, so the W registration above is unreachable from it and the
+// watch loop's resume call would exit(4) as "unimplemented import". Bind the alias to the same
+// handler. runtime/env_test.c calls both names so the pair cannot drift apart silently.
+__attribute__((constructor)) static void find_next_change_notification_alias(void) {
+    rt_register_import("kernel32.dll", "FindNextChangeNotification", hostcall_kernel32_FindNextChangeNotificationW);
+}
+
 HOST_STDCALL(kernel32, WaitForMultipleObjects, 16) {  // (count, handles[], wait_all, ms)
     uint32_t n = ARG(0), arr = ARG(1), all = ARG(2), ms = ARG(3);
     if (!n || n > 4096 || !arr) return set_err(c, GEV_ERR_INVALID_HANDLE), ret_i32(c, WAIT_FAILED);

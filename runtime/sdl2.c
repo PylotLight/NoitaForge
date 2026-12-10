@@ -286,12 +286,25 @@ static void event_to_guest(SDL_Event *e, uint32_t g) {
     }
 }
 
+// NOITAFORGE_CLICKS logs its own traffic: what was pushed, and what the game's event loop took
+// back out ("guest polled"). The gate's launcher step greps for the first press line to assert a
+// scripted click was delivered to the game instead of only checking the exit code.
+static int clicks_logged(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NOITAFORGE_CLICKS");
+        on = e && *e;
+    }
+    return on;
+}
+
 static void scripted_input(void) {
     static const char *next;
     static uint32_t t0, up;  // up: when a pending click's release is due
     if (!t0) {
         t0 = SDL_GetTicks() | 1;
         next = getenv("NOITAFORGE_CLICKS");
+        if (clicks_logged()) fprintf(stderr, "[input] scripted clicks armed: '%s'\n", next);
     }
     SDL_Window *w = SDL_GL_GetCurrentWindow();
     SDL_Event e = {0};
@@ -304,6 +317,9 @@ static void scripted_input(void) {
         down = 0;
         e.type = SDL_MOUSEBUTTONDOWN, e.button.x = x, e.button.y = y, e.button.state = SDL_PRESSED, e.button.clicks = 1;
         SDL_PushEvent(&e);
+        if (clicks_logged())
+            fprintf(stderr, "[input] push press (%d,%d) windowID %u%s\n", x, y, e.button.windowID,
+                    w ? "" : " (no current window)");
         up = SDL_GetTicks() + 100;
         return;
     }
@@ -312,21 +328,26 @@ static void scripted_input(void) {
         up = 0;
         e.type = SDL_MOUSEBUTTONUP, e.button.x = x, e.button.y = y;
         SDL_PushEvent(&e);
+        if (clicks_logged()) fprintf(stderr, "[input] push release (%d,%d) windowID %u\n", x, y, e.button.windowID);
         return;
     }
     double t;
     char action[16];
-    if (!next || !*next || sscanf(next, "%lf:%15[A-Za-z_,]%*[A-Za-z_,]", &t, action) < 1) return;
+    // the action class must include digits: "20:639,352" is a click, "50:quit" is a quit. Without
+    // 0-9 in the class the click actions never parse and only quit ever fires (the delivery gap).
+    if (!next || !*next || sscanf(next, "%lf:%15[A-Za-z0-9_,]%*[A-Za-z0-9_,]", &t, action) < 2) return;
     if (SDL_GetTicks() - t0 < t * 1000) return;
     next = strchr(next, ';') ? strchr(next, ';') + 1 : "";
     if (strcmp(action, "quit") == 0) {
         e.type = SDL_QUIT;
         SDL_PushEvent(&e);
+        if (clicks_logged()) fprintf(stderr, "[input] push quit\n");
         return;
     }
     if (sscanf(action, "%d,%d", &x, &y) != 2) return;  // not "x,y": nothing to click
     e.type = SDL_MOUSEMOTION, e.motion.x = x, e.motion.y = y;
     SDL_PushEvent(&e);
+    if (clicks_logged()) fprintf(stderr, "[input] push motion (%d,%d) windowID %u\n", x, y, e.button.windowID);
     down = SDL_GetTicks() + 100;  // some widgets (dialog buttons) only take a press they were hovered before
 }
 
@@ -352,6 +373,14 @@ HOST_CDECL(SDL2, SDL_PollEvent) {  // int SDL_PollEvent(SDL_Event *event)
     }
     int r = SDL_PollEvent(ARG(0) ? &e : NULL);
     if (r && e.type == SDL_WINDOWEVENT && ARG(0) && trace) trace_window_event(&e);
+    if (r && clicks_logged() && (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP ||
+                                 e.type == SDL_MOUSEMOTION || e.type == SDL_QUIT))
+        fprintf(stderr, "[input] guest polled %s (%d,%d) windowID %u\n",
+                e.type == SDL_QUIT ? "quit" : e.type == SDL_MOUSEMOTION ? "motion"
+                                                                        : e.type == SDL_MOUSEBUTTONDOWN ? "press"
+                                                                                                       : "release",
+                e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x, e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y,
+                e.type == SDL_QUIT ? 0u : e.button.windowID);
     if (r && ARG(0)) event_to_guest(&e, ARG(0));
     ret_i32(c, r);
 }

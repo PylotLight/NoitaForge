@@ -7,6 +7,12 @@
 #include <strings.h>
 #include <sys/mman.h>
 
+#include "crash.h"
+
+// Set by runtime/crash.c when it is linked (the launcher); NULL in the harness, bench and test
+// builds, which skip every report. The honest exits below check before calling.
+void (*rt_crash_hook)(const char *what, CPU *c, uint32_t caller);
+
 void rt_init(void) {
     void *m = mmap(MEM, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (m == MAP_FAILED) { perror("mmap"); exit(2); }
@@ -261,6 +267,11 @@ static __attribute__((noinline)) void call_thunk(CPU *c, uint32_t target) {
         if (!f) {
             if (t->traced) trace_call(c, t, NULL);
             fprintf(stderr, "unimplemented import %s!%s (called from %#x)\n", t->dll, t->name, rd32(c->esp));
+            if (rt_crash_hook) {
+                char what[288];
+                snprintf(what, sizeof what, "unimplemented import %s!%s", t->dll, t->name);
+                rt_crash_hook(what, c, rd32(c->esp));
+            }
             exit(4);
         }
         __atomic_store_n(&t->fn, f, __ATOMIC_RELEASE);
@@ -348,5 +359,7 @@ void rt_icprof(const char *path) {
     atexit(rt_icprof_write);
 }
 void guest_unimpl(CPU *c, uint32_t addr, const char *what) {
-    (void)c; fprintf(stderr, "unimpl %#x %s\n", addr, what); exit(3);
+    fprintf(stderr, "unimpl %#x %s\n", addr, what);
+    if (rt_crash_hook) rt_crash_hook(what, c, addr);
+    exit(3);
 }
