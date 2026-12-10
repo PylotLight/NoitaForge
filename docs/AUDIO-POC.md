@@ -976,3 +976,224 @@ parameters are per-instance copies, no CTRL/CURV/MODB evaluation
 5. Load banks natively in C (FEV walk + strings STDT) so the
    table file is a cache, not a prerequisite; then the live
    trace corpus scenarios 2-5 when click delivery lands.
+
+## Pass 5 (2026-12-11, poc/audio)
+
+Tools landed: a C FSB5/Vorbis decoder (`runtime/fsb5.c`, vendored
+public-domain `runtime/stb_vorbis.c`, harness
+`poc/fmod-engine/fsb5test.c`); CLIP/NESTEDCLIP/NSEG emission and
+oracle description flags + seek speeds in
+`poc/fmod-engine/gen_native_table.py` (1334 clips, 12 nested
+clips, 16 silent-by-data clips over all 25 banks); unnamed-event
+resolution in `resolver.py` (`event_info_by_guid`, resolver
+oracle check re-verified 987/987 after the refactor); and sample
+playback in the native skeleton (producer-thread voices into
+2-second rings, `fmod_native_render()` mixer, dlopen'd AUHAL
+output behind `NOITAFORGE_NATIVE_AUDIO_OUT`) with directional
+seek smoothing, automatic Distance, shared globals, nested
+beats and SetTimelinePosition. `engine/build.swift`'s LAUNCHER
+list gains fmod_native.c/fsb5.c/stb_vorbis.c (pass 4 missed
+the Swift engine list; its link failed on
+FMOD_NATIVE_SKELETON without it). fmodtest passes 50/50; the
+direct-host smoke harness (scratch) passes 32/32 offline and
+renders through the real AUHAL device when enabled; ASan clean,
+TSan reports no data races (exit-time thread-leak notes for
+unreaped voices only).
+
+### 1. Sample playback: C FSB5 decode verified, voices audible
+
+`runtime/fsb5.c` ports the Python POC (fsb5lib/oggmux/
+vorbis_tables/decoders) to C: FEV walk + SNDH (the item-5 FEV
+half), FSB5 sample headers/chunks (frequency, channels, loop,
+Vorbis CRC), PCM16 decode, Vorbis setup harvest from the game's
+own fmod.dll at run time (PE32 refs walk, CRC-verified; 161
+setups, matching the Python count; nothing derived is
+committed), in-memory Ogg rebuild (granulepos from each audio
+packet's byte-0 blocksize flag: (prev+cur)/4 capped at the
+metadata frame count; header flush preserved), stb_vorbis
+decode. Verification against the Python/ffmpeg oracle in
+scratch: button_click_soft (mono Vorbis) decodes to exactly
+its 28540 metadata frames and matches the ffmpeg decode of the
+Python-rebuilt Ogg to <=1 LSB int16 over the common frames
+(ffmpeg pads 964 extra frames; stb stops at the metadata
+count); a stereo music sample (01_c09_action_117) decodes to
+exactly 3347692 frames and matches over the first 5 s to
+<=2 LSB; PCM16 vault_amb_single_25 (154173) and
+rainforest_amb_single_22 (175840) are frame-exact (<=1 LSB,
+the harness WAV writer's 32767 scaling); ui.bank sweep 29/29
+frame-exact. All 2164 samples in the game are 48 kHz mono or
+stereo, PCM16 or Vorbis, with zero LOOP chunks (census).
+
+Playback wiring: the generator resolves every TLNB clip to
+(bank, fsb, sample) - WAIT through WAV counting, MUIT/SPIT
+playlists to their highest-weight item (stock picks weighted
+random per spawn; documented v1 approximation), EVIT flattened
+recursively with EVIB assignments seeding inner INST-tail
+gates (outer runtime conditions ride along as up to two CLIP
+conds matched by parameter ID at Start against target values).
+In the skeleton each started instance spawns a voice per
+gated-in clip: a producer thread decodes into a 2 s ring,
+`fmod_native_render()` mixes the clip window
+[mix0+pos, mix0+pos+len) at instance volume x master volume.
+Offline smoke: ui/button_click renders bit-exact against a
+direct fsb5 decode (maxdiff 0, RMS 0.0236 including tail
+silence), event:/ambience (PCM16) renders audibly (RMS 0.169
+over 0.5 s). AUHAL output (dlopen'd AudioToolbox, 48 kHz
+float32 stereo set on the device; this machine's device
+reported 48000 Hz 2ch) rendered 323072 callback frames during
+the ~7 s device smoke with no underrun handling triggered.
+Live launcher run (native mode, scratch save, AUHAL on, ~25 s
+menu idle): clean boot, menu/main beats at 491/492 ms steps
+(122 BPM, matching the pass-1 fmod trace), per-frame bus
+polling absorbed (3916 bus_setVolume lines in ~17 s), five
+producer threads alive in `sample` (rings full, waiting),
+clean SIGTERM exit. An earlier clicks-quit run exited cleanly
+at once with a short trace; the no-clicks run above is the
+evidence of record.
+Known v1 gaps: per-event bus gains are not applied (instance
+and master only; the named-bus chain resolution through
+GBSB nested GUIDs did not close - nested GUIDs are not GBSB
+owns and not strings entries), backward timeline seeks desync
+the ring (forward seeks skip correctly), playlist choice is
+deterministic, voices are created per Start with no cap, and
+reaping happens on Studio_System_Update only.
+
+### 2. MODB/CTRL/CURV evaluation virtuals pinned; oracle automation landed
+
+Vtables (main starts in .rdata, 22 slots, pitch varies because
+secondary MI vtables interleave): the four real modulator
+classes at 0x100eeb08, 0x100eeb60, 0x100eebb8 (dtor helper
+0x10011560), 0x100eec10, over base vtables at 0x100eea28 /
+0x100eea60 (mostly the 0x100d6d90 stub). Each class object
+carries four vptrs (offsets 0x00/0x0c/0x18/0x24, constructors
+at 0x1000f58c / 0x1000f64c / 0x1000f6da / 0x1000f8b6). Slot 6 is
+the per-type evaluation virtual: 0x10010a60 -> 0x10010c60 and
+0x10010a70 -> 0x10010dc0 are AHDSR phase machines (phase fields
+at +0x34 / +0x54, segment times and endpoint snapshots around
++0x60..+0x88, curve fraction fed to helper 0x100b7ae0), and
+0x10010aa0 is an interpolation evaluator (mode at +0x64:
+0 = linear lerp between +0x58/+0x5c by +0x60, 1 =
+exponential via log/exp helpers 0x100d97d8 / 0x100d92a2). All
+write the current value to +0x38 and, when a target is linked
+at +0x3c, dispatch through 0x10013360. Slot 7 is the second
+per-type virtual (0x10011c30 / 0x10011e80 / 0x10011cb0 /
+0x10011cc0). The MODB type -> class mapping (factory switch)
+and the CTRL property-index semantics (0/1/3/4/22/1000+) are
+not yet read; type-0 AHDSR float-by-float mapping therefore
+stays census-level from pass 4.
+
+What landed in the skeleton is the automation FMOD applies to
+*parameters*, measured directly against the oracle hardening
+probes in scratch (NOSOUND_NRT, wall-paced): finalvalue seeks
+toward value per update at PRMB float 4 units/s rising and
+float 5 falling (speed: 20 up = 0.21333/update at the 512-sample
+NRT quantum, 7.7 down = 0.08213; magical intensity 5 / 0.88
+and lowpass 0 / 2 confirm directionality on three more params;
+0 in a direction snaps). Automatic Distance (type 1) rejects
+sets with error 31, reports value 0, and finalvalue is the
+Euclidean listener distance clamped to [min, max], sought at
+the same directional speeds (300 and 1000-clamp verified;
+diagonal single-sample reads race in NRT, wall-paced reads
+settle). One anomaly stands: fx/fx_underwater intensity
+(PRMB 3 / 5) snapped instantly in every probe - noted, not
+explained. Description flags are fixed: the oracle reports 0
+for every type-0 parameter and 3 (READONLY|AUTOMATIC) for
+every type-1 across all 987 events, so the generator now emits
+those instead of raw PRMB flags (the skeleton previously
+passed PRMB u_a through verbatim).
+
+### 3. Globals, nested beats, seek
+
+Globals: the pass-4 brief assumed type-1 params are global;
+the oracle census says otherwise - NO Noita parameter carries
+FMOD_STUDIO_PARAMETER_GLOBAL (all type-0 flags=0, type-1
+flags=3 automatic), and System_GetParameterByID returns 74
+for the lowpass ID. Per-instance storage was therefore already
+correct for today's banks. Sharing keyed by parameter ID for
+flags&4 parameters is nonetheless implemented (value and
+finalvalue, seek-swept once per Update) and verified on a
+synthetic table in scratch (10/10: cross-instance visibility,
+shared seek, local independence).
+
+Nested beats: oracle beats on music/intro/00 fire
+NESTED_TIMELINE_BEAT with the *target event's EVTB slot-2
+(timeline) GUID* as eventid (3c4b486b-ed69-4181 for the unnamed
+target - not its slot-0 GUID), beat properties in the nested
+event's timeline, at the clip offset; nested/beat ordering at
+equal positions varies in the oracle (skeleton: markers, then
+nested, then beats, deterministic). The generator emits the
+slot-2 GUID plus NSEG tempo lines for unnamed targets (which
+have no EVENT/SEG records); smoke verifies nested beats at
+0/666 ms with GUID bytes 6b484b3c... matching the oracle.
+
+Seek: FMOD_Studio_EventInstance_SetTimelinePosition exists in
+the 2.01.05 header but the guest exe contains no
+setTimelinePosition import (string count 0), so no live guest
+path needs it today. It is implemented in stub, native (pos
+reset, event cursor resync with events at the seek
+point firing next update, voice windows shifted) and bridge
+(registered handler, inert for this exe) for completeness.
+
+### 4. EVIB/SNAP key hash: node layout pinned, consumer still open
+
+The EVIB element reader 0x1008e660 allocates a 32-byte
+intrusive-list node per entry: self-links at +0x00/+0x04, the
+parameter GUID at +0x08, the float value at +0x18, and the u32
+key at +0x1c (initialized to -1, then read from file), after
+which it calls 0x100cdf00 - a generic hash-map insert (map head
+at this+0x1c, key word compared at node+0x30), i.e. bank-load
+registration, not the runtime consumer. The playback-side
+consumer (nested spawn comparing the key against a computed or
+stored per-parameter word) was not located this pass: the
++0xcc accesses in the playback-timeline cluster are a flags
+byte on playback objects, a different struct. The pass-4 hash
+battery (incl. full SpookyHash) is not repeated; synthesis
+remains unnecessary for playback because the generator
+resolves (key, GUID) pairs from the banks themselves (EVIB
+seeding, section 1) and the two anomalous energy CTRLs remain
+the only known key consumers.
+
+### 5. Native C bank loading: FEV walk landed, parser port ranked first
+
+`runtime/fsb5.c` already walks FEV/PROJ/SNDH in C (the item-5
+container half). The metadata half - STDT strings, EVTB, TLNB,
+PMLB/PRMB, BUS/BEFB/PMEF (min/max), TRNB track ends, and the
+WAIT/MUIT/SPIT/EVIT/WAV clip resolution - is a direct port of
+`chunks.py` + `resolver.py` + the generator's ClipResolver,
+with reader entry points known from passes 1-4 (EVTB
+0x10089770 cluster, TLNB 0x10086000, PMLB 0x10084930, PRMB
+0x10084bc0). That port (with a byte-count check against the
+TSV: 966 events, 2158 params, 191 segs, 573 markers, 1334
+clips) is the largest single remaining increment and leads
+pass 6. Until it lands the TSV stays a required cache when
+NOITAFORGE_AUDIO=native strict mode is used; permissive mode
+without a table is unchanged.
+
+## Ranked next steps for pass 6
+
+1. Port the bank parsers to C (item 5 above) behind
+   NOITAFORGE_NATIVE_BANKS so the TSV becomes a cache: STDT +
+   EVTB/TLNB/PMLB/PRMB + MBUS/BEFB min-max + TRNB lengths +
+   clip resolution, verified record-for-record against the
+   generated TSV and the 987/987 oracle check.
+2. Finish the modulator pin (item 2): read the factory switch
+   (constructors 0x1000f58c et al.) for MODB type -> class,
+   then slot 7, then implement type-0 AHDSR and CTRL/CURV
+   property evaluation in the skeleton (dispatcher 0x10013360
+   semantics; property indices 0/1/3/4/22/1000+).
+3. Per-event bus gains in the mixer: resolve event -> named
+   bus through GBSB nested GUIDs / BUS a1 chains (slot-4 MBUS
+   alone does not name the bus), then apply bus x instance x
+   master in render.
+4. Live corpus in native mode (boot/menu trace diff native vs
+   fmod, then scenarios 2-5 when click delivery lands):
+   exercised events/params/beats and any stub-shaped gaps the
+   game actually hits, incl. the fx intensity seek anomaly.
+5. Voice hardening: cap concurrent voices, reap on
+   release-path too, backward-seek ring resync (re-decode from
+   clip start), playlist weighted-random choice, SNR-clean
+   underrun policy when the producer falls behind.
+6. EVIB-key consumer (item 4): find the nested-spawn compare
+   site for node+0x1c, or accept bank-stored pairs permanently
+   and synthesize nothing.
+
