@@ -14,6 +14,8 @@ typedef struct Obj {
     FMOD_STUDIO_EVENT_CALLBACK cb;
     FMOD_STUDIO_EVENT_CALLBACK_TYPE mask;
     struct Obj *aux;   // the core system's master channel group; an instance's description
+    float volume;        // bus/channel-group volume (setter-discipline state)
+    int paused;          // bus paused flag
     char name[];
 } Obj;
 
@@ -51,7 +53,18 @@ static FMOD_RESULT sys_set3d(FMOD_SYSTEM *s, float d, float f, float r) { (void)
 static FMOD_RESULT sys_setdspbuffer(FMOD_SYSTEM *s, unsigned int n, int k) { (void)s, (void)n, (void)k; return FM_OK; }
 static FMOD_RESULT sys_setoutput(FMOD_SYSTEM *s, FMOD_OUTPUTTYPE t) { (void)s, (void)t; return FM_OK; }
 static FMOD_RESULT sys_setsoftwarechannels(FMOD_SYSTEM *s, int n) { (void)s, (void)n; return FM_OK; }
-static FMOD_RESULT cg_setvolume(FMOD_CHANNELGROUP *g, float v) { (void)g, (void)v; return FM_OK; }
+// Setter discipline (docs/AUDIO-POC.md pass 2 §4, pass 3 item 6): the game
+// polls bus volume/pause every frame (~238+238 calls/s plus master volume
+// at 60/s in the menu trace). Backend setters are plain field stores with
+// an unchanged-value early-out: no DSP rebuild, no curve re-evaluation on
+// a no-change call. The stub is silent either way; this records the state
+// the real native backend must keep.
+static FMOD_RESULT cg_setvolume(FMOD_CHANNELGROUP *g, float v) {
+    Obj *o = O(g);
+    if (o->volume == v) return FM_OK;
+    o->volume = v;
+    return FM_OK;
+}
 
 static FMOD_RESULT studio_create(FMOD_STUDIO_SYSTEM **out, unsigned int version) {
     (void)version;
@@ -150,8 +163,18 @@ static FMOD_RESULT ei_setvolume(FMOD_STUDIO_EVENTINSTANCE *i, float v) { (void)i
 static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) { (void)i; return FM_OK; }
 static FMOD_RESULT ei_stop(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_STOP_MODE m) { (void)i, (void)m; return FM_OK; }
 
-static FMOD_RESULT bus_setpaused(FMOD_STUDIO_BUS *b, FMOD_BOOL p) { (void)b, (void)p; return FM_OK; }
-static FMOD_RESULT bus_setvolume(FMOD_STUDIO_BUS *b, float v) { (void)b, (void)v; return FM_OK; }
+static FMOD_RESULT bus_setpaused(FMOD_STUDIO_BUS *b, FMOD_BOOL p) {
+    Obj *o = O(b);
+    if (o->paused == (int)p) return FM_OK;
+    o->paused = p;
+    return FM_OK;
+}
+static FMOD_RESULT bus_setvolume(FMOD_STUDIO_BUS *b, float v) {
+    Obj *o = O(b);
+    if (o->volume == v) return FM_OK;
+    o->volume = v;
+    return FM_OK;
+}
 
 const FmodApi FMOD_STUB = {
     .Thread_SetAttributes = thread_setattributes,
