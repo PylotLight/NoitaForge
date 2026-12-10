@@ -319,6 +319,30 @@ final class Setup: ObservableObject {
     }
 }
 
+struct BackendChoice: View {
+    let title: String
+    let value: String
+    let key: String
+    @Binding var sel: String
+    let enabled: Bool
+    var body: some View {
+        Button {
+            sel = value
+            Backends.write(key, value)
+        } label: {
+            Text(title)
+                .font(.system(size: 11))
+                .padding(.vertical, 3)
+                .padding(.horizontal, 8)
+                .background(sel == value ? Color.accentColor.opacity(0.8) : Color.white.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(sel == value ? Color.white : Color.secondary)
+        .disabled(!enabled)
+    }
+}
+
 struct StepRow: View {
     let step: Step
     let status: String
@@ -373,8 +397,37 @@ struct TextAsk: View {
     }
 }
 
+let nfSettingsURL = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/noitaforge/settings")
+
+enum Backends {
+    static func read() -> [String: String] {
+        var d = [String: String]()
+        guard let s = try? String(contentsOf: nfSettingsURL, encoding: .utf8) else { return d }
+        for line in s.split(separator: "\n") {
+            let kv = line.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 { d[String(kv[0])] = String(kv[1]) }
+        }
+        return d
+    }
+    static func write(_ key: String, _ value: String) {
+        var d = read()
+        d[key] = value
+        let body = d.keys.sorted().map { "\($0)=\(d[$0]!)" }.joined(separator: "\n") + "\n"
+        try? body.write(to: nfSettingsURL, atomically: true, encoding: .utf8)
+    }
+    // Flip when the native audio backend merges into the shipped runtime; the launcher
+    // passes NOITAFORGE_AUDIO through either way.
+    static let nativeAudioInBuild = false
+}
+
+final class BackendsModel: ObservableObject {
+    @Published var gl = "gl"
+    @Published var audio = "fmod"
+}
+
 struct ContentView: View {
     @StateObject var s = Setup()
+    @StateObject var bm = BackendsModel()
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             card
@@ -384,6 +437,9 @@ struct ContentView: View {
         .onAppear {
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
+            let b = Backends.read()
+            if let v = b["NOITAFORGE_GL"] { bm.gl = v }
+            if let v = b["NOITAFORGE_AUDIO"] { bm.audio = v }
             makeWindowGlass()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { makeWindowGlass() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { makeWindowGlass() }
@@ -472,6 +528,27 @@ struct ContentView: View {
             }
             .frame(minHeight: 80, maxHeight: min(s.flowH, s.flowCap))
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.regionH = $0 }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Backends").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 8) {
+                    Text("Graphics").font(.system(size: 11)).frame(width: 64, alignment: .leading)
+                    BackendChoice(title: "OpenGL (stable)", value: "gl", key: "NOITAFORGE_GL", sel: $bm.gl, enabled: true)
+                    BackendChoice(title: "Metal (experimental)", value: "metal", key: "NOITAFORGE_GL", sel: $bm.gl, enabled: true)
+                }
+                HStack(spacing: 8) {
+                    Text("Audio").font(.system(size: 11)).frame(width: 64, alignment: .leading)
+                    BackendChoice(title: "FMOD (library)", value: "fmod", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: true)
+                    BackendChoice(title: "Native (experimental)", value: "native", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: Backends.nativeAudioInBuild)
+                }
+                Text(Backends.nativeAudioInBuild ? "" :
+                     "Native audio unlocks with the native-backend merge; FMOD stays the library path.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.top, 6)
             VStack(alignment: .leading, spacing: 4) {
                 if let bp = s.buildProg, s.running, s.statuses["build"] == "running", !s.cardPending {
                     ProgressView(value: bp)

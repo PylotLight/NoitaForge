@@ -26,6 +26,12 @@ if D.isEmpty { D = (try? String(contentsOfFile: C + "/Resources/baked-game-dir",
 if D.isEmpty { D = pointer() }
 if D.isEmpty { D = home + "/Library/Application Support/noitaforge/game" }
 
+if let settings = try? String(contentsOfFile: home + "/Library/Application Support/noitaforge/settings", encoding: .utf8) {
+    for line in settings.split(separator: "\n") {
+        let kv = line.split(separator: "=", maxSplits: 1)
+        if kv.count == 2, env[String(kv[0])] == nil { setenv(String(kv[0]), String(kv[1]), 1) }
+    }
+}
 if let baked = try? String(contentsOfFile: C + "/Resources/baked-env", encoding: .utf8) {
     for line in baked.split(separator: "\n") {
         let kv = line.split(separator: "=", maxSplits: 1)
