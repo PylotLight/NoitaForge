@@ -56,6 +56,7 @@ class Resolver:
         self.inst_by_track = collections.defaultdict(list)
         self.mbus_by_guid = {}     # MBSB guid -> BUS dict (EVTB slot 4)
         self.befb_by_guid = {}     # BEFB guid -> (effect type, PMEF values)
+        self.tracks_by_tl = collections.defaultdict(list)  # TLNB guid -> [TRNB]
         for path in bank_paths:
             self._load(path)
 
@@ -68,6 +69,26 @@ class Resolver:
         for ch in _lists(data, bank, 'LISTTLNS', b'TMLN'):
             t = chunks.parse_tlnb(ch[b'TLNB'][0])
             self.tl_by_own.setdefault(t['own_guid'], t)
+        # TRNB tracks per timeline (TRNS/TRAN/TRNB inside each TMLN item).
+        # Open tracks (gated u32 = 2, empty tail) carry the segment end in
+        # samples in both u32s; parameter-gated tracks carry 0/0.
+        for p0, sz0 in bank['sections'].get('LISTTLNS', []):
+            for p, cid, s, typ in _items(data, p0 + 12, p0 + 8 + sz0):
+                if cid != b'LIST' or typ != b'TMLN':
+                    continue
+                tl_guid, trnbs = None, []
+                for q, c2, s2, t2 in _items(data, p + 12, p + 8 + s):
+                    if c2 == b'TLNB':
+                        tl_guid = data[q + 8:q + 8 + 16]
+                    elif c2 == b'LIST' and t2 == b'TRNS':
+                        for q3, c3, s3, t3 in _items(data, q + 12, q + 8 + s2):
+                            if c3 == b'LIST' and t3 == b'TRAN':
+                                for q4, c4, s4, _t4 in _items(data, q3 + 12, q3 + 8 + s3):
+                                    if c4 == b'TRNB':
+                                        trnbs.append(chunks.parse_trnb(
+                                            data[q4 + 8:q4 + 8 + s4]))
+                if tl_guid is not None:
+                    self.tracks_by_tl[tl_guid].extend(trnbs)
         for ch in _lists(data, bank, 'LISTPMLS', b'PMLO'):
             pm = chunks.parse_pmlb(ch[b'PMLB'][0])
             self.pmlb_by_own.setdefault(pm['own_guid'], pm)
@@ -130,9 +151,15 @@ class Resolver:
                     clips.append({'array': arr_name, 'guid': guid,
                                   'kind': kind, 'position': pos,
                                   'length': length})
-        length_ms = 0
-        if clips:
-            length_ms = max(c['position'] + c['length'] for c in clips) * 1000 // 48000
+        # Length: latest end among TLNB clips and TRNB track segment ends
+        # (open tracks carry the segment end in u_a/u_b samples; gated
+        # tracks carry 0). This closes the no-clip events whose oracle
+        # length is the track end (fire_wood family 48000 = 1000 ms,
+        # wizardcave/00 5063040, temple/enter and credits/00).
+        ends = [c['position'] + c['length'] for c in clips]
+        for tr in self.tracks_by_tl.get(e['guids'][2], []):
+            ends.append(tr['u_b'])
+        length_ms = max(ends) * 1000 // 48000 if ends else 0
         # 3D min/max distance: PAN effect (FMOD DSP type 27, PMEF indices
         # 12/13 = FMOD_DSP_PAN_3D_MIN/MAX_DISTANCE) on the event's MBUS
         # (EVTB slot 4 = MBSB GUID). The last PAN in chain order wins
