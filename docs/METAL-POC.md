@@ -149,12 +149,13 @@ reference (stable stars, left slope streaks, centre rounded hills, right peaks, 
   (addendum 14).
 - Multi-unit FF enable falls back to unit0 by rule; no evidence yet that the game enables
   multiple units in Metal mode (addendum 14).
-- Flint items (flint.md): glmetal constructor runs on every launch including the default GL path
-  and exit(2)s if the OpenGL framework dlopen or any GLBIND name fails (decouple it); the
-  gltrans.c:1079/1187 -Werror warnings are fixed (this pass, uncommitted; gltrans.c compiles clean
-  with -Wall -Wextra -Werror), the glmetal.m:353 unused variable is still open (Ember's live
-  pass); full gate run (tools/check.sh) still outstanding; the object-cache header dep-key has
-  landed (engine/build.swift depKey, see Build notes).
+- Flint items (flint.md): all closed. Constructor decoupled (returns immediately unless
+  NOITAFORGE_GL=metal; fatal GLBIND/exit(2) replaced by lazy non-fatal forwarders with capped
+  log-once drops; init failure resets to GL; verified unset and =gl both launch and render on
+  host GL). gltrans.c:1079/1187 warnings fixed and committed; the glmetal.m dead slot variable
+  removed; gltest link got the inert stubs; full gate green on f06ef09 (all suites, launcher
+  exit 0). The object-cache header dep-key has landed (engine/build.swift depKey, see Build
+  notes). Remaining: the bundle repack warning (shipped app lags build/ until repacked).
 
 ## Branch plan (executed 2026-12-11)
 
