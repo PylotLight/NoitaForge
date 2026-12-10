@@ -53,8 +53,13 @@ resolver 100% params/snapshots and 99.19% lengths vs oracle, beat engine exact a
 Pass 3 done (6 commits, pushed): resolver 100% on params, lengths, snapshots and min/max
 (987/987; min/max from the slot-4 MBUS PAN last-wins rule), MODB 956/956 byte-exact, beat engine
 C prototype exact against 84 callbacks, setter discipline at the FmodApi boundary (fmodtest 50/50).
-Pass 4 ranked: parameter-hash function, playback-timeline bodies (TLNB a1/a2), MODB application,
-EVTB slot 3, native backend skeleton; scenario corpus still behind the click-delivery lane.
+Pass 4 done (6 commits, pushed): parameter hash solved (SpookyHash short path via 0x100b7c40; 48/48
+params and all oracle IDs match), EVTB slot 3 = IBSB (998/998), SEFF/SNAP/MAP/SCEF byte-exact, TLNB
+split pinned (a1 recreate vs a2 reschedule), native backend skeleton live (NOITAFORGE_AUDIO=native;
+fmodtest 50/50, host smoke 23/23, coalmine beats byte-identical to the C engine).
+Pass 5 ranked: sample playback (FSB5 decode), MODB/CTRL/CURV evaluation virtuals, shared global
+parameters + seek, EVIB/SNAP key hash, native C bank loading; scenario corpus still behind the
+click-delivery lane.
 
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
