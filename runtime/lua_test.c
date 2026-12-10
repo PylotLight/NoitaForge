@@ -1,4 +1,6 @@
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +38,8 @@ static uint32_t gstr(const char *s) {  // a guest copy of s (kept for the whole 
 static uint32_t dlo(double d) { uint64_t v; memcpy(&v, &d, 8); return (uint32_t)v; }
 static uint32_t dhi(double d) { uint64_t v; memcpy(&v, &d, 8); return v >> 32; }
 
-enum { G_COUNTER = 0x300000, G_NEST = 0x300010, G_WHERE = 0x300020, G_TID = 0x300030, G_ADD = 0x300040 };
+enum { G_COUNTER = 0x300000, G_NEST = 0x300010, G_WHERE = 0x300020, G_TID = 0x300030, G_ADD = 0x300040,
+       G_KEEP = 0x300050 };
 
 static void F_counter(CPU *c) {
     uint32_t L = rd32(c->esp + 4);
@@ -104,8 +107,18 @@ static void F_add(CPU *c) {
     c->esp += 4;
 }
 
-const FnEntry FN_TABLE[] = {{G_COUNTER, F_counter}, {G_NEST, F_nest}, {G_WHERE, F_where}, {G_TID, F_tid}, {G_ADD, F_add}};
-const int FN_COUNT = 5;
+// The A5 hook test's stop flag: the worker's Lua loop calls keepgoing() until the main thread has
+// finished its inspect requests, so the state is guaranteed to still be running bytecode.
+static _Atomic int KEEP_GOING;
+static void F_keep(CPU *c) {
+    (void)rd32(c->esp + 4);  // L, unused
+    c->eax = atomic_load(&KEEP_GOING) ? 1 : 0;
+    c->esp += 4;
+}
+
+const FnEntry FN_TABLE[] = {{G_COUNTER, F_counter}, {G_NEST, F_nest}, {G_WHERE, F_where}, {G_TID, F_tid},
+                            {G_ADD, F_add},         {G_KEEP, F_keep}};
+const int FN_COUNT = 6;
 
 static int fails;
 #define CHECK(name, got, want)                                                                        \
@@ -202,7 +215,11 @@ static int devkit_off(CPU *c) {
         uint32_t L = LUA(c, "luaL_newstate");
         LUA(c, "luaL_openlibs", L);
         const char *r = run(c, L, "return type(noitaforge_telemetry)..'/'..type(noitaforge_dev)");
-        _exit(strcmp(r, "function/nil") ? 1 : 0);
+        // The A5 hook is gated too: no session, no hook, no registry handle.
+        devkit_session *hs = devkit_inspect_begin((lua_State *)P(L));
+        int hook_off = hs == NULL && lua_gethook((lua_State *)P(L)) == NULL;
+        if (hs) devkit_inspect_end(hs);
+        _exit(strcmp(r, "function/nil") || !hook_off ? 1 : 0);
     }
     int status;
     waitpid(pid, &status, 0);
@@ -223,6 +240,39 @@ static void *second_thread(void *p) {
     out[2] = (uint32_t)w.found;
     out[3] = (uint32_t)w.distinct;
     LUA(&c, "lua_close", L);
+    return NULL;
+}
+
+// devkit A5: a worker state that keeps running bytecode (a guest call per loop iteration) while
+// the main thread inspects it over the hook. The hook itself runs on this thread.
+typedef struct {
+    lua_State *L;
+    CPU c;
+    _Atomic int ready, go;
+    int rc, progress, hook_after;
+} hook_run;
+
+static void *hook_thread(void *p) {
+    hook_run *h = p;
+    rt_thread_init(&h->c);
+    uint32_t L = LUA(&h->c, "luaL_newstate");
+    LUA(&h->c, "luaL_openlibs", L);
+    setglobal_fn(&h->c, L, "keepgoing", G_KEEP);
+    h->L = (lua_State *)P(L);
+    atomic_store(&h->ready, 1);
+    while (!atomic_load(&h->go)) sched_yield();
+    uint32_t st = LUA(&h->c, "luaL_loadstring", L, gstr(
+        "jit.off() local n = 0 while keepgoing() do n = n + 1 "
+        "if n % 40 == 0 then pcall(function() error('boom') end) end end return n"));
+    if (!st) st = LUA(&h->c, "lua_pcall", L, 0, 1, 0);
+    h->rc = (int)st;
+    h->progress = (int)LUA(&h->c, "lua_tointeger", L, -1);
+    LUA(&h->c, "lua_settop", L, 0);
+    // The session is over by now; a little more bytecode lets the hook reach an idle boundary
+    // and remove itself before we look.
+    run(&h->c, L, "jit.off() local x = 0 for i = 1, 10000 do x = x + i end return x");
+    h->hook_after = lua_gethook(h->L) != NULL;
+    LUA(&h->c, "lua_close", L);
     return NULL;
 }
 
@@ -439,6 +489,79 @@ int main(void) {
                   "local g = noitaforge_dev.globals() return tostring(g.table) .. "
                   "'/' .. tostring(g.noitaforge_telemetry) .. '/' .. tostring(g.no_such_global)"),
               "table/function/nil");
+
+    // devkit A5 stage 1: the inspect hook. On the main state the hook is installed, left in place
+    // by end(), and removes itself at the next bytecode boundary once the session is over.
+    {
+        lua_State *HL = (lua_State *)P(L);
+        devkit_session *sess = devkit_inspect_begin(HL);
+        CHECK("hook: begin installs a count hook", sess != NULL && lua_gethook(HL) != NULL, 1);
+        devkit_inspect_end(sess);
+        CHECK("hook: end leaves it for the next bytecode boundary", lua_gethook(HL) != NULL, 1);
+        run(&c, L, "jit.off() local x = 0 for i = 1, 5000 do x = x + i end return x");
+        CHECK("hook: removes itself once the session is over", lua_gethook(HL) == NULL, 1);
+        run(&c, L, "jit.on()");
+        uint64_t hcalls = 0, hdrift = 0;
+        devkit_hook_stats(HL, &hcalls, &hdrift);
+        CHECK("hook: fired on the main state, stack balanced", hcalls > 0 && hdrift == 0, 1);
+    }
+
+    // ...and on a live worker state: the requests are answered by the hook on that state's own
+    // thread while a nested-pcall loop keeps running.
+    {
+        hook_run h = {0};
+        pthread_t th;
+        pthread_create(&th, NULL, hook_thread, &h);
+        while (!atomic_load(&h.ready)) sched_yield();
+        devkit_session *sess = devkit_inspect_begin(h.L);  // state idle: install on its own thread
+        CHECK("hook: session attaches to a worker state", sess != NULL, 1);
+        KEEP_GOING = 1;
+        atomic_store(&h.go, 1);
+        size_t len = 0;
+        const char *err = "?";
+        char *st = sess ? devkit_inspect_request(sess, DEVKIT_INSPECT_STACK, &len, &err) : NULL;
+        int frames = 0;
+        if (st) sscanf(st, "stack %*u %d", &frames);
+        // One frame is the normal shape here: the host state is entered straight from the HLE
+        // lua_pcall, and LuaJIT's stack walk does not show the bottom C frame.
+        CHECK("hook: stack walk answers from the worker", st && frames >= 1 && strchr(st, '\t') != NULL, 1);
+        char *gl = sess ? devkit_inspect_request(sess, DEVKIT_INSPECT_GLOBALS, &len, &err) : NULL;
+        CHECK("hook: globals dump", gl && strstr(gl, "print\tfunction") != NULL, 1);
+        char *rg = sess ? devkit_inspect_request(sess, DEVKIT_INSPECT_REGISTRY, &len, &err) : NULL;
+        CHECK("hook: registry peek", rg && strstr(rg, "_LOADED") != NULL, 1);
+        uint64_t hcalls = 0, hdrift = 0;
+        devkit_hook_stats(h.L, &hcalls, &hdrift);
+        CHECK("hook: fired on the worker, stack balanced under nested pcall", hcalls > 0 && hdrift == 0, 1);
+        devkit_inspect_end(sess);
+        KEEP_GOING = 0;
+        pthread_join(th, NULL);
+        CHECK("hook: inspected chunk finished cleanly", h.rc == 0 && h.progress > 0, 1);
+        CHECK("hook: removed itself after the session", h.hook_after, 0);
+        free(st);
+        free(gl);
+        free(rg);
+    }
+
+    // Overhead probe (a number, not a pass/fail check): the same interpreted workload with and
+    // without an inspect session. The session pauses the JIT, so both measured runs are pure
+    // bytecode; the difference is the count hook's cost plus the dispatch change.
+    {
+        struct timespec a0, a1, b0, b1;
+        run(&c, L, "jit.off() local s = 0 for i = 1, 20000000 do s = s + i % 7 end return s");
+        clock_gettime(CLOCK_MONOTONIC, &a0);
+        run(&c, L, "local s = 0 for i = 1, 20000000 do s = s + i % 7 end return s");
+        clock_gettime(CLOCK_MONOTONIC, &a1);
+        devkit_session *os = devkit_inspect_begin((lua_State *)P(L));
+        clock_gettime(CLOCK_MONOTONIC, &b0);
+        run(&c, L, "local s = 0 for i = 1, 20000000 do s = s + i % 7 end return s");
+        clock_gettime(CLOCK_MONOTONIC, &b1);
+        devkit_inspect_end(os);
+        run(&c, L, "jit.on()");
+        double base = (double)(a1.tv_sec - a0.tv_sec) * 1e3 + (double)(a1.tv_nsec - a0.tv_nsec) / 1e6;
+        double held = (double)(b1.tv_sec - b0.tv_sec) * 1e3 + (double)(b1.tv_nsec - b0.tv_nsec) / 1e6;
+        printf("hook overhead: %.1f ms interpreted without hook, %.1f ms with a session (%.2fx)\n", base, held,
+               base > 0 ? held / base : 0);
+    }
 
     pthread_t th;
     uint32_t out[4];

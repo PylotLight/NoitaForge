@@ -1,9 +1,11 @@
 #pragma once
-// Mod/dev kit, slice 1a (docs/MOD-KIT.md A1-A4): state registry, telemetry ring, dev preload,
-// console server. Everything is additive and gated on NOITAFORGE_DEV=1 (read once per process,
-// default off): with the gate off every entry point below is a no-op that changes nothing.
-// Nothing here touches the game's mods dir, and nothing here weakens the sandbox (the sandbox
-// patch table and its verification in lua51.c are untouched).
+// Mod/dev kit, slices 1a+1b (docs/MOD-KIT.md A1-A5 stage 1): state registry, telemetry ring,
+// dev preload, console server, read-only inspect over a host-side VM hook. Everything is
+// additive and gated on NOITAFORGE_DEV=1 (read once per process, default off): with the gate off
+// every entry point below is a no-op that changes nothing. Nothing here touches the game's mods
+// dir, and nothing here weakens the sandbox (the sandbox patch table and its verification in
+// lua51.c are untouched; the inspect hook is set from the host with lua_sethook, so the guest's
+// debug library never sees it).
 //
 // Linkage: devkit.c joins the launcher via LUA_FILES in engine/build.swift and the luatest
 // compile line in tools/check.sh. Only the launcher (runtime/main.c) starts the console server.
@@ -53,3 +55,16 @@ void devkit_preload(struct lua_State *L);  // A3: injects noitaforge_dev (read-o
 // stop joins the thread and removes the socket; both are safe when the server never started.
 void devkit_server_start(void);
 void devkit_server_stop(void);
+
+// A5 stage 1: read-only inspect over a host-side VM hook. The console server resolves a live
+// state, begins a session (which installs the count hook on that state), asks for sections, and
+// ends the session; the hook itself runs on the target state's own thread and answers there.
+// The hook is only installed while a session is active and removes itself when the last one
+// ends, so it is never left running permanently. Payloads are heap text the caller frees.
+enum { DEVKIT_INSPECT_STACK = 1, DEVKIT_INSPECT_GLOBALS = 2, DEVKIT_INSPECT_REGISTRY = 3 };
+typedef struct devkit_session devkit_session;  // opaque
+
+devkit_session *devkit_inspect_begin(struct lua_State *L);  // NULL when the gate is off, or L is unknown/closing
+char *devkit_inspect_request(devkit_session *s, int what, size_t *len, const char **err);  // payload to free, or NULL
+void devkit_inspect_end(devkit_session *s);
+int devkit_hook_stats(struct lua_State *L, uint64_t *calls, uint64_t *max_drift);  // luatest diagnostics; 0 if no slot
