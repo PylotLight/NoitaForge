@@ -693,6 +693,103 @@ def parse_evtb(body):
     return r
 
 
+# ---------------------------------------------------------------------------
+# Parameter ID hash (DLL 0x100b7c40 -> SpookyHash short path 0x10001040).
+#
+# FMOD_STUDIO_PARAMETER_ID {data1, data2} for a parameter is synthesized at
+# runtime from the parameter GUID by DLL function 0x100b7c40: the GUID is
+# hashed in four chunks (Data1 4 bytes, Data2 2, Data3 2, Data4 8) with
+# state (data1, data2) carried between chunks, each chunk going through
+# the 32-bit SpookyHash short-input path at 0x10001040 (seeds folded in as
+# state = seed + len + 0xdeadbeef). The EVTB {u32, u32} pairs are exactly
+# these IDs, stored per parameter sheet; verified byte-exact for all 48
+# Noita parameters and against the oracle's GetParameterDescriptionByIndex
+# IDs. The >12-byte block loop of 0x10001040 exists in the DLL but this
+# caller never reaches it (all chunks are <= 8 bytes), so only the short
+# path is implemented here.
+_M32 = 0xffffffff
+
+
+def _rol32(x, n):
+    return ((x << n) | (x >> (32 - n))) & _M32
+
+
+def _ror32(x, n):
+    return ((x >> n) | (x << (32 - n))) & _M32
+
+
+def spooky_chunk(data, s1, s2):
+    """DLL 0x10001040 short path (len <= 12): hash one chunk with carried
+    32-bit state (s1, s2), returning the new (data1, data2)."""
+    ln = len(data)
+    if ln > 12:
+        raise ValueError('spooky_chunk: len %d > 12 (block loop not '
+                         'implemented; the parameter-ID caller never '
+                         'reaches it)' % ln)
+    edi = (s1 + ln + 0xDEADBEEF + s2) & _M32
+    esi = (s1 + ln + 0xDEADBEEF) & _M32
+    ecx = esi
+    if ln == 0:
+        return edi, ecx
+
+    def u32(off):
+        return struct.unpack_from('<I', data + b'\0' * 4, off)[0]
+
+    def u16(off):
+        return struct.unpack_from('<H', data, off)[0]
+
+    if ln >= 9:
+        if ln == 9:
+            edi = (edi + data[8]) & _M32
+        elif ln == 10:
+            edi = (edi + u16(8)) & _M32
+        elif ln == 11:
+            edi = (edi + (u32(8) & 0xFFFFFF)) & _M32
+        else:
+            edi = (edi + u32(8)) & _M32
+    if ln >= 5:
+        if ln == 5:
+            ecx = (ecx + data[4]) & _M32
+        elif ln == 6:
+            ecx = (ecx + u16(4)) & _M32
+        elif ln == 7:
+            ecx = (ecx + (u32(4) & 0xFFFFFF)) & _M32
+        else:
+            ecx = (ecx + u32(4)) & _M32
+        esi = (esi + u32(0)) & _M32
+    elif ln == 4:
+        esi = (esi + u32(0)) & _M32
+    elif ln == 3:
+        esi = (esi + (u32(0) & 0xFFFFFF)) & _M32
+    elif ln == 2:
+        esi = (esi + u16(0)) & _M32
+    else:
+        esi = (esi + data[0]) & _M32
+    w = esi
+    edi ^= ecx
+    edi = (edi - _rol32(ecx, 14)) & _M32
+    esi = ((edi ^ w) - _rol32(edi, 11)) & _M32
+    ecx ^= esi
+    ecx = (ecx - _ror32(esi, 7)) & _M32
+    edi ^= ecx
+    edi = (edi - _rol32(ecx, 16)) & _M32
+    edx = ((edi ^ esi) - _rol32(edi, 4)) & _M32
+    ecx ^= edx
+    ecx = (ecx - _rol32(edx, 14)) & _M32
+    edi ^= ecx
+    edi = (edi - _ror32(ecx, 8)) & _M32
+    return edi, ecx
+
+
+def guid_to_param_id(guid):
+    """FMOD_STUDIO_PARAMETER_ID (data1, data2) for a 16-byte parameter
+    GUID, per DLL 0x100b7c40 (chunked 4/2/2/8 with carried state)."""
+    s1 = s2 = 0
+    for off, ln in ((0, 4), (4, 2), (6, 2), (8, 8)):
+        s1, s2 = spooky_chunk(guid[off:off + ln], s1, s2)
+    return s1, s2
+
+
 # FMOD DSP types in FMOD 2.01.05 header order (build/fmod_api/inc/
 # fmod_dsp_effects.h). In the 2.01.05 DLL the BEFB reader's jump table at
 # 0x10083d4c is the identity map for disk types 0..36, and PMEF entry

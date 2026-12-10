@@ -141,6 +141,10 @@ class Resolver:
                     'type': prm['type'], 'flags': prm['u_a'],
                     'param_guid': pm['param_guid'],
                     'sheet_guid': sheet_guid,
+                    # FMOD_STUDIO_PARAMETER_ID synthesized from the
+                    # parameter GUID (DLL 0x100b7c40); must equal the
+                    # EVTB pair stored beside this sheet (see cmd_check).
+                    'id': chunks.guid_to_param_id(pm['param_guid']),
                 })
         tl = self.tl_by_own.get(e['guids'][2])
         clips = []
@@ -233,6 +237,13 @@ def cmd_check(args):
         snap_ok = info['snapshot'] == bool(ent['snap'])
         dist_ok = (_close(info['min_dist'], ent['min']) and
                    _close(info['max_dist'], ent['max']))
+        # Parameter-ID check: the spooky GUID hash of every sheet's
+        # parameter must equal the EVTB pair stored beside that sheet.
+        # info['params'] is in sheet order, as is param_hash_pairs.
+        pairs = info['evtb']['param_hash_pairs']
+        stats['paramid_checked'] += len(pairs)
+        stats['paramid_ok'] += sum(1 for p, pair in zip(info['params'], pairs)
+                                    if p['id'] == pair)
         stats['params_ok'] += params_ok
         stats['len_ok'] += len_ok
         stats['snap_ok'] += snap_ok
@@ -244,6 +255,10 @@ def cmd_check(args):
     total = stats['total']
     print('oracle entries resolved: %d/%d (unresolved %d)' %
           (total, len(oracle), stats['unresolved']))
+    print('param id     exact %d/%d (%.2f%%)' %
+          (stats['paramid_ok'], stats['paramid_checked'],
+           100.0 * stats['paramid_ok'] / stats['paramid_checked']
+           if stats['paramid_checked'] else 0))
     for label, key in (('params', 'params_ok'), ('length_ms', 'len_ok'),
                        ('snapshot', 'snap_ok'), ('min/max', 'dist_ok'),
                        ('all four', 'all_ok')):
@@ -270,9 +285,9 @@ def cmd_show(args):
            len(info['params']), len(info['clips']),
            info['min_dist'], info['max_dist']))
     for p in info['params']:
-        print('  PARAM %s min=%g max=%g def=%g type=%d flags=%d' %
+        print('  PARAM %s min=%g max=%g def=%g type=%d flags=%d id=%08x %08x' %
               (p['name'], p['minimum'], p['maximum'], p['default'],
-               p['type'], p['flags']))
+               p['type'], p['flags'], p['id'][0], p['id'][1]))
     for c in info['clips']:
         print('  CLIP %s %s %s pos=%d len=%d' %
               (c['array'], c['kind'], events.guid_str(c['guid']), c['position'], c['length']))
