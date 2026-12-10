@@ -394,7 +394,7 @@ func stepSound() {
 
 func installSteam(_ src: String) -> Bool {
     guard fileExists(src) else { say("no file at \(src)"); return false }
-    let arch = run(["/usr/bin/lipo", "-archs", src]).out
+    let arch = run(["/usr/bin/lipo", "-archs", src]).out.trimmingCharacters(in: .whitespacesAndNewlines)
     guard arch.split(separator: " ").contains("arm64") else {
         say("\(src) has no arm64 code (\(arch)): use the dylib from Steamworks SDK 1.52 or later")
         return false

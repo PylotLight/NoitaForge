@@ -18,6 +18,9 @@ struct SdlField: Equatable { let off: Int; let type: String; let name: String }
 struct SdlRecord: Equatable { var size: Int; var fields: [SdlField] }
 
 func sdlInclude() -> String {
+    // the bundled SDL (NOITAFORGE_SDL_PREFIX) is what a clean machine gets: a GUI-launched app
+    // has no Homebrew on PATH, so sdl2-config is a dev convenience, not a requirement
+    if let prefix = ProcessInfo.processInfo.environment["NOITAFORGE_SDL_PREFIX"] { return prefix + "/include" }
     let r = runProc(["sdl2-config", "--cflags"])
     guard r.code == 0 else { fail("sdl2-config failed:\n" + r.err) }
     for f in r.out.split(whereSeparator: { $0.isWhitespace }) where f.hasPrefix("-I") { return String(f.dropFirst(2)) }
