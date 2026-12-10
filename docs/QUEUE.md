@@ -157,6 +157,9 @@ The current history is the problem: 252 commits, 185 subjects over 72 chars, 126
    stays later, after the Metal branch settles.
 
 ## Done recently
+- Scripted click delivery fixed and merged to main (411d235): the sscanf action class lacked
+  digits so coordinate clicks never parsed on main builds; the gate's launcher step now asserts
+  delivery; runbook carries the pristine-save dialog caveat.
 - Steam save sync implemented and committed (12fd249); live validation is queued item 2.
 - FMOD replacement POC complete and committed (dbe1df2).
 - v0.1.1 released (tag at d19d460).
