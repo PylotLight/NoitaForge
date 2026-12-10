@@ -267,3 +267,7 @@ Open questions to settle when this starts:
 
 1 and 2 first: repackaging, low risk, immediate daily value. Then 3, layer by layer.
 Notarization slots in whenever a developer identity exists; it gates nothing above.
+
+Current work order (2026-12-10): the FMOD-replacement POC is running now; once it reports, item 5
+(Steam save sync) is next — the smallest of the queued work — followed by a Metal rendering backend
+to move off deprecated host OpenGL.
