@@ -12,9 +12,10 @@ The blend-on menu now matches the GL reference full-res: stable stars, left slop
 centre rounded hills, right peaks, no band or slab edges (addendum 14). In-world rendering
 reaches the FBO post-chain with 0 errors; the post-chain white defect, the prog204 flip, and the
 fg287 zero behind the chunk seams are fixed, and the lights target fbo296 now holds content.
-Open: fbo290 alpha (a wand-firing capture is owed to prove sparks), the post-fix cinematic
-burst, and two known FF compromises (multi-unit fallback to unit0, prog-branch unbound sampler
-still the black dummy). The default path (NOITAFORGE_GL unset or =gl) is unchanged by the guard.
+Open: encoder batching landed (menu 31.9 to 59 fps, passes/frame 782 to 1) with perf audit items
+2-4 next; the fbo290 zero-mirror mechanism and fbo293 retirement as notes; the two known FF
+compromises (multi-unit fallback to unit0, prog-branch unbound sampler still the black dummy);
+SubQ latents. The default path (NOITAFORGE_GL unset or =gl) is unchanged by the guard.
 
 ## Verified working (evidence per row)
 
@@ -39,6 +40,7 @@ still the black dummy). The default path (NOITAFORGE_GL unset or =gl) is unchang
 | FF texture-unit binding + white identity | Addendum 14: per-unit GL_TEXTURE_2D enable tracking with per-unit GL_TEXTURE_BIT push/pop masks; exactly-one-enabled binds that unit's texture+sampler+tc array, multiple falls back to unit0, none-enabled binds a white identity (vertex-colour terrain); enabled-but-unbound also white identity. fg287 meanR 24.2-32.7, nz 0.38-0.59, meanA 96-150 (was all-zero in 12 dumps); fbo296 lights RGB meanR 8-25.7, nz 0.50-0.67 (was all-zero); chunk seams gone; 0 errors |
 | Star toggle flicker (377-frame mask flip) | Addendum 14: visible stars are a prog0 batch n=12000 (3000 white quads, uv≡0) whose enable mask flips 0↔0x1 at 377-frame intervals; enabled+unbound unit0 bound the black dummy, giving ~6 s star-off blocks; GL control census stable 2132-2264 with no toggle; post-fix metal census stable 2049-2164 ≈ GL |
 | Per-texture sampler params | Addendum 14: game sets tex5-9 wrap=REPEAT+LINEAR finally on unit0 while sampling happened from unit2 whose per-unit state stayed init CLAMP/NEAREST, flattening negative-U regions (slate band, black slab); sampler params now live on Tex with per-unit fallback; menu matches GL reference (left slope streaks, centre rounded hills, right peaks, no band/slab) |
+| Encoder batching across same-target draws | Addendum 16: consecutive same-target draws reuse one encoder when no pending clear; NOITAFORGE_NOBATCH A/B switch; menu fps 31.9 to 59.0, passes/frame 782 to 1, enc_ms median 17.1 to 14.3; world passes -93%, enc_ms 1.5 vs the 8.33 ms budget; census family and dumps identical, both menu arms 34/34 + 24/24 full |
 
 ## Open defects (graded by evidence state)
 
@@ -105,11 +107,16 @@ state. White identity for enabled-but-unbound plus per-texture sampler params re
 the post-fix menu matches the GL reference full-res with a stable star census (2049-2164 vs GL
 2132-2264). (d) largely resolved: the fg chunk seams are gone with the 1c fix and the lights
 target fbo296 now holds content (RGB nz 0.50-0.67); re-check any residual glow softness against a
-GL reference before fully closing. (a)/(f) bounded-not-reproduced at menu (30-frame burst,
-identical bright count 6176) and in-world post-fix (30-frame HUD burst identical); the (e)
-cinematic burst is still owed on a surviving post-fix run (click races; Continue-resume has no
-cinematic by design). If flicker reappears under a proper burst, the addendum 13 present/clear
-audit suspects stand ranked; treat it as unreproduced, not perception-dismissed.
+GL reference before fully closing. (a)/(f) closed environmental (addendum 16): the clean-desk census is 34/34 captures and 24/24
+presented dumps full, induced-churn runs 37/37 full plus 12/12 on-screen census full, and the
+CAMetalLayer config audit exonerates every presentation element (presentsWithTransaction=NO,
+drawsAsynchronously=NO, whole-drawable atomic present, dump-verified drawable size); the only
+partial-state records correlate with external activation/occlusion churn, including a Finder
+window occluding the game window, i.e. window-server stale-surface composition, not our draw
+path. (e) closed game-side (addendum 16): a full-draw census (NOITAFORGE_DTRACE) over a
+surviving fresh-new-game transition shows zero DrawElements and zero POINTS batches in the
+transition window - the game issues no particle draws there, so nothing is droppable by the
+backend.
 
 ### 3. Menu discrepancy method (closed by the addendum 14 fix)
 
@@ -149,6 +156,11 @@ reference (stable stars, left slope streaks, centre rounded hills, right peaks, 
   (addendum 14).
 - Multi-unit FF enable falls back to unit0 by rule; no evidence yet that the game enables
   multiple units in Metal mode (addendum 14).
+- fbo290 is written by prog0 QUADS draws but stays all-zero (zero-content mirror of the 287
+  stream); fbo293 is never written; neither is sampled into the composite. Identify the zero
+  mechanism or retire both (addendum 16).
+- Host-GL control runs could not be driven off the menu by scripted clicks; the click-delivery
+  gap is tracked with the audio lane's engine work (addendum 16).
 - Flint items (flint.md): all closed. Constructor decoupled (returns immediately unless
   NOITAFORGE_GL=metal; fatal GLBIND/exit(2) replaced by lazy non-fatal forwarders with capped
   log-once drops; init failure resets to GL; verified unset and =gl both launch and render on
