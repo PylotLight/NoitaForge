@@ -69,11 +69,10 @@ supported: the pipeline is address-bound, so other builds are refused instead of
 
 Pre-1.0. Setup → build → play works end to end on both Steam and GOG, and the test gate (full
 survey, three differencing modes, eleven suites) runs on every change. On the Steam side: Workshop
-mod downloads and the in-game overlay are verified working (the overlay attaches a few seconds
-after launch); achievements are bridged and every store is logged, but none confirmed end to end
-yet; cloud saves cannot work on macOS, because this game's Steam cloud config defines no macOS
-sync path, so the client never sees the native install's saves. The app is not notarized yet; that
-is on the list.
+mod downloads and the in-game overlay are verified working; achievements are bridged and every
+store is logged, but none confirmed end to end yet; cloud saves cannot work on macOS, because this
+game's Steam cloud config defines no macOS sync path, so the client never sees the native install's
+saves. The app is not notarized yet; that is on the list.
 
 ## Development
 
