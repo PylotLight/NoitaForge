@@ -1395,3 +1395,216 @@ not stored (no snapshot evaluation exists yet).
 5. EVIB-key consumer hunt only if (1) needs it; bank-stored
    triples suffice otherwise (pass-6 decision above).
 
+## Pass 7 (2026-12-11, poc/audio)
+
+Tools landed: MODB/PROP/CTRL/CURV/MAP/SEFB/SNAB/CTRO records plus
+EVENTMBUS/STRGUID/BEFBUS lines and instrument GUIDs on CLIP lines
+in both TSV emitters (record-for-record parity, below); AHDSR
+type-0 envelope evaluation, CTRL/CURV volume controllers, and
+snapshot sends/lowpass in `runtime/fmod_native.c` (nativetest
+33/33 in banks and table modes, ASan clean; fmodtest 50/50 in
+FMOD_REAL_HEADERS mode); the live native-vs-fmod menu diff in
+banks mode; and oracle re-probes closing the fx_underwater seek
+anomaly. Commits: 0f68e2b (parser emission), 65fcf32 (bus-guid
+emission), 4c0f969 (runtime evaluation).
+
+### 1. Modulator pin finished; AHDSR + CTRL/CURV implemented
+
+Attachment (was open in pass 6): every owner item (MBUS/GBUS/
+RBUS/IBUS, SEFF, SNAP, WAIT/MUIT/EVIT/SPIT) carries a LIST/PRPS
+sub-list of PROP bodies {key, h1, h2, guid, a1, a2} (reader
+0x100852d0). Bank census over all PROP bodies (2,967; the C and
+Python parsers both walk instrument PRPS lists now - chunks.py's
+check count rises from the pass-6 1,658 bus-only count to 2,967):
+key is the property index (the MODB ua space), h1/h2 are the
+property descriptor's combine enum and mode words (desc+0x38 /
+desc+0x3a in the dispatcher), guid is the shared MAP GUID for
+that property class (42 distinct MAPs; the volume family shares
+knots (-42,-80)..(10,10)), a1 holds CTRL GUIDs, a2 holds MODB
+g1 GUIDs. Raw-occurrence cross-check: every MODB g1 occurs
+exactly twice per carrying bank - its MODB body and one PROP a2
+entry - and every type-0 g2 is the PROP owner's own-table twin
+(MBUS 111, GBUS 10, SNAB 5, WAIT 1; type 1: MUIT 642, WAIT 159,
+EVIT 20, MBUS 5). Playback-side, the factory's holder argument
+is the playback owner object whose definition carries that PROP
+list; caller 0x10012a30 reconciles the owner's definition GUID
+array (16-byte MODB g1 entries) into the property node's
+modulator list, and caller 0x100b9ee2 creates modulators per
+entry through the factory at 0x100b96b7 with the descriptor as
+argument - attachment is by PROP list, never by a GUID stored
+on the owner chunk itself.
+
+Float-to-field copy: the definition getter 0x100b7510 maps
+property indices 14-17 (uc==0) / 18-21 (uc==1) to def floats
++0x40/+0x44/+0x48/+0x4c (file floats f0/f1/f2/gated) and
+23-26 to def+0x50/+0x54/+0x58/+0x5c (f3..f6, times); index 22
+is invalid. The playback setter 0x10010690 writes 14-17
+directly and 18-21 through MAP forward conversion
+(0x100b73c0, by-y) into playback fields +0x54/+0x58/+0x5c/+0x60
+(attack start / peak / sustain / release end) and 23-26 times
+0.001 (ms to s) into +0x64/+0x68/+0x6c/+0x70 (attack / hold /
+decay / release times). Curves f7/f8/f9 become exponential
+curve objects {a, b} at def+0x6c/+0x74/+0x7c via 0x100b7820 +
+0x100b6530 (a = 6.95219755*v for |v| >= 0.00578 else 0;
+b = 1/(exp(a)-1)); evaluation 0x100b66e0 is
+(exp(a*f)-1)/(exp(a)-1), identity at a == 0. Segment cascade
+0x1000fca0: attack (curve 0) -> peak-hold for tB -> decay
+(curve 1) to sustain -> sustain level; slot-6 body 0x10010c60
+handles release (curve 2) from the value snapshot taken by
+trigger 0x10011a50; trigger 0x10011620 arms attack from the
+owner clock. The MODB reader's file order interleave is now
+fully mapped: f0..f9 + gated land at def
++0x40,+0x44,+0x48,+0x50,+0x54,+0x58,+0x5c,+0x60,+0x64,+0x68,+0x4c.
+
+Dispatcher 0x10013360 semantics (property node = desc at +0x18
+{key +0x30, combine enum +0x38, mode word +0x3a}, owner at
++0x1c, MAP at +0x20, cached value +0x30, flags +0x3c): the
+combine helper 0x100130d0 switches on the enum - 0 min
+(init +FLT_MAX), 1 max (init -FLT_MAX), 2 add-relative
+(delta minus MAP-forward(0)), 3 add, 4 multiply (init 1.0),
+5 replace. Mode word 0 = absolute: modulator contributions
+scale by MAP range/100 (100 default without a MAP) and combine
+against the controller-combined base. Mode 1 = relative:
+modulator and controller values pass through MAP inverse
+(0x100b7460) first, then add to the base with the -80 dB floor
+(constant 0x100eec9c drops contributions at/below -80 after
+inverse mapping in the mode-1 branch). Controllers (node+0x2c
+list) are evaluated first through the same combine helper
+(two accumulators split by sign, dispatcher 0x100134e9);
+modulators (node+0x24 list) second; the final value applies
+through owner setter 0x10012630 (cached-value early-out) or
+the bit-3 flag path 0x10013b50. In Noita's banks key 0
+(volume) always carries combine 2 / mode 1, key 3 (snapshot
+gain) combine 4 / mode 0, key 1 (rate) combine 2 / mode 0,
+keys 4/11/22 combine 4 / mode 0 resp. 1.
+
+CURV evaluation pinned at 0x100b61b0 (float-x) and 0x100b6360
+(int-x): last knot with x_i <= input wins; before the first
+knot and at/after the last, the end y holds; segment shaping
+by the start knot's type word - 0 exponential through its
+tangent (same 6.9522 curve pair computed at load), 1 sine/
+smoothstep blend by tangent (5 bank knots), 2 cosine variant
+(no bank knots; linear in the skeleton), 3 hold. Controller
+input is the linked parameter's finalvalue when the curve GUID
+appears in a PMLB sheet's CTRO list (2,898 CTRO entries), else
+timeline position in samples (the two anomalous energy CTRLs
+with property key 604729004 included - they ride the same
+path; no EVIB-key synthesis was needed because the CTRO/PMLB
+chain carries parameter GUIDs directly).
+
+Implemented in the skeleton: per-event AHDSR state machines
+(trigger at Start, release on Stop with ALLOWFADEOUT draining
+voices until the release segment ends), applied as the
+mode-1 relative dB gain for MBUS key-0 envelopes
+(inverse-MAP of the envelope value, -80 dB floor) and as the
+mode-0 multiply factor (value x MAP range/100) for SNAP
+key-3 envelopes; bus (MBUS key-0) and clip (instrument key-0)
+CTRL/CURV volume controllers, parameter-input ones evaluated
+per Update from finalvalue, timeline-input ones per render
+block at the voice's timeline position; key 1/4/22 and
+DSP-parameter (1000+) controllers are parsed and resolved but
+not applied (no pitch/rate DSP in the skeleton mixer).
+Harness evidence: AHDSR attack on misc/sun/size_3_loop
+(596 ms attack) renders 3.9e-05 RMS at Start vs 0.075 after
+the attack; blindness/create lowpass param sweep through its
+bus curve renders 0.0553 at lowpass=0 vs 8.1e-05 at
+lowpass=1. Parser parity with the new records: 22,110 records,
+zero mismatches (normalized multiset compare; the pass-6
+positional comparer cannot handle the new float-bearing tail
+kinds, so pass 7 compares normalized record multisets - field
+count and float32-exact values, order-insensitive within the
+sorted tail).
+
+### 2. Live corpus: native-vs-fmod menu diff in banks mode
+
+The click lane was running at pass start (deferred twice);
+pgrep came up empty later in the pass, so both runs executed
+back to back in the audio worktree (launcher rebuilt via
+build/engine build, scratch saves copied from the click lane's
+save6, NOITAFORGE_CLICKS="45:quit", 70 s timeout, clean exits):
+fmod mode trace 43,093 lines, native banks-mode trace 42,979
+lines (NOITAFORGE_NATIVE_BANKS, no TSV - the C parser populated
+the table; AUHAL output on). Diff: timeline beats identical
+92/92 with identical positions (491/492 ms steps at 122 BPM);
+bus polling absorbed at the same rate (10740 vs 10716
+setVolume/setPaused pairs, <0.3% drift from frame timing); the
+only missing native lines are cb_type 0x1 (CREATED x1),
+0x2000 (SOUND_PLAYED x10) and 0x4000 (SOUND_STOPPED x7) for
+menu/main - the skeleton fires STARTING/STARTED/STOPPED/
+DESTROYED and beats/markers but not per-clip sound callbacks.
+Scenarios 2-5 still wait on click delivery leaving the menu.
+
+### 3. Snapshot evaluation on top of (1)
+
+EVTB slot 1 is the snapshot's SNAB GUID (all 10 snapshots;
+slot 1 is zero elsewhere - pass 2's "mostly zero" resolved).
+SNAB entries {key, guid, u, f} split by u: u==0 are bus sends
+(direct strings-bus GUID or via SEFB target; f is the absolute
+internal-dB property value, applied as db2lin(inverse-MAP(f))
+x snapshot envelope - the concentration snapshot test below
+verifies the -80 entries; the music_duck f=-50 direct entry
+therefore lands at the -80 clamp, an interpretation boundary
+worth an audio-domain oracle check someday, as Bus_GetVolume
+does not report sends and the menu-NRT RMS probe was too
+quiet to distinguish -50 from -80). u>=1000 entries are DSP
+effect parameter sets on BEFB effects (u=1000+index): the
+underwater snapshot's single entry sets LOWPASS_SIMPLE
+(type 20, on the master bus:/ MBUS a2 chain) cutoff to
+380 Hz, implemented as a per-voice one-pole lowpass in the
+mixer while the snapshot is active (master-bus sends apply
+to every voice). SNAP-owned AHDSR (key 3, combine 4/mode 0,
+the cave/hills pair) becomes the snapshot gain envelope
+multiplying its sends, fading in/out over its 1 s segments.
+Active snapshots register at instance Start and unregister at
+stop/release/end. Harness: snapshot:/concentration active
+renders button_click at 3.1e-06 RMS vs 0.0306 baseline
+(its bus:/Ui send is -80). Reverb/EQ/echo effect params
+(u>=1000 on non-lowpass effects) are parsed and resolved to
+their owning buses (BEFBUS, 639 records) but not applied -
+the mixer has no effect chains yet.
+
+### 4. fx_underwater intensity snap anomaly: closed
+
+Re-probed against the oracle with warm-up updates first
+(the pass-5 probes evidently read finalvalue across the
+first-update clock catch-up, which completes short seeks in
+one step). With warm-up, fx/fx_underwater intensity (PRMB
+seek 3.0 up / 5.0 down, range 0..1) seeks at exactly
+0.0320/update up and 0.05333/update down - i.e. 3.0 and
+5.0 units/s at the 512-sample NRT quantum (512/48000 s),
+matching PRMB f4/f5 and the control param (materials/
+magical intensity, 5.0 up: 0.05333/update). The skeleton's
+directional seek model was already correct for this param;
+no anomaly remains.
+
+### 5. EVIB-key consumer: not needed
+
+Item (1) never needed the key: controllers resolve their
+parameter through the CTRO -> PMLB -> PRMB GUID chain and
+modulators through PROP GUID lists, both bank-stored. The
+pass-6 decision stands (accept bank-stored EVIB triples
+permanently); no consumer hunt was run.
+
+## Ranked next steps for pass 8
+
+1. Live scenarios 2-5 when click delivery lands (menu diff
+   above bounds the native menu surface; in-game traces will
+   exercise bus controllers, AHDSR releases, and snapshot
+   sends under real parameter traffic).
+2. Per-clip SOUND_PLAYED/SOUND_STOPPED and CREATED callbacks
+   in the native backend (the only trace-visible menu gaps),
+   with the bridge's sound-info parameter struct verified
+   against the oracle first.
+3. Pitch (key 4) and rate/seek-speed (key 1, MODB type 1
+   interp) application in the mixer - needs voice resampling
+   or timeline-rate control; the interp evaluator
+   (0x10010aa0) is already read.
+4. Effect-chain sends beyond lowpass (reverb/EQ params from
+   snapshot entries, BEFBUS resolution landed): needs a
+   per-bus DSP stage design in the mixer.
+5. GBUS-owned AHDSR attachment for events whose IBSB nested
+   GUID is a GBUS own GUID (10 bodies; currently resolved
+   only for MBUS/SNAP/WAIT owners) and the music_duck -50
+   send-level oracle check (audio-domain probe with a loud
+   music event).
+
