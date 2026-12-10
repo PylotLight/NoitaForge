@@ -220,13 +220,17 @@ typedef struct {
 typedef CtrlDef BusCtrlDef;
 typedef CtrlDef ClipCtrlDef;
 
-/* MODB type-1 (interpolation) definition on an instrument property
- * (pass 8). Only key 1 (rate) is applied; value is the file float, the
- * interp evaluator's steady-state output (ramp smoothing not modelled -
- * see docs/AUDIO-POC.md pass 8). */
+/* MODB type-1 (interpolation) definition on an instrument property.
+ * Only key 1 (rate) is applied. Evaluation is stock's random-trigger
+ * model (pass 9b, DLL slot 0 0x100119c0 + slot 6 0x10010aa0/0x10011460
+ * + setter 0x100109b0): at trigger, the range is built from the file
+ * float (uc=0: [-f/2, +f/2]; uc=1: [MAPfwd(-f), MAPfwd(0)]), the
+ * fraction is a uniform draw in [0,1), and the output interpolates
+ * the range (linear, or geometric when the property key is 6 - the
+ * ctor's mode gate; no key-6 clip modulator is applied today). */
 typedef struct {
     float value;
-    unsigned int key, combine, mode;
+    unsigned int key, combine, mode, uc;
     MapRecR *map;
 } ClipModb1Def;
 
@@ -393,6 +397,8 @@ typedef struct Obj {
     float *clip_gains;        /* per-clip parameter-curve gains */
     float *clip_pitch;        /* per-clip pitch factors (pass 8, key 4) */
     float *clip_rate;         /* per-clip rate factors (pass 8, key 1) */
+    float *modb1_out;         /* per-instance drawn MODB type-1 outputs,
+                                 flattened over clips (pass 9b) */
     int releasing;            /* stop-with-fadeout in progress */
     struct Obj *sys_next; /* instance registry link */
     char name[];
@@ -1120,6 +1126,7 @@ static void mod_resolve(void) {
                         ClipModb1Def *md = &((ClipModb1Def *)cl->mdr1)[cl->nmdr1++];
                         memset(md, 0, sizeof *md);
                         md->value = m->nfloats ? m->floats[0] : 0.0f;
+                        md->uc = m->uc;
                         md->key = p->key;
                         md->combine = p->h1;
                         md->mode = p->h2;
@@ -1709,6 +1716,28 @@ static float prng_float(void) {
     x ^= x << 13, x ^= x >> 17, x ^= x << 5;
     PRNG_STATE = x;
     return (float)(x >> 8) / 16777216.0f;
+}
+
+/* MODB type-1 trigger draw (pass 9b): build the range from the file
+ * float per the DLL setter (0x100109b0 keys 12/13), draw the fraction
+ * uniform in [0,1) (stock: owner xorshift128 at holder+0x2d0 scaled by
+ * 2^-31 in slot 0; here the shared seeded PRNG - same distribution,
+ * different sequence), and interpolate (slot 6: linear, or geometric
+ * for key 6 where both ends are positive - stock logf of a negative
+ * end is NaN, guarded to linear here). */
+static float modb1_draw(ClipModb1Def *md) {
+    float lo, hi;
+    if (md->uc == 1) {
+        lo = md->map ? map_fwd(md->map, -md->value) : -md->value;
+        hi = md->map ? map_fwd(md->map, 0.0f) : 0.0f;
+    } else {
+        lo = -0.5f * md->value;
+        hi = 0.5f * md->value;
+    }
+    float frac = prng_float();
+    if (md->key == 6 && lo > 0.0f && hi > 0.0f)
+        return expf(logf(lo) + (logf(hi) - logf(lo)) * frac);
+    return lo + (hi - lo) * frac;
 }
 
 /* Mark one chosen clip index per playlist group in chosen[]. */
@@ -2431,8 +2460,10 @@ static void inst_mod_update(Obj *inst, double dt) {
      * rate modulators, dispatcher mode-0 semantics: controller values
      * raw (add-relative subtracts MAP-forward(0)); modulator values
      * scale by MAP range/100. Timeline-input controllers apply per
-     * render block in fmod_native_render. */
+     * render block in fmod_native_render. The type-1 value is the
+     * per-Start draw (pass 9b), not the file float. */
     if (inst->clip_pitch && inst->clip_rate) {
+        int mdb1_idx = 0;
         for (int ci = 0; ci < r->nclips; ci++) {
             Clip *cl = &r->clips[ci];
             ClipCtrlDef *cds = (ClipCtrlDef *)cl->ctrls;
@@ -2457,7 +2488,9 @@ static void inst_mod_update(Obj *inst, double dt) {
             for (int k = 0; k < cl->nmdr1; k++) {
                 float scale = mds[k].map ? map_range(mds[k].map) * 0.01f : 1.0f;
                 float mf0 = mds[k].map ? map_fwd(mds[k].map, 0.0f) : 0.0f;
-                rate += mds[k].value * scale - mf0;
+                float out = inst->modb1_out ? inst->modb1_out[mdb1_idx] : mds[k].value;
+                rate += out * scale - mf0;
+                mdb1_idx++;
             }
             if (pitch < 0.05f) pitch = 0.05f;
             if (pitch > 20.0f) pitch = 20.0f;
@@ -2792,6 +2825,7 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
     free(o->clip_gains);
     free(o->clip_pitch);
     free(o->clip_rate);
+    free(o->modb1_out);
     voices_kill_instance(o, 1);
     voices_reap(); /* join producer threads now, not at next Update */
     fire(o, FM_EVENT_CALLBACK_DESTROYED, NULL);
@@ -3009,6 +3043,20 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
         o->clip_rate = malloc(sizeof(float) * r->nclips);
         for (int k = 0; k < r->nclips; k++)
             o->clip_gains[k] = o->clip_pitch[k] = o->clip_rate[k] = 1.0f;
+        /* MODB type-1 trigger (pass 9b): one draw per clip modulator,
+         * flattened in clip order; redrawn on every Start. */
+        free(o->modb1_out);
+        o->modb1_out = NULL;
+        int nmdb1 = 0;
+        for (int k = 0; k < r->nclips; k++) nmdb1 += r->clips[k].nmdr1;
+        if (nmdb1) {
+            o->modb1_out = malloc(sizeof(float) * nmdb1);
+            int mi = 0;
+            for (int k = 0; k < r->nclips; k++) {
+                ClipModb1Def *mds = (ClipModb1Def *)r->clips[k].mdr1;
+                for (int j = 0; j < r->clips[k].nmdr1; j++) o->modb1_out[mi++] = modb1_draw(&mds[j]);
+            }
+        }
     }
     snap_register(o);
     out_ensure();

@@ -575,66 +575,86 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* Pass 8: MODB type-1 rate resampling, proven by scaled correlation.
-     * boss_centipede/open_mouth: single pos-0 clip, type-1 MODB float 20.0
-     * on key 1 -> predicted rate 1 + 20 * (MAP range 2/100) = 1.4. The
-     * rendered audio at output frame i must match the direct decode at
-     * source frame 1.4*i (linear-interpolated), not at i. */
+    /* Pass 9b: MODB type-1 random-trigger rate (DLL slot 0 trigger +
+     * slot 6 interp + key-12/13 setter). boss_centipede/open_mouth:
+     * single pos-0 clip, type-1 MODB float 20.0 uc=0 on key 1 -> range
+     * [-10, +10], fraction uniform per Start, so rate = 1 + out*(2/100)
+     * is uniform in [0.8, 1.2] (MAP range 2, MAP-forward(0)=0). Each of
+     * 12 renders is fit by a correlation scan over candidate rates:
+     * every fit must correlate strongly, land in range, vary between
+     * starts, and average near 1. (Pass 8's constant 1.4 expectation
+     * was the steady-state misreading this replaces.) */
     {
         FMOD_STUDIO_EVENTDESCRIPTION *om = NULL;
         rc = 0;
         om = get_event("event:/animals/boss_centipede/open_mouth", &rc);
         CHECK(rc == 0 && om, "open_mouth rc=%d", rc);
-        if (om) {
-            FMOD_STUDIO_EVENTINSTANCE *oi = NULL;
-            API->Studio_EventDescription_CreateInstance(om, &oi);
-            API->Studio_EventInstance_Start(oi);
-            for (int w = 0; w < 3; w++) API->Studio_System_Update(SYS);
-            usleep(400000);
+        char apath[1024];
+        snprintf(apath, sizeof apath, "%s/animals.bank", BANKDIR);
+        char aerr[128] = {0};
+        Fsb5Bank *abank = fsb5_open(apath, aerr, sizeof aerr);
+        float *apcm = NULL;
+        unsigned aframes = 0;
+        int arc = abank ? fsb5_decode_all(abank, 0, 391, dll, &apcm, &aframes, aerr, sizeof aerr) : -1;
+        CHECK(abank && arc == 0 && apcm && aframes > 40000,
+              "decode open_mouth sample rc=%d frames=%u err=%s", arc, aframes, aerr);
+        if (om && apcm) {
             float *cap = malloc(sizeof(float) * 48000 * 2);
-            long done = 0;
-            while (done < 48000) {
-                int want = 48000 - done > 4096 ? 4096 : (int)(48000 - done);
-                fmod_native_render(cap + done * 2, want);
-                done += want;
-                API->Studio_System_Update(SYS);
-                usleep(20000);
-            }
-            /* direct decode of the clip sample (animals fsb0 sample 391) */
-            char apath[1024];
-            snprintf(apath, sizeof apath, "%s/animals.bank", BANKDIR);
-            char aerr[128] = {0};
-            Fsb5Bank *abank = fsb5_open(apath, aerr, sizeof aerr);
-            float *apcm = NULL;
-            unsigned aframes = 0;
-            int arc = -1;
-            if (abank) arc = fsb5_decode_all(abank, 0, 391, dll, &apcm, &aframes, aerr, sizeof aerr);
-            CHECK(abank && arc == 0 && apcm && aframes > 40000,
-                  "decode open_mouth sample rc=%d frames=%u err=%s", arc, aframes, aerr);
-            if (apcm) {
-                /* least-squares gain + correlation on [10000,12000) */
-                double sxy = 0, sxx = 0, syy = 0, sxy1 = 0, sxx1 = 0;
-                for (int i2 = 10000; i2 < 12000; i2++) {
-                    double rv = (cap[i2 * 2] + cap[i2 * 2 + 1]) * 0.5;
-                    double sp = 1.4 * i2;
-                    long b0 = (long)sp;
-                    double fr = sp - (double)b0;
-                    double ev = apcm[b0] * (1.0 - fr) + apcm[b0 + 1] * fr;
-                    double eu = apcm[i2];
-                    sxy += rv * ev; sxx += ev * ev; syy += rv * rv;
-                    sxy1 += rv * eu; sxx1 += eu * eu;
+            double rates[12];
+            int corr_ok = 0, nrates = 0;
+            for (int iter = 0; iter < 12; iter++) {
+                FMOD_STUDIO_EVENTINSTANCE *oi = NULL;
+                API->Studio_EventDescription_CreateInstance(om, &oi);
+                API->Studio_EventInstance_Start(oi);
+                for (int w = 0; w < 3; w++) API->Studio_System_Update(SYS);
+                usleep(400000);
+                memset(cap, 0, sizeof(float) * 48000 * 2);
+                long done = 0;
+                while (done < 48000) {
+                    int want = 48000 - done > 4096 ? 4096 : (int)(48000 - done);
+                    fmod_native_render(cap + done * 2, want);
+                    done += want;
+                    API->Studio_System_Update(SYS);
+                    usleep(20000);
                 }
-                double corr = (sxx > 0 && syy > 0) ? sxy / sqrt(sxx * syy) : 0;
-                double corr1 = (sxx1 > 0 && syy > 0) ? sxy1 / sqrt(sxx1 * syy) : 0;
-                printf("rate resample corr@1.4=%g corr@1.0=%g\n", corr, corr1);
-                CHECK(corr > 0.9 && corr > corr1 + 0.3,
-                      "rate scaled corr=%g unscaled=%g", corr, corr1);
-                free(apcm);
+                double best_corr = -2, best_rate = 0;
+                for (double cand = 0.74; cand <= 1.2601; cand += 0.01) {
+                    double sxy = 0, sxx = 0, syy = 0;
+                    for (int i2 = 10000; i2 < 12000; i2++) {
+                        long b0 = (long)(cand * i2);
+                        if (b0 + 1 >= (long)aframes) continue;
+                        double fr = cand * i2 - (double)b0;
+                        double rv = (cap[i2 * 2] + cap[i2 * 2 + 1]) * 0.5;
+                        double ev = apcm[b0] * (1.0 - fr) + apcm[b0 + 1] * fr;
+                        sxy += rv * ev, sxx += ev * ev, syy += rv * rv;
+                    }
+                    double corr = (sxx > 0 && syy > 0) ? sxy / sqrt(sxx * syy) : 0;
+                    if (corr > best_corr) best_corr = corr, best_rate = cand;
+                }
+                printf("modb1 draw iter=%d best_rate=%.2f corr=%g\n", iter, best_rate, best_corr);
+                rates[nrates++] = best_rate;
+                if (best_corr > 0.85) corr_ok++;
+                API->Studio_EventInstance_Release(oi);
             }
-            if (abank) fsb5_close(abank);
+            double mean = 0;
+            int distinct = 0;
+            for (int i = 0; i < nrates; i++) {
+                mean += rates[i];
+                int seen = 0;
+                for (int j = 0; j < i; j++) if (rates[j] == rates[i]) seen = 1;
+                distinct += !seen;
+            }
+            mean /= nrates ? nrates : 1;
+            int in_range = 1;
+            for (int i = 0; i < nrates; i++) if (rates[i] < 0.79 || rates[i] > 1.21) in_range = 0;
+            printf("modb1 draws: corr_ok=%d/%d distinct=%d mean=%g\n", corr_ok, nrates, distinct, mean);
+            CHECK(corr_ok >= 10, "modb1 rate fits corr_ok=%d/%d", corr_ok, nrates);
+            CHECK(in_range && distinct >= 3 && mean > 0.88 && mean < 1.12,
+                  "modb1 rates in [0.8,1.2] varied mean=%g distinct=%d", mean, distinct);
             free(cap);
-            API->Studio_EventInstance_Release(oi);
         }
+        free(apcm);
+        if (abank) fsb5_close(abank);
     }
 
     /* Pass 8: timeline pitch (key 4) smoke: potion_drink's glug sweep
