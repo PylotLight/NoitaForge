@@ -1290,7 +1290,7 @@ int gltrans_translate(const char *vert_src, const char *frag_src, char **msl_ver
         ir->n_samplers = nslot;
         ir->uses_position = 1;
         ir->off_proj = off_proj;
-        ir->off_mv = off_proj < 0 ? -1 : off_proj + 16;
+        ir->off_mv = off_proj < 0 ? -1 : off_proj + 64;  // bytes: float4x4 is 64B, offsetof(u_mv)=off_proj+64
         ir->blob_v = blob[0];
         ir->blob_f = blob[1];
     }

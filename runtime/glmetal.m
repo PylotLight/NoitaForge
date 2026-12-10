@@ -92,6 +92,68 @@ GLSYM(GLboolean, glIsSync, (GLsync))
 GLSYM(void, glDeleteSync, (GLsync))
 GLSYM(void, glGetIntegerv, (GLenum, GLint *))
 GLSYM(void, glGetBufferParameteriv, (GLenum, GLenum, GLint *))
+GLSYM(void, glScissor, (GLint, GLint, GLsizei, GLsizei))
+GLSYM(void, glGetBooleanv, (GLenum, GLboolean *))
+GLSYM(void, glGetFloatv, (GLenum, GLfloat *))
+GLSYM(void, glGetDoublev, (GLenum, GLdouble *))
+GLSYM(GLboolean, glIsEnabled, (GLenum))
+GLSYM(GLboolean, glIsTexture, (GLuint))
+GLSYM(GLboolean, glIsBuffer, (GLuint))
+GLSYM(GLboolean, glIsFramebuffer, (GLuint))
+GLSYM(GLboolean, glIsProgram, (GLuint))
+GLSYM(GLboolean, glIsShader, (GLuint))
+GLSYM(GLenum, glGetError, (void))
+GLSYM(void, glGetPointerv, (GLenum, void **))
+GLSYM(void, glPixelStorei, (GLenum, GLint))
+GLSYM(void, glPixelStoref, (GLenum, GLfloat))
+GLSYM(void, glColorMask, (GLboolean, GLboolean, GLboolean, GLboolean))
+GLSYM(void, glDepthFunc, (GLenum))
+GLSYM(void, glDepthMask, (GLboolean))
+GLSYM(void, glDepthRange, (GLclampd, GLclampd))
+GLSYM(void, glClearDepth, (GLclampd))
+GLSYM(void, glClearStencil, (GLint))
+GLSYM(void, glStencilFunc, (GLenum, GLint, GLuint))
+GLSYM(void, glStencilMask, (GLuint))
+GLSYM(void, glStencilOp, (GLenum, GLenum, GLenum))
+GLSYM(void, glAlphaFunc, (GLenum, GLclampf))
+GLSYM(void, glFrontFace, (GLenum))
+GLSYM(void, glCullFace, (GLenum))
+GLSYM(void, glPolygonMode, (GLenum, GLenum))
+GLSYM(void, glLineWidth, (GLfloat))
+GLSYM(void, glPointSize, (GLfloat))
+GLSYM(void, glHint, (GLenum, GLenum))
+GLSYM(void, glLogicOp, (GLenum))
+GLSYM(void, glShadeModel, (GLenum))
+GLSYM(void, glDrawBuffer, (GLenum))
+GLSYM(void, glReadBuffer, (GLenum))
+GLSYM(void, glFinish, (void))
+GLSYM(void, glFlush, (void))
+GLSYM(void, glReadPixels, (GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void *))
+GLSYM(void, glGetTexParameteriv, (GLenum, GLenum, GLint *))
+GLSYM(void, glGetTexParameterfv, (GLenum, GLenum, GLfloat *))
+GLSYM(void, glGetTexLevelParameteriv, (GLenum, GLint, GLenum, GLint *))
+GLSYM(void, glGetTexLevelParameterfv, (GLenum, GLint, GLenum, GLfloat *))
+GLSYM(void, glGetBufferSubData, (GLenum, GLintptr, GLsizeiptr, void *))
+GLSYM(void, glDrawElements, (GLenum, GLsizei, GLenum, const void *))
+GLSYM(void, glDeleteBuffers, (GLsizei, const GLuint *))
+GLSYM(void, glDeleteFramebuffers, (GLsizei, const GLuint *))
+GLSYM(void, glDeleteRenderbuffers, (GLsizei, const GLuint *))
+GLSYM(void, glGenRenderbuffers, (GLsizei, GLuint *))
+GLSYM(void, glBindRenderbuffer, (GLenum, GLuint))
+GLSYM(void, glRenderbufferStorage, (GLenum, GLenum, GLsizei, GLsizei))
+GLSYM(GLboolean, glIsRenderbuffer, (GLuint))
+GLSYM(void, glGetRenderbufferParameteriv, (GLenum, GLenum, GLint *))
+GLSYM(void, glFramebufferRenderbuffer, (GLenum, GLenum, GLenum, GLuint))
+GLSYM(void, glGenerateMipmap, (GLenum))
+GLSYM(void, glDeleteQueries, (GLsizei, const GLuint *))
+GLSYM(void, glGenQueries, (GLsizei, GLuint *))
+GLSYM(void, glBindAttribLocation, (GLuint, GLuint, const GLchar *))
+GLSYM(GLuint, glGenLists, (GLsizei))
+GLSYM(void, glDeleteLists, (GLuint, GLsizei))
+GLSYM(void, glBlendEquation, (GLenum))
+GLSYM(void, glBlendEquationSeparate, (GLenum, GLenum))
+GLSYM(void, glBlendColor, (GLclampf, GLclampf, GLclampf, GLclampf))
+GLSYM(void, glBufferSubData, (GLenum, GLintptr, GLsizeiptr, const void *))
 
 __attribute__((constructor)) static void glmetal_bind(void) {
     GGL = dlopen("/System/Library/Frameworks/OpenGL.framework/OpenGL", RTLD_NOW);
@@ -115,6 +177,21 @@ __attribute__((constructor)) static void glmetal_bind(void) {
     GLBIND(glMatrixMode) GLBIND(glLoadIdentity) GLBIND(glOrtho) GLBIND(glScalef) GLBIND(glGetString)
     GLBIND(glFenceSync) GLBIND(glClientWaitSync) GLBIND(glIsSync) GLBIND(glDeleteSync)
     GLBIND(glGetIntegerv) GLBIND(glGetBufferParameteriv)
+    GLBIND(glScissor) GLBIND(glGetBooleanv) GLBIND(glGetFloatv) GLBIND(glGetDoublev) GLBIND(glIsEnabled)
+    GLBIND(glIsTexture) GLBIND(glIsBuffer) GLBIND(glIsFramebuffer) GLBIND(glIsProgram) GLBIND(glIsShader)
+    GLBIND(glGetError) GLBIND(glGetPointerv) GLBIND(glPixelStorei) GLBIND(glPixelStoref) GLBIND(glColorMask)
+    GLBIND(glDepthFunc) GLBIND(glDepthMask) GLBIND(glDepthRange) GLBIND(glClearDepth) GLBIND(glClearStencil)
+    GLBIND(glStencilFunc) GLBIND(glStencilMask) GLBIND(glStencilOp) GLBIND(glAlphaFunc) GLBIND(glFrontFace)
+    GLBIND(glCullFace) GLBIND(glPolygonMode) GLBIND(glLineWidth) GLBIND(glPointSize) GLBIND(glHint)
+    GLBIND(glLogicOp) GLBIND(glShadeModel) GLBIND(glDrawBuffer) GLBIND(glReadBuffer) GLBIND(glFinish)
+    GLBIND(glFlush) GLBIND(glReadPixels) GLBIND(glGetTexParameteriv) GLBIND(glGetTexParameterfv)
+    GLBIND(glGetTexLevelParameteriv) GLBIND(glGetTexLevelParameterfv) GLBIND(glGetBufferSubData)
+    GLBIND(glDrawElements) GLBIND(glDeleteBuffers) GLBIND(glDeleteFramebuffers) GLBIND(glDeleteRenderbuffers)
+    GLBIND(glGenRenderbuffers) GLBIND(glBindRenderbuffer) GLBIND(glRenderbufferStorage) GLBIND(glIsRenderbuffer)
+    GLBIND(glGetRenderbufferParameteriv) GLBIND(glFramebufferRenderbuffer) GLBIND(glGenerateMipmap)
+    GLBIND(glDeleteQueries) GLBIND(glGenQueries) GLBIND(glBindAttribLocation) GLBIND(glGenLists)
+    GLBIND(glDeleteLists) GLBIND(glBlendEquation) GLBIND(glBlendEquationSeparate) GLBIND(glBlendColor)
+    GLBIND(glBufferSubData)
 }
 
 // ---- objects ------------------------------------------------------------------
@@ -192,6 +269,17 @@ typedef struct {
     int on;
 } Arr;
 
+// H3 fix: staging arena ring. One large buffer per slot; a frame suballocates at an advancing
+// cursor and never wraps, so no draw's staging is rewritten until its slot is reused — which
+// fences on the previous CB recorded for that slot having completed (see arena_begin_frame).
+enum { ARENA_SLOTS = 3, ARENA_BYTES = 4 * 1024 * 1024 };
+typedef struct {
+    id<MTLBuffer> buf;
+    id<MTLCommandBuffer> cb;  // last CB that read this slot; waited on before reuse
+    NSUInteger used;
+    NSMutableArray *extra;  // dedicated oversized allocations for the slot's frame
+} ArenaSlot;
+
 typedef struct {
     id<MTLDevice> dev;
     id<MTLCommandQueue> queue;
@@ -199,8 +287,8 @@ typedef struct {
     NSView *view;
     id<MTLTexture> dummy;
     id<MTLFunction> ff_v, ff_f;
-    id<MTLBuffer> stage, idx;
-    GLsizei stage_cap, idx_cap;
+    ArenaSlot arena[ARENA_SLOTS];
+    int arena_cur, arena_active;
     id<MTLCommandBuffer> cb;
     id<MTLRenderCommandEncoder> enc;
     id<CAMetalDrawable> drawable;
@@ -212,18 +300,36 @@ typedef struct {
     Arr vao, ca;
     int blend_on, tex2d_on;
     GLenum sf, df, sb, db;
+    GLenum eq_rgb, eq_alpha;  // glBlendEquation state
+    GLfloat bcol[4];          // glBlendColor constant
     GLfloat clr[4];
     GLint vp[4];
+    GLint sc[4];  // GL_SCISSOR_BOX (origin bottom-left, window coords)
+    int sc_on;
     int attrib_stack[64], attrib_sp;
+    int attrib_sc[80], attrib_sc_sp;  // per GL_SCISSOR_BIT push: x,y,w,h,on
+    GLuint attrib_mask[16];
+    int attrib_nmask;
     float mv[16], proj[16];
     int matrix_mode;
-    int cleared, frame_draws;
+    int frame_draws;
+    // Target-aware pending clears (replaces the old single global ST.cleared flag):
+    // keyed by bound FBO id (0 = default framebuffer, incl. GLRT dbg_rt redirection),
+    // colour snapshotted at glClear time. Depth/stencil bits are not recorded: no pass or
+    // PSO in this backend has depth/stencil attachments, so those clears remain no-ops.
+    struct {
+        GLuint fbo;
+        int pending;
+        GLfloat c[4];
+    } pclr[32];
+    int npclr;
     GLuint next_id;
 } State;
 static State ST;
 static id<MTLTexture> gl_dbg_rt;
 static int gl_dbg_noblend;
 long gl_dbg_ndraw, gl_dbg_npso;
+long gl_probe_fbo_draws;  // EMBER-POSTCHAIN probe: FBO-target draw counter for dump triggering
 static int gl_dbg_err;
 static GLuint new_id(void) { return ++ST.next_id; }
 
@@ -312,7 +418,19 @@ static MTLBlendFactor blend_factor(GLenum f) {
     case GL_DST_ALPHA: return MTLBlendFactorDestinationAlpha;
     case GL_ONE_MINUS_DST_COLOR: return MTLBlendFactorOneMinusDestinationColor;
     case GL_ONE_MINUS_DST_ALPHA: return MTLBlendFactorOneMinusDestinationAlpha;
+    case GL_CONSTANT_COLOR: return MTLBlendFactorBlendColor;
+    case GL_ONE_MINUS_CONSTANT_COLOR: return MTLBlendFactorOneMinusBlendColor;
     default: return MTLBlendFactorZero;
+    }
+}
+
+static MTLBlendOperation eq_op(GLenum e) {
+    switch (e) {
+    case GL_FUNC_SUBTRACT: return MTLBlendOperationSubtract;
+    case GL_FUNC_REVERSE_SUBTRACT: return MTLBlendOperationReverseSubtract;
+    case GL_MIN: return MTLBlendOperationMin;
+    case GL_MAX: return MTLBlendOperationMax;
+    default: return MTLBlendOperationAdd;  // GL_FUNC_ADD and anything unmodelled
     }
 }
 
@@ -323,6 +441,9 @@ static id<MTLRenderPipelineState> pso_for(Prog *p, MTLPixelFormat fmt) {
     GLuint key = 1;
     key = key * 31 + (p ? p->id : 0);
     key = key * 31 + (ST.blend_on ? 1 : 0) * 7 + ST.sf * 3 + ST.df * 5 + ST.sb * 11 + ST.db * 13;
+    key = key * 31 + ST.eq_rgb * 17 + ST.eq_alpha * 19 +
+          (GLuint)(ST.bcol[0] * 255.0f + 0.5f) * 3 + (GLuint)(ST.bcol[1] * 255.0f + 0.5f) * 5 +
+          (GLuint)(ST.bcol[2] * 255.0f + 0.5f) * 7 + (GLuint)(ST.bcol[3] * 255.0f + 0.5f) * 11;
     key = key * 31 + fmt;
     Pso *cache = p ? p->psos : FFPSO;
     int *n = p ? &p->npso : &NFFPSO;
@@ -335,8 +456,8 @@ static id<MTLRenderPipelineState> pso_for(Prog *p, MTLPixelFormat fmt) {
     d.colorAttachments[0].pixelFormat = fmt;
     if (ST.blend_on && !gl_dbg_noblend) {
         d.colorAttachments[0].blendingEnabled = YES;
-        d.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
-        d.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
+        d.colorAttachments[0].rgbBlendOperation = eq_op(ST.eq_rgb);
+        d.colorAttachments[0].alphaBlendOperation = eq_op(ST.eq_alpha);
         d.colorAttachments[0].sourceRGBBlendFactor = blend_factor(ST.sf);
         d.colorAttachments[0].destinationRGBBlendFactor = blend_factor(ST.df);
         d.colorAttachments[0].sourceAlphaBlendFactor = blend_factor(ST.sb);
@@ -401,7 +522,23 @@ static void read_attr(const Arr *a, GLuint buf, GLsizei i, float *d4) {
     }
 }
 
-static void begin_pass(id<MTLTexture> target, int clear) {
+static int pclr_pending(GLuint fbo) {  // peek without consuming
+    for (int i = 0; i < ST.npclr; i++)
+        if (ST.pclr[i].fbo == fbo) return ST.pclr[i].pending;
+    return 0;
+}
+
+static int pclr_take(GLuint fbo, GLfloat c[4]) {  // consume pending clear for exactly this target
+    for (int i = 0; i < ST.npclr; i++)
+        if (ST.pclr[i].fbo == fbo && ST.pclr[i].pending) {
+            ST.pclr[i].pending = 0;
+            memcpy(c, ST.pclr[i].c, sizeof ST.pclr[i].c);
+            return 1;
+        }
+    return 0;
+}
+
+static void begin_pass(id<MTLTexture> target) {
     if (ST.enc) [ST.enc endEncoding], ST.enc = nil;
     if (!ST.cb) {
         ST.cb = [ST.queue commandBuffer];
@@ -410,17 +547,26 @@ static void begin_pass(id<MTLTexture> target, int clear) {
     MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
     pd.colorAttachments[0].texture = target ? target : ST.drawable.texture;
     if (gl_dbg_rt && !target) pd.colorAttachments[0].texture = gl_dbg_rt;
+    // Target-aware clear: consume only a pending clear recorded for THIS target (bound FBO id;
+    // 0 = drawable/dbg_rt). Colour is the snapshot taken at glClear time, not current ST.clr.
+    GLfloat snap[4] = {0};
+    int clear = pclr_take(target ? ST.cur_fbo : 0, snap);
     pd.colorAttachments[0].loadAction = clear ? MTLLoadActionClear : MTLLoadActionLoad;
     pd.colorAttachments[0].storeAction = MTLStoreActionStore;
     if (clear) {
         extern int gl_dbg_clr[4];
         MTLClearColor cc = gl_dbg_clr[0] >= 0
                                ? MTLClearColorMake(gl_dbg_clr[0], gl_dbg_clr[1], gl_dbg_clr[2], gl_dbg_clr[3])
-                               : MTLClearColorMake(ST.clr[0], ST.clr[1], ST.clr[2], ST.clr[3]);
+                               : MTLClearColorMake(snap[0], snap[1], snap[2], snap[3]);
         pd.colorAttachments[0].clearColor = cc;
+        static int cpn;  // EMBER-POSTCHAIN probe: which target actually consumed each clear
+        if (GLTRACE && (cpn++ % 37) == 0)
+            fprintf(stderr, "glmetal: clearpass fbo=%u tex=%lux%lu color=%.3f,%.3f,%.3f,%.3f\n", ST.cur_fbo,
+                    (unsigned long)pd.colorAttachments[0].texture.width,
+                    (unsigned long)pd.colorAttachments[0].texture.height, cc.red, cc.green, cc.blue, cc.alpha);
     }
     ST.enc = [ST.cb renderCommandEncoderWithDescriptor:pd];
-    ST.cleared = 0, ST.frame_draws++;
+    ST.frame_draws++;
     static int bp;
     if (GLTRACE && bp++ < 40) TRACE("begin_pass target=%p clear=%d", target, clear);
 }
@@ -446,6 +592,58 @@ static void set_viewport(void) {
     float sx = ST.vp[2] > 0 ? (float)w / ST.vp[2] : 1, sy = ST.vp[3] > 0 ? (float)h / ST.vp[3] : 1;
     MTLViewport v = {ST.vp[0] * sx, h - (ST.vp[1] + ST.vp[3]) * sy, ST.vp[2] * sx, ST.vp[3] * sy, 0, 1};
     [ST.enc setViewport:v];
+    // GL_SCISSOR_TEST: GL rect is window coords (origin bottom-left); scale like the viewport
+    // (sx/sy against current vp), convert Y to Metal top-origin, clamp to the target.
+    MTLScissorRect sr;
+    if (!ST.sc_on) {
+        sr = (MTLScissorRect){0, 0, (NSUInteger)w, (NSUInteger)h};
+    } else {
+        double x0 = ST.sc[0] * sx, x1 = (ST.sc[0] + ST.sc[2]) * sx;
+        double y0 = h - (ST.sc[1] + ST.sc[3]) * sy, y1 = h - ST.sc[1] * sy;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > w) x1 = w;
+        if (y1 > h) y1 = h;
+        if (x1 < x0) x1 = x0;
+        if (y1 < y0) y1 = y0;
+        sr = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};
+    }
+    [ST.enc setScissorRect:sr];
+}
+
+// H3 fix helpers. Invariant: a slot's staging memory is only reset (used=0, extras dropped)
+// after the CB recorded for that slot has completed. Slots rotate once per frame (ST.cb==nil
+// marks the first draw of a frame, since begin_pass creates the CB and present nils it), so
+// with 3 slots a frame's arena cannot be rewritten until its CB is at least 2 frames done —
+// and arena_begin_frame waits on that CB explicitly, so even a lagging GPU cannot be overrun.
+static void arena_begin_frame(void) {
+    if (ST.cb) return;  // mid-frame: keep suballocating from the current slot
+    ST.arena_cur = (ST.arena_cur + 1) % ARENA_SLOTS;
+    ArenaSlot *s = &ST.arena[ST.arena_cur];
+    if (s->cb) {
+        [s->cb waitUntilCompleted];
+        s->cb = nil;
+    }
+    s->used = 0;
+    [s->extra removeAllObjects];
+    ST.arena_active = 1;
+}
+
+static id<MTLBuffer> arena_alloc(NSUInteger bytes, NSUInteger *off_out) {
+    ArenaSlot *s = &ST.arena[ST.arena_cur];
+    if (!s->buf) s->buf = [ST.dev newBufferWithLength:ARENA_BYTES options:MTLResourceStorageModeShared];
+    NSUInteger aligned = (bytes + 255) & ~(NSUInteger)255;  // 256B: safe vertex-buffer offset alignment
+    if (s->buf && s->used + aligned <= ARENA_BYTES) {
+        *off_out = s->used;
+        s->used += aligned;
+        return s->buf;
+    }
+    // oversized for (the rest of) this frame: dedicated buffer, retained until the slot's CB completes
+    id<MTLBuffer> b = [ST.dev newBufferWithLength:bytes ? bytes : 1 options:MTLResourceStorageModeShared];
+    if (!s->extra) s->extra = [[NSMutableArray alloc] init];
+    [s->extra addObject:b];
+    *off_out = 0;
+    return b;
 }
 
 static void draw_prims(GLenum mode, GLint first, GLsizei count) {
@@ -455,11 +653,10 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
     id<MTLRenderPipelineState> pso = pso_for(p, ft ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm);
     if (!pso) return;
     GLsizei need = count * 16;
-    if (ST.stage_cap < need) {
-        ST.stage = [ST.dev newBufferWithLength:need * sizeof(float) options:MTLResourceStorageModeShared];
-        ST.stage_cap = need;
-    }
-    float *st = ST.stage.contents;
+    arena_begin_frame();  // H3: first draw of a frame selects+fences an arena slot; later draws suballocate
+    NSUInteger voff = 0;
+    id<MTLBuffer> vbuf = arena_alloc((NSUInteger)need * sizeof(float), &voff);
+    float *st = (float *)((char *)vbuf.contents + voff);
     for (GLsizei i = 0; i < count; i++) {
         float *d = st + (size_t)i * 16;
         read_attr(&ST.vao, ST.arr_buf, first + i, d);
@@ -468,7 +665,7 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         read_attr(&ST.tc[1], ST.arr_buf, first + i, d + 12);
     }
     static int dn;
-    if (GLTRACE && dn++ < 24) {
+    if (GLTRACE && (dn++ % 499) == 0) {  // EMBER-FIX probe: sampled trace (was first-24-ever, expires long before menu)
         float v[4] = {st[0], st[1], st[2], st[3]};
         float clip[4] = {0};
         for (int r = 0; r < 4; r++)
@@ -489,13 +686,17 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         for (int r = 0; r < 4; r++)
             cp[r] = ST.proj[0 * 4 + r] * mvv[0] + ST.proj[1 * 4 + r] * mvv[1] + ST.proj[2 * 4 + r] * mvv[2] +
                     ST.proj[3 * 4 + r] * mvv[3];
-        TRACE("draw v0=(%.1f %.1f) prog=%u mode=%#x n=%d fbo=%d ndc=(%.2f %.2f %.2f) w=%.2f", st[0], st[1],
-              ST.cur_prog, mode, count, ft != 0, cp[0] / (cp[3] ? cp[3] : 1), cp[1] / (cp[3] ? cp[3] : 1),
-              cp[2] / (cp[3] ? cp[3] : 1), cp[3]);
+        TRACE("draw v0=(%.1f %.1f) v1=(%.1f %.1f) v2=(%.1f %.1f) prog=%u mode=%#x first=%d n=%d fbo=%d vp=%d,%d,%d,%d arr=%u "
+              "ndc=(%.2f %.2f %.2f) w=%.2f",
+              st[0], st[1], count > 1 ? st[16] : 0, count > 1 ? st[17] : 0, count > 2 ? st[32] : 0,
+              count > 2 ? st[33] : 0, ST.cur_prog, mode, first, count, (int)ST.cur_fbo, ST.vp[0], ST.vp[1], ST.vp[2],
+              ST.vp[3], ST.arr_buf, cp[0] / (cp[3] ? cp[3] : 1), cp[1] / (cp[3] ? cp[3] : 1),
+              cp[2] / (cp[3] ? cp[3] : 1), cp[3]);  // EMBER-FIX probe: vp/first/v1v2 fields added
     }
-    begin_pass(ft ? ft->t : nil, ST.cleared);
+    begin_pass(ft ? ft->t : nil);
     [ST.enc setRenderPipelineState:pso];
-    [ST.enc setVertexBuffer:ST.stage offset:0 atIndex:0];
+    [ST.enc setBlendColorRed:ST.bcol[0] green:ST.bcol[1] blue:ST.bcol[2] alpha:ST.bcol[3]];  // glBlendColor constant
+    [ST.enc setVertexBuffer:vbuf offset:voff atIndex:0];  // H3: arena suballocation (offset = cursor)
     // uniform blobs laid out by the translator's IR offsets
     GLsizei vsz = p ? p->ir.blob_v : 128;
     float vb[1024] = {0};
@@ -507,11 +708,12 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         }
         memcpy((char *)vb + p->ir.off_proj, ST.proj, 64);
         memcpy((char *)vb + p->ir.off_mv, ST.mv, 64);
-        for (int c = 0; c < 4; c++)  // Metal y is down, GL y is up
-            *(float *)((char *)vb + p->ir.off_proj + c * 16 + 4) *= -1;
+        // (No proj row-1 flip: set_viewport's Y conversion + Metal's viewport transform already
+        // map GL NDC y-up onto the framebuffer; flipping here double-flipped translated draws
+        // vertically vs the FF path — verified by the ember-flip acceptance probe.)
     } else {
         memcpy(vb, ST.proj, 64);
-        memcpy(vb + 16, ST.mv, 64);
+        memcpy(vb + 16, ST.mv, 64);  // vb is float*: +16 floats = 64 bytes = offsetof(u_mv). Correct as-is (unlike the IR byte-offset H1 above).
     }
     [ST.enc setVertexBytes:vb length:vsz atIndex:1];
     set_viewport();
@@ -524,6 +726,18 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
             memcpy((char *)fb + u->off[1], p->uval[u->loc], vec_bytes(u->type));
         }
         [ST.enc setFragmentBytes:fb length:fsz atIndex:1];
+        if (GLTRACE && p->id == 204) {  // EMBER-POSTCHAIN probe: prog204 uniform values + blob slots
+            static int u204;
+            if ((u204++ % 997) == 0)
+                for (int i = 0; i < p->ir.n_uniforms; i++) {
+                    GlUniform *uu = &p->ir.uniforms[i];
+                    if (uu->off[1] < 0) continue;
+                    fprintf(stderr, "glmetal: prog204 uni %s ty=%d loc=%d off=%d uval=%.4f,%.4f,%.4f,%.4f blob=%.4f,%.4f,%.4f,%.4f\n",
+                            uu->name, uu->type, uu->loc, uu->off[1], p->uval[uu->loc][0], p->uval[uu->loc][1],
+                            p->uval[uu->loc][2], p->uval[uu->loc][3], fb[uu->off[1] / 4], fb[uu->off[1] / 4 + 1],
+                            fb[uu->off[1] / 4 + 2], fb[uu->off[1] / 4 + 3]);
+                }
+        }
         for (int i = 0; i < p->ir.n_uniforms; i++) {
             GlUniform *u = &p->ir.uniforms[i];
             if (u->type != TY_SAMP) continue;
@@ -541,6 +755,23 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
                           p->uval[uu->loc][0], p->uval[uu->loc][1]);
                 }
             }
+            {  // EMBER-POSTCHAIN probe: composite sampler bindings (any bind of an FBO texture, plus sampled others)
+                static int psn;
+                GLuint btex = ST.tex_bind[p->usamp[u->loc]];
+                int isfbo = 0;
+                if (btex)
+                    for (int i = 0; i < TSLOTS; i++)
+                        if (TB.fbo[i].id && TB.fbo[i].tex == btex) { isfbo = TB.fbo[i].id; break; }
+                int wantprog = (p->id == 204 || p->id == 180 || p->id == 192 || p->id == 156 || p->id == 60);
+                if (GLTRACE && ((isfbo && (psn++ % 97) == 0) || (wantprog && (psn++ % 97) == 0) || (!ft && (psn++ % 997) == 0)))
+                    fprintf(stderr,
+                            "glmetal: postsamp prog=%u slot=%d unit=%d texid=%u fbo=%d rec=%dx%d actual=%lux%lu "
+                            "uval=%.4f,%.4f,%.4f,%.4f\n",
+                            p->id, u->slot, p->usamp[u->loc], btex, isfbo, t ? t->w : 0,
+                            t ? t->h : 0, t && t->t ? (unsigned long)t->t.width : 0UL,
+                            t && t->t ? (unsigned long)t->t.height : 0UL, p->uval[u->loc][0], p->uval[u->loc][1],
+                            p->uval[u->loc][2], p->uval[u->loc][3]);
+            }
             [ST.enc setFragmentTexture:t ? t->t : ST.dummy atIndex:u->slot];
             [ST.enc setFragmentSamplerState:
                        sampler_of(ST.minf[p->usamp[u->loc]], ST.magf[p->usamp[u->loc]],
@@ -549,31 +780,54 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         }
     } else {
         Tex *t = tex_of(ST.tex_bind[0]);
+        {  // EMBER-POSTCHAIN probe: FF path always samples unit 0 — log when active unit differs or unit0 is an FBO tex
+            static int ffn;
+            int isfbo = 0;
+            if (ST.tex_bind[0])
+                for (int i = 0; i < TSLOTS; i++)
+                    if (TB.fbo[i].id && TB.fbo[i].tex == ST.tex_bind[0]) { isfbo = TB.fbo[i].id; break; }
+            if (GLTRACE && (isfbo || ST.tex_bind[ST.cur_bind] != ST.tex_bind[0]) && (ffn++ % 97) == 0)
+                fprintf(stderr, "glmetal: ffsamp cur_bind=%d unit0tex=%u unitcurtex=%u fbo0=%d target_fbo=%u\n",
+                        ST.cur_bind, ST.tex_bind[0], ST.tex_bind[ST.cur_bind], isfbo, ST.cur_fbo);
+        }
         [ST.enc setFragmentTexture:t ? t->t : ST.dummy atIndex:0];
         [ST.enc setFragmentSamplerState:sampler_of(ST.minf[0], ST.magf[0], ST.ws[0], ST.wt[0]) atIndex:0];
     }
     {
         extern long gl_dbg_ndraw, gl_dbg_npso;
         gl_dbg_ndraw++;
+        if (ft) gl_probe_fbo_draws++;  // EMBER-POSTCHAIN probe counter
     }
+    // staging above is compacted (slot i holds source vertex first+i), so all starts/indices are 0-based
     switch (mode) {
     case GL_TRIANGLES:
-        [ST.enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first vertexCount:count];
+        [ST.enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:count];
         break;
     case GL_TRIANGLE_STRIP:
-        [ST.enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:first vertexCount:count];
+        [ST.enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:count];
         break;
+    case GL_QUADS: {  // per-quad triangulation: (4k,4k+1,4k+2)(4k,4k+2,4k+3)
+        if (count < 4) break;
+        GLsizei in = (count / 4) * 6;
+        NSUInteger ioff = 0;
+        id<MTLBuffer> ibuf = arena_alloc((NSUInteger)in * sizeof(uint32_t), &ioff);  // H3: arena indices, offset below
+        uint32_t *ix = (uint32_t *)((char *)ibuf.contents + ioff);
+        for (GLsizei k = 0; k < count / 4; k++)
+            ix[k * 6] = 4 * k, ix[k * 6 + 1] = 4 * k + 1, ix[k * 6 + 2] = 4 * k + 2, ix[k * 6 + 3] = 4 * k,
+            ix[k * 6 + 4] = 4 * k + 2, ix[k * 6 + 5] = 4 * k + 3;
+        [ST.enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:in indexType:MTLIndexTypeUInt32
+                          indexBuffer:ibuf indexBufferOffset:ioff];
+        break;
+    }
     default:  // GL_TRIANGLE_FAN: Metal has no fan; emit the triangle list
         if (count < 3) break;
         GLsizei in = (count - 2) * 3;
-        if (ST.idx_cap < in) {
-            ST.idx = [ST.dev newBufferWithLength:in * sizeof(uint32_t) options:MTLResourceStorageModeShared];
-            ST.idx_cap = in;
-        }
-        uint32_t *ix = ST.idx.contents;
-        for (GLsizei i = 0; i < count - 2; i++) ix[i * 3] = first, ix[i * 3 + 1] = first + i + 1, ix[i * 3 + 2] = first + i + 2;
+        NSUInteger ioff = 0;
+        id<MTLBuffer> ibuf = arena_alloc((NSUInteger)in * sizeof(uint32_t), &ioff);  // H3: arena indices, offset below
+        uint32_t *ix = (uint32_t *)((char *)ibuf.contents + ioff);
+        for (GLsizei i = 0; i < count - 2; i++) ix[i * 3] = 0, ix[i * 3 + 1] = i + 1, ix[i * 3 + 2] = i + 2;
         [ST.enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:in indexType:MTLIndexTypeUInt32
-                          indexBuffer:ST.idx indexBufferOffset:0];
+                          indexBuffer:ibuf indexBufferOffset:ioff];
         break;
     }
 }
@@ -588,22 +842,22 @@ static void draw_elements(GLenum mode, GLsizei count, GLenum type, const void *i
         Buf *b = buf_of(ST.elem_buf ? ST.elem_buf : ST.arr_buf);
         if (b) ix = (const uint8_t *)b->b.contents + (uintptr_t)indices;
     }
-    if (ST.idx_cap < count) {
-        ST.idx = [ST.dev newBufferWithLength:count * sizeof(uint32_t) options:MTLResourceStorageModeShared];
-        ST.idx_cap = count;
-    }
-    uint32_t *dst = ST.idx.contents;
+    arena_begin_frame();  // H3: same arena lifetime for element indices (vertex staging here remains a known latent gap)
+    NSUInteger ioff = 0;
+    id<MTLBuffer> ibuf = arena_alloc((NSUInteger)count * sizeof(uint32_t), &ioff);
+    uint32_t *dst = (uint32_t *)((char *)ibuf.contents + ioff);
     for (GLsizei i = 0; i < count; i++) dst[i] = type == GL_UNSIGNED_SHORT ? ((const uint16_t *)ix)[i] : ((const uint32_t *)ix)[i];
     (void)isz;
     Prog *p = prog_of(ST.cur_prog);
     Tex *ft = cur_target();
     id<MTLRenderPipelineState> pso = pso_for(p, ft ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm);
     if (!pso) return;
-    begin_pass(ft ? ft->t : nil, ST.cleared);
+    begin_pass(ft ? ft->t : nil);
     [ST.enc setRenderPipelineState:pso];
+    [ST.enc setBlendColorRed:ST.bcol[0] green:ST.bcol[1] blue:ST.bcol[2] alpha:ST.bcol[3]];  // glBlendColor constant
     set_viewport();
     [ST.enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32
-                      indexBuffer:ST.idx indexBufferOffset:0];
+                      indexBuffer:ibuf indexBufferOffset:ioff];
 }
 
 // ---- context ---------------------------------------------------------------------------
@@ -644,8 +898,10 @@ int gl_metal_init(void) {
     ST.ff_v = v, ST.ff_f = f;
     for (int i = 0; i < MAXUNITS; i++) ST.minf[i] = ST.magf[i] = GL_NEAREST, ST.ws[i] = ST.wt[i] = GL_CLAMP_TO_EDGE;
     ST.sf = GL_ONE, ST.df = GL_ZERO, ST.sb = GL_ONE, ST.db = GL_ZERO;
+    ST.eq_rgb = ST.eq_alpha = GL_FUNC_ADD;  // bcol zero-initialised (static ST)
     ST.clr[0] = ST.clr[1] = ST.clr[2] = 0, ST.clr[3] = 1;
     ST.vp[2] = ST.vp[3] = 0;
+    ST.sc[2] = 1280, ST.sc[3] = 720;  // GL default scissor box; unused while sc_on=0
     for (int c = 0; c < 4; c++) {
         ST.mv[c * 4 + c] = 1, ST.proj[c * 4 + c] = 1;
     }
@@ -690,11 +946,59 @@ void gl_metal_present(void) {
         NSRect b = [ST.view bounds];
         if (!NSEqualRects([ST.layer frame], b)) [ST.layer setFrame:b];
     }
-    if (!ST.frame_draws && !ST.cleared) return;
+    if (!ST.frame_draws && !pclr_pending(0)) return;  // nothing drawn and no drawable clear pending (FBO pendings persist)
     if (!ST.layer) return;
-    if (!ST.cb) begin_pass(nil, 1);
+    if (!ST.cb) begin_pass(nil);  // clear-only flush: consumes pending clear for fbo 0 if present
     if (ST.enc) [ST.enc endEncoding];
     [ST.cb commit];
+    if (ST.arena_active) {  // H3: this CB now owns the current slot's staging; fence its reuse on completion
+        ST.arena[ST.arena_cur].cb = ST.cb;
+        ST.arena_active = 0;
+    }
+    {  // EMBER-POSTCHAIN probe: dump FBO attachment textures when NOITAFORGE_FBODUMP=<dir> is set
+        static const char *ddir;
+        static int dcount;
+        if (!ddir) ddir = getenv("NOITAFORGE_FBODUMP");
+        if (ddir && gl_probe_fbo_draws >= 2000 && dcount < 12) {
+            gl_probe_fbo_draws = 0;
+            [ST.cb waitUntilCompleted];
+            for (int i = 0; i < TSLOTS; i++) {
+                Fbo *f = &TB.fbo[i];
+                if (!f->id || !f->tex) continue;
+                Tex *t = tex_of(f->tex);
+                if (!t || !t->t) continue;
+                NSUInteger tw = t->t.width, th = t->t.height;
+                if (!tw || !th || tw > 2048 || th > 2048) continue;
+                uint8_t *buf = malloc(tw * th * 4);
+                if (!buf) continue;
+                [t->t getBytes:buf bytesPerRow:tw * 4 fromRegion:MTLRegionMake2D(0, 0, tw, th) mipmapLevel:0];
+                double mean = 0;
+                long nz = 0, tot = 0;
+                for (NSUInteger k = 0; k < tw * th; k += 16) {
+                    mean += buf[k * 4];
+                    if (buf[k * 4] || buf[k * 4 + 1] || buf[k * 4 + 2]) nz++;
+                    tot++;
+                }
+                char path[1024];
+                snprintf(path, sizeof path, "%s/fbo%u_tex%u_d%d.ppm", ddir, f->id, f->tex, dcount);
+                FILE *pf = fopen(path, "wb");
+                if (pf) {
+                    fprintf(pf, "P6\n%lu %lu\n255\n", (unsigned long)tw, (unsigned long)th);
+                    for (NSUInteger k = 0; k < tw * th; k++) {
+                        uint8_t rgb[3] = {buf[k * 4], buf[k * 4 + 1], buf[k * 4 + 2]};
+                        fwrite(rgb, 1, 3, pf);
+                    }
+                    fclose(pf);
+                }
+                fprintf(stderr,
+                        "glmetal: fbodump d%d fbo=%u tex=%u rec=%dx%d actual=%lux%lu meanR=%.1f nzfrac=%.3f\n",
+                        dcount, f->id, f->tex, t->w, t->h, (unsigned long)tw, (unsigned long)th, tot ? mean / tot : 0,
+                        tot ? (double)nz / tot : 0);
+                free(buf);
+            }
+            dcount++;
+        }
+    }
     if (gl_dbg_err) {
         [ST.cb waitUntilCompleted];
         if (ST.cb.error) fprintf(stderr, "glmetal: cb error: %s\n", [[ST.cb.error localizedDescription] UTF8String]);
@@ -703,7 +1007,10 @@ void gl_metal_present(void) {
         static int rn;
         static uint8_t *rbuf;
         int rr = rn++;
-        if (rr >= 100 && rr < 130) {
+        static double rt0;  // EMBER-FIX probe: menu-time readback window (was presents 100-129, ~1-2s in)
+        if (!rt0) rt0 = CACurrentMediaTime();
+        double rel = CACurrentMediaTime() - rt0;
+        if (rel >= 85.0 && rel < 115.0 && (rr % 20) == 0) {
             [ST.cb waitUntilCompleted];
             if (!rbuf) rbuf = malloc(1280 * 720 * 4);
             [gl_dbg_rt getBytes:rbuf bytesPerRow:1280 * 4 fromRegion:MTLRegionMake2D(0, 0, 1280, 720)
@@ -764,8 +1071,14 @@ void gl_metal_present(void) {
         [ST.drawable present];
     }
     ST.cb = nil, ST.enc = nil, ST.drawable = nil;
-    ST.frame_draws = 0, ST.cleared = 0;
+    ST.frame_draws = 0;
 }
+
+// Generator-guard probe (engine/genGl.swift): address of the symbol inside OpenGL.framework.
+// Each generated thunk compares its own linked &name against this: glmetal's strong definition
+// (if any) wins at link time and differs; otherwise &name binds libGL and equals this. (RTLD_DEFAULT
+// cannot be used: this executable's symbols are not in the dynamic symbol table.)
+void *gl_host_fn(const char *name) { return GGL ? dlsym(GGL, name) : NULL; }
 
 int gl_metal_current(void) {
     static int p;
@@ -806,8 +1119,10 @@ static void tex_upload(Tex *t, GLsizei w, GLsizei h, const uint8_t *px, GLint xo
     uint8_t *flip = malloc((size_t)w * h * 4);
     if (!flip) return;
     if (px) {
-        for (int y = 0; y < h; y++)  // GL row 0 is v=0 (bottom); Metal row 0 is the top
-            memcpy(flip + (size_t)(h - 1 - y) * w * 4, px + (size_t)y * w * 4, (size_t)w * 4);
+        // No row flip (ember-texflip A/B): shaders pass GL UVs unchanged to Metal samplers, where
+        // v=1 is the last memory row — so memory row 0 must hold GL data row 0. Flipping here made
+        // sampled content upside-down within correctly placed quads (logo/buttons/text).
+        memcpy(flip, px, (size_t)w * h * 4);
     } else {
         memset(flip, 0, (size_t)w * h * 4);
     }
@@ -842,7 +1157,25 @@ static const uint8_t *pixel_ptr(const void *px, GLuint pbo) {
 // ---- GL wrappers: metal path, then GL-mode forwarding ---------------------------------------
 void glClear(GLbitfield m) {
     if (gl_backend_metal) {
-        if (m & GL_COLOR_BUFFER_BIT) ST.cleared = 1;
+        if (m & GL_COLOR_BUFFER_BIT) {  // record pending clear for the CURRENTLY bound target, colour snapshotted now
+            int slot = -1;
+            for (int i = 0; i < ST.npclr; i++)
+                if (ST.pclr[i].fbo == ST.cur_fbo) slot = i;
+            if (slot < 0 && ST.npclr < 32) {
+                slot = ST.npclr++;
+                ST.pclr[slot].fbo = ST.cur_fbo;
+            }
+            if (slot >= 0) {
+                ST.pclr[slot].pending = 1;
+                memcpy(ST.pclr[slot].c, ST.clr, sizeof ST.pclr[slot].c);
+            }
+        }
+        {  // EMBER-POSTCHAIN probe: intended clear target (bound FBO at glClear time)
+            static int cln;
+            if (GLTRACE && (cln++ % 37) == 0)
+                fprintf(stderr, "glmetal: glClear mask=%x cur_fbo=%u clr=%.3f,%.3f,%.3f,%.3f\n", m, ST.cur_fbo,
+                        ST.clr[0], ST.clr[1], ST.clr[2], ST.clr[3]);
+        }
         return;
     }
     p_glClear(m);
@@ -858,6 +1191,7 @@ void glEnable(GLenum c) {
     if (gl_backend_metal) {
         if (c == GL_BLEND) ST.blend_on = 1;
         if (c == GL_TEXTURE_2D) ST.tex2d_on = 1;
+        if (c == GL_SCISSOR_TEST) ST.sc_on = 1;
         return;
     }
     p_glEnable(c);
@@ -866,6 +1200,7 @@ void glDisable(GLenum c) {
     if (gl_backend_metal) {
         if (c == GL_BLEND) ST.blend_on = 0;
         if (c == GL_TEXTURE_2D) ST.tex2d_on = 0;
+        if (c == GL_SCISSOR_TEST) ST.sc_on = 0;
         return;
     }
     p_glDisable(c);
@@ -1145,7 +1480,7 @@ void glLinkProgram(GLuint pr) {
             size_t l = strlen(mv);
             mv = realloc(mv, l + strlen(dbg) + 1);
             memcpy(mv + l, dbg, strlen(dbg) + 1);
-            fname = 0;  // vertex replaced below
+            fname = "nf_main";  // vertex replaced below; fragment stays nf_main unless CONSTFRAG overrides
             extern void gl_dbg_use_selfv(void);
         }
         if (getenv("NOITAFORGE_GLCONSTFRAG")) {
@@ -1250,7 +1585,7 @@ void glUniform4f(GLint loc, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
 void glUniform4fv(GLint loc, GLsizei n, const GLfloat *v) {
     if (gl_backend_metal) {
         Prog *p = prog_of(ST.cur_prog);
-        if (p && loc >= 0 && loc < 64 && n <= 4) memcpy(p->uval[loc], v, (size_t)n * 4);
+        if (p && loc >= 0 && loc < 64 && n >= 1) memcpy(p->uval[loc], v, 16);  // one vec4 (16B); was n*4B — truncated components 1..3 (post_final white-out)
         return;
     }
     p_glUniform4fv(loc, n, v);
@@ -1321,6 +1656,11 @@ void glGetIntegerv(GLenum pn, GLint *out) {
         else if (pn == GL_ELEMENT_ARRAY_BUFFER_BINDING) *out = ST.elem_buf;
         else if (pn == GL_PIXEL_UNPACK_BUFFER_BINDING) *out = ST.unpack_buf;
         else if (pn == GL_PIXEL_PACK_BUFFER_BINDING) *out = ST.pack_buf;
+        else if (pn == GL_VIEWPORT) memcpy(out, ST.vp, sizeof ST.vp);
+        else if (pn == GL_SCISSOR_BOX) memcpy(out, ST.sc, sizeof ST.sc);
+        else if (pn == GL_SCISSOR_TEST) *out = ST.sc_on;
+        else if (pn == GL_BLEND) *out = ST.blend_on;
+        else if (pn == GL_TEXTURE_2D) *out = ST.tex2d_on;
         else *out = 0;
         return;
     }
@@ -1386,6 +1726,409 @@ void glMultiDrawElementsBaseVertex(GLenum mode, const GLsizei *counts, GLenum ty
     }
     p_glMultiDrawElementsBaseVertex(mode, counts, type, idx, n, base);
 }
+// ---- scissor + fallthrough guard stubs ----
+// Entries with no glmetal definition resolve straight to libGL and crash on a null CGL context in
+// Metal mode (observed: glScissor from world-transition code). Every entry below therefore has a
+// strong definition here: real behaviour where cheap, log-once no-op otherwise. GL mode forwards.
+#define STUB_LOG(name)                                                                                  \
+    do {                                                                                               \
+        static int once_##name;                                                                        \
+        if (!once_##name) {                                                                            \
+            once_##name = 1;                                                                           \
+            fprintf(stderr, "glmetal: %s has no Metal implementation (stub)\n", #name);                \
+        }                                                                                              \
+    } while (0)
+
+static int metal_state_values(GLenum pn, GLint *out4) {
+    switch (pn) {
+    case GL_VIEWPORT: memcpy(out4, ST.vp, sizeof ST.vp); return 4;
+    case GL_SCISSOR_BOX: memcpy(out4, ST.sc, sizeof ST.sc); return 4;
+    case GL_SCISSOR_TEST: out4[0] = ST.sc_on; return 1;
+    case GL_BLEND: out4[0] = ST.blend_on; return 1;
+    case GL_TEXTURE_2D: out4[0] = ST.tex2d_on; return 1;
+    default: return 0;
+    }
+}
+
+void glScissor(GLint x, GLint y, GLsizei w, GLsizei h) {
+    if (gl_backend_metal) {
+        ST.sc[0] = x, ST.sc[1] = y, ST.sc[2] = w, ST.sc[3] = h;
+        return;
+    }
+    p_glScissor(x, y, w, h);
+}
+void glGetBooleanv(GLenum pn, GLboolean *out) {
+    if (gl_backend_metal) {
+        if (!out) return;
+        GLint v[4] = {0};
+        int n = metal_state_values(pn, v);
+        if (!n) STUB_LOG(glGetBooleanv);
+        for (int i = 0; i < (n ? n : 4); i++) out[i] = v[i] ? GL_TRUE : GL_FALSE;
+        return;
+    }
+    p_glGetBooleanv(pn, out);
+}
+void glGetFloatv(GLenum pn, GLfloat *out) {
+    if (gl_backend_metal) {
+        if (!out) return;
+        GLint v[4] = {0};
+        int n = metal_state_values(pn, v);
+        if (!n) STUB_LOG(glGetFloatv);
+        for (int i = 0; i < (n ? n : 4); i++) out[i] = (GLfloat)v[i];
+        return;
+    }
+    p_glGetFloatv(pn, out);
+}
+void glGetDoublev(GLenum pn, GLdouble *out) {
+    if (gl_backend_metal) {
+        if (!out) return;
+        GLint v[4] = {0};
+        int n = metal_state_values(pn, v);
+        if (!n) STUB_LOG(glGetDoublev);
+        for (int i = 0; i < (n ? n : 4); i++) out[i] = (GLdouble)v[i];
+        return;
+    }
+    p_glGetDoublev(pn, out);
+}
+GLboolean glIsEnabled(GLenum c) {
+    if (gl_backend_metal) {
+        GLint v[4] = {0};
+        if (metal_state_values(c, v)) return v[0] ? GL_TRUE : GL_FALSE;
+        STUB_LOG(glIsEnabled);
+        return GL_FALSE;
+    }
+    return p_glIsEnabled(c);
+}
+GLboolean glIsTexture(GLuint id) {
+    if (gl_backend_metal) {
+        Tex *t = tex_of(id);
+        return t && t->t ? GL_TRUE : GL_FALSE;
+    }
+    return p_glIsTexture(id);
+}
+GLboolean glIsBuffer(GLuint id) {
+    if (gl_backend_metal) {
+        Buf *b = buf_of(id);
+        return b && b->b ? GL_TRUE : GL_FALSE;
+    }
+    return p_glIsBuffer(id);
+}
+GLboolean glIsFramebuffer(GLuint id) {
+    if (gl_backend_metal) {
+        Fbo *f = fbo_of(id);
+        return f && f->tex ? GL_TRUE : GL_FALSE;
+    }
+    return p_glIsFramebuffer(id);
+}
+GLboolean glIsProgram(GLuint id) {
+    if (gl_backend_metal) return prog_of(id) ? GL_TRUE : GL_FALSE;
+    return p_glIsProgram(id);
+}
+GLboolean glIsShader(GLuint id) {
+    if (gl_backend_metal) {
+        Shader *s = sh_of(id);
+        return s && s->src ? GL_TRUE : GL_FALSE;
+    }
+    return p_glIsShader(id);
+}
+GLenum glGetError(void) {
+    if (gl_backend_metal) return GL_NO_ERROR;
+    return p_glGetError();
+}
+void glGetPointerv(GLenum pn, void **out) {
+    if (gl_backend_metal) {
+        if (!out) return;
+        switch (pn) {
+        case GL_VERTEX_ARRAY_POINTER: *out = (void *)ST.vao.ptr; return;
+        case GL_COLOR_ARRAY_POINTER: *out = (void *)ST.ca.ptr; return;
+        case GL_TEXTURE_COORD_ARRAY_POINTER: *out = (void *)ST.tc[ST.cur_client].ptr; return;
+        default: STUB_LOG(glGetPointerv); *out = NULL; return;
+        }
+    }
+    p_glGetPointerv(pn, out);
+}
+void glPixelStorei(GLenum pn, GLint v) {
+    if (gl_backend_metal) { STUB_LOG(glPixelStorei); return; }
+    p_glPixelStorei(pn, v);
+}
+void glPixelStoref(GLenum pn, GLfloat v) {
+    if (gl_backend_metal) { STUB_LOG(glPixelStoref); return; }
+    p_glPixelStoref(pn, v);
+}
+void glColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a) {
+    if (gl_backend_metal) { STUB_LOG(glColorMask); return; }
+    p_glColorMask(r, g, b, a);
+}
+void glDepthFunc(GLenum f) {
+    if (gl_backend_metal) { STUB_LOG(glDepthFunc); return; }
+    p_glDepthFunc(f);
+}
+void glDepthMask(GLboolean f) {
+    if (gl_backend_metal) { STUB_LOG(glDepthMask); return; }
+    p_glDepthMask(f);
+}
+void glDepthRange(GLclampd zn, GLclampd zf) {
+    if (gl_backend_metal) { STUB_LOG(glDepthRange); return; }
+    p_glDepthRange(zn, zf);
+}
+void glClearDepth(GLclampd d) {
+    if (gl_backend_metal) { STUB_LOG(glClearDepth); return; }
+    p_glClearDepth(d);
+}
+void glClearStencil(GLint s) {
+    if (gl_backend_metal) { STUB_LOG(glClearStencil); return; }
+    p_glClearStencil(s);
+}
+void glStencilFunc(GLenum f, GLint r, GLuint m) {
+    if (gl_backend_metal) { STUB_LOG(glStencilFunc); return; }
+    p_glStencilFunc(f, r, m);
+}
+void glStencilMask(GLuint m) {
+    if (gl_backend_metal) { STUB_LOG(glStencilMask); return; }
+    p_glStencilMask(m);
+}
+void glStencilOp(GLenum f, GLenum z, GLenum p) {
+    if (gl_backend_metal) { STUB_LOG(glStencilOp); return; }
+    p_glStencilOp(f, z, p);
+}
+void glAlphaFunc(GLenum f, GLclampf r) {
+    if (gl_backend_metal) { STUB_LOG(glAlphaFunc); return; }
+    p_glAlphaFunc(f, r);
+}
+void glFrontFace(GLenum m) {
+    if (gl_backend_metal) { STUB_LOG(glFrontFace); return; }
+    p_glFrontFace(m);
+}
+void glCullFace(GLenum m) {
+    if (gl_backend_metal) { STUB_LOG(glCullFace); return; }
+    p_glCullFace(m);
+}
+void glPolygonMode(GLenum f, GLenum m) {
+    if (gl_backend_metal) { STUB_LOG(glPolygonMode); return; }
+    p_glPolygonMode(f, m);
+}
+void glLineWidth(GLfloat w) {
+    if (gl_backend_metal) { STUB_LOG(glLineWidth); return; }
+    p_glLineWidth(w);
+}
+void glPointSize(GLfloat s) {
+    if (gl_backend_metal) { STUB_LOG(glPointSize); return; }
+    p_glPointSize(s);
+}
+void glHint(GLenum t, GLenum h) {
+    if (gl_backend_metal) { STUB_LOG(glHint); return; }
+    p_glHint(t, h);
+}
+void glLogicOp(GLenum op) {
+    if (gl_backend_metal) { STUB_LOG(glLogicOp); return; }
+    p_glLogicOp(op);
+}
+void glShadeModel(GLenum m) {
+    if (gl_backend_metal) { STUB_LOG(glShadeModel); return; }
+    p_glShadeModel(m);
+}
+void glDrawBuffer(GLenum m) {
+    if (gl_backend_metal) { STUB_LOG(glDrawBuffer); return; }
+    p_glDrawBuffer(m);
+}
+void glReadBuffer(GLenum m) {
+    if (gl_backend_metal) { STUB_LOG(glReadBuffer); return; }
+    p_glReadBuffer(m);
+}
+void glFinish(void) {
+    if (gl_backend_metal) return;  // Metal command buffers are implicitly ordered; nothing to flush to
+    p_glFinish();
+}
+void glFlush(void) {
+    if (gl_backend_metal) return;
+    p_glFlush();
+}
+void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum fmt, GLenum ty, void *pixels) {
+    if (gl_backend_metal) {
+        STUB_LOG(glReadPixels);
+        if (pixels && ty == GL_UNSIGNED_BYTE && w > 0 && h > 0) {
+            size_t bpp = fmt == GL_RGBA || fmt == GL_BGRA ? 4 : fmt == GL_RGB ? 3 : fmt == GL_LUMINANCE_ALPHA ? 2 : 1;
+            memset(pixels, 0, (size_t)w * h * bpp);
+        }
+        return;
+    }
+    p_glReadPixels(x, y, w, h, fmt, ty, pixels);
+}
+void glGetTexParameteriv(GLenum t, GLenum pn, GLint *out) {
+    if (gl_backend_metal) {
+        if (out) *out = 0;
+        STUB_LOG(glGetTexParameteriv);
+        return;
+    }
+    p_glGetTexParameteriv(t, pn, out);
+}
+void glGetTexParameterfv(GLenum t, GLenum pn, GLfloat *out) {
+    if (gl_backend_metal) {
+        if (out) *out = 0;
+        STUB_LOG(glGetTexParameterfv);
+        return;
+    }
+    p_glGetTexParameterfv(t, pn, out);
+}
+void glGetTexLevelParameteriv(GLenum t, GLint lv, GLenum pn, GLint *out) {
+    if (gl_backend_metal) {
+        if (out) *out = 0;
+        STUB_LOG(glGetTexLevelParameteriv);
+        return;
+    }
+    p_glGetTexLevelParameteriv(t, lv, pn, out);
+}
+void glGetTexLevelParameterfv(GLenum t, GLint lv, GLenum pn, GLfloat *out) {
+    if (gl_backend_metal) {
+        if (out) *out = 0;
+        STUB_LOG(glGetTexLevelParameterfv);
+        return;
+    }
+    p_glGetTexLevelParameterfv(t, lv, pn, out);
+}
+void glGetBufferSubData(GLenum t, GLintptr off, GLsizeiptr size, void *out) {
+    if (gl_backend_metal) {
+        Buf *b = buf_of(bound_buffer(t));
+        if (!b || !b->b || !out || off < 0 || off >= b->size) return;
+        size_t n = (size_t)size;
+        if (off + (GLintptr)n > b->size) n = (size_t)(b->size - off);
+        memcpy(out, (const char *)b->b.contents + off, n);
+        return;
+    }
+    p_glGetBufferSubData(t, off, size, out);
+}
+void glBlendEquation(GLenum m) {
+    if (gl_backend_metal) {
+        ST.eq_rgb = ST.eq_alpha = m;
+        return;
+    }
+    p_glBlendEquation(m);
+}
+void glBlendEquationSeparate(GLenum rgb, GLenum alpha) {
+    if (gl_backend_metal) {
+        ST.eq_rgb = rgb, ST.eq_alpha = alpha;
+        return;
+    }
+    p_glBlendEquationSeparate(rgb, alpha);
+}
+void glBlendColor(GLclampf r, GLclampf g, GLclampf b, GLclampf a) {
+    if (gl_backend_metal) {
+        ST.bcol[0] = r, ST.bcol[1] = g, ST.bcol[2] = b, ST.bcol[3] = a;
+        return;
+    }
+    p_glBlendColor(r, g, b, a);
+}
+void glBufferSubData(GLenum t, GLintptr off, GLsizeiptr size, const void *data) {
+    if (gl_backend_metal) {
+        Buf *b = buf_of(bound_buffer(t));
+        if (!b || !b->b || !data || off < 0 || off >= b->size) return;
+        size_t n = (size_t)size;
+        if (off + (GLintptr)n > b->size) n = (size_t)(b->size - off);
+        memcpy((char *)b->b.contents + off, data, n);
+        return;
+    }
+    p_glBufferSubData(t, off, size, data);
+}
+void glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) {
+    if (gl_backend_metal) {
+        draw_elements(mode, count, type, indices, 0);  // indexed path (vertex staging gap noted in audit)
+        return;
+    }
+    p_glDrawElements(mode, count, type, indices);
+}
+
+void glDeleteBuffers(GLsizei n, const GLuint *ids) {
+    if (gl_backend_metal) {
+        for (GLsizei i = 0; i < n; i++) {
+            Buf *b = buf_of(ids[i]);
+            if (b) b->b = nil, b->size = 0;
+            if (ST.arr_buf == ids[i]) ST.arr_buf = 0;
+            if (ST.elem_buf == ids[i]) ST.elem_buf = 0;
+            if (ST.unpack_buf == ids[i]) ST.unpack_buf = 0;
+            if (ST.pack_buf == ids[i]) ST.pack_buf = 0;
+        }
+        return;
+    }
+    p_glDeleteBuffers(n, ids);
+}
+void glDeleteFramebuffers(GLsizei n, const GLuint *ids) {
+    if (gl_backend_metal) {
+        for (GLsizei i = 0; i < n; i++) {
+            Fbo *f = fbo_of(ids[i]);
+            if (f) f->tex = 0;
+        }
+        return;
+    }
+    p_glDeleteFramebuffers(n, ids);
+}
+void glDeleteRenderbuffers(GLsizei n, const GLuint *ids) {
+    if (gl_backend_metal) { STUB_LOG(glDeleteRenderbuffers); return; }  // no renderbuffers modelled (measured surface: none)
+    p_glDeleteRenderbuffers(n, ids);
+}
+void glGenRenderbuffers(GLsizei n, GLuint *ids) {
+    if (gl_backend_metal) {
+        STUB_LOG(glGenRenderbuffers);
+        for (GLsizei i = 0; i < n; i++) ids[i] = new_id();
+        return;
+    }
+    p_glGenRenderbuffers(n, ids);
+}
+void glBindRenderbuffer(GLenum t, GLuint id) {
+    if (gl_backend_metal) { STUB_LOG(glBindRenderbuffer); return; }
+    p_glBindRenderbuffer(t, id);
+}
+void glRenderbufferStorage(GLenum t, GLenum fmt, GLsizei w, GLsizei h) {
+    if (gl_backend_metal) { STUB_LOG(glRenderbufferStorage); return; }
+    p_glRenderbufferStorage(t, fmt, w, h);
+}
+GLboolean glIsRenderbuffer(GLuint id) {
+    if (gl_backend_metal) return GL_FALSE;  // none modelled
+    return p_glIsRenderbuffer(id);
+}
+void glGetRenderbufferParameteriv(GLenum t, GLenum pn, GLint *out) {
+    if (gl_backend_metal) {
+        if (out) *out = 0;
+        STUB_LOG(glGetRenderbufferParameteriv);
+        return;
+    }
+    p_glGetRenderbufferParameteriv(t, pn, out);
+}
+void glFramebufferRenderbuffer(GLenum tg, GLenum at, GLenum rt, GLuint rb) {
+    if (gl_backend_metal) { STUB_LOG(glFramebufferRenderbuffer); return; }
+    p_glFramebufferRenderbuffer(tg, at, rt, rb);
+}
+void glGenerateMipmap(GLenum t) {
+    if (gl_backend_metal) { STUB_LOG(glGenerateMipmap); return; }  // textures are mipmapped:NO
+    p_glGenerateMipmap(t);
+}
+void glDeleteQueries(GLsizei n, const GLuint *ids) {
+    if (gl_backend_metal) { STUB_LOG(glDeleteQueries); return; }
+    p_glDeleteQueries(n, ids);
+}
+void glGenQueries(GLsizei n, GLuint *ids) {
+    if (gl_backend_metal) {
+        STUB_LOG(glGenQueries);
+        for (GLsizei i = 0; i < n; i++) ids[i] = new_id();
+        return;
+    }
+    p_glGenQueries(n, ids);
+}
+void glBindAttribLocation(GLuint p, GLuint idx, const GLchar *name) {
+    if (gl_backend_metal) { STUB_LOG(glBindAttribLocation); return; }  // translator fixes attribute indices
+    p_glBindAttribLocation(p, idx, name);
+}
+GLuint glGenLists(GLsizei n) {
+    if (gl_backend_metal) {
+        STUB_LOG(glGenLists);
+        return new_id();
+    }
+    return p_glGenLists(n);
+}
+void glDeleteLists(GLuint list, GLsizei n) {
+    if (gl_backend_metal) { STUB_LOG(glDeleteLists); return; }
+    p_glDeleteLists(list, n);
+}
+
 void glViewport(GLint x, GLint y, GLsizei w, GLsizei h) {
     if (gl_backend_metal) {
         ST.vp[0] = x, ST.vp[1] = y, ST.vp[2] = w, ST.vp[3] = h;
@@ -1395,16 +2138,32 @@ void glViewport(GLint x, GLint y, GLsizei w, GLsizei h) {
 }
 void glPushAttrib(GLbitfield m) {
     if (gl_backend_metal) {
-        if (m & GL_VIEWPORT_BIT && ST.attrib_sp < 64)
+        if (ST.attrib_nmask < 16) ST.attrib_mask[ST.attrib_nmask++] = m;
+        if (m & GL_VIEWPORT_BIT && ST.attrib_sp <= 60)
             for (int i = 0; i < 4; i++) ST.attrib_stack[ST.attrib_sp++] = ST.vp[i];
+        if ((m & GL_SCISSOR_BIT) && ST.attrib_sc_sp <= 75) {
+            ST.attrib_sc[ST.attrib_sc_sp++] = ST.sc[0];
+            ST.attrib_sc[ST.attrib_sc_sp++] = ST.sc[1];
+            ST.attrib_sc[ST.attrib_sc_sp++] = ST.sc[2];
+            ST.attrib_sc[ST.attrib_sc_sp++] = ST.sc[3];
+            ST.attrib_sc[ST.attrib_sc_sp++] = ST.sc_on;
+        }
         return;
     }
     p_glPushAttrib(m);
 }
 void glPopAttrib(void) {
     if (gl_backend_metal) {
-        if (ST.attrib_sp)
-            for (int i = 0; i < 4; i++) ST.vp[i] = ST.attrib_stack[--ST.attrib_sp];
+        GLbitfield m = ST.attrib_nmask ? ST.attrib_mask[--ST.attrib_nmask] : 0;
+        if ((m & GL_SCISSOR_BIT) && ST.attrib_sc_sp >= 5) {
+            ST.sc_on = ST.attrib_sc[--ST.attrib_sc_sp];
+            ST.sc[3] = ST.attrib_sc[--ST.attrib_sc_sp];
+            ST.sc[2] = ST.attrib_sc[--ST.attrib_sc_sp];
+            ST.sc[1] = ST.attrib_sc[--ST.attrib_sc_sp];
+            ST.sc[0] = ST.attrib_sc[--ST.attrib_sc_sp];
+        }
+        if ((m & GL_VIEWPORT_BIT) && ST.attrib_sp >= 4)
+            for (int i = 3; i >= 0; i--) ST.vp[i] = ST.attrib_stack[--ST.attrib_sp];  // restore [x,y,w,h] order
         return;
     }
     p_glPopAttrib();
