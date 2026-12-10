@@ -56,6 +56,13 @@ static void putx(uint64_t v, int digits) {
     for (int i = 0; i < digits; i++) t[digits - 1 - i] = H[(v >> (4 * i)) & 15];
     putn(t, digits);
 }
+static void putoff(uint64_t v) {  // hex offset, unpadded: truncating a big frame offset would mislead
+    static const char H[] = "0123456789abcdef";
+    char t[17];
+    int n = 0;
+    do { t[n++] = H[v & 15]; v >>= 4; } while (v);
+    while (n) putn(&t[--n], 1);
+}
 static void puti(int64_t v, int width) {  // signed decimal, zero-padded to width
     char t[24], d[24];
     int n = 0, k = 0;
@@ -161,6 +168,7 @@ static void put_attribution(uint32_t g) {
 }
 
 static void put_fsym(const char *name, uint64_t rip, uint64_t saddr) {
+    (void)rip; (void)saddr;  // the host offset is already on the rip line
     const char *p = name[0] == '_' ? name + 1 : name;  // dladdr may keep the leading underscore
     if (strncmp(p, "F_", 2)) return;
     p += 2;
@@ -175,7 +183,6 @@ static void put_fsym(const char *name, uint64_t rip, uint64_t saddr) {
     }
     put(" = guest function ");
     putx(a, 8);
-    if (rip > saddr) { put("+"); putx(rip - saddr, 2); }
 }
 
 static void dump_cpu(CPU *c) {
@@ -249,7 +256,7 @@ static void emit(const char *what, CPU *c, uint32_t caller, int sig, int si_code
             Dl_info di;
             if (dladdr((void *)(uintptr_t)rip, &di) && di.dli_sname) {
                 put(" in "); put(di.dli_sname);
-                if (di.dli_saddr) { put("+"); putx(rip - (uint64_t)(uintptr_t)di.dli_saddr, 2); }
+                if (di.dli_saddr) { put("+"); putoff(rip - (uint64_t)(uintptr_t)di.dli_saddr); }
                 put_fsym(di.dli_sname, rip, di.dli_saddr ? (uint64_t)(uintptr_t)di.dli_saddr : 0);
             }
         }
