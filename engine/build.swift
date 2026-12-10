@@ -241,7 +241,7 @@ func engineBuild(_ args: [String]) {
         let icHash8 = (icArg == "none" || !fm.fileExists(atPath: icPath)) ? "noic" : (fileSha8(icPath) ?? "noic")
         let keyBody = "\(LIFT_VERSION) \(startsKey) \(chunking) \(sync) \(icHash8)"
         let keyFile = buildDir(m) + "/lift.key"
-        let oldKey = (try? String(contentsOfFile: keyFile)) ?? ""
+        let oldKey = (try? String(contentsOfFile: keyFile, encoding: .utf8)) ?? ""
         let keyLines = oldKey.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         let chunksOnDisk = (0..<CHUNKS).allSatisfy { fm.fileExists(atPath: mgen + "/chunk" + String(format: "%03d", $0) + ".c") }
         if keyLines.first == keyBody && chunksOnDisk {
@@ -357,7 +357,6 @@ func engineBuild(_ args: [String]) {
     runPool(jobs, width: ProcessInfo.processInfo.activeProcessorCount) { done, total in
         bprog(60 + 30 * done / max(total, 1), "compile", "\(done)/\(total)")
     }
-    let objs = srcs.map { objOf($0, flagsKey: flagsKeyFor($0)) }
     let t2 = Date()
 
     // ---- link ----

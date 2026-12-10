@@ -1,9 +1,5 @@
 name: lint
-# The verification gate (tools/check.sh) lifts from the user's licensed noita.exe, and the game
-# assets cannot be redistributed, so no public CI can run it. This lint checks what does not need
-# the game: shell syntax, python syntax, that the dispatcher only names scripts that exist, and
-# the save-side tool round-trips (tools/selftest.sh runs on fixtures, no install needed).
-# The full gate runs locally: tools/noitaforge.sh test (see docs/TESTING.md).
+# The half of the verification gate that can run without the game. Full gate: tools/noitaforge.sh test.
 on: [push, pull_request]
 jobs:
   lint:

@@ -1,32 +1,18 @@
 #!/usr/bin/env bash
-# Build Noita.app from the user's own Noita install. The recompiled code is derived from the game, so it is
-# never shipped: this runs the discover/lift/build pipeline locally against the install's noita.exe and
-# msvcp120.dll, then wraps build/noitaforge in an app bundle that runs the game from that install (it copies
-# no game files; binaries and data/ are read in place, and logger.txt is written there, as on Windows).
-# Saves live under ~/Library/Application Support/noitaforge/. The launcher log goes to ~/Library/Logs/noitaforge.log
-# (the previous launches' in noitaforge.log.1 to .5, newest first).
-# Usage: tools/package_app.sh [--no-build] [--fps] [--telemetry] [--bundle-pipeline] [install dir]
-#   install: $1, defaulting to the configured game dir (tools/noitaforge_env.sh: env NOITAFORGE_GAME_DIR or the
-#     NOITA_DIR alias, then ~/Library/Application Support/noitaforge/noita, then the app-managed install)
-#   $NOITAFORGE_BUILD_ARGS: extra engine build arguments, e.g. "--sync check"
-#   output: $NOITAFORGE_APP, default build/NoitaForge.app (gitignored; copy it anywhere, e.g. ~/Applications)
-#   --no-build: reuse the existing build/noitaforge (it must have been built from the same exe)
-#   --bundle-pipeline: ship tools/, runtime/, third_party/ (luajit, Khronos gl.xml), the native engine
-#     (Resources/pipeline/build/engine) and the manifests inside the app, so a clean machine needs no
-#     repo clone: the wrapper runs the native wizard (Resources/pipeline/build/native/wizard,
-#     guided deps/game/sound/build) when the install or the build is missing.
-#     Derived artifacts (build/) are never bundled; the wizard builds them from the user's own exe.
-#   --setup-app: imply --bundle-pipeline and build the DISTRIBUTABLE bundle: no game install on the
-#     packaging machine, no derived binary inside (it cannot ship), SDL headers+dylibs and the native
-#     engine bundled so the wizard can build on a clean machine with only Command Line Tools. This is
-#     the artifact tools/make_dmg.sh turns into the release DMG.
-#   --fps: the app shows fps and the worst frame time in the window title (NOITAFORGE_FPS=1; not in fullscreen)
-#   --telemetry: --fps, plus the playtest mod tools/telemetry, installed into the install's mods/ and enabled in
-#     the app's save, so each [fps] line in the log also names the frame, biome, position and nearby entities
-#     (the game drops mods it can't find from the save's list, so run this again after benchmark runs in the game dir)
-# Bundles Homebrew's SDL2 (sdl2-compat, plus the SDL3 it loads) and, if the wizard's sound step ran,
-# the FMOD dylibs (else audio is the silent stub). For the Steam build, also libsteam_api.dylib if
-# its Steam-features step ran (else the game runs offline).
+# package_app.sh: build the runtime locally from a licensed install and wrap it in an app bundle.
+# The recompiled code is derived from the game and never shipped; the bundle runs the game from the
+# install in place (no game files copied).
+# Usage: tools/package_app.sh [--no-build] [--fps] [--telemetry] [--bundle-pipeline] [--setup-app] [install dir]
+#   install dir   defaults to the configured game dir (NOITAFORGE_GAME_DIR, then
+#                 ~/Library/Application Support/noitaforge/noita, then the app-managed install)
+#   output        $NOITAFORGE_APP, default build/NoitaForge.app
+#   --no-build    reuse build/noitaforge (must be built from the same exe)
+#   --bundle-pipeline  ship tools/, runtime/, third_party/ and the engine inside the app, so a clean
+#                 machine needs no repo clone; the wizard builds the derived part on first run
+#   --setup-app   distributable bundle: no install, no derived binary, SDL + engine bundled;
+#                 the artifact make_dmg.sh turns into the release DMG
+#   --fps         fps + worst frame time in the window title (NOITAFORGE_FPS=1; not in fullscreen)
+#   --telemetry   --fps plus the playtest mod, so [fps] log lines name the frame and position
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/noitaforge_env.sh
@@ -93,6 +79,7 @@ sdl=$(otool -L build/noitaforge | awk '/libSDL2/ {print $1}')
 cp -L "$sdl" "$C/Frameworks/"
 chmod u+w "$C/Frameworks/$(basename "$sdl")"
 install_name_tool -id "@executable_path/../Frameworks/$(basename "$sdl")" "$C/Frameworks/$(basename "$sdl")"
+codesign -s - -f "$C/Frameworks/$(basename "$sdl")" # re-sign now: patching invalidated brew's signature
 install_name_tool -change "$sdl" "@executable_path/../Frameworks/$(basename "$sdl")" "$C/MacOS/noitaforge"
 fi
 # A setup app bundles SDL itself (dylibs for the runtime, headers+lib for the wizard's build): the
@@ -109,6 +96,7 @@ cp -L "$sdl" "$C/Resources/pipeline/sdl/lib/libSDL2.dylib"
 cp -L "$sdl" "$C/Frameworks/"
 chmod u+w "$C/Frameworks/$(basename "$sdl")"
 install_name_tool -id "@executable_path/../Frameworks/$(basename "$sdl")" "$C/Frameworks/$(basename "$sdl")"
+codesign -s - -f "$C/Frameworks/$(basename "$sdl")"
 fi
 # Homebrew's sdl2 is sdl2-compat, which dlopens SDL3 at runtime (not an otool dependency); among other places it
 # looks for @loader_path/libSDL3.dylib, so that is where SDL3 goes.
@@ -119,6 +107,7 @@ if strings "$sdl" | grep -q '@loader_path/libSDL3.dylib'; then
     cp -L "$sdl3" "$C/Frameworks/libSDL3.dylib"
     chmod u+w "$C/Frameworks/libSDL3.dylib"
     install_name_tool -id "@loader_path/libSDL3.dylib" "$C/Frameworks/libSDL3.dylib"
+    codesign -s - -f "$C/Frameworks/libSDL3.dylib"
 fi
 fmod=no
 # FMOD and Steamworks dylibs are proprietary: never bundled into a distributable --setup-app.

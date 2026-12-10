@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
-# make_dmg.sh: stage an app bundle plus a first-run README into a DMG -- the GitHub release
-# artifact (docs/APP-VISION.md). The app inside is a SETUP app (tools/package_app.sh --setup-app):
-# no derived runtime inside (it cannot ship), the wizard builds it on first run.
+# make_dmg.sh: stage an app bundle plus a first-run README into a DMG (the release artifact).
 #   tools/make_dmg.sh <path-to-.app> [out.dmg]
-#
-# DLP-MANAGED MACHINES: corporate endpoint security (Forcepoint was observed) classifies a disk
-# image as removable media, so hdiutil create copying the bundle into it trips containment: the
-# process hangs or dies and a partial .dmg is left behind. On such machines the canonical image
-# builder is the release workflow (.github/workflows/release.yml), which runs on a GitHub runner
-# with no DLP agent; test locally with the .app bundle directly (no mounting) and let CI ship
-# the image. See docs/RELEASE.md.
+# On DLP-managed machines hdiutil create is blocked; CI is the canonical image builder
+# (.github/workflows/release.yml, docs/RELEASE.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 APP=${1:?usage: tools/make_dmg.sh <path-to-.app> [out.dmg]}
