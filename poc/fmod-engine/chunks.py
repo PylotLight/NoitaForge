@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""
+chunks.py - NoitaForge POC: FMOD Studio bank chunk parsers pinned against
+fmodstudio.dll 2.01.05 deserializers (see docs/AUDIO-POC.md for the DLL
+evidence: function addresses and reader primitives).
+
+Parsers implemented here (all bank-format 0x87 / fmt 135, every version gate
+in the DLL readers passes):
+
+  INST  common instrument body (LISTWAIS/LISTMUIS/LISTEVIS/LISTSPIS):
+        GUID track, floats/u32s, nested bounded parameter ref, tagged tail.
+  EVIB  event/snapshot instrument body target: GUID, GUID, float, array of
+        {u32, GUID, float} parameter entries.
+  TLNB  timeline body: GUID, three GUID arrays, marker array (named),
+        beat-style array {GUID, u32, u32, u32, float tempo}.
+
+Shared Studio serialization helpers, read from the DLL reader primitives:
+  readGUID  0x10082550  u32 + u16 + u16 + 8 bytes (16 total)
+  readF32   0x10082450  4 raw bytes reinterpreted as float
+  readU32   0x10089700 / 0x10081e50  4 raw bytes
+  readU16   0x10089690  2 raw bytes
+  readString 0x10088eb0 varint length + bytes
+  arrays    varint count (bit0 = uniform element bound, else per-element
+            u16 bound), elements bounded and seek-aligned
+  tagged    u32 byte count, then {u32 tag, payload by tag & 0xff} entries:
+            tags 0..3,48 -> 4 bytes total; 16 -> +f32; 32 -> +f32+f32;
+            17 -> +GUID. Jump table at DLL VA 0x10082400.
+
+Every parser asserts exact consumption of the chunk body. The `check`
+command validates INST/EVIB/TLNB across all banks in a game dir and prints
+a census. No game data is written or committed by this tool.
+"""
+import argparse
+import collections
+import os
+import struct
+import sys
+
+import fsb5lib
+import events
+
+STRINGS_DEFAULT = "/Users/lochy/Library/Application Support/noitaforge/game/data/audio/Desktop/Master Bank.strings.bank"
+
+
+def u32(b, o):
+    return struct.unpack_from('<I', b, o)[0], o + 4
+
+
+def i32(b, o):
+    return struct.unpack_from('<i', b, o)[0], o + 4
+
+
+def u16(b, o):
+    return struct.unpack_from('<H', b, o)[0], o + 2
+
+
+def f32(b, o):
+    return struct.unpack_from('<f', b, o)[0], o + 4
+
+
+def guid16(b, o):
+    return b[o:o + 16], o + 16
+
+
+def read_array(body, o, parse_elem):
+    """Studio bounded array (DLL readers 0x1008bd00/0x10094200/0x1008ca70).
+
+    varint w: count = w>>1, uniform = w&1. If uniform, one u16 element
+    bound is read before element 0 and reused; otherwise each element is
+    preceded by its own u16 bound. After each element the reader seeks to
+    elementStart + bound (DLL 0x10097e50 enter / 0x10098030 leave).
+    """
+    w, o = events.read_varint(body, o)
+    n, uniform = w >> 1, w & 1
+    out, bound = [], None
+    for i in range(n):
+        if i == 0 or not uniform:
+            bound, o = u16(body, o)
+        start = o
+        el, o = parse_elem(body, o)
+        out.append(el)
+        o = start + bound
+    return out, o
+
+
+def parse_tagged(body, o):
+    """Tagged property tail (DLL INST reader tail via 0x100822b0)."""
+    total, o = u32(body, o)
+    end = o + total
+    ents = []
+    while o < end:
+        tag, o = u32(body, o)
+        t = tag & 0xff
+        if t in (0, 1, 2, 3, 48):
+            ents.append((tag, None))
+        elif t == 16:
+            v, o = f32(body, o)
+            ents.append((tag, v))
+        elif t == 32:
+            a, o = f32(body, o)
+            b, o = f32(body, o)
+            ents.append((tag, (a, b)))
+        elif t == 17:
+            g, o = guid16(body, o)
+            ents.append((tag, g))
+        else:
+            raise ValueError('bad tagged-entry tag %#x at %#x' % (tag, o))
+    if o != end:
+        raise ValueError('tagged tail overrun: %d != %d' % (o, end))
+    return ents, o
+
+
+def parse_inst(body):
+    """INST body. DLL reader 0x10084360 (EVIS) - same body in WAIT/MUIT/SPI.
+
+    Field order and object offsets from the DLL; file offsets are sequential
+    in call order. Assumes fmt version 135 (all version gates pass).
+    """
+    o = 0
+    r = {}
+    r['track_guid'], o = guid16(body, o)          # 0x00
+    r['f80'], o = f32(body, o)                    # 0x10
+    r['f94'], o = f32(body, o)                    # 0x14
+    r['u_a0'], o = u32(body, o)                   # 0x18
+    r['flags_a8'], o = u32(body, o)               # 0x1c (fmt<130: u8 bool)
+    r['f84'], o = f32(body, o)                    # 0x20
+    r['f88'], o = f32(body, o)                    # 0x24
+    r['f70'], o = f32(body, o)                    # 0x28
+    r['f74'], o = f32(body, o)                    # 0x2c
+    r['enum78'], o = u32(body, o)                 # 0x30 (DLL validates <=2)
+    r['u7c'], o = u32(body, o)                    # 0x34
+    r['guid60'], o = guid16(body, o)              # 0x38
+    r['f98'], o = f32(body, o)                    # 0x48
+    r['f8c'], o = f32(body, o)                    # 0x4c
+    r['u_a4'], o = u32(body, o)                   # 0x50
+    # nested bounded block (DLL 0x10085460): u16 bound, GUID, u32, u32
+    bound, o = u16(body, o)                       # 0x54
+    start = o
+    ng, o = guid16(body, o)
+    ne, o = u32(body, o)
+    nv, o = u32(body, o)
+    o = start + bound
+    r['nested_guid'], r['nested_enum'], r['nested_u32'] = ng, ne, nv
+    # version-gated scalars (fmt thresholds 0x35/0x47/0x48/0x50, all pass)
+    r['u_ac'], o = u32(body, o)
+    r['u_b0'], o = u32(body, o)
+    r['f90'], o = f32(body, o)
+    r['f9c'], o = f32(body, o)
+    # tagged tail (fmt>=0x82)
+    r['tail'], o = parse_tagged(body, o)
+    if o != len(body):
+        raise ValueError('INST misaligned: consumed %d of %d' % (o, len(body)))
+    return r
+
+
+def _evib_entry(body, o):
+    a, o = u32(body, o)
+    g, o = guid16(body, o)
+    f, o = f32(body, o)
+    return (a, g, f), o
+
+
+def parse_evib(body):
+    """EVIB body. DLL reader 0x100841e0."""
+    o = 0
+    own, o = guid16(body, o)                      # 0x00 own instrument GUID
+    target, o = guid16(body, o)                   # 0x10 target event/snapshot
+    pitch, o = f32(body, o)                       # 0x20
+    params, o = read_array(body, o, _evib_entry)  # 0x24
+    if o != len(body):
+        raise ValueError('EVIB misaligned: consumed %d of %d' % (o, len(body)))
+    return {'own_guid': own, 'target_guid': target, 'pitch': pitch,
+            'params': params}
+
+
+def _elem_guu(body, o):
+    g, o = guid16(body, o)
+    a, o = u32(body, o)
+    b, o = u32(body, o)
+    return (g, a, b), o
+
+
+def _elem_marker(body, o):
+    g, o = guid16(body, o)
+    a, o = u32(body, o)
+    w, o = events.read_varint(body, o)
+    name = body[o:o + w]
+    o += w
+    b, o = u32(body, o)
+    return (g, a, name, b), o
+
+
+def _elem_beat(body, o):
+    g, o = guid16(body, o)
+    a, o = u32(body, o)
+    b, o = u32(body, o)
+    c, o = u32(body, o)
+    f, o = f32(body, o)
+    return (g, a, b, c, f), o
+
+
+def _elem_u32_tagged(body, o):
+    a, o = u32(body, o)
+    ents, o = parse_tagged(body, o)
+    return (a, ents), o
+
+
+def parse_tlnb(body):
+    """TLNB body. DLL reader 0x10086000 (fmt 135: second-GUID gate skipped)."""
+    o = 0
+    own, o = guid16(body, o)                      # 0x00
+    a1, o = read_array(body, o, _elem_guu)        # obj+0x2c
+    a2, o = read_array(body, o, _elem_guu)        # obj+0x38
+    a3, o = read_array(body, o, _elem_u32_tagged)  # obj+0x44 (fmt>=0x84)
+    markers, o = read_array(body, o, _elem_marker)  # obj+0x54
+    beats, o = read_array(body, o, _elem_beat)      # obj+0x60
+    if o != len(body):
+        raise ValueError('TLNB misaligned: consumed %d of %d' % (o, len(body)))
+    return {'own_guid': own, 'a1': a1, 'a2': a2, 'a3': a3,
+            'markers': markers, 'beats': beats}
+
+
+def _lists(data, bank, section, list_type):
+    """Yield (offset, {fourcc: [body,...]}) for LIST<list_type> items."""
+    for p0, sz0 in bank['sections'].get(section, []):
+        for p, cid, s, typ in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+            if cid == b'LIST' and typ == list_type:
+                ch = {}
+                for q, c2, s2, _ in fsb5lib.walk_chunks(data, p + 12, p + 8 + s):
+                    if c2 != b'LIST':
+                        ch.setdefault(c2, []).append(data[q + 8:q + 8 + s2])
+                yield p, ch
+
+
+def cmd_check(args):
+    strings = events.parse_strings_bank(args.strings)
+    stats = collections.Counter()
+    bad = []
+
+    def note(kind, bankname, fn):
+        try:
+            fn()
+            stats[(kind, 'ok')] += 1
+        except Exception as e:
+            stats[(kind, 'err')] += 1
+            if len(bad) < 8:
+                bad.append((kind, os.path.basename(bankname), str(e)))
+
+    for path in sorted(args.banks):
+        data = open(path, 'rb').read()
+        bank = fsb5lib.parse_fev(data)
+        for _, ch in _lists(data, bank, 'LISTWAIS', b'WAIT'):
+            note('INST-wait', path, lambda ch=ch: parse_inst(ch[b'INST'][0]))
+        for _, ch in _lists(data, bank, 'LISTMUIS', b'MUIT'):
+            note('INST-muit', path, lambda ch=ch: parse_inst(ch[b'INST'][0]))
+        for _, ch in _lists(data, bank, 'LISTEVIS', b'EVIT'):
+            note('INST-evis', path, lambda ch=ch: parse_inst(ch[b'INST'][0]))
+            note('EVIB', path, lambda ch=ch: parse_evib(ch[b'EVIB'][0]))
+        for _, ch in _lists(data, bank, 'LISTTLNS', b'TMLN'):
+            note('TLNB', path, lambda ch=ch: parse_tlnb(ch[b'TLNB'][0]))
+    for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB'):
+        print('%-10s ok=%-6d err=%d' % (kind, stats[(kind, 'ok')],
+                                        stats[(kind, 'err')]))
+    for b in bad:
+        print('BAD', b)
+    return 1 if any('err' in k and v for k, v in stats.items()) else 0
+
+
+def cmd_evis(args):
+    """Resolve every EVIS instrument: owner tracks, target class, params."""
+    strings = events.parse_strings_bank(args.strings)
+    for path in args.banks:
+        data = open(path, 'rb').read()
+        bank = fsb5lib.parse_fev(data)
+        # track GUID -> event path, from EVTB slots 0x20/0x30/0x40
+        track_owner = {}
+        for _, ch in _lists(data, bank, 'LISTEVTS', b'EVNT'):
+            body = ch[b'EVTB'][0]
+            ev = strings.get(body[:16], events.guid_str(body[:16]))
+            for off in (0x20, 0x30, 0x40):
+                g = body[off:off + 16]
+                if any(g):
+                    track_owner.setdefault(g, ev)
+        # timeline track GUIDs from TRNB (TRNS/TRAN/TRNB[0x10])
+        trk_owner = {}
+        for _, ch in _lists(data, bank, 'LISTTLNS', b'TMLN'):
+            pass  # TRNS handling is in the census below via raw walk
+        for p0, sz0 in bank['sections'].get('LISTTLNS', []):
+            for p, cid, s, typ in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+                if cid == b'LIST' and typ == b'TMLN':
+                    tlnb = None
+                    for q, c2, s2, _ in fsb5lib.walk_chunks(data, p + 12, p + 8 + s):
+                        if c2 == b'TLNB':
+                            tlnb = data[q + 8:q + 8 + s2]
+                        elif c2 == b'LIST':
+                            for q3, c3, s3, t3 in fsb5lib.walk_chunks(data, q + 12, q + 8 + s2):
+                                if c3 == b'LIST' and t3 == b'TRAN':
+                                    for q4, c4, s4, _ in fsb5lib.walk_chunks(data, q3 + 12, q3 + 8 + s3):
+                                        if c4 == b'TRNB':
+                                            tb = data[q4 + 8:q4 + 8 + s4]
+                                            if tlnb:
+                                                eg = parse_tlnb(tlnb)['own_guid']
+                                                trk_owner[tb[16:32]] = strings.get(eg, events.guid_str(eg))
+        for p, ch in _lists(data, bank, 'LISTEVIS', b'EVIT'):
+            ev = parse_evib(ch[b'EVIB'][0])
+            inst = parse_inst(ch[b'INST'][0])
+            tgt = strings.get(ev['target_guid'], events.guid_str(ev['target_guid']))
+            owner = (track_owner.get(inst['track_guid']) or
+                     track_owner.get(inst['guid60']) or
+                     trk_owner.get(inst['track_guid']) or
+                     trk_owner.get(inst['guid60']) or
+                     ('zero-track' if not any(inst['track_guid']) else '?'))
+            nested = strings.get(inst['nested_guid'],
+                                 events.guid_str(inst['nested_guid']))
+            params = [(a, strings.get(g, events.guid_str(g))[:44], f)
+                      for a, g, f in ev['params']]
+            print('%s EVIS@%#x inst=%d flags=%d enum78=%d nested=%s/%d/%d '
+                  'tail=%d owner=%s target=%s params=%s' % (
+                      os.path.basename(path), p, len(ch[b'INST'][0]),
+                      inst['flags_a8'], inst['enum78'], nested,
+                      inst['nested_enum'], inst['nested_u32'],
+                      len(inst['tail']), owner, tgt, params))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('--strings', default=STRINGS_DEFAULT)
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    sp = sub.add_parser('check')
+    sp.add_argument('banks', nargs='+')
+    sp.set_defaults(fn=cmd_check)
+    sp = sub.add_parser('evis')
+    sp.add_argument('banks', nargs='+')
+    sp.set_defaults(fn=cmd_evis)
+    args = ap.parse_args()
+    sys.exit(args.fn(args))
+
+
+if __name__ == '__main__':
+    main()
