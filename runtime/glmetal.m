@@ -336,6 +336,7 @@ typedef struct {
     int arena_cur, arena_active;
     id<MTLCommandBuffer> cb;
     id<MTLRenderCommandEncoder> enc;
+    id<MTLTexture> enc_tgt;  // QWEN-PERF1: texture the open encoder renders into (encoder batching)
     id<CAMetalDrawable> drawable;
     GLuint cur_prog, cur_fbo, cur_bind, cur_client;
     GLuint arr_buf, elem_buf, unpack_buf, pack_buf;
@@ -382,6 +383,11 @@ long gl_probe_fbo_draws;  // EMBER-POSTCHAIN probe: FBO-target draw counter for 
 static int gl_dbg_err;
 int gl_dbg_flk;           // QWEN-FLK probe: per-draw present/clear forensics (NOITAFORGE_FLK)
 long gl_dbg_flk_ddraw, gl_dbg_flk_dverts;  // drawable-target draw/vert counters, reset per present
+int gl_dbg_dtrace;         // QWEN-FLICKER2 probe: full per-draw census, all targets (NOITAFORGE_DTRACE)
+static int gl_dbg_ptime;   // QWEN-PERF1 probe: encode-phase span per frame (NOITAFORGE_PTIME)
+static int gl_dbg_nobatch; // QWEN-PERF1 A/B switch: NOITAFORGE_NOBATCH restores encoder-per-draw
+static double g_ptime_t0;
+static long g_ptime_n;
 static GLuint new_id(void) { return ++ST.next_id; }
 
 static int GLTRACE;
@@ -603,10 +609,26 @@ static int pclr_take(GLuint fbo, GLfloat c[4]) {  // consume pending clear for e
 }
 
 static void begin_pass(id<MTLTexture> target) {
+    // QWEN-PERF1 (qwen-perf-audit ordering item 1, bounded variant): batch encoders per
+    // target/load-run. Consecutive draws to the SAME target with NO pending clear reuse the open
+    // encoder instead of paying a render-pass boundary (TBDR tile load/store + descriptor and
+    // encoder churn, 59-96/frame measured). A pending clear for the target still forces a new
+    // pass (clear consumption stays at pass creation, pclr_take below untouched); target switch
+    // forces a new pass. Everything else (uniform blobs, PSOs, viewport/scissor, probes) is
+    // per-draw and unchanged.
+    GLuint pfbo = target ? ST.cur_fbo : 0;
+    id<MTLTexture> tgt = target ? target : (gl_dbg_rt ? gl_dbg_rt : (ST.drawable ? ST.drawable.texture : nil));
+    if (ST.enc && ST.enc_tgt == tgt && tgt && !pclr_pending(pfbo) && !gl_dbg_nobatch) {
+        ST.frame_draws++;
+        if (gl_dbg_flk)
+            fprintf(stderr, "glmetal: flk pass f=%ld tex=%p clear=0 dwnull=0 reused=1\n", ST.present_n, (void *)tgt);
+        return;
+    }
     if (ST.enc) [ST.enc endEncoding], ST.enc = nil;
     if (!ST.cb) {
         ST.cb = [ST.queue commandBuffer];
         ST.drawable = [ST.layer nextDrawable];
+        if (gl_dbg_ptime) g_ptime_t0 = CACurrentMediaTime();  // encode-phase span starts at first pass
     }
     MTLRenderPassDescriptor *pd = [MTLRenderPassDescriptor renderPassDescriptor];
     pd.colorAttachments[0].texture = target ? target : ST.drawable.texture;
@@ -630,6 +652,7 @@ static void begin_pass(id<MTLTexture> target) {
                     (unsigned long)pd.colorAttachments[0].texture.height, cc.red, cc.green, cc.blue, cc.alpha);
     }
     ST.enc = [ST.cb renderCommandEncoderWithDescriptor:pd];
+    ST.enc_tgt = pd.colorAttachments[0].texture;  // QWEN-PERF1: batch key for the open encoder
     ST.frame_draws++;
     if (gl_dbg_flk)  // QWEN-FLK: pass structure per frame (target + clear consumption)
         fprintf(stderr, "glmetal: flk pass f=%ld tex=%p clear=%d dwnull=%d\n", ST.present_n,
@@ -737,6 +760,9 @@ static int ff_unit_mask(void) {
 
 static void draw_prims(GLenum mode, GLint first, GLsizei count) {
     if (!ST.layer || count <= 0) return;
+    if (gl_dbg_dtrace)  // QWEN-FLICKER2: census of every issued draw (drawable + FBO), before the PSO
+        fprintf(stderr, "glmetal: dtrace f=%ld prog=%u mode=%#x first=%d n=%d fbo=%u\n", ST.present_n,  // lookup so
+                ST.cur_prog, mode, first, count, (unsigned)ST.cur_fbo);  // drops stay visible in the census
     Prog *p = prog_of(ST.cur_prog);
     Tex *ft = cur_target();
     id<MTLRenderPipelineState> pso = pso_for(p, ft ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm);
@@ -1096,6 +1122,9 @@ static void draw_elements(GLenum mode, GLsizei count, GLenum type, const void *i
     (void)mode;
     (void)base;
     if (!ST.layer || count <= 0) return;
+    if (gl_dbg_dtrace)  // QWEN-FLICKER2: census of indexed draws (the vertex-staging-gap path)
+        fprintf(stderr, "glmetal: dtrace elem f=%ld prog=%u mode=%#x count=%d type=%#x fbo=%u elem=%u arr=%u\n",
+                ST.present_n, ST.cur_prog, mode, count, type, (unsigned)ST.cur_fbo, ST.elem_buf, ST.arr_buf);
     GLsizei isz = type == GL_UNSIGNED_SHORT ? 2 : 4;
     const uint8_t *ix = (const uint8_t *)indices;
     if ((uintptr_t)indices < 0x100000000ull && (ST.elem_buf || ST.arr_buf)) {
@@ -1146,6 +1175,9 @@ int gl_metal_init(void) {
     gl_dbg_noblend = getenv("NOITAFORGE_GLNOBLEND") != NULL;
     gl_dbg_err = getenv("NOITAFORGE_GLERR") != NULL;
     gl_dbg_flk = getenv("NOITAFORGE_FLK") != NULL;
+    gl_dbg_dtrace = getenv("NOITAFORGE_DTRACE") != NULL;
+    gl_dbg_ptime = getenv("NOITAFORGE_PTIME") != NULL;
+    gl_dbg_nobatch = getenv("NOITAFORGE_NOBATCH") != NULL;
     if (getenv("NOITAFORGE_GLRT")) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                      width:1280
@@ -1227,6 +1259,9 @@ void gl_metal_present(void) {
     if (!ST.layer) return;
     if (!ST.cb) begin_pass(nil);  // clear-only flush: consumes pending clear for fbo 0 if present
     if (ST.enc) [ST.enc endEncoding];
+    ST.enc_tgt = nil;  // QWEN-PERF1: open encoder closed with the commit
+    if (gl_dbg_ptime && (g_ptime_n++ % 60) == 0)  // QWEN-PERF1: encode-phase span (first pass .. commit)
+        fprintf(stderr, "glmetal: ptime f=%ld enc_ms=%.2f\n", ST.present_n, (CACurrentMediaTime() - g_ptime_t0) * 1000.0);
     [ST.cb commit];
     if (ST.arena_active) {  // H3: this CB now owns the current slot's staging; fence its reuse on completion
         ST.arena[ST.arena_cur].cb = ST.cb;
