@@ -168,6 +168,9 @@ static void select_backend(void) {
     const char *err = load_native();
     if (!err) {
         F = &NATIVE;
+        // One line per launch: "audio is silent" reports should be diagnosable from the log alone.
+        fprintf(stderr, "[noitaforge] audio: native FMOD backend active%s\n",
+                getenv("NOITAFORGE_FMOD") ? " ($NOITAFORGE_FMOD)" : "");
         // Studio's threads run the game's callbacks (recompiled code), so give them guest-thread-sized stacks.
         for (int t = FM_THREAD_TYPE_STUDIO_UPDATE; t <= FM_THREAD_TYPE_STUDIO_LOAD_SAMPLE; t++)
             F->Thread_SetAttributes(t, FM_THREAD_AFFINITY_GROUP_DEFAULT, FM_THREAD_PRIORITY_DEFAULT, HOST_STACK);

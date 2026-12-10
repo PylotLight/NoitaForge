@@ -18,7 +18,8 @@ enum { INVALID_HANDLE = 0xffffffffu, INVALID_ATTRIBUTES = 0xffffffffu };
 enum { FILE_ATTRIBUTE_READONLY = 0x1, FILE_ATTRIBUTE_DIRECTORY = 0x10, FILE_ATTRIBUTE_NORMAL = 0x80 };
 enum {
     ERROR_FILE_NOT_FOUND = 2, ERROR_PATH_NOT_FOUND = 3, ERROR_ACCESS_DENIED = 5, ERROR_INVALID_HANDLE = 6,
-    ERROR_NO_MORE_FILES = 18, ERROR_FILE_EXISTS = 80, ERROR_ALREADY_EXISTS = 183, ERROR_DIR_NOT_EMPTY = 145,
+    ERROR_NOT_ENOUGH_MEMORY = 8, ERROR_NO_MORE_FILES = 18, ERROR_FILE_EXISTS = 80,
+    ERROR_ALREADY_EXISTS = 183, ERROR_DIR_NOT_EMPTY = 145,
 };
 enum { MOVEFILE_REPLACE_EXISTING = 0x1 };
 
@@ -208,9 +209,53 @@ HOST_STDCALL(kernel32, CopyFileW, 12) {
     ret_i32(c, copy_file(c, from, to, ARG(2)));
 }
 
-// Directory change notifications aren't supported: FindFirstChangeNotificationW(path, subtree, filter)
-// fails with INVALID_HANDLE_VALUE (ERROR_NOT_SUPPORTED).
-HOST_STDCALL(kernel32, FindFirstChangeNotificationW, 12) {
-    wr32(c->fs_base + TEB_LAST_ERROR, 50);
-    ret_i32(c, 0xffffffff);
+// Directory change notifications. The GOG noita.exe treats FindFirstChangeNotificationW
+// failing as fatal (it prints the error and exits), while the Steam build tolerates it --
+// so "not supported" killed the game for every GOG user whose mod watcher ran. Real
+// Windows contract: First returns a handle, Next blocks until the watched directory
+// changes, Close frees it (and unblocks a pending Next). We honor that by polling the
+// directory's mtime on the host; a handle only ever reports changes that happened.
+typedef struct {
+    char path[4096];  // host path of the watched directory
+    long long mtime;  // last seen directory mtime, nanoseconds
+} DirWatch;
+
+HOST_STDCALL(kernel32, FindFirstChangeNotificationW, 12) {  // (path, watchSubtree, filter)
+    char path[4096];
+    if (!path_w(ARG(0), path, sizeof path)) return set_error(c, ERROR_PATH_NOT_FOUND), ret_i32(c, INVALID_HANDLE);
+    struct stat st;
+    if (stat(path, &st) || !S_ISDIR(st.st_mode))
+        return set_error(c, ERROR_PATH_NOT_FOUND), ret_i32(c, INVALID_HANDLE);
+    DirWatch *w = malloc(sizeof *w);
+    if (!w) return set_error(c, ERROR_NOT_ENOUGH_MEMORY), ret_i32(c, INVALID_HANDLE);
+    snprintf(w->path, sizeof w->path, "%s", path);
+    w->mtime = (long long)st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
+    uint32_t h = handle_new(HK_NOTIFY, (uint64_t)(uintptr_t)w);
+    if (!h) { free(w); return set_error(c, ERROR_NOT_ENOUGH_MEMORY), ret_i32(c, INVALID_HANDLE); }
+    return ret_i32(c, h);
+}
+
+HOST_STDCALL(kernel32, FindNextChangeNotificationW, 4) {  // blocks until the directory changes
+    uint32_t h = ARG(0);
+    uint64_t data;
+    if (!handle_get(h, HK_NOTIFY, &data)) return set_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0);
+    DirWatch *w = (DirWatch *)(uintptr_t)data;
+    for (;;) {
+        struct stat st;
+        if (!stat(w->path, &st)) {
+            long long m = (long long)st.st_mtimespec.tv_sec * 1000000000LL + st.st_mtimespec.tv_nsec;
+            if (m != w->mtime) { w->mtime = m; return ret_i32(c, 1); }
+        }
+        if (!handle_get(h, HK_NOTIFY, &data))  // closed while we waited, as a shutdown may do
+            return set_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0);
+        usleep(200000);
+    }
+}
+
+HOST_STDCALL(kernel32, FindCloseChangeNotificationW, 4) {
+    uint64_t data;
+    if (!handle_get(ARG(0), HK_NOTIFY, &data)) return set_error(c, ERROR_INVALID_HANDLE), ret_i32(c, 0);
+    handle_close(ARG(0));
+    free((DirWatch *)(uintptr_t)data);
+    return ret_i32(c, 1);
 }

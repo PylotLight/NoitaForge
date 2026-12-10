@@ -803,7 +803,27 @@ int main(int argc, char **argv) {
     K32("GetLocalTime", lt);
     CHECK("GetLocalTime year", rd16(lt) >= 2020 && rd16(lt + 2) >= 1 && rd16(lt + 2) <= 12, 1);
     CHECK("timeBeginPeriod", (call(&c, "WINMM.dll", "timeBeginPeriod", 1, (uint32_t[]){1}), c.eax), 0);
-    CHECK("FindFirstChangeNotificationW fails", K32("FindFirstChangeNotificationW", gws("."), 0, 1), 0xffffffff);
+    uint32_t nwh = K32("FindFirstChangeNotificationW", gws("."), 0, 1);
+    CHECK("FindFirstChangeNotificationW (live dir)", nwh != 0xffffffff, 1);
+    CHECK("FindNextChangeNotificationW (dead handle)", K32("FindNextChangeNotificationW", 0x12345678), 0);
+    CHECK("FindCloseChangeNotificationW", nwh != 0xffffffff && K32("FindCloseChangeNotificationW", nwh), 1);
+    // Change detection: a file added to the watched dir must flip FindNext to 1 (FindNext
+    // polls until the change, so this returns as soon as the first poll sees it).
+    const char *td = getenv("TMPDIR");
+    char wdir[460], wfile[512];
+    snprintf(wdir, sizeof wdir, "%s%s", td && *td ? td : "/tmp", "/noitaforge_envtest_watch");
+    mkdir(wdir, 0755);
+    snprintf(wfile, sizeof wfile, "%s/x", wdir);
+    remove(wfile);  // a stale entry from a crashed run would hide the next change
+    uint32_t wwh = K32("FindFirstChangeNotificationW", gws(wdir), 0, 1);
+    FILE *wtf = fopen(wfile, "w");
+    int wrote = wtf != NULL;
+    if (wtf) fclose(wtf);
+    CHECK("FindNextChangeNotificationW reports a real change",
+          wrote && wwh != 0xffffffff && K32("FindNextChangeNotificationW", wwh), 1);
+    K32("FindCloseChangeNotificationW", wwh);
+    remove(wfile);
+    rmdir(wdir);
     uint32_t wbuf = heap_calloc(2, 16), ab2 = gs("a\xc3\xa9");  // "aé"
     CHECK("MultiByteToWideChar size (with NUL)", K32("MultiByteToWideChar", 0, 0, ab2, -1, 0, 0), 3);
     CHECK("MultiByteToWideChar", K32("MultiByteToWideChar", 0, 0, ab2, 4, wbuf, 16) == 3 && gwstreq(wbuf, "a\xc3\xa9"), 1);
