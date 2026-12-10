@@ -288,6 +288,30 @@ def parse_pmef(body):
     return {'entries': out, 'tail_u8': tail}
 
 
+def parse_prmb(body):
+    """PRMB body (DLL reader 0x10084bc0): GUID, u32 flags, u32 type,
+    name string, six floats (min, max, default, then three more; the
+    last is version-gated at fmt>=0x52). u32 type matches the oracle
+    parameter type (0 game, 1 global) on every matched parameter."""
+    o = 0
+    g, o = guid16(body, o)
+    a, o = u32(body, o)
+    b, o = u32(body, o)
+    w, o = events.read_varint(body, o)
+    name = body[o:o + w].decode('utf-8', 'replace')
+    o += w
+    floats = []
+    for _ in range(6):
+        v, o = f32(body, o)
+        floats.append(v)
+    if o != len(body):
+        raise ValueError('PRMB misaligned: consumed %d of %d' % (o, len(body)))
+    return {'guid': g, 'u_a': a, 'type': b, 'name': name,
+            'minimum': floats[0], 'maximum': floats[1],
+            'default': floats[2], 'f3': floats[3], 'f4': floats[4],
+            'f5': floats[5]}
+
+
 def _lists(data, bank, section, list_type):
     """Yield (offset, {fourcc: [body,...]}) for LIST<list_type> items."""
     for p0, sz0 in bank['sections'].get(section, []):
@@ -333,8 +357,10 @@ def cmd_check(args):
             note('BEFB', path, lambda ch=ch: parse_befb(ch[b'BEFB'][0]))
             if b'PMEF' in ch:
                 note('PMEF', path, lambda ch=ch: parse_pmef(ch[b'PMEF'][0]))
+        for _, ch in _lists(data, bank, 'LISTPRMS', b'PARM'):
+            note('PRMB', path, lambda ch=ch: parse_prmb(ch[b'PRMB'][0]))
     for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB',
-                 'PMLB', 'CTRO', 'BEFB', 'PMEF'):
+                 'PMLB', 'CTRO', 'BEFB', 'PMEF', 'PRMB'):
         print('%-10s ok=%-6d err=%d' % (kind, stats[(kind, 'ok')],
                                         stats[(kind, 'err')]))
     for b in bad:
