@@ -316,7 +316,9 @@ static void scripted_input(void) {
     }
     double t;
     char action[16];
-    if (!next || !*next || sscanf(next, "%lf:%15[A-Za-z_,]%*[A-Za-z_,]", &t, action) < 1) return;
+    // the action class must include digits: "20:639,352" is a click, "50:quit" is a quit. Without
+    // 0-9 in the class the click actions never parse and only quit ever fires (the delivery gap).
+    if (!next || !*next || sscanf(next, "%lf:%15[A-Za-z0-9_,]%*[A-Za-z0-9_,]", &t, action) < 2) return;
     if (SDL_GetTicks() - t0 < t * 1000) return;
     next = strchr(next, ';') ? strchr(next, ';') + 1 : "";
     if (strcmp(action, "quit") == 0) {
