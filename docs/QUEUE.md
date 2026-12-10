@@ -74,6 +74,13 @@ Audit the remaining HLE surface in runtime/ (kernel32, user32, ws2_32, wininet a
 native replacement candidates, plus the parked ideas (host-memory offload, symbolicated crash
 diagnostics). Rank by value and risk; report with a recommendation per item; implement only what
 the survey justifies.
+Status 2026-12-11: survey done (docs/ENGINE-SURVEY.md): ranked implement list plus four confirmed
+silent bugs (ws2_32 ordinal imports unreachable by the name-registered stubs, FindNextChangeNotification
+name mismatch, __crtSetUnhandledExceptionFilter accepted-and-dropped, timeBeginPeriod no-op). A
+fix lane in worktree noitaforge-engine (branch feat/engine-fixes) implements the top items:
+symbolicated crash diagnostics, the thunk-name landmines with env-test ordinal cases, the msvcr120
+terminal cluster, plus the difftest x87 seed-10125 timeout at 0xda6610. The parked ideas have no
+written spec and host-memory offload looks mostly realized; confirm intent before building those.
 
 ### 7. Native tooling migration: retire the sh scripts
 The standing directive (no new sh scripts) applies to everything above; this item retires what
