@@ -389,6 +389,31 @@ int main(int argc, char **argv) {
         if (si2) API->Studio_EventInstance_Release(si2);
     }
 
+    /* Pass 8: music_duck send level is direct dB (oracle WAV render:
+     * ratio 0.00303 = -50.4 dB, not the -80 MAP-inverse clamp). Render
+     * mountain/enter (bus:/music, pos-0 clip, no AHDSR in its chain)
+     * with the snapshot active. */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *duckd = NULL, *mount = NULL;
+        rc = 0;
+        duckd = get_event("snapshot:/music_duck", &rc);
+        rc = 0;
+        mount = get_event("event:/music/mountain/enter", &rc);
+        CHECK(rc == 0 && duckd && mount, "music_duck/mountain rc=%d", rc);
+        if (duckd && mount) {
+            double base_rms = render_event_rms(mount, 96000, NULL);
+            FMOD_STUDIO_EVENTINSTANCE *di = NULL;
+            API->Studio_EventDescription_CreateInstance(duckd, &di);
+            if (di) API->Studio_EventInstance_Start(di);
+            double duck_rms = render_event_rms(mount, 96000, NULL);
+            printf("music_duck rms base=%g duck=%g ratio=%g\n", base_rms, duck_rms,
+                   base_rms > 0 ? duck_rms / base_rms : 0);
+            CHECK(base_rms > 0.005 && duck_rms > base_rms * 0.0005 && duck_rms < base_rms * 0.01,
+                  "music_duck base=%g duck=%g (want ratio ~0.00316, not 0.0001)", base_rms, duck_rms);
+            if (di) API->Studio_EventInstance_Release(di);
+        }
+    }
+
     /* Pass 8: GBUS-owned AHDSR (misc/teleport_loop: its slot-4 MBUS has a
      * CTRL but no MODB; the GBUS nested under that MBUS carries a type-0
      * envelope attacking from -80 over 300 ms). Same shape as the sun

@@ -1004,9 +1004,11 @@ static void mod_resolve(void) {
                         r->sends = realloc(r->sends, (r->nsends + 1) * sizeof(SnapSendDef));
                         SnapSendDef *sd = &((SnapSendDef *)r->sends)[r->nsends++];
                         sd->bus_path = xstrdup(bp);
-                        /* entry.f is the absolute internal-dB property
-                         * value (DLL dispatcher semantics, pass 7). */
-                        sd->gain = VOLMAP ? db2lin(map_inv(VOLMAP, e->f)) : db2lin(e->f);
+                        /* entry.f is a direct dB send level (oracle:
+                         * music_duck -50 renders at -50.4 dB, not the
+                         * -80 MAP-inverse clamp - pass 8). All bank send
+                         * values lie in [-80, 0]. */
+                        sd->gain = db2lin(e->f < -80.0f ? -80.0f : (e->f > 0.0f ? 0.0f : e->f));
                     } else if (e->u == 1000) {
                         BefbBusR *bb = befb_by_guid(e->guid);
                         if (!bb) {
