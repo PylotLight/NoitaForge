@@ -305,11 +305,70 @@ func engineBuild(_ args: [String]) {
     srcs += LUA_FILES.map { root + "/runtime/" + $0 }
 
     func stemOf(_ p: String) -> String { ((p as NSString).lastPathComponent as NSString).deletingPathExtension }
+    // Flint S2: content-only object keys go stale on header-only edits (the rm build/gen_all/*.o
+    // workaround class). The key now carries a dep key too: sha8 over sorted (path, content) pairs
+    // of the transitive #include "..." closure, restricted to headers resolving inside the repo
+    // (the including file's own dir, runtime/, build/gen_all/, and third_party/luajit/src for the
+    // Lua bridge, mirroring the compile's -I set). A header edit re-keys exactly its includers.
+    // One-time cost after this change: every object name changes, so the next build recompiles
+    // everything once; the cache works again from there.
+    var depKeyCache: [String: String] = [:]
+    var headerHashCache: [String: String] = [:]
+    func quotedIncludes(of path: String) -> [String] {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return [] }
+        var out: [String] = []
+        for raw in text.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("#") else { continue }
+            var rest = line.dropFirst().trimmingCharacters(in: .whitespaces)
+            guard rest.hasPrefix("include") else { continue }
+            rest = String(rest.dropFirst("include".count).drop(while: { $0 == " " || $0 == "\t" }))
+            guard rest.hasPrefix("\"") else { continue }
+            let name = rest.dropFirst()
+            if let end = name.firstIndex(of: "\"") { out.append(String(name[name.startIndex..<end])) }
+        }
+        return out
+    }
+    func resolveHeader(_ name: String, from src: String) -> String? {
+        var dirs = [(src as NSString).deletingLastPathComponent, root + "/runtime", genDir]
+        if LUA_FILES.contains((src as NSString).lastPathComponent) { dirs.append(root + "/third_party/luajit/src") }
+        for d in dirs {
+            let p = d + "/" + name
+            if FileManager.default.fileExists(atPath: p) { return p }
+        }
+        return nil
+    }
+    func headerHash(_ path: String) -> String {
+        if let h = headerHashCache[path] { return h }
+        let h = fileSha8(path) ?? "?"
+        headerHashCache[path] = h
+        return h
+    }
+    func depKey(_ src: String) -> String {
+        if let k = depKeyCache[src] { return k }
+        var seen: Set<String> = [src]
+        var stack = [src]
+        while let cur = stack.popLast() {
+            for inc in quotedIncludes(of: cur) {
+                guard let h = resolveHeader(inc, from: cur), !seen.contains(h) else { continue }
+                seen.insert(h)
+                stack.append(h)
+            }
+        }
+        var parts: [String] = []
+        for h in seen.sorted() where h != src {
+            parts.append(h)
+            parts.append(headerHash(h))
+        }
+        let k = sha8(parts.joined(separator: "\n"))
+        depKeyCache[src] = k
+        return k
+    }
     func objOf(_ src: String, flagsKey: String) -> String {
         let name = (src as NSString).lastPathComponent
         let dir = (src as NSString).deletingLastPathComponent
         let base = name.hasPrefix("chunk") ? dir : genDir
-        return base + "/" + stemOf(src) + "." + (fileSha8(src) ?? "x") + "." + flagsKey + ".o"
+        return base + "/" + stemOf(src) + "." + (fileSha8(src) ?? "x") + "." + depKey(src) + "." + flagsKey + ".o"
     }
     func flagsKeyFor(_ s: String) -> String {
         let stem = stemOf(s)
