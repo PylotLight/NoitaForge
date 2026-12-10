@@ -563,9 +563,89 @@ def _str_bytes(body, o):
     return body[o:o + w], o + w
 
 
+def parse_sefb(body):
+    """SEFB body (DLL reader 0x100885c0 in the SEFF handler, fmt 135):
+    GUID, GUID, f32, gated bool byte (0x1008e620 @0x3d). 37 bytes in all
+    238 Noita bodies. The enclosing LIST/SEFF item also carries a PRPS
+    property list (read by 0x10088170), as do SNAP items."""
+    o = 0
+    g1, o = guid16(body, o)
+    g2, o = guid16(body, o)
+    f, o = f32(body, o)
+    flag = body[o]
+    o += 1
+    if o != len(body):
+        raise ValueError('SEFB misaligned: consumed %d of %d' % (o, len(body)))
+    return {'guid': g1, 'target_guid': g2, 'f': f, 'flag': flag}
+
+
+def _snap_elem(body, o):
+    """SNAP array element (DLL array reader 0x1008d4b0): u32 key, GUID,
+    u32, f32 - 28 bytes (the uniform bound in every Noita body)."""
+    key, o = u32(body, o)
+    g, o = guid16(body, o)
+    u, o = u32(body, o)
+    f, o = f32(body, o)
+    return (key, g, u, f), o
+
+
+def parse_snab(body):
+    """SNAB body (DLL reader 0x10088850 in the SNAP handler, fmt 135):
+    GUID, u32, bounded array of 28-byte {u32, GUID, u32, f32} entries
+    (reader 0x1008d4b0), bool byte (0x10089660), u32, gated f32
+    (0x1008e480 @0x33). Sizes are 61 + 28*n in Noita (n = 1,3,8,12,15)."""
+    o = 0
+    g, o = guid16(body, o)
+    ua, o = u32(body, o)
+    entries, o = read_array(body, o, _snap_elem)
+    flag = body[o]
+    o += 1
+    ub, o = u32(body, o)
+    f, o = f32(body, o)
+    if o != len(body):
+        raise ValueError('SNAB misaligned: consumed %d of %d' % (o, len(body)))
+    return {'guid': g, 'ua': ua, 'entries': entries, 'flag': flag,
+            'ub': ub, 'f': f}
+
+
+def parse_scef(body):
+    """SCEF body (DLL reader 0x100886b0, fmt 135): GUID, bool byte,
+    GUID array (reader 0x1008e0d0 into obj+0x34), GUID array (reader
+    0x1008e270 @fmt>=0x53 into obj+0x40). A seek-skip (0x10097840) runs
+    only at fmt 0x4a..0x5a. 39 bytes in both Noita bodies (arrays of 1
+    and 0 GUIDs)."""
+    o = 0
+    g, o = guid16(body, o)
+    flag = body[o]
+    o += 1
+    a1, o = read_array(body, o, _guid_only)
+    a2, o = read_array(body, o, _guid_only)
+    if o != len(body):
+        raise ValueError('SCEF misaligned: consumed %d of %d' % (o, len(body)))
+    return {'guid': g, 'flag': flag, 'a1': a1, 'a2': a2}
+
+
+def _elem_ff(body, o):
+    a, o = f32(body, o)
+    b, o = f32(body, o)
+    return (a, b), o
+
+
+def parse_map(body):
+    """MAP body (DLL reader 0x10084610, fmt 135): GUID, bounded array of
+    {f32, f32} knots (8-byte elements). Sizes are 20 + 8*n in Noita."""
+    o = 0
+    g, o = guid16(body, o)
+    knots, o = read_array(body, o, _elem_ff)
+    if o != len(body):
+        raise ValueError('MAP misaligned: consumed %d of %d' % (o, len(body)))
+    return {'guid': g, 'knots': knots}
+
+
 def parse_evtb(body):
     """EVTB body (DLL reader 0x10089770, fmt 135): event GUID, GUID (mostly
-    zero), timeline GUID, GUID, GUID, u32, u32, u8 flag, u32 priority,
+    zero), timeline GUID, IBSB (instrument bus) GUID, MBUS (master bus)
+    GUID, u32, u32, u8 flag, u32 priority,
     GUID array (parameter-sheet/PMLB GUIDs for this event), {string,f32}
     array (user properties), {string,string} array, gated f32/u32/f32/u32,
     GUID array (bus GUIDs), {u32,u32} array (one pair per parameter sheet,
@@ -740,9 +820,35 @@ def cmd_check(args):
         for _, ch in _lists(data, bank, 'LISTMUIS', b'MUIT'):
             if b'PLST' in ch:
                 note('PLST', path, lambda ch=ch: parse_plst(ch[b'PLST'][0]))
+        # send effects and snapshots: LIST/SEFF (SEFB + PRPS) and
+        # LIST/SNAP (SNAB + PRPS); PRPS holds PROP bodies like the bus lists.
+        for sec, lt, bk, kind, fn in (('LISTSEFX', b'SEFF', b'SEFB',
+                                       'SEFB', parse_sefb),
+                                      ('LISTSNAS', b'SNAP', b'SNAB',
+                                       'SNAB', parse_snab)):
+            for p0, sz0 in bank['sections'].get(sec, []):
+                for p, cid, s, typ in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+                    if cid != b'LIST' or typ != lt:
+                        continue
+                    for q, c2, s2, t2 in fsb5lib.walk_chunks(data, p + 12, p + 8 + s):
+                        if c2 == bk:
+                            note(kind, path, lambda b=data[q + 8:q + 8 + s2]: fn(b))
+                        elif c2 == b'LIST' and t2 == b'PRPS':
+                            for q3, c3, s3, _ in fsb5lib.walk_chunks(data, q + 12, q + 8 + s2):
+                                if c3 == b'PROP':
+                                    note('PROP', path, lambda b=data[q3 + 8:q3 + 8 + s3]: parse_prop(b))
+        for p0, sz0 in bank['sections'].get('LISTSCFX', []):
+            for p, cid, s, typ in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+                if cid == b'SCEF':
+                    note('SCEF', path, lambda b=data[p + 8:p + 8 + s]: parse_scef(b))
+        for p0, sz0 in bank['sections'].get('LISTMPGS', []):
+            for p, cid, s, typ in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+                if cid == b'MAP ':
+                    note('MAP', path, lambda b=data[p + 8:p + 8 + s]: parse_map(b))
     for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB',
                  'PMLB', 'CTRO', 'BEFB', 'BEFB-DSP', 'PMEF', 'PRMB', 'TRNB', 'TRTL',
-                 'CTRL', 'CURV', 'EVTB', '*SB', 'BUS', 'PROP', 'MODB', 'SPIB', 'PLST'):
+                 'CTRL', 'CURV', 'EVTB', '*SB', 'BUS', 'PROP', 'MODB', 'SPIB', 'PLST',
+                 'SEFB', 'SNAB', 'SCEF', 'MAP'):
         print('%-10s ok=%-6d err=%d' % (kind, stats[(kind, 'ok')],
                                         stats[(kind, 'err')]))
     for b in bad:
