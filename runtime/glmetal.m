@@ -1583,6 +1583,19 @@ void gl_metal_present(void) {
                         g_subimg_offreg, g_subimg_shrink);
         }
     }
+    {  // NOITAFORGE_GPUTIME=1: per-frame GPU busy ms from the committed CB's GPU timestamps;
+        // the handler must be attached before commit (the assertion says so loudly)
+        static int gt = -1;
+        if (gt < 0) gt = getenv("NOITAFORGE_GPUTIME") != NULL;
+        if (gt) {
+            id<MTLCommandBuffer> cb = ST.cb;
+            long pf = ST.present_n;
+            [cb addCompletedHandler:^(id<MTLCommandBuffer> done){
+                double g0 = cb.GPUStartTime, g1 = cb.GPUEndTime;
+                fprintf(stderr, "glmetal: gputime f=%ld gpu_ms=%.2f\n", pf, (g1 > g0) ? (g1 - g0) * 1000.0 : -1.0);
+            }];
+        }
+    }
     [ST.cb commit];
     if (ST.arena_active) {  // H3: this CB now owns the current slot's staging; fence its reuse on completion
         ST.arena[ST.arena_cur].cb = ST.cb;
