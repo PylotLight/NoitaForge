@@ -386,6 +386,61 @@ def parse_curv(body):
     return {'guid': g1, 'owner_guid': g2, 'knots': knots}
 
 
+def _str_bytes(body, o):
+    w, o = events.read_varint(body, o)
+    return body[o:o + w], o + w
+
+
+def parse_evtb(body):
+    """EVTB body (DLL reader 0x10089770, fmt 135): event GUID, GUID (mostly
+    zero), timeline GUID, GUID, GUID, u32, u32, u8 flag, u32 priority,
+    GUID array (parameter-sheet/PMLB GUIDs for this event), {string,f32}
+    array (user properties), {string,string} array, gated f32/u32/f32/u32,
+    GUID array (bus GUIDs), {u32,u32} array (one pair per parameter sheet,
+    consistent per parameter GUID), GUID array (empty in Noita)."""
+    o = 0
+    r = {}
+    r['guids'] = []
+    for _ in range(5):
+        g, o = guid16(body, o)
+        r['guids'].append(g)
+    r['u50'], o = u32(body, o)
+    r['u54'], o = u32(body, o)
+    r['flag58'] = body[o]
+    o += 1
+    r['priority'], o = u32(body, o)
+    r['param_sheets'], o = read_array(body, o, _guid_only)
+
+    def _sf(b, oo):
+        s, oo = _str_bytes(b, oo)
+        fv, oo = f32(b, oo)
+        return (s, fv), oo
+
+    def _ss(b, oo):
+        s, oo = _str_bytes(b, oo)
+        s2, oo = _str_bytes(b, oo)
+        return (s, s2), oo
+
+    r['user_props_f'], o = read_array(body, o, _sf)
+    r['user_props_s'], o = read_array(body, o, _ss)
+    r['f_a'], o = f32(body, o)
+    r['u_b'], o = u32(body, o)
+    r['f_c'], o = f32(body, o)
+    r['u_d'], o = u32(body, o)
+    r['bus_guids'], o = read_array(body, o, _guid_only)
+
+    def _uu(b, oo):
+        a, oo = u32(b, oo)
+        cv, oo = u32(b, oo)
+        return (a, cv), oo
+
+    r['param_hash_pairs'], o = read_array(body, o, _uu)
+    r['tail_guids'], o = read_array(body, o, _guid_only)
+    if o != len(body):
+        raise ValueError('EVTB misaligned: consumed %d of %d' % (o, len(body)))
+    return r
+
+
 def _lists(data, bank, section, list_type):
     """Yield (offset, {fourcc: [body,...]}) for LIST<list_type> items."""
     for p0, sz0 in bank['sections'].get(section, []):
@@ -452,9 +507,11 @@ def cmd_check(args):
                 for p, cid, s, typ in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
                     if cid == kind.encode():
                         note(kind, path, lambda b=data[p + 8:p + 8 + s]: fn(b))
+        for _, ch in _lists(data, bank, 'LISTEVTS', b'EVNT'):
+            note('EVTB', path, lambda ch=ch: parse_evtb(ch[b'EVTB'][0]))
     for kind in ('INST-wait', 'INST-muit', 'INST-evis', 'EVIB', 'TLNB',
                  'PMLB', 'CTRO', 'BEFB', 'PMEF', 'PRMB', 'TRNB', 'TRTL',
-                 'CTRL', 'CURV'):
+                 'CTRL', 'CURV', 'EVTB'):
         print('%-10s ok=%-6d err=%d' % (kind, stats[(kind, 'ok')],
                                         stats[(kind, 'err')]))
     for b in bad:
