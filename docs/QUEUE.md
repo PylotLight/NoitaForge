@@ -80,8 +80,9 @@ separate and platform-gated, so pre-existing Windows saves need a one-time trans
 same account on a Windows machine, let AutoCloud download, copy the save dir over, then NoitaForge
 sync carries them from there). Inputs: ROADMAP item 5, docs/DEVELOPMENT.md.
 Status 2026-12-11: the Windows save transfer note has landed (docs/DEVELOPMENT.md, "Windows save
-transfer (one-time)" subsection under Steam integration); live end-to-end validation is still
-queued and remains this item's core.
+transfer (one-time)" subsection under Steam integration). Live end-to-end validation done with a
+logged-in client: test passed, 65 files (1.1 MB) uploaded, pulled into an empty dir, byte-identical
+by diff -rq; snapshot kept as pre-cloud-live-validation. Item complete.
 
 ### 3. Mod / dev kit
 Fold the roadmap's dev-mode ideas into one kit: a live Lua bridge (console, REPL/hot-reload,

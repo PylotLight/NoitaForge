@@ -123,6 +123,12 @@ Pre-existing Windows saves therefore need a one-time manual transfer:
 
 The transfer is one-time; after it, the app-managed sync is the path.
 
+Live end-to-end validation ran 2026-12-11 with a logged-in client: `cloud test` passed the
+RemoteStorage round-trip; `cloud sync` uploaded 65 save files (1.1 MB) with zero downloads;
+`cloud pull` into an empty directory restored all 65; `diff -rq` between the live save and the
+restored dir reported no differences. The pre-test snapshot is kept as
+`pre-cloud-live-validation`.
+
 ## Troubleshooting
 
 - **"not a supported build"** — your `noita.exe` isn't one of the two verified builds. On Steam:
