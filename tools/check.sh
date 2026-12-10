@@ -150,7 +150,7 @@ fi
 if [ ! -f build/fmod_api/lib/libfmodstudio.dylib ]; then
     echo "fmodtest: skipped (no build/fmod_api: run the setup wizard, sound step)"
 elif clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -DFMOD_REAL_HEADERS -I build/fmod_api/inc -I runtime \
-        runtime/fmod_test.c runtime/fmod.c runtime/fmod_stub.c runtime/rt.c runtime/proc.c runtime/heap.c runtime/hle.c \
+        runtime/fmod_test.c runtime/fmod.c runtime/fmod_stub.c runtime/fmod_native.c runtime/rt.c runtime/proc.c runtime/heap.c runtime/hle.c \
         -o build/fmodtest >"$LOG/fmodtest.log" 2>&1 && build/fmodtest >>"$LOG/fmodtest.log" 2>&1; then
     echo "fmodtest: ok $(grep -c ' ok ' "$LOG/fmodtest.log") checks, $(grep -m1 'FMOD runtime' "$LOG/fmodtest.log" | sed 's/^ *//')"
 else

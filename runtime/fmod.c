@@ -144,11 +144,17 @@ static void select_backend(void) {
     if (F) return;
     trace_open();
     const char *mode = getenv("NOITAFORGE_AUDIO");
-    if (mode && strcmp(mode, "stub") && strcmp(mode, "fmod")) {
-        fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=%s: expected fmod or stub\n", mode);
+    if (mode && strcmp(mode, "stub") && strcmp(mode, "fmod") && strcmp(mode, "native")) {
+        fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=%s: expected fmod, stub or native\n", mode);
         mode = NULL;
     }
     if (mode && !strcmp(mode, "stub")) { F = &FMOD_STUB; return; }
+    if (mode && !strcmp(mode, "native")) {
+        F = &FMOD_NATIVE_SKELETON;
+        fprintf(stderr, "[noitaforge] audio: native skeleton backend active (silent, resolver table%s)\n",
+                getenv("NOITAFORGE_NATIVE_TABLE") ? "" : " absent: permissive");
+        return;
+    }
     const char *err = load_native();
     if (!err) {
         F = &NATIVE;
@@ -474,6 +480,60 @@ HOST(fmodstudio, isSnapshot, "?isSnapshot@EventDescription@Studio@FMOD@@QBG?AW4F
 HOST(fmodstudio, loadSampleData, "?loadSampleData@EventDescription@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
     RET(F->Studio_EventDescription_LoadSampleData(o));
+}
+// Parameter descriptions: the guest struct is 32 bytes ({name, id{2},
+// min, max, default, type, flags}); the host struct is 64-bit padded.
+static void out_paramdesc(uint32_t gp, FMOD_STUDIO_PARAMETER_DESCRIPTION *p) {
+    if (!gp) return;
+    wr32(gp, intern(p->name ? p->name : ""));
+    wr32(gp + 4, p->id.data1);
+    wr32(gp + 8, p->id.data2);
+    memcpy(P(gp + 12), &p->minimum, 4);
+    memcpy(P(gp + 16), &p->maximum, 4);
+    memcpy(P(gp + 20), &p->defaultvalue, 4);
+    wr32(gp + 24, (uint32_t)p->type);
+    wr32(gp + 28, p->flags);
+}
+HOST(fmodstudio, desc_paramCount, "?getParameterDescriptionCount@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAH@Z", 8) {
+    OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
+    RET(F->Studio_EventDescription_GetParameterDescriptionCount(o, GP(1)));
+}
+HOST(fmodstudio, desc_paramByIndex, "?getParameterDescriptionByIndex@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@HPAUFMOD_STUDIO_PARAMETER_DESCRIPTION@@@Z", 12) {
+    OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
+    FMOD_STUDIO_PARAMETER_DESCRIPTION p = {0};
+    FMOD_RESULT r = F->Studio_EventDescription_GetParameterDescriptionByIndex(o, (int32_t)ARG(1), &p);
+    if (!r) out_paramdesc(ARG(2), &p);
+    RET(r);
+}
+HOST(fmodstudio, desc_paramByName, "?getParameterDescriptionByName@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAUFMOD_STUDIO_PARAMETER_DESCRIPTION@@@Z", 12) {
+    OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
+    FMOD_STUDIO_PARAMETER_DESCRIPTION p = {0};
+    FMOD_RESULT r = F->Studio_EventDescription_GetParameterDescriptionByName(o, ARG_STR(1), &p);
+    if (!r) out_paramdesc(ARG(2), &p);
+    RET(r);
+}
+HOST(fmodstudio, desc_paramByID, "?getParameterDescriptionByID@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@UFMOD_STUDIO_PARAMETER_ID@@PAUFMOD_STUDIO_PARAMETER_DESCRIPTION@@@Z", 16) {
+    OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
+    FMOD_STUDIO_PARAMETER_ID id = {ARG(1), ARG(2)};
+    FMOD_STUDIO_PARAMETER_DESCRIPTION p = {0};
+    FMOD_RESULT r = F->Studio_EventDescription_GetParameterDescriptionByID(o, id, &p);
+    if (!r) out_paramdesc(ARG(3), &p);
+    RET(r);
+}
+HOST(fmodstudio, ei_getParamByName, "?getParameterByName@EventInstance@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAM1@Z", 16) {
+    OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    RET(F->Studio_EventInstance_GetParameterByName(o, ARG_STR(1), GP(2), GP(3)));
+}
+HOST(fmodstudio, ei_setParamByID, "?setParameterByID@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@UFMOD_STUDIO_PARAMETER_ID@@M_N@Z", 20) {
+    OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    FMOD_STUDIO_PARAMETER_ID id = {ARG(1), ARG(2)};
+    tracef("setParameterByID %s handle=%#x id=%#x/%#x val=%g", inst_path(ARG(0)), ARG(0), id.data1, id.data2, ARG_F32(3));
+    RET(F->Studio_EventInstance_SetParameterByID(o, id, ARG_F32(3), ARG(4) & 0xff));
+}
+HOST(fmodstudio, ei_getParamByID, "?getParameterByID@EventInstance@Studio@FMOD@@QBG?AW4FMOD_RESULT@@UFMOD_STUDIO_PARAMETER_ID@@PAM1@Z", 20) {
+    OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
+    FMOD_STUDIO_PARAMETER_ID id = {ARG(1), ARG(2)};
+    RET(F->Studio_EventInstance_GetParameterByID(o, id, GP(3), GP(4)));
 }
 
 HOST(fmodstudio, ei_isValid, "?isValid@EventInstance@Studio@FMOD@@QBG_NXZ", 4) {
