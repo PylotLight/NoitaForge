@@ -64,7 +64,12 @@ brew install --cask noitaforge
 
 or download `NoitaForge-setup.dmg` from [Releases](https://github.com/PylotLight/NoitaForge/releases),
 drag it to Applications, and right-click → Open the first time. The builds are ad-hoc signed while
-the project waits for a developer identity.
+the project waits for a developer identity. If Gatekeeper still refuses to open it, clear the
+quarantine flag and it launches like any other app:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/NoitaForge.app
+```
 
 Requirements: an Apple Silicon Mac on macOS 26 or newer, Command Line Tools (the app opens Apple's
 installer for those), and your own licensed Noita on Steam or GOG. Only the Jan 25 2025 build is
