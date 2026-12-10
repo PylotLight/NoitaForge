@@ -35,6 +35,8 @@ typedef struct {
     int props_f, props_s, clips_cond, buses, playlist_clips;
     int clip_unresolved, nested_dropped, clip_gated_drop;
     int paramid_checked, paramid_ok;
+    /* pass 7 modulator-graph records */
+    int eventmbus, modbs, props, ctrls, curvs, maps, sefbs, snabs, ctros;
 } NfTableStats;
 
 /*

@@ -14,13 +14,16 @@ from game banks). One line per record, tab-separated fields:
   MARKER\teventpath\tpos_samples\tname        (named markers only)
   USERPROPF\teventpath\tname\tvalue
   USERPROPS\teventpath\tname\tvalue
-  CLIP\teventpath\tpos\tlen\tbank\tfsb\tsample\tcond1\tcond2[\tweight\tgroup]
+  CLIP\teventpath\tpos\tlen\tbank\tfsb\tsample\tcond1\tcond2\tweight\tgroup\tiguidhex
       cond = id1hex,id2hex,lo,hi (INST tail tag-17 GUID + range pair,
       identified by the parameter's spooky ID) or "-"
       weight/group (pass 6): playlist-origin clips emit one CLIP line
       per candidate sample with the item weight and a group id shared
       by the candidates of one clip site; the native backend picks
-      weighted-random within a group per Start.
+      weighted-random within a group per Start. Standalone clips
+      emit weight 1 / group 0 (pass 7 normalization). The trailing
+      instrument GUID (pass 7) keys the instrument's PROP entries
+      (CTRL/CURV controllers and MODB modulators on the clip).
   BUS\teventpath\tbuspath
       named bus for the event: EVTB slot-3 (IBSB) nested GUID resolved
       through the strings bank (bus:/game_sfx, bus:/music, bus:/Ui,
@@ -30,6 +33,22 @@ from game banks). One line per record, tab-separated fields:
   NSEG\teventpath\ttargetguidhex\tupper\tlower\tpos_samples\ttempo
       (nested timeline tempo segments; needed because unnamed internal
       nested targets like intro/00's have no EVENT/SEG records)
+  EVENTMBUS\teventpath\tslot1hex\tslot3hex\tslot4hex (pass 7: EVTB
+      slot 1 = SNAB GUID for snapshots, slot 3 = IBSB, slot 4 = MBUS;
+      keys MODB/PROP attachment resolution in the runtime)
+  MODB\tg1hex\tg2hex\tua\ttype\tuc\tfloats (pass 7; type 0 carries
+      11 floats: 10 file floats + gated; type 1 carries 1 float)
+  PROP\townerguidhex\tkey\th1\th2\tmapguidhex\tctrlguids\tmodbguids
+      (pass 7; "-" for empty GUID lists, comma-joined otherwise;
+      a1 = CTRL GUIDs, a2 = MODB g1 GUIDs)
+  CTRL\tguidhex\ttargetguidhex\tcurvehex\tprop
+  CURV\tguidhex\t(w0hex\ty\ttan\tw3) per knot, tab-separated
+  MAP\tguidhex\t(x\ty) per knot, tab-separated
+  SEFB\tguidhex\ttargetguidhex\tf\tflag
+  SNAB\tguidhex\tua\tflag\tub\tf\t(key\tsefbhex\tu\tf) per entry
+  CTRO\tpmlbownhex\tparamguidhex\tcurvguidhex
+      (pass 7 tail section: raw modulator/controller graph records,
+      sorted by GUID key; the runtime resolves attachment)
 
 descflags are the FMOD-visible FMOD_STUDIO_PARAMETER_DESCRIPTION flags
 the oracle reports (0 for game params, 3 = READONLY|AUTOMATIC for the
@@ -188,6 +207,145 @@ class ClipResolver:
         return None
 
 
+def _props_in_list(body):
+    """PROP records from a LIST/PRPS body (type fourcc already checked)."""
+    import struct as _st
+    out = []
+    off = 4
+    while off + 8 <= len(body):
+        cid = body[off:off + 4]
+        sz = _st.unpack_from('<I', body, off + 4)[0]
+        if cid == b'PROP':
+            out.append(chunks.parse_prop(body[off + 8:off + 8 + sz]))
+        off += 8 + sz
+        if sz == 0:
+            break
+    return out
+
+
+def collect_raw(banks, lines, stats):
+    """Pass 7 tail: raw MODB/PROP/CTRL/CURV/MAP/SEFB/SNAB/CTRO records.
+
+    Mirrors runtime/fmodbank.c's stored records (every body occurrence,
+    sorted by GUID key within each kind) so the C-vs-Python TSV parity
+    check of pass 6 covers the modulator graph too. Attachment
+    (PROP owner -> MODB/CTRL -> target chain) is resolved by the
+    runtime from EVENTMBUS + these records, not here.
+    """
+    import fsb5lib
+    recs = collections.defaultdict(list)  # kind -> [(sortkey, line)]
+    _ctro_seen = set()
+
+    def add(kind, key, line):
+        recs[kind].append((key, line))
+
+    for path in banks:
+        data = open(path, 'rb').read()
+        bank = fsb5lib.parse_fev(data)
+        for ch in resolver._lists(data, bank, 'LISTMODS', b'MODU'):
+            m = chunks.parse_modb(ch[b'MODB'][0])
+            if m['type'] == 0:
+                fl = '\t'.join('%r' % v for v in m['floats'] + [m['gated']])
+            elif m['type'] == 1:
+                fl = '%r' % m['f']
+            elif m['type'] == 2:
+                fl = '\t'.join('%r' % v for v in m['floats']) + '\t%d' % m['flag']
+            else:
+                fl = '\t'.join('%r' % v for v in m['floats'])
+            line = 'MODB\t%s\t%s\t%d\t%d\t%d\t%s' % (
+                m['g1'].hex(), m['g2'].hex(), m['ua'], m['type'], m['uc'], fl)
+            add('modb', (m['g1'].hex(), m['g2'].hex()), line)
+            stats['modbs'] += 1
+        for sec, kind in (('LISTCTRS', b'CTRL'), ('LISTCRVS', b'CURV')):
+            for p0, sz0 in bank['sections'].get(sec, []):
+                for p, cid, s, _t in resolver._items(data, p0 + 12, p0 + 8 + sz0):
+                    if cid != kind:
+                        continue
+                    body = data[p + 8:p + 8 + s]
+                    if kind == b'CTRL':
+                        c = chunks.parse_ctrl(body)
+                        line = 'CTRL\t%s\t%s\t%s\t%d' % (
+                            c['guid'].hex(), c['target_guid'].hex(),
+                            c['curve_guid'].hex(), c['property_index'])
+                        add('ctrl', (c['guid'].hex(),), line)
+                        stats['ctrls'] += 1
+                    else:
+                        c = chunks.parse_curv(body)
+                        knots = '\t'.join('%08x\t%r\t%r\t%d' % (w0, y, tan, w3)
+                                          for (w0, y, tan, w3) in c['knots'])
+                        line = 'CURV\t%s\t%s' % (c['guid'].hex(), knots)
+                        add('curv', (c['guid'].hex(),), line)
+                        stats['curvs'] += 1
+        for p0, sz0 in bank['sections'].get('LISTMPGS', []):
+            for p, cid, s, _t in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+                if cid == b'MAP ':
+                    mp = chunks.parse_map(data[p + 8:p + 8 + s])
+                    knots = '\t'.join('%r\t%r' % (x, y) for (x, y) in mp['knots'])
+                    add('map', (mp['guid'].hex(),),
+                        'MAP\t%s\t%s' % (mp['guid'].hex(), knots))
+                    stats['maps'] += 1
+        for ch in resolver._lists(data, bank, 'LISTSEFX', b'SEFF'):
+            if b'SEFB' in ch:
+                srec = chunks.parse_sefb(ch[b'SEFB'][0])
+                add('sefb', (srec['guid'].hex(),),
+                    'SEFB\t%s\t%s\t%r\t%d' % (srec['guid'].hex(),
+                                              srec['target_guid'].hex(),
+                                              srec['f'], srec['flag']))
+                stats['sefbs'] += 1
+        for ch in resolver._lists(data, bank, 'LISTSNAS', b'SNAP'):
+            if b'SNAB' in ch:
+                srec = chunks.parse_snab(ch[b'SNAB'][0])
+                ents = '\t'.join('%d\t%s\t%d\t%r' % (k, g.hex(), u, f)
+                                 for (k, g, u, f) in srec['entries'])
+                add('snab', (srec['guid'].hex(),),
+                    'SNAB\t%s\t%d\t%d\t%d\t%r%s' % (
+                        srec['guid'].hex(), srec['ua'], srec['flag'],
+                        srec['ub'], srec['f'],
+                        ('\t' + ents) if ents else ''))
+                stats['snabs'] += 1
+        for ch in resolver._lists(data, bank, 'LISTPMLS', b'PMLO'):
+            if b'PMLB' not in ch:
+                continue
+            pm = chunks.parse_pmlb(ch[b'PMLB'][0])
+            # First-wins by PMLB own GUID across banks, matching the
+            # C parser's deduplicated pmlb table (pass 7 parity).
+            if pm['own_guid'] in _ctro_seen:
+                continue
+            _ctro_seen.add(pm['own_guid'])
+            for cg in (chunks.parse_ctro(ch[b'CTRO'][0]) if b'CTRO' in ch else []):
+                add('ctro', (pm['own_guid'].hex(), cg.hex()),
+                    'CTRO\t%s\t%s\t%s' % (pm['own_guid'].hex(),
+                                         pm['param_guid'].hex(), cg.hex()))
+                stats['ctros'] += 1
+        # PROP attachment records, owner = item head GUID.
+        prop_secs = [
+            ('LISTGBSS', b'GBUS', b'GBSB'), ('LISTMBSS', b'MBUS', b'MBSB'),
+            ('LISTRBSS', b'RBUS', b'RBSB'), ('LISTIBSS', b'IBUS', b'IBSB'),
+            ('LISTSEFX', b'SEFF', b'SEFB'), ('LISTSNAS', b'SNAP', b'SNAB'),
+            ('LISTWAIS', b'WAIT', b'WAIB'), ('LISTMUIS', b'MUIT', b'MUIB'),
+            ('LISTEVIS', b'EVIT', b'EVIB'), ('LISTSPIS', b'SPIT', b'SPIB'),
+        ]
+        for sec, lt, head in prop_secs:
+            for ch in resolver._lists(data, bank, sec, lt):
+                if head not in ch:
+                    continue
+                owner = ch[head][0][0:16]
+                for lb in ch.get(b'LIST', []):
+                    if not lb or lb[:4] != b'PRPS':
+                        continue
+                    for pr in _props_in_list(lb):
+                        a1 = ','.join(g.hex() for g in pr['a1']) or '-'
+                        a2 = ','.join(g.hex() for g in pr['a2']) or '-'
+                        line = 'PROP\t%s\t%d\t%d\t%d\t%s\t%s\t%s' % (
+                            owner.hex(), pr['key'], pr['h1'], pr['h2'],
+                            pr['guid'].hex(), a1, a2)
+                        add('prop', (owner.hex(), pr['key']), line)
+                        stats['props'] += 1
+    for kind in ('modb', 'prop', 'ctrl', 'curv', 'map', 'sefb', 'snab', 'ctro'):
+        for _key, line in sorted(recs[kind], key=lambda kv: kv[0]):
+            lines.append(line)
+
+
 def main(argv):
     if len(argv) < 3:
         print(__doc__)
@@ -282,14 +440,12 @@ def main(argv):
                 group_counter[0] += 1
                 gid = group_counter[0]
             for bn2, fsb_i, samp_i, wt in candidates:
-                if from_playlist:
-                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d' % (
-                        top_path, pos, clip['length'], bn2, fsb_i, samp_i,
-                        cond1, cond2, wt, gid))
-                else:
-                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s' % (
-                        top_path, pos, clip['length'], bn2, fsb_i, samp_i,
-                        cond1, cond2))
+                # Pass 7: always emit weight/group + instrument GUID
+                # (standalone clips: weight 1, group 0).
+                lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s' % (
+                    top_path, pos, clip['length'], bn2, fsb_i, samp_i,
+                    cond1, cond2, wt if from_playlist else 1.0,
+                    gid if from_playlist else 0, ig.hex()))
                 stats['clips'] += 1
                 if conds:
                     stats['clips_cond'] += 1
@@ -324,6 +480,12 @@ def main(argv):
         if buspath:
             lines.append('BUS\t%s\t%s' % (path, buspath))
             stats['buses'] += 1
+        # Pass 7: EVTB GUID slots for modulator attachment (slot 1 is
+        # the SNAB GUID on snapshots, zero elsewhere).
+        lines.append('EVENTMBUS\t%s\t%s\t%s\t%s' % (
+            path, info['evtb']['guids'][1].hex(),
+            info['evtb']['guids'][3].hex(), info['evtb']['guids'][4].hex()))
+        stats['eventmbus'] += 1
         tl = info['timeline']
         if tl:
             for (_g, upper, lower, pos, tempo) in tl['beats']:
@@ -345,6 +507,7 @@ def main(argv):
                 path, name.decode('utf-8', 'replace'),
                 val.decode('utf-8', 'replace')))
             stats['props_s'] += 1
+    collect_raw(banks, lines, stats)
     with open(out_path, 'w') as f:
         f.write('# noitaforge native resolver table (generated, do not commit)\n')
         f.write('\n'.join(lines))

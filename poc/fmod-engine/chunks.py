@@ -856,6 +856,20 @@ def cmd_check(args):
         for _, ch in _lists(data, bank, 'LISTEVIS', b'EVIT'):
             note('INST-evis', path, lambda ch=ch: parse_inst(ch[b'INST'][0]))
             note('EVIB', path, lambda ch=ch: parse_evib(ch[b'EVIB'][0]))
+        # Pass 7: instrument items also carry LIST/PRPS PROP bodies
+        # (controllers/modulators on instruments); count them too so
+        # the census matches runtime/fmodbank.c's walk.
+        for _sec, _lt in (('LISTWAIS', b'WAIT'), ('LISTMUIS', b'MUIT'),
+                          ('LISTEVIS', b'EVIT'), ('LISTSPIS', b'SPIT')):
+            for p0, sz0 in bank['sections'].get(_sec, []):
+                for p, cid, s, typ in fsb5lib.walk_chunks(data, p0 + 12, p0 + 8 + sz0):
+                    if cid != b'LIST' or typ != _lt:
+                        continue
+                    for q, c2, s2, t2 in fsb5lib.walk_chunks(data, p + 12, p + 8 + s):
+                        if c2 == b'LIST' and t2 == b'PRPS':
+                            for q3, c3, s3, _ in fsb5lib.walk_chunks(data, q + 12, q + 8 + s2):
+                                if c3 == b'PROP':
+                                    note('PROP', path, lambda b=data[q3 + 8:q3 + 8 + s3]: parse_prop(b))
         for _, ch in _lists(data, bank, 'LISTTLNS', b'TMLN'):
             note('TLNB', path, lambda ch=ch: parse_tlnb(ch[b'TLNB'][0]))
         for _, ch in _lists(data, bank, 'LISTPMLS', b'PMLO'):

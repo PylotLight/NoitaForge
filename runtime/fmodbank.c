@@ -11,6 +11,7 @@
  */
 #include <dirent.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -321,6 +322,21 @@ typedef struct {
     Guid g1, g2; uint32_t ua, type, uc;
     float floats[11]; int nfloats; uint8_t flag;
 } ModbRec;
+/* PASS 7: property attachment + snapshot sends (see docs/AUDIO-POC.md). */
+typedef struct {
+    Guid owner, map;
+    uint32_t key, h1, h2;
+    Guid *ctrl; int nctrl, capctrl;   /* PROP a1: CTRL GUIDs */
+    Guid *modb; int nmodb, capmodb;   /* PROP a2: MODB g1 GUIDs */
+} PropRec;
+typedef struct { Guid guid, target; float f; uint8_t flag; } SefbRec;
+typedef struct { uint32_t key; Guid guid; uint32_t u; float f; } SnapEntRec;
+typedef struct {
+    Guid guid; uint32_t ua, ub; uint8_t flag; float f;
+    SnapEntRec *ents; int nents, capents;
+} SnabRec;
+typedef struct { float x, y; } MapKnot;
+typedef struct { Guid guid; MapKnot *knots; int nknots, capknots; } MapRec;
 
 struct NfBankDb {
     StrEnt *strings; int nstrings, capstrings;
@@ -340,6 +356,10 @@ struct NfBankDb {
     CtrlRec *ctrl; int nctrl, capctrl;
     CurvRec *curv; int ncurv, capcurv;
     ModbRec *modb; int nmodb, capmodb;
+    PropRec *prop; int nprop, capprop;
+    SefbRec *sefb; int nsefb, capsefb;
+    SnabRec *snab; int nsnab, capsnab;
+    MapRec *map; int nmap, capmap;
     int paramid_checked, paramid_ok;
 };
 
@@ -891,37 +911,40 @@ static int parse_modb(Cur *c, ModbRec *r) {
     return cur_done(c);
 }
 
-static int parse_prop(Cur *c) {
-    (void)cur_u32(c); (void)cur_u16(c); (void)cur_u16(c);
-    Guid g; cur_guid(c, g);
-    Guid *t = NULL; int n = 0, cp = 0;
-    if (read_guid_array(c, &t, &n, &cp)) return -1;
-    free(t); t = NULL; n = 0; cp = 0;
-    if (read_guid_array(c, &t, &n, &cp)) return -1;
-    free(t);
+static int parse_prop(Cur *c, PropRec *r) {
+    memset(r, 0, sizeof *r);
+    r->key = cur_u32(c); r->h1 = cur_u16(c); r->h2 = cur_u16(c);
+    cur_guid(c, r->map);
+    if (read_guid_array(c, &r->ctrl, &r->nctrl, &r->capctrl)) return -1;
+    if (read_guid_array(c, &r->modb, &r->nmodb, &r->capmodb)) return -1;
     return cur_done(c);
 }
 
-static int parse_sefb(Cur *c) {
-    Guid g1, g2;
-    cur_guid(c, g1); cur_guid(c, g2);
-    (void)cur_f32(c); (void)cur_u8(c);
+static int parse_sefb(Cur *c, SefbRec *r) {
+    memset(r, 0, sizeof *r);
+    cur_guid(c, r->guid); cur_guid(c, r->target);
+    r->f = cur_f32(c); r->flag = cur_u8(c);
     return cur_done(c);
 }
 
-static int parse_snab(Cur *c) {
-    Guid g; cur_guid(c, g);
-    (void)cur_u32(c);
+static int parse_snab(Cur *c, SnabRec *r) {
+    memset(r, 0, sizeof *r);
+    cur_guid(c, r->guid);
+    r->ua = cur_u32(c);
     Arr a; arr_begin(&a, c);
     for (int i = 0; i < a.n && !a.err; i++) {
         arr_elem_begin(&a);
-        (void)cur_u32(c);
-        Guid gg; cur_guid(c, gg);
-        (void)cur_u32(c); (void)cur_f32(c);
+        SnapEntRec e;
+        memset(&e, 0, sizeof e);
+        e.key = cur_u32(c);
+        cur_guid(c, e.guid);
+        e.u = cur_u32(c); e.f = cur_f32(c);
+        GROW(r->ents, r->nents, r->capents);
+        r->ents[r->nents++] = e;
         arr_elem_end(&a);
     }
     if (a.err) return -1;
-    (void)cur_u8(c); (void)cur_u32(c); (void)cur_f32(c);
+    r->flag = cur_u8(c); r->ub = cur_u32(c); r->f = cur_f32(c);
     return cur_done(c);
 }
 
@@ -936,12 +959,16 @@ static int parse_scef(Cur *c) {
     return cur_done(c);
 }
 
-static int parse_map(Cur *c) {
-    Guid g; cur_guid(c, g);
+static int parse_map(Cur *c, MapRec *r) {
+    memset(r, 0, sizeof *r);
+    cur_guid(c, r->guid);
     Arr a; arr_begin(&a, c);
     for (int i = 0; i < a.n && !a.err; i++) {
         arr_elem_begin(&a);
-        (void)cur_f32(c); (void)cur_f32(c);
+        MapKnot k;
+        k.x = cur_f32(c); k.y = cur_f32(c);
+        GROW(r->knots, r->nknots, r->capknots);
+        r->knots[r->nknots++] = k;
         arr_elem_end(&a);
     }
     if (a.err) return -1;
@@ -1153,6 +1180,8 @@ static int item_prmb(PCtx *pc, size_t off, uint32_t sz) {
 }
 
 /* WAIT/MUIT/EVIT shared: parse INST, register under instrument guid. */
+static void handle_prps(PCtx *pc, const ChList *l, const Guid owner);
+
 static void handle_inst_item(PCtx *pc, const ChList *l, const Guid own, long *count) {
     const ChEnt *e = ch_find(l, "INST");
     if (!e) { note_err(pc, count); return; }
@@ -1187,6 +1216,7 @@ static int item_wait(PCtx *pc, size_t off, uint32_t sz) {
         } else free(w.bank);
     }
     handle_inst_item(pc, &l, ig, &pc->counts->inst_wait);
+    handle_prps(pc, &l, ig);
     return 0;
 }
 
@@ -1225,6 +1255,7 @@ static int item_playlist(PCtx *pc, size_t off, uint32_t sz, int is_spit) {
             } else { free(p.items); free(p.bank); }
         }
     }
+    handle_prps(pc, &l, own);
     return 0;
 }
 static int item_muit(PCtx *pc, size_t off, uint32_t sz) { return item_playlist(pc, off, sz, 0); }
@@ -1250,11 +1281,14 @@ static int item_evit(PCtx *pc, size_t off, uint32_t sz) {
         }
     } else note_err(pc, &pc->counts->evib);
     handle_inst_item(pc, &l, own, &pc->counts->inst_evis);
+    handle_prps(pc, &l, own);
     return 0;
 }
 
-/* LIST PRPS inside an item -> PROP bodies (count only). */
-static void handle_prps(PCtx *pc, const ChList *l) {
+/* LIST PRPS inside an item -> PROP bodies, stored with the item's
+ * head GUID as owner (pass 7 attachment; owner may be all-zero when
+ * the head chunk is missing, matching the raw-byte fallback). */
+static void handle_prps(PCtx *pc, const ChList *l, const Guid owner) {
     for (int i = 0; i < l->n; i++) {
         const ChEnt *e = &l->ch[i];
         if (memcmp(e->cid, "LIST", 4) || memcmp(e->lt, "PRPS", 4)) continue;
@@ -1263,8 +1297,16 @@ static void handle_prps(PCtx *pc, const ChList *l) {
         for (int j = 0; j < sub.n; j++) {
             if (memcmp(sub.ch[j].cid, "PROP", 4)) continue;
             Cur c = chunk_cur(pc->m, sub.ch[j].off, sub.ch[j].sz);
-            if (parse_prop(&c)) note_err(pc, &pc->counts->prop);
-            else note_ok(pc, &pc->counts->prop);
+            PropRec rec;
+            if (parse_prop(&c, &rec)) {
+                note_err(pc, &pc->counts->prop);
+                free(rec.ctrl); free(rec.modb);
+            } else {
+                note_ok(pc, &pc->counts->prop);
+                memcpy(rec.owner, owner, 16);
+                GROW(pc->db->prop, pc->db->nprop, pc->db->capprop);
+                pc->db->prop[pc->db->nprop++] = rec;
+            }
         }
     }
 }
@@ -1303,7 +1345,12 @@ static int item_bus_common(PCtx *pc, size_t off, uint32_t sz, const char *sbcid,
         GROW(pc->db->sbs, pc->db->nsbs, pc->db->capsbs);
         pc->db->sbs[pc->db->nsbs++] = srec;
     }
-    handle_prps(pc, &l);
+    {
+        Guid owner;
+        memset(owner, 0, 16);
+        if (sb && sb->sz >= 16) memcpy(owner, pc->m->base + sb->off + 8, 16);
+        handle_prps(pc, &l, owner);
+    }
     return 0;
 }
 static int item_gbus(PCtx *pc, size_t o, uint32_t s) { return item_bus_common(pc, o, s, "GBSB", SB_GB); }
@@ -1360,24 +1407,44 @@ static int item_seff(PCtx *pc, size_t off, uint32_t sz) {
     ChList l;
     collect_children(pc->m, off, sz, &l);
     const ChEnt *e = ch_find(&l, "SEFB");
+    Guid owner;
+    memset(owner, 0, 16);
     if (e) {
         Cur c = chunk_cur(pc->m, e->off, e->sz);
-        if (parse_sefb(&c)) note_err(pc, &pc->counts->sefb);
-        else note_ok(pc, &pc->counts->sefb);
+        SefbRec rec;
+        if (parse_sefb(&c, &rec)) note_err(pc, &pc->counts->sefb);
+        else {
+            note_ok(pc, &pc->counts->sefb);
+            memcpy(owner, rec.guid, 16);
+            GROW(pc->db->sefb, pc->db->nsefb, pc->db->capsefb);
+            pc->db->sefb[pc->db->nsefb++] = rec;
+        }
+        if (!owner[0] && !owner[1] && e->sz >= 16)
+            memcpy(owner, pc->m->base + e->off + 8, 16);
     } else note_err(pc, &pc->counts->sefb);
-    handle_prps(pc, &l);
+    handle_prps(pc, &l, owner);
     return 0;
 }
 static int item_snap(PCtx *pc, size_t off, uint32_t sz) {
     ChList l;
     collect_children(pc->m, off, sz, &l);
     const ChEnt *e = ch_find(&l, "SNAB");
+    Guid owner;
+    memset(owner, 0, 16);
     if (e) {
         Cur c = chunk_cur(pc->m, e->off, e->sz);
-        if (parse_snab(&c)) note_err(pc, &pc->counts->snab);
-        else note_ok(pc, &pc->counts->snab);
+        SnabRec rec;
+        if (parse_snab(&c, &rec)) { note_err(pc, &pc->counts->snab); free(rec.ents); }
+        else {
+            note_ok(pc, &pc->counts->snab);
+            memcpy(owner, rec.guid, 16);
+            GROW(pc->db->snab, pc->db->nsnab, pc->db->capsnab);
+            pc->db->snab[pc->db->nsnab++] = rec;
+        }
+        if (!owner[0] && !owner[1] && e->sz >= 16)
+            memcpy(owner, pc->m->base + e->off + 8, 16);
     } else note_err(pc, &pc->counts->snab);
-    handle_prps(pc, &l);
+    handle_prps(pc, &l, owner);
     return 0;
 }
 
@@ -1407,8 +1474,11 @@ static int item_scef_bare(PCtx *pc, size_t off, uint32_t sz) {
 }
 static int item_map_bare(PCtx *pc, size_t off, uint32_t sz) {
     Cur c = chunk_cur(pc->m, off, sz);
-    if (parse_map(&c)) note_err(pc, &pc->counts->map);
-    else note_ok(pc, &pc->counts->map);
+    MapRec rec;
+    if (parse_map(&c, &rec)) { note_err(pc, &pc->counts->map); free(rec.knots); return 0; }
+    note_ok(pc, &pc->counts->map);
+    GROW(pc->db->map, pc->db->nmap, pc->db->capmap);
+    pc->db->map[pc->db->nmap++] = rec;
     return 0;
 }
 
@@ -1733,6 +1803,13 @@ void nf_banks_free(NfBankDb *db) {
     for (int i = 0; i < db->ncurv; i++) free(db->curv[i].knots);
     free(db->curv);
     free(db->modb);
+    for (int i = 0; i < db->nprop; i++) free(db->prop[i].ctrl), free(db->prop[i].modb);
+    free(db->prop);
+    free(db->sefb);
+    for (int i = 0; i < db->nsnab; i++) free(db->snab[i].ents);
+    free(db->snab);
+    for (int i = 0; i < db->nmap; i++) free(db->map[i].knots);
+    free(db->map);
     free(db);
 }
 
@@ -1947,26 +2024,227 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 gid = ++ec->next_group;
             }
             for (int ci2 = 0; ci2 < ncands; ci2++) {
-                if (from_pl) {
-                    char wb[64];
-                    fmt_f(wb, sizeof wb, cands[ci2].w);
-                    fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\n",
-                            top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
-                            cands[ci2].sample,
-                            nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
-                            wb, gid);
-                } else {
-                    fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\n",
-                            top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
-                            cands[ci2].sample,
-                            nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-");
-                }
+                char wb[64], ighex[33];
+                fmt_f(wb, sizeof wb, from_pl ? cands[ci2].w : 1.0);
+                guid_hex(clip->guid, ighex);
+                fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\n",
+                        top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
+                        cands[ci2].sample,
+                        nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
+                        wb, gid, ighex);
                 ec->stats->clips++;
                 if (nconds > 0) ec->stats->clips_cond++;
             }
             free(cands);
         }
     }
+}
+
+/* Pass 7 tail: raw modulator-graph records sorted by GUID key,
+ * mirroring gen_native_table.py's collect_raw. */
+typedef struct { char *key; char *line; } SortRec;
+static int sortrec_cmp(const void *a, const void *b) {
+    const SortRec *x = a, *y = b;
+    int c = strcmp(x->key, y->key);
+    return c ? c : strcmp(x->line, y->line);
+}
+static void sortrec_add(SortRec **arr, int *n, int *cap, char *key, char *line) {
+    if (*n >= *cap) { *cap = *cap ? *cap * 2 : 64; *arr = realloc(*arr, *cap * sizeof **arr); }
+    (*arr)[(*n)++] = (SortRec){key, line};
+}
+static void sortrec_flush(FILE *out, SortRec *arr, int n) {
+    qsort(arr, n, sizeof *arr, sortrec_cmp);
+    for (int i = 0; i < n; i++) { fputs(arr[i].line, out); free(arr[i].key); free(arr[i].line); }
+    free(arr);
+}
+static char *xasprintf_key(const char *fmt, ...) {
+    char *buf = NULL;
+    va_list ap;
+    va_start(ap, fmt);
+    if (vasprintf(&buf, fmt, ap) < 0) buf = NULL;
+    va_end(ap);
+    return buf;
+}
+static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
+    char hex[33], hex2[33], fb[64];
+    SortRec *arr = NULL;
+    int n = 0, cap = 0;
+    /* MODB */
+    for (int i = 0; i < db->nmodb; i++) {
+        ModbRec *m = &db->modb[i];
+        char *line = NULL, *ls = NULL;
+        size_t lcap = 0;
+        FILE *ms = open_memstream(&ls, &lcap);
+        if (!ms) continue;
+        char g1[33], g2[33];
+        guid_hex(m->g1, g1);
+        guid_hex(m->g2, g2);
+        fprintf(ms, "MODB\t%s\t%s\t%u\t%u\t%u", g1, g2, m->ua, m->type, m->uc);
+        if (m->type == 0) {
+            for (int k = 0; k < m->nfloats; k++) { fmt_f(fb, sizeof fb, m->floats[k]); fprintf(ms, "\t%s", fb); }
+        } else if (m->type == 1) {
+            for (int k = 0; k < m->nfloats; k++) { fmt_f(fb, sizeof fb, m->floats[k]); fprintf(ms, "\t%s", fb); }
+        } else if (m->type == 2) {
+            for (int k = 0; k < m->nfloats; k++) { fmt_f(fb, sizeof fb, m->floats[k]); fprintf(ms, "\t%s", fb); }
+            fprintf(ms, "\t%u", m->flag);
+        } else {
+            for (int k = 0; k < m->nfloats; k++) { fmt_f(fb, sizeof fb, m->floats[k]); fprintf(ms, "\t%s", fb); }
+        }
+        fprintf(ms, "\n");
+        fclose(ms);
+        line = ls;
+        char *key = xasprintf_key("%s\t%s", g1, g2);
+        sortrec_add(&arr, &n, &cap, key, line);
+        stats->modbs++;
+    }
+    sortrec_flush(out, arr, n);
+    arr = NULL, n = cap = 0;
+    /* PROP */
+    for (int i = 0; i < db->nprop; i++) {
+        PropRec *p = &db->prop[i];
+        char *ls = NULL;
+        size_t lcap = 0;
+        FILE *ms = open_memstream(&ls, &lcap);
+        if (!ms) continue;
+        char ow[33], mp[33];
+        guid_hex(p->owner, ow);
+        guid_hex(p->map, mp);
+        fprintf(ms, "PROP\t%s\t%u\t%u\t%u\t%s\t", ow, p->key, p->h1, p->h2, mp);
+        if (!p->nctrl) fputs("-", ms);
+        for (int k = 0; k < p->nctrl; k++) { guid_hex(p->ctrl[k], hex); fprintf(ms, "%s%s", k ? "," : "", hex); }
+        fputc('\t', ms);
+        if (!p->nmodb) fputs("-", ms);
+        for (int k = 0; k < p->nmodb; k++) { guid_hex(p->modb[k], hex); fprintf(ms, "%s%s", k ? "," : "", hex); }
+        fputc('\n', ms);
+        fclose(ms);
+        sortrec_add(&arr, &n, &cap, xasprintf_key("%s\t%u", ow, p->key), ls);
+        stats->props++;
+    }
+    sortrec_flush(out, arr, n);
+    arr = NULL, n = cap = 0;
+    /* CTRL */
+    for (int i = 0; i < db->nctrl; i++) {
+        CtrlRec *c = &db->ctrl[i];
+        char *ls = NULL;
+        size_t lcap = 0;
+        FILE *ms = open_memstream(&ls, &lcap);
+        if (!ms) continue;
+        char g[33], h2_[33], t_[33];
+        guid_hex(c->guid, g);
+        guid_hex(c->target, h2_);
+        guid_hex(c->curve, t_);
+        fprintf(ms, "CTRL\t%s\t%s\t%s\t%u\n", g, h2_, t_, c->prop);
+        fclose(ms);
+        sortrec_add(&arr, &n, &cap, xasprintf_key("%s", g), ls);
+        stats->ctrls++;
+    }
+    sortrec_flush(out, arr, n);
+    arr = NULL, n = cap = 0;
+    /* CURV */
+    for (int i = 0; i < db->ncurv; i++) {
+        CurvRec *c = &db->curv[i];
+        char *ls = NULL;
+        size_t lcap = 0;
+        FILE *ms = open_memstream(&ls, &lcap);
+        if (!ms) continue;
+        guid_hex(c->guid, hex);
+        fprintf(ms, "CURV\t%s", hex);
+        for (int k = 0; k < c->nknots; k++) {
+            char yb[64], tb[64];
+            fmt_f(yb, sizeof yb, c->knots[k].y);
+            fmt_f(tb, sizeof tb, c->knots[k].tan);
+            fprintf(ms, "\t%08x\t%s\t%s\t%u", c->knots[k].w0, yb, tb, c->knots[k].w3);
+        }
+        fputc('\n', ms);
+        fclose(ms);
+        sortrec_add(&arr, &n, &cap, xasprintf_key("%s", hex), ls);
+        stats->curvs++;
+    }
+    sortrec_flush(out, arr, n);
+    arr = NULL, n = cap = 0;
+    /* MAP */
+    for (int i = 0; i < db->nmap; i++) {
+        MapRec *mp = &db->map[i];
+        char *ls = NULL;
+        size_t lcap = 0;
+        FILE *ms = open_memstream(&ls, &lcap);
+        if (!ms) continue;
+        guid_hex(mp->guid, hex);
+        fprintf(ms, "MAP\t%s", hex);
+        for (int k = 0; k < mp->nknots; k++) {
+            char xb[64], yb[64];
+            fmt_f(xb, sizeof xb, mp->knots[k].x);
+            fmt_f(yb, sizeof yb, mp->knots[k].y);
+            fprintf(ms, "\t%s\t%s", xb, yb);
+        }
+        fputc('\n', ms);
+        fclose(ms);
+        sortrec_add(&arr, &n, &cap, xasprintf_key("%s", hex), ls);
+        stats->maps++;
+    }
+    sortrec_flush(out, arr, n);
+    arr = NULL, n = cap = 0;
+    /* SEFB */
+    for (int i = 0; i < db->nsefb; i++) {
+        SefbRec *s = &db->sefb[i];
+        char *ls = NULL;
+        size_t lcap = 0;
+        FILE *ms = open_memstream(&ls, &lcap);
+        if (!ms) continue;
+        char g[33], h2_[33];
+        guid_hex(s->guid, g);
+        guid_hex(s->target, h2_);
+        fmt_f(fb, sizeof fb, s->f);
+        fprintf(ms, "SEFB\t%s\t%s\t%s\t%u\n", g, h2_, fb, s->flag);
+        fclose(ms);
+        sortrec_add(&arr, &n, &cap, xasprintf_key("%s", g), ls);
+        stats->sefbs++;
+    }
+    sortrec_flush(out, arr, n);
+    arr = NULL, n = cap = 0;
+    /* SNAB */
+    for (int i = 0; i < db->nsnab; i++) {
+        SnabRec *s = &db->snab[i];
+        char *ls = NULL;
+        size_t lcap = 0;
+        FILE *ms = open_memstream(&ls, &lcap);
+        if (!ms) continue;
+        guid_hex(s->guid, hex);
+        fmt_f(fb, sizeof fb, s->f);
+        fprintf(ms, "SNAB\t%s\t%u\t%u\t%u\t%s", hex, s->ua, s->flag, s->ub, fb);
+        for (int k = 0; k < s->nents; k++) {
+            char eb[64], fh[33];
+            guid_hex(s->ents[k].guid, fh);
+            fmt_f(eb, sizeof eb, s->ents[k].f);
+            fprintf(ms, "\t%u\t%s\t%u\t%s", s->ents[k].key, fh, s->ents[k].u, eb);
+        }
+        fputc('\n', ms);
+        fclose(ms);
+        sortrec_add(&arr, &n, &cap, xasprintf_key("%s", hex), ls);
+        stats->snabs++;
+    }
+    sortrec_flush(out, arr, n);
+    arr = NULL, n = cap = 0;
+    /* CTRO */
+    for (int i = 0; i < db->npmlb; i++) {
+        Pmlb *pm = &db->pmlb[i];
+        char ow[33], pg[33];
+        guid_hex(pm->own, ow);
+        guid_hex(pm->param, pg);
+        for (int k = 0; k < pm->nctro; k++) {
+            char *ls = NULL;
+            size_t lcap = 0;
+            FILE *ms = open_memstream(&ls, &lcap);
+            if (!ms) continue;
+            guid_hex(pm->ctro[k], hex);
+            fprintf(ms, "CTRO\t%s\t%s\t%s\n", ow, pg, hex);
+            fclose(ms);
+            sortrec_add(&arr, &n, &cap, xasprintf_key("%s\t%s", ow, hex), ls);
+            stats->ctros++;
+        }
+    }
+    sortrec_flush(out, arr, n);
+    (void)hex2;
 }
 
 int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
@@ -2052,6 +2330,14 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
                 }
             }
         }
+        {   /* pass 7: EVTB slots 1 (SNAB) / 3 (IBSB) / 4 (MBUS) */
+            char s1[33], s3[33], s4[33];
+            guid_hex(e->guids[1], s1);
+            guid_hex(e->guids[3], s3);
+            guid_hex(e->guids[4], s4);
+            fprintf(out, "EVENTMBUS\t%s\t%s\t%s\t%s\n", path, s1, s3, s4);
+            stats->eventmbus++;
+        }
         if (tl) {
             for (int i = 0; i < tl->nbeats; i++) {
                 fmt_f(b1, sizeof b1, tl->beats[i].tempo);
@@ -2084,6 +2370,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
             stats->props_s++;
         }
     }
+    emit_tail(db, out, stats);
     free(order);
     return 0;
 }
