@@ -896,6 +896,24 @@ int main(int argc, char **argv) {
     CHECK("htons", WS("htons", 6667), 0x0b1a);
     CHECK("WSACleanup: stdcall pops 0", call(&c, "WS2_32.dll", "WSACleanup", 0, NULL), c.esp);
 #undef WS
+    // The game imports all twelve by ordinal (its PE import table carries no names); rt.c thunks
+    // those as "#N". Each ordinal must reach the same offline handler as its name.
+#define WSO(name, ...) (call(&c, "WS2_32.dll", name, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__}), c.eax)
+    CHECK("WS2_32 ordinals: all 12 bound",
+          rt_has_import("WS2_32.dll", "#3") + rt_has_import("WS2_32.dll", "#4") + rt_has_import("WS2_32.dll", "#9")
+                  + rt_has_import("WS2_32.dll", "#10") + rt_has_import("WS2_32.dll", "#16") + rt_has_import("WS2_32.dll", "#19")
+                  + rt_has_import("WS2_32.dll", "#21") + rt_has_import("WS2_32.dll", "#23") + rt_has_import("WS2_32.dll", "#52")
+                  + rt_has_import("WS2_32.dll", "#111") + rt_has_import("WS2_32.dll", "#115") + rt_has_import("WS2_32.dll", "#116"),
+          12);
+    CHECK("WS2_32 #115 WSAStartup fails (WSASYSNOTREADY)", WSO("#115", 0x202, heap_calloc(1, 400)), 10091);
+    CHECK("WS2_32 #23 socket: INVALID_SOCKET",
+          WSO("#23", 2, 1, 0) == 0xffffffff && (call(&c, "WS2_32.dll", "#111", 0, NULL), c.eax) == 10093, 1);
+    CHECK("WS2_32 #52 gethostbyname: NULL", WSO("#52", gs("irc.chat.twitch.tv")), 0);
+    CHECK("WS2_32 #4/#19/#16 fail", WSO("#4", 1, 0, 16) & WSO("#19", 1, 0, 0, 0) & WSO("#16", 1, 0, 0, 0), 0xffffffff);
+    CHECK("WS2_32 #3/#21/#10 fail", WSO("#3", 1) & WSO("#21", 1, 0, 0, 0) & WSO("#10", 1, 0, 0, 0), 0xffffffff);
+    CHECK("WS2_32 #9 htons", WSO("#9", 6667), 0x0b1a);
+    CHECK("WS2_32 #116 WSACleanup fails", WSO("#116"), 0xffffffff);
+#undef WSO
     CHECK("GetActiveWindow: none", (call(&c, "USER32.dll", "GetActiveWindow", 0, NULL), c.eax), 0);
     CHECK("GetOpenFileNameA: cancelled", (call(&c, "COMDLG32.dll", "GetOpenFileNameA", 1, (uint32_t[]){heap_calloc(1, 88)}), c.eax), 0);
     CHECK("ShellExecuteA missing file", (call(&c, "SHELL32.dll", "ShellExecuteA", 6,
