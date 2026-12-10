@@ -89,10 +89,16 @@ the survey justifies.
 Status 2026-12-11: survey done (docs/ENGINE-SURVEY.md): ranked implement list plus four confirmed
 silent bugs (ws2_32 ordinal imports unreachable by the name-registered stubs, FindNextChangeNotification
 name mismatch, __crtSetUnhandledExceptionFilter accepted-and-dropped, timeBeginPeriod no-op). A
-fix lane in worktree noitaforge-engine (branch feat/engine-fixes) implements the top items:
+fix lane in worktree noitaforge-engine (branch feat/engine-fixes) implemented the top items:
 symbolicated crash diagnostics, the thunk-name landmines with env-test ordinal cases, the msvcr120
-terminal cluster, plus the difftest x87 seed-10125 timeout at 0xda6610. The parked ideas have no
-written spec and host-memory offload looks mostly realized; confirm intent before building those.
+terminal cluster, plus the difftest x87 seed-10125 timeout at 0xda6610. Status: all four landed
+on feat/engine-fixes (7 commits, pushed): the x87 timeout diagnosed as a transient host stall
+(constant-time guest fn, clean same-seed replay, 13.6 ms median vs the 10 s cap); crash.c
+reporters for guest faults and honest exits (LAUNCHER-only; two real bugs caught and fixed en
+route); FindNextChangeNotification alias plus ws2_32 ordinals with a full import-table scan and
+KNOWN_MISS ledger in envtest (288 checks); msvcr120 terminal cluster exits 14 with named reports.
+Full gate running in the worktree before the merge to main. The parked ideas have no written
+spec and host-memory offload looks mostly realized; confirm intent before building those.
 
 ### 7. Native tooling migration: retire the sh scripts
 The standing directive (no new sh scripts) applies to everything above; this item retires what
