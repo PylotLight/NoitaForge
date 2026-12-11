@@ -33,6 +33,13 @@ STATE
   snapshot <command>      tools/save-snapshot.sh (save|restore|list|delete)
   cloud <command>         tools/steam-sync.sh (test|sync|pull|list|probe|prune): sync the save
                          dir through Steam RemoteStorage (app-managed; game must be closed)
+  save <command>          build/native/noitaforge-save (list|validate|snapshot|restore|
+                         delete-snapshot|backup|restore-backup): the local save system:
+                         validate the save tree, snapshot it, back a slot up (sha256-
+                         manifested) and restore (docs/SAVE-SYSTEM.md)
+  cloudfetch <command>    build/native/noitaforge-cloudfetch (login|session|list|fetch|import):
+                         fetch the legacy Windows-era AutoCloud uploads through Steam's web
+                         pages (docs/STEAM-CLOUD-FETCH.md)
   shot [out.png] [delay]  tools/screenshot.sh: grab the game window (default build/window.png)
   determinism <command>   tools/determinism.sh (install|remove|diff|run)
 PACKAGE
@@ -43,7 +50,7 @@ DEPENDENCIES (the native wizard runs the whole idempotent sequence; these two ve
   steam <dylib path>     wizard Steam-features step: copy your own libsteam_api.dylib (from the
                          Steamworks SDK) into build/steam_api/
 INFO
-  env                   print the resolved directories (game, save, profiles, presets, snapshots)
+  env                   print the resolved directories (game, save, profiles, presets, snapshots, backups)
 EOF
 }
 
@@ -99,6 +106,14 @@ snapshot)
 cloud)
     "$TOOLS/steam-sync.sh" "$@"
     ;;
+save)
+    [ -x "$ROOT/build/native/noitaforge-save" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
+    exec "$ROOT/build/native/noitaforge-save" "$@"
+    ;;
+cloudfetch)
+    [ -x "$ROOT/build/native/noitaforge-cloudfetch" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
+    exec "$ROOT/build/native/noitaforge-cloudfetch" "$@"
+    ;;
 shot)
     "$TOOLS/screenshot.sh" "$@"
     ;;
@@ -124,6 +139,7 @@ env)
     printf 'test profiles  = %s (PROFILE= selects; see tools/test-profiles/)\n' "$ROOT/tools/test-profiles"
     printf 'mod presets    = %s (override with NOITAFORGE_PRESET_DIR)\n' "${NOITAFORGE_PRESET_DIR:-$HOME/Library/Application Support/noitaforge/mod-presets}"
     printf 'snapshots      = %s\n' "$HOME/Library/Application Support/noitaforge/snapshots"
+    printf 'backups        = %s\n' "$HOME/Library/Application Support/noitaforge/backups"
     ;;
 *)
     die "unknown command: '$cmd' (try 'tools/noitaforge.sh' with no arguments)"
