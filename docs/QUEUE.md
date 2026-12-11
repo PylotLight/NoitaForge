@@ -58,6 +58,10 @@ queued and remains this item's core.
 Fold the roadmap's dev-mode ideas into one kit: a live Lua bridge (console, REPL/hot-reload,
 telemetry into the running lua_State), a .wak asset workbench with a sprite/animation previewer,
 and whatever the mod CLI story still needs. Scope against ROADMAP before building.
+Status 2026-12-11: scope done (build/modkit-scope.md in the main worktree, untracked). Ranking:
+the native mod-cli port first (parity-oracled, unblocks the kit), then the live Lua bridge MVP
+(guest-driven poll, file queue, behind NOITAFORGE_LUA_BRIDGE), then the .wak workbench (census
+gate first, read-only). M1 (mod CLI) starts on poc/modkit.
 
 ### 4. GUI app expansion
 Grow the setup/management app around the new tools as they land: cloud sync controls, save
