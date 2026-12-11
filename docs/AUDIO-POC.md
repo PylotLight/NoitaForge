@@ -3006,3 +3006,88 @@ FMOD_DLL needed. Expect notably tamer world start (pair
 gains took the generic animal/material layers down
 10 to 30 dB where the bank says so), correct jetpack
 and land levels, and menu music still audible.
+
+## Pass 21 (2026-12-12, poc/audio3): final bounded round, two threads closed
+
+Scoped strictly to the two remaining actionable classes
+from bench22, gate-or-stop on each. One fix landed. Both
+threads otherwise end as documented stones, not churn.
+
+### Thread 1: envelope / lowpass ctrl linkage (fix landed: d828693)
+
+Pass 20 left this as "CTRO linkage not found". That was
+wrong: the linkage exists (land MBUS lowpass curve links
+in animals.bank PMLB 9b87a0c0 to the lowpass param guid,
+and the runtime resolves it). My pass 20 lookup raced
+file order (PROP records precede CTRO records in the
+table) and reported a false missing. Correction noted.
+
+The productive angle was adjacent: playlist (MUIT)
+instruments carry their own INST f80 clip gain, and the
+emitters only applied the candidate WAIT instrument f80.
+Step_gravel MUIT f80 is -28.5 dB, land_gravel -16.5,
+jump_gravel -8.5; 294 MUIT instruments game-wide have
+nonzero f80. Clip gain now sums clip-instrument and
+candidate gains in both emitters (parity exact). Gate:
+isolated probes match FMOD oracle levels (step probe
+level now in the FMOD range instead of 23x hot) and the
+bench subset moved step/land/jump rows from envelope to
+band/pass (land var2 passes; levels at ratio ~1.0).
+
+What remains in this thread, honestly bounded: the
+(1.0 to -42) lowpass curve family itself. Linkage
+resolves, but FMOD's measured effect at param max is
+about -6 dB while the DLL-pinned mode-1 semantics
+predict either dropped-to-unity (native today) or
+-35 dB. Neither matches, the effect is bounded at
+roughly 2x on lowpass-param extremes, and no gated fix
+exists without guessing combine math. Stone turned:
+linkage found, application semantics owner-gated.
+
+### Thread 2: music tails (no fix landed, verdict documented)
+
+Decomposition of all 231 bench22 music tail rows: every
+one is an event longer than the 10 s bench window, and
+native is louder in-window at every variant (median
+window RMS ratio 4.18x, tail ratio 4.75x). So it is not
+pure windowing. Long probes sharpen it: on
+ancient_tracks/01 FMOD builds over about 20 s to a
+steady 0.014 to 0.025 RMS while native reaches steady
+0.08 to 0.12 by sec 4 and holds about 5x FMOD even at
+secs 23 to 34, so a longer window would not clear
+these rows. Windowing contributes (FMOD intros are
+quiet in the first 10 s) but a real steady-state staging
+gap remains.
+
+One candidate mechanism was found and rejected as
+unimplementable from bank data: add EVIT timeline clips
+targeting snapshot:/music_duck (8 EVIT snapshot clips in
+7 events game-wide, emitted as NESTEDCLIP but never
+activated in native). Its send is -50 dB on bus:/music
+with no AHDSR records anywhere in the banks we emit, so
+activating it faithfully (including the 20 s build
+shape) is not possible from the data; a constant duck
+would overshoot. Only 7 events carry EVIT snapshots
+anyway, so this cannot explain the 231-row class.
+Verdict: part windowing artifact, part real sheet
+staging gap with an unidentified envelope mechanism.
+Owner-gated. No speculative change landed.
+
+### Re-confirmation (owner-checked items)
+
+Replay21 on the current tree, owner-exact env: menu
+section secs 2 to 8 RMS 0.008 to 0.047 (audible, tame,
+peaks 0.045 to 0.20), world-start secs 9 to 13 peaks
+capped at 0.860994 exactly as stock. Neither regressed.
+
+### Tests
+
+Gated suite 39/39. Banks suite 74 passed / 4 failed (the
+known fragile four only). Emitter parity exact (29,199
+records). Bench citations are on the bench20 FMOD
+oracle with the pass 20 slicer, so comparable to
+bench22. Offline lane verdict: the remaining audio
+gaps (music build envelopes, snapshot scope, mountain
+loop source, lowpass combine semantics) are genuinely
+owner-gated or content-bound. Further offline churn
+would be guessing, so this lane stops here.
