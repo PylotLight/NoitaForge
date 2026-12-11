@@ -19,7 +19,12 @@ import Darwin
 // and keeps the resulting steamLoginSecure cookie in the macOS Keychain
 // (service noitaforge-cloudfetch, account steamLoginSecure). `session set`
 // takes a pasted cookie as the fallback. Neither path writes a password or
-// cookie to disk or logs; session status never prints the value.
+// cookie to disk or logs; session status never prints the value. `login --qr`
+// trades the password for a scan + approve in the Steam app; its tail tries
+// finalizelogin and falls back to the reference's access-token cookie chain
+// (QR sessions do not finalize; see docs/STEAM-CLOUD-FETCH.md).
+// NOITAFORGE_CLOUDFETCH_DEBUG=1 instruments the tail (shapes only, never
+// values).
 //
 // `import` closes the fetch -> play loop: it restores a fetched tree into the
 // save root snapshot-first (save-snapshot's rule), sha256-verifies every file
@@ -162,8 +167,9 @@ let USAGE_LINES: [String] = [
     "",
     "The cookie lives only in the Keychain (service noitaforge-cloudfetch, account",
     "steamLoginSecure) and in this process's memory; the login password lives in",
-    "memory only, never on disk or in logs. Exit codes: 0 ok, 1 runtime error,",
-    "2 usage error.",
+    "memory only, never on disk or in logs. Set NOITAFORGE_CLOUDFETCH_DEBUG=1 to",
+    "instrument the login tail (token-field presence, finalize shapes, cookie-jar",
+    "names; never values). Exit codes: 0 ok, 1 runtime error, 2 usage error.",
 ]
 
 func printUsage() {
@@ -286,6 +292,15 @@ func readVisibleLine(prompt: String) -> String? {
     return readLine(strippingNewline: true)
 }
 
+// NOITAFORGE_CLOUDFETCH_DEBUG=1 turns on the login tail instrumentation:
+// poll token-field presence, the finalizelogin request/response shapes and
+// the cookie-jar names after the exchange. Shapes and presence only, never
+// values (see redactForDebug in the core).
+let CLOUDFETCH_DEBUG_ENABLED: Bool = {
+    let v = ProcessInfo.processInfo.environment["NOITAFORGE_CLOUDFETCH_DEBUG"] ?? ""
+    return !v.isEmpty && v != "0"
+}()
+
 func realLoginDeps() -> LoginDeps {
     LoginDeps(
         http: realLoginHTTP(),
@@ -325,16 +340,21 @@ func realLoginDeps() -> LoginDeps {
             return n - 1
         },
         showQR: { url in
-            // The QR itself goes to stdout (scannable from the terminal);
-            // the challenge URL on stderr doubles as the fallback when the
-            // render fails. The request_id is never printed (the proto says
-            // it must not be rendered or displayed).
+            // The QR itself goes to stdout (scannable from the terminal),
+            // always under a "scan THIS code" header so the latest render is
+            // unmistakable; the challenge URL on stderr doubles as the
+            // fallback when the render fails. The request_id is never
+            // printed (the proto says it must not be rendered or displayed).
+            print("Steam sign-in QR; scan THIS code (the latest one shown):")
             if let ascii = qrASCIIRender(url) {
                 print(ascii)
             } else {
                 eprint("cloudfetch: could not render the QR; the challenge URL follows")
             }
             eprint("cloudfetch: QR challenge: \(url)")
+        },
+        debug: { msg in
+            if CLOUDFETCH_DEBUG_ENABLED { eprint("cloudfetch-debug: \(msg)") }
         }
     )
 }

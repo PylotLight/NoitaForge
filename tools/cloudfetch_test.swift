@@ -432,6 +432,8 @@ final class LoginTestRig {
     // When set, the flow is "cancelled" once this many polls have happened.
     var cancelAfterPolls: Int? = nil
     var pollsSinceStart = 0
+    // The debug hook collects the tail instrumentation lines.
+    var debugLines: [String] = []
 
     func deps() -> LoginDeps {
         LoginDeps(
@@ -445,7 +447,8 @@ final class LoginTestRig {
                     }
                     return try defaultLoginHandler(self)(method, url, form)
                 },
-                cookie: { name in self.jar[name] }
+                cookie: { name in self.jar[name] },
+                cookieNames: { self.jar.keys.sorted() }
             ),
             readUsername: {
                 self.usernamesPrompted += 1
@@ -471,7 +474,8 @@ final class LoginTestRig {
                 return min(self.chosenGuardIndex, max(0, offers.count - 1))
             },
             showQR: { self.qrShown.append($0) },
-            cancelled: { self.cancelAfterPolls.map { self.pollsSinceStart >= $0 } ?? false }
+            cancelled: { self.cancelAfterPolls.map { self.pollsSinceStart >= $0 } ?? false },
+            debug: { self.debugLines.append($0) }
         )
     }
 
@@ -1272,7 +1276,7 @@ func testQRLogin() {
     check("qr: the poll follows the rotated client id",
           pollForms.count >= 2 && pollForms[0]["client_id"] == "9001" && pollForms[1]["client_id"] == "9002" ? [] : ["got \(pollForms)"])
     check("qr: the scan, approval and security instructions are surfaced",
-          rig.said.joined(separator: " ").contains("scan the QR") && rig.said.joined(separator: " ").contains("approve the login in the app now") && rig.said.joined(separator: " ").contains("only approve a QR this tool just showed you")
+          rig.said.joined(separator: " ").contains("scan THIS code") && rig.said.joined(separator: " ").contains("approve the login in the app now") && rig.said.joined(separator: " ").contains("only approve a QR this tool just showed you")
               ? [] : ["said: \(rig.said)"])
     check("qr: the finalize tail ran with the QR refresh token as the nonce",
           rig.forms.first(where: { $0["nonce"] != nil })?["nonce"] == "refresh-qr-1" ? [] : ["no finalize form with the QR nonce"])
@@ -1332,6 +1336,211 @@ func testQRLogin() {
     do { _ = try runQRLoginFlow(deps: rig5.deps()); err5 = "UNEXPECTED SUCCESS" } catch let e as RuntimeFault { err5 = e.message } catch { err5 = "\(error)" }
     check("qr: a begin without a challenge URL is a drift error",
           err5.contains("BeginAuthSessionViaQR returned no session") && err5.contains(LOGIN_DRIFT) ? [] : ["got: \(err5)"])
+}
+
+// MARK: - QR token-to-cookie chain tests (the owner's live tail failure)
+//
+// The reference (node-steam-session) pairs QR with the MobileApp platform and
+// converts the session to web cookies via getWebCookies' access-token branch:
+// steamLoginSecure = encodeURIComponent(steamid||accessToken). It never
+// finalizelogs a QR session, and the owner's live run confirmed finalizelogin
+// yields no cookie for a QR token. These tests pin the fallback chain.
+
+func b64urlNoPad(_ s: String) -> String {
+    var d = Data(s.utf8).base64EncodedString()
+    d = d.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    d = d.replacingOccurrences(of: "=", with: "")
+    return d
+}
+
+func syntheticJWT(sub: String) -> String {
+    return "hdr." + b64urlNoPad("{\"sub\":\"\(sub)\",\"aud\":[\"web\",\"mobile\"]}") + ".sig"
+}
+
+func testQRTokenCookieChain() {
+    let steamID = "76561198000000000"
+
+    // --- the owner's failure, reproduced: finalizelogin answers 200 with
+    // transfer_info but no cookie lands; the access-token chain must win. ---
+    let accessToken = syntheticJWT(sub: steamID)
+    let rig = LoginTestRig()
+    rig.jar = [:]
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaQR") {
+            return LoginReply(status: 200, body: #"{"response":{"client_id":"9001","request_id":"rid-qr","challenge_url":"https://s.team/q/1/9001"}}"#)
+        }
+        if url.contains("PollAuthSessionStatus") {
+            return LoginReply(status: 200, body: #"{"response":{"refresh_token":"refresh-qr-1","access_token":"\#(accessToken)","account_name":"qr-user"}}"#)
+        }
+        if url.contains("jwt/finalizelogin") {
+            // The owner's live shape: structurally fine, no cookie in the jar.
+            return LoginReply(status: 200, body: #"{"steamID":"76561198000000000","transfer_info":[{"url":"https://steamcommunity.com/transfer","params":{"openid":"op-1"}}]}"#)
+        }
+        if url.contains("/transfer") { return LoginReply(status: 200, body: "{}") }
+        if url.contains("steamcommunity.com") { return LoginReply(status: 200, body: "<html>seed</html>") }
+        return LoginReply(status: 404, body: "")
+    }
+    do {
+        let outcome = try runQRLoginFlow(deps: rig.deps())
+        let want = jsEncodeURIComponent("\(steamID)||\(accessToken)")
+        check("qr tail: finalizelogin yielded no cookie, so the access-token chain wins",
+              outcome.cookie == want ? [] : ["got \(outcome.cookie.prefix(30))... want \(want.prefix(30))..."])
+        check("qr tail: the cookie is the steamid||accessToken form, percent-encoded",
+              outcome.cookie.hasPrefix(steamID) && outcome.cookie.contains("%7C%7C") ? [] : ["got shape: \(outcome.cookie.prefix(30))..."])
+        check("qr tail: the account name still surfaces", outcome.username == "qr-user" ? [] : ["got \(outcome.username)"])
+    } catch {
+        check("qr tail: finalizelogin yielded no cookie, so the access-token chain wins", ["unexpected error: \(error)"])
+    }
+    check("qr tail: the debug lines record the finalizelogin failure and the chain switch",
+          rig.debugLines.contains { $0.contains("finalizelogin did not yield a cookie") } && rig.debugLines.contains { $0.contains("access-token chain") }
+              ? [] : ["debug: \(rig.debugLines)"])
+    check("qr tail: no token value ever reaches the debug lines",
+          !rig.debugLines.joined(separator: " ").contains(accessToken) && !rig.debugLines.joined(separator: " ").contains("refresh-qr-1")
+              ? [] : ["a token leaked into the debug lines"])
+
+    // --- no access token in the poll: GenerateAccessTokenForApp supplies one. ---
+    let at2 = syntheticJWT(sub: steamID)
+    let refresh2 = syntheticJWT(sub: steamID) // the generator needs its sub claim
+    let rig2 = LoginTestRig()
+    rig2.jar = [:]
+    rig2.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaQR") {
+            return LoginReply(status: 200, body: #"{"response":{"client_id":"9001","request_id":"rid-qr","challenge_url":"https://s.team/q/1/9001"}}"#)
+        }
+        if url.contains("PollAuthSessionStatus") {
+            return LoginReply(status: 200, body: #"{"response":{"refresh_token":"\#(refresh2)"}}"#)
+        }
+        if url.contains("GenerateAccessTokenForApp") {
+            return LoginReply(status: 200, body: #"{"response":{"access_token":"\#(at2)"}}"#)
+        }
+        if url.contains("jwt/finalizelogin") {
+            return LoginReply(status: 200, body: #"{"steamID":"76561198000000000","transfer_info":[]}"#)
+        }
+        if url.contains("steamcommunity.com") { return LoginReply(status: 200, body: "<html>seed</html>") }
+        return LoginReply(status: 404, body: "")
+    }
+    do {
+        let outcome = try runQRLoginFlow(deps: rig2.deps())
+        let want = jsEncodeURIComponent("\(steamID)||\(at2)")
+        check("qr tail: a missing poll access token is fetched via GenerateAccessTokenForApp",
+              outcome.cookie == want ? [] : ["got \(outcome.cookie.prefix(30))..."])
+    } catch {
+        check("qr tail: a missing poll access token is fetched via GenerateAccessTokenForApp", ["unexpected error: \(error)"])
+    }
+    if let genIdx = rig2.callIndex("GenerateAccessTokenForApp") {
+        check("qr tail: the generator call carries the refresh token and its steamid",
+              rig2.forms[genIdx]["refresh_token"] == refresh2 && rig2.forms[genIdx]["steamid"] == steamID
+                  ? [] : ["got \(rig2.forms[genIdx].keys.sorted())"])
+    } else {
+        check("qr tail: the generator call carries the refresh token and its steamid", ["GenerateAccessTokenForApp was never called"])
+    }
+
+    // --- no access token anywhere: a clear error, not a silent failure. ---
+    let rig3 = LoginTestRig()
+    rig3.jar = [:]
+    let refresh3 = syntheticJWT(sub: steamID)
+    rig3.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaQR") {
+            return LoginReply(status: 200, body: #"{"response":{"client_id":"9001","request_id":"rid-qr","challenge_url":"https://s.team/q/1/9001"}}"#)
+        }
+        if url.contains("PollAuthSessionStatus") {
+            return LoginReply(status: 200, body: #"{"response":{"refresh_token":"\#(refresh3)"}}"#)
+        }
+        if url.contains("GenerateAccessTokenForApp") { return LoginReply(status: 404, body: "") }
+        if url.contains("jwt/finalizelogin") {
+            return LoginReply(status: 200, body: #"{"steamID":"76561198000000000","transfer_info":[]}"#)
+        }
+        if url.contains("steamcommunity.com") { return LoginReply(status: 200, body: "<html>seed</html>") }
+        return LoginReply(status: 404, body: "")
+    }
+    var err3 = ""
+    do { _ = try runQRLoginFlow(deps: rig3.deps()); err3 = "UNEXPECTED SUCCESS" } catch let e as RuntimeFault { err3 = e.message } catch { err3 = "\(error)" }
+    check("qr tail: no access token anywhere is a clear error",
+          err3.contains("access-token chain") && err3.contains(LOGIN_DRIFT) ? [] : ["got: \(err3)"])
+}
+
+func testJWTSubAndCookieEncoding() {
+    let jwt = syntheticJWT(sub: "76561198000000123")
+    check("jwt sub: the steamid is decoded from the base64url payload",
+          jwtSub(jwt) == "76561198000000123" ? [] : ["got \(jwtSub(jwt) ?? "nil")"])
+    check("jwt sub: garbage yields nil", jwtSub("not.a.jwt") == nil ? [] : ["got \(jwtSub("not.a.jwt") ?? "nil")"])
+    check("jwt sub: a two-part token yields nil", jwtSub("a.b") == nil ? [] : ["not nil"])
+    check("encoding: pipes become %7C and JS-safe characters stay literal",
+          jsEncodeURIComponent("123||abc.def-1_2~3") == "123%7C%7Cabc.def-1_2~3" ? [] : ["got \(jsEncodeURIComponent("123||abc.def-1_2~3"))"])
+    let long = String(repeating: "A", count: 200)
+    let redacted = redactForDebug(#"{"key":"\#(long)","short":"ok"}"#)
+    check("redact: long token runs are redacted, short shapes survive",
+          !redacted.contains(long) && redacted.contains("[redacted:") && redacted.contains("short") ? [] : ["got: \(redacted)"])
+}
+
+// MARK: - QR rotation UX tests
+
+func testQRRotationUX() {
+    let rig = LoginTestRig()
+    rig.jar = [:]
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaQR") {
+            // The interval arrives as a string here on purpose: the flow must
+            // honour it either way.
+            return LoginReply(status: 200, body: #"{"response":{"client_id":"9001","request_id":"rid-qr","challenge_url":"https://s.team/q/1/9001","interval":"0.6"}}"#)
+        }
+        if url.contains("PollAuthSessionStatus") {
+            switch rig.pollsSinceStart {
+            case 1: return LoginReply(status: 200, body: #"{"response":{"new_client_id":"9002","new_challenge_url":"https://s.team/q/1/9002"}}"#)
+            case 2: return LoginReply(status: 200, body: #"{"response":{"new_client_id":"9003","new_challenge_url":"https://s.team/q/1/9003"}}"#)
+            default: return LoginReply(status: 200, body: #"{"response":{"refresh_token":"refresh-qr-1","account_name":"qr-user"}}"#)
+            }
+        }
+        if url.contains("jwt/finalizelogin") {
+            rig.jar["steamLoginSecure"] = TEST_COOKIE
+            return LoginReply(status: 200, body: #"{"steamID":"76561198000000000","transfer_info":[]}"#)
+        }
+        if url.contains("steamcommunity.com") { return LoginReply(status: 200, body: "<html>seed</html>") }
+        return LoginReply(status: 404, body: "")
+    }
+    do {
+        let outcome = try runQRLoginFlow(deps: rig.deps())
+        check("rotation: the flow completes after two rotations", outcome.cookie == TEST_COOKIE ? [] : ["got \(outcome.cookie)"])
+    } catch {
+        check("rotation: the flow completes after two rotations", ["unexpected error: \(error)"])
+    }
+    check("rotation: all three challenge URLs were rendered",
+          rig.qrShown == ["https://s.team/q/1/9001", "https://s.team/q/1/9002", "https://s.team/q/1/9003"] ? [] : ["got \(rig.qrShown)"])
+    check("rotation: the full rotation instruction appears exactly once",
+          rig.said.filter { $0.contains("Steam rotated the challenge") }.count == 1 ? [] : ["said: \(rig.said)"])
+    check("rotation: the second rotation is one short counter line",
+          rig.said.contains("(challenge rotated again, x2; scan the latest code)") ? [] : ["said: \(rig.said)"])
+    check("rotation: the initial instruction says to scan the LATEST code",
+          rig.said.joined(separator: " ").contains("scan THIS code") ? [] : ["said: \(rig.said)"])
+    // The two sleeps between the three polls honour the response interval.
+    check("rotation: polling honours the response interval (string numbers too)",
+          rig.sleepCalls == [0.6, 0.6] ? [] : ["slept \(rig.sleepCalls)"])
+}
+
+// MARK: - password tail end-to-end (the owner's password-tab scenario)
+
+func testPasswordTailEndToEnd() {
+    // No sessionid cookie anywhere, the full credentials flow: the cookie
+    // must come back through the self-generated sessionid finalize tail. The
+    // owner should never see the old "no sessionid cookie" error again.
+    let rig = LoginTestRig()
+    rig.jar = [:]
+    do {
+        let outcome = try loginOutcome(rig)
+        check("password tail: the owner's scenario completes end to end with an empty jar",
+              outcome.cookie == TEST_COOKIE ? [] : ["got \(outcome.cookie)"])
+    } catch {
+        check("password tail: the owner's scenario completes end to end with an empty jar", ["unexpected error: \(error)"])
+    }
+    let finForm = rig.forms.first(where: { $0["nonce"] != nil })
+    check("password tail: finalize carries the self-generated sessionid",
+          finForm?["sessionid"]?.count == 24 && finForm?["sessionid"]?.allSatisfy { "0123456789abcdef".contains($0) } == true
+              ? [] : ["got \(finForm?["sessionid"] ?? "nil")"])
+    check("password tail: the old 'no sessionid cookie' error cannot surface",
+          !rig.said.joined(separator: " ").contains("no sessionid") ? [] : ["the old error surfaced"])
+    check("password tail: the debug lines show the finalize shape and the jar names",
+          rig.debugLines.contains { $0.contains("finalize: POST") } && rig.debugLines.contains { $0.contains("cookie jar names") }
+              ? [] : ["debug: \(rig.debugLines)"])
 }
 
 // MARK: - QR rendering tests (offline: Core Image renders locally)
@@ -1554,6 +1763,10 @@ func runCloudFetchTestHarness(_ argv: [String]) {
     testAdaptiveGuard()
     testQRLogin()
     testQRRenders()
+    testQRTokenCookieChain()
+    testJWTSubAndCookieEncoding()
+    testQRRotationUX()
+    testPasswordTailEndToEnd()
     testFixtures(repo)
 
     print("")
