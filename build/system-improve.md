@@ -139,6 +139,25 @@ correctly against the (bogus) bodies before the revert.
   Their compile lines are unaffected by these changes except via rt.c,
   which hosttest/envtest/importtest cover.
 
+## Addendum (2026-12-12, second round): bench runner with stored evals (queue item 5)
+
+Built offline on the same branch: `runtime/bench_store.{c,h}` (record parse,
+storage, diff logic), `runtime/benchrun.c` (thin CLI: record/list/show/diff/
+baseline), `runtime/benchrun_test.c` (49 checks), and engine-build wiring so
+`./build/engine build` produces `build/benchrun` next to `build/bench`.
+Records are text files stamped with version (caller supplied), UTC date, and
+machine (hostname plus a fingerprinted hardware UUID id; the UUID itself is
+never stored), kept in `~/Library/Application Support/noitaforge/bench-runs/`
+(`$NOITAFORGE_BENCH_DIR` overrides; recording inside the repo tree is refused).
+Diff is direction-aware per metric (fps up is good, ms down is good) with a
+2 percent default threshold, scene/machine mismatch warnings, and a `--strict`
+exit code for future gating. `runtime/bench.c` turned out to be a
+microbenchmark over a lifted image with prose output, so records ingest the
+perfbench scene runs instead; rationale and the deferred perfbench/perfab
+wiring (needs a live parity-proven session) are in docs/BENCH-RUNNER.md.
+Verified offline only: unit tests, synthetic record/diff round-trips, CLI
+end-to-end in a temp store, refusal and corrupt-record handling.
+
 ## Needs the owner / a live session
 
 1. **Jungle bench** for the four ported perf items (FASTTHUNK, HEAPCACHE,

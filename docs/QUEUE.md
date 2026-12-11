@@ -128,6 +128,15 @@ save manager and the bench view remain.
 ### 5. Perf bench runner with stored evals
 Build on runtime/bench.c: run benchmarks, store every run (version, date, machine), and diff
 across runs so regressions are visible and reviewable. Results stay outside the repo.
+Status 2026-12-12 (poc/system-improve): the store and diff tool is built and offline-tested
+(`build/benchrun`, logic in runtime/bench_store.c, unit tests in runtime/benchrun_test.c).
+Records are one text file per run under ~/Library/Application Support/noitaforge/bench-runs/
+(never in the repo; record refuses in-tree stores), stamped with version/date/machine, and
+`benchrun diff` surfaces per-metric regressions against a threshold, with a marked baseline.
+perfbench.sh/perfab.sh are not rewired yet (that wiring needs a live session to parity-prove);
+see docs/BENCH-RUNNER.md for the format, the diff semantics, and the intended wiring. Note:
+runtime/bench.c turned out to be a microbenchmark over a lifted image, so records ingest the
+perfbench scene runs instead, which are what A/B decisions actually use.
 
 ### 6. Engine native upgrades: survey
 Audit the remaining HLE surface in runtime/ (kernel32, user32, ws2_32, wininet and friends) for
