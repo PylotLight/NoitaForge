@@ -85,6 +85,29 @@ static void *hammer(void *arg) {
     return (void *)bad;
 }
 
+static uint32_t call(CPU *c, const char *dll, const char *name, int n, const uint32_t *args);
+
+// Concurrent __RTDynamicCast over one shared fixture: every thread races the
+// same three (COL, target) keys through the lock-free delta cache.
+struct DCFixture { uint32_t objb, objc, tda, tdc, tdb2, tdx; };
+static void *dc_worker(void *p) {
+    struct DCFixture *x = p;
+    uint32_t stack = heap_alloc(1 << 16);
+    CPU tc = {.fpu_cw = 0x27f, .esp = stack + (1 << 16) - 16};
+    long bad = 0;
+    for (int i = 0; i < 5000; i++) {
+        uint32_t obj, tgt, want;
+        if (i % 3 == 0) obj = x->objb, tgt = x->tdx, want = 0;               // unrelated (negative cache)
+        else if (i % 3 == 1) obj = x->objc + 8, tgt = x->tdc, want = x->objc;  // B2 subobject -> C
+        else obj = x->objc, tgt = x->tdb2, want = x->objc + 8;                 // A -> B2 (cross)
+        uint32_t args[5] = {obj, 0, x->tda, tgt, 0};
+        call(&tc, "MSVCR120.dll", "__RTDynamicCast", 5, args);
+        bad += tc.eax != want;
+    }
+    heap_free(stack);
+    return (void *)bad;
+}
+
 static uint32_t call(CPU *c, const char *dll, const char *name, int n, const uint32_t *args) {
     uint32_t top = c->esp;
     for (int i = n - 1; i >= 0; i--) { c->esp -= 4; wr32(c->esp, args[i]); }
@@ -250,6 +273,11 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     CHECK("fgetc resumes at logical position", CRT("fgetc", f), '1');
     CRT("fseek", f, 0, 0);
     CHECK("fseek 0 + fgetc", CRT("fgetc", f), 'l');
+    CRT("fseek", f, 2, 0);
+    uint32_t wc = CRT("fgetwc", f);
+    CHECK("buffered fgetwc again", wc, 'e' << 8 | 'n');
+    CHECK("ungetwc pushes wide char back", CRT("ungetwc", wc, f), wc);
+    CHECK("fgetwc re-reads pushed-back char", CRT("fgetwc", f), wc);
     CRT("fclose", f);
     CHECK("fgetc on closed FILE: EOF", CRT("fgetc", f), 0xffffffff);
     CHECK("... errno EBADF", rd32(CRT("_errno")), 9);
@@ -517,8 +545,10 @@ static void sdl_main_imports(CPU *cp) {
           && K32("WaitForSingleObject", th, 0) == 0x102 && !__atomic_load_n(&THREAD_SEEN, __ATOMIC_ACQUIRE), 1);
     CHECK("ResumeThread", K32("ResumeThread", th), 1);
     CHECK("WaitForSingleObject", K32("WaitForSingleObject", th, 0xffffffff), 0);
-    CHECK("thread: own id, exit code", THREAD_SEEN == rd32(tid) && THREAD_SEEN != GUEST_PID + 4
-          && K32("GetExitCodeThread", th, code) && rd32(code) == 42, 1);
+    CHECK("thread: own id, exit code", __atomic_load_n(&THREAD_SEEN, __ATOMIC_ACQUIRE) == rd32(tid) &&
+                                          __atomic_load_n(&THREAD_SEEN, __ATOMIC_ACQUIRE) != GUEST_PID + 4 &&
+                                          K32("GetExitCodeThread", th, code) && rd32(code) == 42,
+          1);
     CHECK("CloseHandle thread", K32("CloseHandle", th) * 2 + K32("CloseHandle", th), 2);
     th = CRT("_beginthreadex", 0, 0, G_ENDTHREAD, 5, 0, 0);
     CHECK("_endthreadex", K32("WaitForSingleObject", th, 5000) == 0 && K32("GetExitCodeThread", th, code) && rd32(code) == 15, 1);
@@ -557,6 +587,19 @@ static void sdl_main_imports(CPU *cp) {
     CHECK("dynamic_cast cached: other instance", CRT("__RTDynamicCast", objb2, 0, tda, tdb, 0), objb2);
     CHECK("dynamic_cast cached: other B2 instance", CRT("__RTDynamicCast", objc2 + 8, 0, tdb2, tdc, 0), objc2);
     CHECK("__RTtypeid via B2 subobject", CRT("__RTtypeid", objc + 8), tdc);
+    {
+        struct DCFixture fx = {objb, objc, tda, tdc, tdb2, tdx};
+        pthread_t th[4];
+        for (int i = 0; i < 4; i++)
+            if (pthread_create(&th[i], NULL, dc_worker, &fx)) { perror("pthread_create"); exit(2); }
+        long bad = 0;
+        for (int i = 0; i < 4; i++) {
+            void *ret;
+            pthread_join(th[i], &ret);
+            bad += (long)(intptr_t)ret;
+        }
+        CHECK("dynamic_cast concurrent x4 threads", bad, 0);
+    }
 
     CHECK("Galaxy User() = NULL", (call(&c, "Galaxy.dll", "?User@api@galaxy@@YAPAVIUser@12@XZ", 0, NULL), c.eax), 0);
     setenv("NOITAFORGE_STEAM", "off", 1);
