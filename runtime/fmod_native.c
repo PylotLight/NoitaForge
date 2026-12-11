@@ -1394,11 +1394,11 @@ static void snap_register(Obj *inst) {
     SNAPS = s;
 }
 static void snap_unregister(Obj *inst) {
-    if (getenv("NOITAFORGE_NATIVE_DEBUG_SNAP"))
-        fprintf(stderr, "[snap] unregister %s\n", inst->name);
     SnapActive **link = &SNAPS;
     while (*link) {
         if ((*link)->inst == inst) {
+            if (getenv("NOITAFORGE_NATIVE_DEBUG_SNAP"))
+                fprintf(stderr, "[snap] unregister %s\n", inst->name);
             SnapActive *dead = *link;
             *link = dead->next;
             snap_active_dispose(dead);
@@ -2831,6 +2831,15 @@ static void snap_active_dispose(SnapActive *s) {
 
 static void wav_dump(const float *out, int frames);
 
+/* Pass 16 gain telemetry (NOITAFORGE_NATIVE_DEBUG_GAIN=1): per-second
+ * minima of the voice gain chain, to identify which factor collapses
+ * during live-only silence that offline repro cannot reproduce. */
+static int GAIN_DEBUG_ON = -1;
+static long GAIN_LAST_SEC = -1;
+static float GAIN_MIN_TOT = 1e30f, GAIN_MIN_BUSCTRL = 1e30f, GAIN_MIN_BUSF = 1e30f, GAIN_MIN_SNAPF = 1e30f;
+static int GAIN_VOICES, GAIN_LP_TINY;
+static char GAIN_MIN_SNAPBUS[64];
+
 /*
  * Mix frames of 48 kHz stereo float32 into out (zeroed first). Offline
  * harnesses call this directly; the AUHAL callback calls it from the
@@ -2844,13 +2853,30 @@ int fmod_native_render(float *out, int frames) {
     for (Voice *v = VOICES; v; v = v->next) {
         Obj *inst = v->inst;
         if (v->dead || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue;
-        float gain = inst->volume * MASTER_VOLUME * bus_gain_for(inst->rec) *
+        float busf = bus_gain_for(inst->rec);
+        float gain = inst->volume * MASTER_VOLUME * busf *
                      (inst->rec ? inst->rec->bus_gain_lin : 1.0f) *
                      inst->ahdsr_gain * inst->busctrl_gain;
         if (inst->clip_gains && inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->clip_gains[v->clip_idx];
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->rec->clips[v->clip_idx].clip_gain_lin;
+        if (GAIN_DEBUG_ON != 0) {
+            if (GAIN_DEBUG_ON < 0) GAIN_DEBUG_ON = getenv("NOITAFORGE_NATIVE_DEBUG_GAIN") ? 1 : 0;
+            if (GAIN_DEBUG_ON) {
+                GAIN_VOICES++;
+                if (gain < GAIN_MIN_TOT) GAIN_MIN_TOT = gain;
+                if (inst->busctrl_gain < GAIN_MIN_BUSCTRL) GAIN_MIN_BUSCTRL = inst->busctrl_gain;
+                if (busf < GAIN_MIN_BUSF) GAIN_MIN_BUSF = busf;
+                if (inst->rec && inst->rec->bus_path) {
+                    float sf = snap_send_gain(inst->rec->bus_path);
+                    if (sf < GAIN_MIN_SNAPF) {
+                        GAIN_MIN_SNAPF = sf;
+                        snprintf(GAIN_MIN_SNAPBUS, sizeof GAIN_MIN_SNAPBUS, "%s", inst->rec->bus_path);
+                    }
+                }
+            }
+        }
         long win0 = v->mix0 + v->start_pos;
         long src0 = g0 - win0;
         long need_from = src0 < 0 ? 0 : src0;
@@ -2885,6 +2911,7 @@ int fmod_native_render(float *out, int frames) {
         }
         float lp_fc = inst->rec ? snap_lp_cutoff(inst->rec->bus_path) : 0.0f;
         float lp_alpha = lp_fc > 0 ? (float)(1.0 - exp(-2.0 * 3.141592653589793 * lp_fc / 48000.0)) : 0.0f;
+        if (GAIN_DEBUG_ON == 1 && lp_alpha > 0.0f && lp_alpha < 1e-3f) GAIN_LP_TINY++;
         long off = need_from - src0;
         pthread_mutex_lock(&v->lock);
         float *dst = out + off * 2;
@@ -2942,6 +2969,21 @@ int fmod_native_render(float *out, int frames) {
         if (rr > v->ring_read) v->ring_read = rr < v->ring_write ? rr : v->ring_write;
         pthread_cond_broadcast(&v->cond);
         pthread_mutex_unlock(&v->lock);
+    }
+    if (GAIN_DEBUG_ON == 1) {
+        long sec = (g0 + frames) / 48000;
+        if (sec != GAIN_LAST_SEC) {
+            GAIN_LAST_SEC = sec;
+            int nsnaps = 0;
+            for (SnapActive *sa = SNAPS; sa; sa = sa->next) nsnaps++;
+            fprintf(stderr, "[gain] sec=%ld voices=%d min_total=%.6g min_busctrl=%.6g min_busf=%.6g min_snapf=%.6g(%s) lp_tiny=%d master=%.4g snaps=%d\n",
+                    sec, GAIN_VOICES, (double)GAIN_MIN_TOT, (double)GAIN_MIN_BUSCTRL,
+                    (double)GAIN_MIN_BUSF, (double)GAIN_MIN_SNAPF, GAIN_MIN_SNAPBUS,
+                    GAIN_LP_TINY, (double)MASTER_VOLUME, nsnaps);
+            GAIN_MIN_TOT = GAIN_MIN_BUSCTRL = GAIN_MIN_BUSF = GAIN_MIN_SNAPF = 1e30f;
+            GAIN_VOICES = GAIN_LP_TINY = 0;
+            GAIN_MIN_SNAPBUS[0] = 0;
+        }
     }
     mx_master_stage(out, frames);
     /* Pass 13 defense in depth: never let a non-finite sample reach
