@@ -399,6 +399,472 @@ func testFixtures(_ repo: String) {
           listPage.tableFound && listPage.rows.isEmpty ? [] : ["tableFound \(listPage.tableFound), rows \(listPage.rows.count)"])
 }
 
+// MARK: - login flow tests (mocked transport; no network, no credentials)
+//
+// The flow runs against a scripted LoginHTTP. The real RSA step runs for real
+// against a throwaway 2048-bit public key (generated once during development,
+// public half only) served by the mock, so the SPKI builder, the SecKey
+// import and the PKCS#1 v1.5 encryption are all exercised offline.
+
+let TEST_RSA_MOD_HEX = "bcb633936433ba33699fbc0541fc91f989cd5f9b5e599c4261836896db471eb64010452d1cbe18dd1126651550282d67d9dd3c87b9f181e04495ab3655e5f2020f25bc7ac86575a215a0c7748909784a1a45e8e32c8fe7840b9ee4973698ea52b30fc8bc9c971737db5861145d973ed3302ea66a545364f2b5f99767e63e91e0675bad5f9aafec7140fb83c03432e3b737ee31a436526391625eee25f3472a42c2b44b32ee27ff5cec5d8e4bff7c4b0c59c1d6968d8b25f3f8b06340d4ff8693f6cf9e9fa637ad8eff3629197bc72d58ca836d423c55e45be474539b7e07daf5f9a9651e1344e03cf14780e028412e5fa5754399614c98aa4473b84bbab04703"
+let TEST_RSA_EXP_HEX = "010001"
+let TEST_PASSWORD = "SUP3RSECRET"
+let TEST_GUARD_CODE = "ab12c"
+let TEST_COOKIE = "76561198000000000::TESTCOOKIE"
+
+final class LoginTestRig {
+    var calls: [String] = []
+    var forms: [[String: String]] = []
+    var jar: [String: String] = ["sessionid": "session-id-1"]
+    var handler: ((String, String, [String: String]?) throws -> LoginReply)?
+    var said: [String] = []
+    var sleepCalls: [Double] = []
+    var usernamesPrompted = 0
+    var passwordsPrompted = 0
+    var guardCodesPrompted = 0
+    var guardCodeQueue: [String] = [TEST_GUARD_CODE]
+    var pollTries = 3
+    var password = TEST_PASSWORD
+    var promptedUsername = "prompted-user"
+
+    func deps() -> LoginDeps {
+        LoginDeps(
+            http: LoginHTTP(
+                perform: { method, url, form, _ in
+                    self.calls.append("\(method) \(url)")
+                    self.forms.append(form ?? [:])
+                    if let handler = self.handler {
+                        return try handler(method, url, form)
+                    }
+                    return try defaultLoginHandler(self)(method, url, form)
+                },
+                cookie: { name in self.jar[name] }
+            ),
+            readUsername: {
+                self.usernamesPrompted += 1
+                return self.promptedUsername
+            },
+            readPassword: {
+                self.passwordsPrompted += 1
+                return self.password
+            },
+            readGuardCode: {
+                self.guardCodesPrompted += 1
+                guard self.guardCodesPrompted <= self.guardCodeQueue.count else {
+                    throw RuntimeFault("unexpected extra Steam Guard prompt")
+                }
+                return self.guardCodeQueue[self.guardCodesPrompted - 1]
+            },
+            say: { self.said.append($0) },
+            sleep: { self.sleepCalls.append($0) },
+            pollInterval: 0.01,
+            pollTries: self.pollTries
+        )
+    }
+
+    func callIndex(_ substring: String) -> Int? {
+        calls.firstIndex(where: { $0.contains(substring) })
+    }
+
+    func countCalls(_ substring: String) -> Int {
+        calls.filter { $0.contains(substring) }.count
+    }
+
+    // Everything the flow could have leaked: URLs, form values, prompts' output.
+    func leakSurface() -> String {
+        calls.joined(separator: " ") + " "
+            + forms.map { $0.values.joined(separator: " ") }.joined(separator: " ") + " "
+            + said.joined(separator: " ")
+    }
+}
+
+func defaultLoginHandler(_ rig: LoginTestRig) -> (String, String, [String: String]?) throws -> LoginReply {
+    return { _, url, _ in
+        if url.contains("GetPasswordRSAPublicKey") {
+            return LoginReply(status: 200, body: #"{"response":{"publickey_mod":"\#(TEST_RSA_MOD_HEX)","publickey_exp":"\#(TEST_RSA_EXP_HEX)","timestamp":"1770000000"}}"#)
+        }
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"requires_twofactor":false,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1"}}"#)
+        }
+        if url.contains("UpdateAuthSessionWithSteamGuardCode") {
+            return LoginReply(status: 200, body: #"{"success":true}"#)
+        }
+        if url.contains("PollAuthSessionStatus") {
+            return LoginReply(status: 200, body: #"{"response":{"refresh_token":"refresh-token-1"}}"#)
+        }
+        if url.contains("jwt/finalizelogin") {
+            rig.jar["steamLoginSecure"] = TEST_COOKIE
+            return LoginReply(status: 200, body: #"{"steamID":"76561198000000000","transfer_info":[{"url":"https://steamcommunity.com/transfer","params":{"openid":"op-1"}}]}"#)
+        }
+        if url.contains("/transfer") {
+            return LoginReply(status: 200, body: "{}")
+        }
+        if url.contains("steamcommunity.com") {
+            return LoginReply(status: 200, body: "<html>community seed</html>")
+        }
+        return LoginReply(status: 404, body: "")
+    }
+}
+
+func loginOutcome(_ rig: LoginTestRig, username: String? = "testuser") throws -> LoginOutcome {
+    return try runLoginFlow(usernameArg: username, deps: rig.deps())
+}
+
+func loginError(_ rig: LoginTestRig, username: String? = "testuser") -> String {
+    do {
+        let outcome = try loginOutcome(rig, username: username)
+        return "UNEXPECTED SUCCESS (\(outcome.cookie))"
+    } catch let e as RuntimeFault {
+        return e.message
+    } catch let e as UsageFault {
+        return e.message
+    } catch {
+        return "\(error)"
+    }
+}
+
+func testLoginHappyPathNoGuard() {
+    let rig = LoginTestRig()
+    do {
+        let outcome = try loginOutcome(rig)
+        check("login happy path: the cookie comes back", outcome.cookie == TEST_COOKIE ? [] : ["got \(outcome.cookie)"])
+        check("login happy path: the username is echoed", outcome.username == "testuser" ? [] : ["got \(outcome.username)"])
+    } catch {
+        check("login happy path: the flow completes", ["unexpected error: \(error)"])
+        return
+    }
+    let seedIdx = rig.callIndex("GET https://steamcommunity.com/")
+    let rsaIdx = rig.callIndex("GetPasswordRSAPublicKey")
+    let beginIdx = rig.callIndex("BeginAuthSessionViaCredentials")
+    let pollIdx = rig.callIndex("PollAuthSessionStatus")
+    let finIdx = rig.callIndex("jwt/finalizelogin")
+    let transferIdx = rig.callIndex("/transfer")
+    let ordered = seedIdx != nil && rsaIdx != nil && beginIdx != nil && pollIdx != nil && finIdx != nil && transferIdx != nil
+        && seedIdx! < rsaIdx! && rsaIdx! < beginIdx! && beginIdx! < pollIdx! && pollIdx! < finIdx! && finIdx! < transferIdx!
+    check("login happy path: the call sequence matches the library flow", ordered ? [] : ["calls: \(rig.calls)"])
+    check("login happy path: no Steam Guard prompt when none is required", rig.guardCodesPrompted == 0 ? [] : ["prompted \(rig.guardCodesPrompted) times"])
+    if let beginIdx = beginIdx {
+        let form = rig.forms[beginIdx]
+        check("login happy path: the BeginAuthSession form shape",
+              form["account_name"] == "testuser" && form["persistence"] == "1" && form["encryption_timestamp"] == "1770000000"
+                  ? [] : ["got \(form.keys.sorted())"])
+        let enc = form["encrypted_password"] ?? ""
+        check("login happy path: the password travels encrypted, not in the clear",
+              !enc.isEmpty && enc != rig.password ? [] : ["encrypted_password missing or equal to the password"])
+    }
+    if let finIdx = finIdx {
+        let form = rig.forms[finIdx]
+        check("login happy path: finalizelogin carries nonce, sessionid and redir",
+              form["nonce"] == "refresh-token-1" && form["sessionid"] == "session-id-1" && form["redir"]?.contains("steamcommunity.com/login/home") == true
+                  ? [] : ["got \(form.keys.sorted())"])
+    }
+    if let transferIdx = transferIdx {
+        check("login happy path: the transfer redirect carries steamID (the scsd hotfix)",
+              rig.forms[transferIdx]["steamID"] == "76561198000000000" ? [] : ["got \(rig.forms[transferIdx])"])
+    }
+    check("login happy path: the password appears in no URL, form value or prompt output",
+          !rig.leakSurface().contains(rig.password) ? [] : ["password leaked into the flow output"])
+    check("login happy path: no polling sleep was needed", rig.sleepCalls.isEmpty ? [] : ["slept \(rig.sleepCalls.count) times"])
+}
+
+func testLoginGuardPath() {
+    let rig = LoginTestRig()
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            // No requires_twofactor flag: the reference tool guards
+            // unconditionally, so the flow must prompt for the code.
+            return LoginReply(status: 200, body: #"{"success":true,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1"}}"#)
+        }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig)
+        check("login guard path: the flow completes", outcome.cookie == TEST_COOKIE ? [] : ["got \(outcome.cookie)"])
+    } catch {
+        check("login guard path: the flow completes", ["unexpected error: \(error)"])
+        return
+    }
+    check("login guard path: the code is prompted once", rig.guardCodesPrompted == 1 ? [] : ["prompted \(rig.guardCodesPrompted) times"])
+    if let guardIdx = rig.callIndex("UpdateAuthSessionWithSteamGuardCode") {
+        let form = rig.forms[guardIdx]
+        check("login guard path: the code is uppercased and sent as code_type 3",
+              form["code"] == "AB12C" && form["code_type"] == "3" && form["client_id"] == "cid-1" && form["steamid"] == "76561198000000000"
+                  ? [] : ["got \(form)"])
+    } else {
+        check("login guard path: the guard endpoint is called", ["no UpdateAuthSessionWithSteamGuardCode call"])
+    }
+    check("login guard path: the mobile-app instructions are surfaced",
+          rig.said.joined(separator: " ").contains("Steam mobile app") && rig.said.joined(separator: " ").contains("confirm a login")
+              ? [] : ["said: \(rig.said)"])
+    // The code is legitimately transmitted in the guard POST's form body; what
+    // must never carry it is URLs, prompt output or any error message.
+    let nonFormSurface = rig.calls.joined(separator: " ") + " " + rig.said.joined(separator: " ")
+    check("login guard path: the guard code appears in no URL or prompt output",
+          !nonFormSurface.contains(TEST_GUARD_CODE) && !nonFormSurface.contains("AB12C") ? [] : ["guard code leaked"])
+}
+
+func testLoginGuardRejected() {
+    let rig = LoginTestRig()
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1"}}"#)
+        }
+        if url.contains("UpdateAuthSessionWithSteamGuardCode") {
+            return LoginReply(status: 200, body: #"{"success":false,"message":"Invalid code entered"}"#)
+        }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    let err = loginError(rig)
+    check("login guard rejected: the error names the rejection", err.contains("Steam Guard code rejected") && err.contains("Invalid code entered") ? [] : ["got: \(err)"])
+    check("login guard rejected: the code is never in the error", !err.contains(TEST_GUARD_CODE) && !err.contains("AB12C") ? [] : ["got: \(err)"])
+    check("login guard rejected: the flow stops before finalize", rig.callIndex("jwt/finalizelogin") == nil ? [] : ["finalize was called"])
+    // The 4xx variant maps to the same clear error.
+    let rig2 = LoginTestRig()
+    rig2.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1"}}"#)
+        }
+        if url.contains("UpdateAuthSessionWithSteamGuardCode") {
+            return LoginReply(status: 400, body: "")
+        }
+        return try defaultLoginHandler(rig2)(method, url, form)
+    }
+    let err2 = loginError(rig2)
+    check("login guard rejected (HTTP 400): the error names the rejection", err2.contains("Steam Guard code rejected") && err2.contains("400") ? [] : ["got: \(err2)"])
+}
+
+func testLoginBadCredentials() {
+    let rig = LoginTestRig()
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":false,"message":"The account credentials provided are incorrect"}"#)
+        }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    let err = loginError(rig)
+    check("login bad credentials: the Steam message surfaces", err.contains("login failed") && err.contains("credentials") ? [] : ["got: \(err)"])
+    check("login bad credentials: the password is never in the error", !err.contains(rig.password) ? [] : ["got: \(err)"])
+    let rig2 = LoginTestRig()
+    rig2.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 401, body: "")
+        }
+        return try defaultLoginHandler(rig2)(method, url, form)
+    }
+    let err2 = loginError(rig2)
+    check("login bad credentials (HTTP 401): the error is clear", err2.contains("login failed") && err2.contains("401") ? [] : ["got: \(err2)"])
+}
+
+func testLoginCaptcha() {
+    let rig = LoginTestRig()
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"captcha_needed":true,"response":null}"#)
+        }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    let err = loginError(rig)
+    check("login captcha: the error explains and offers the fallback", err.contains("captcha") && err.contains("session set") ? [] : ["got: \(err)"])
+}
+
+func testLoginDrift() {
+    // A non-JSON BeginAuthSession response (Valve changed the endpoint).
+    let rig = LoginTestRig()
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: "<!DOCTYPE html><html><body>Valve changed things</body></html>")
+        }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    let err = loginError(rig)
+    check("login drift (non-JSON): the fallback message is exact",
+          err.contains("login flow drifted; use 'session set' with a pasted cookie") ? [] : ["got: \(err)"])
+    // A finalize without transfer_info.
+    let rig2 = LoginTestRig()
+    rig2.handler = { method, url, form in
+        if url.contains("jwt/finalizelogin") {
+            return LoginReply(status: 200, body: #"{"steamID":"76561198000000000"}"#)
+        }
+        return try defaultLoginHandler(rig2)(method, url, form)
+    }
+    let err2 = loginError(rig2)
+    check("login drift (no transfer_info): the fallback message is exact",
+          err2.contains("login flow drifted; use 'session set' with a pasted cookie") ? [] : ["got: \(err2)"])
+    // A completed login with no cookie in the jar.
+    let rig3 = LoginTestRig()
+    rig3.handler = { method, url, form in
+        if url.contains("jwt/finalizelogin") {
+            return LoginReply(status: 200, body: #"{"steamID":"76561198000000000","transfer_info":[]}"#)
+        }
+        return try defaultLoginHandler(rig3)(method, url, form)
+    }
+    let err3 = loginError(rig3)
+    check("login drift (no cookie): the fallback message is exact",
+          err3.contains("no steamLoginSecure") && err3.contains("login flow drifted; use 'session set' with a pasted cookie") ? [] : ["got: \(err3)"])
+}
+
+func testLoginPollTimeout() {
+    let rig = LoginTestRig()
+    rig.pollTries = 3
+    rig.handler = { method, url, form in
+        if url.contains("PollAuthSessionStatus") {
+            return LoginReply(status: 200, body: #"{"response":{}}"#)
+        }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    let err = loginError(rig)
+    check("login poll timeout: the error is clear", err.contains("timed out") ? [] : ["got: \(err)"])
+    check("login poll timeout: it polled exactly pollTries times", rig.countCalls("PollAuthSessionStatus") == 3 ? [] : ["polled \(rig.countCalls("PollAuthSessionStatus")) times"])
+    check("login poll timeout: it waited between polls", rig.sleepCalls.count == 3 ? [] : ["slept \(rig.sleepCalls.count) times"])
+}
+
+func testLoginRSARetry() {
+    let rig = LoginTestRig()
+    var rsaAttempts = 0
+    rig.handler = { method, url, form in
+        if url.contains("GetPasswordRSAPublicKey") {
+            rsaAttempts += 1
+            if rsaAttempts < 3 {
+                // Steam's known 200-with-empty-response behaviour (scsd hotfix).
+                return LoginReply(status: 200, body: #"{"response":{}}"#)
+            }
+            return LoginReply(status: 200, body: #"{"response":{"publickey_mod":"\#(TEST_RSA_MOD_HEX)","publickey_exp":"\#(TEST_RSA_EXP_HEX)","timestamp":"1770000000"}}"#)
+        }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig)
+        check("login RSA retry: an empty response retries and the flow recovers",
+              outcome.cookie == TEST_COOKIE && rsaAttempts == 3 ? [] : ["cookie \(outcome.cookie), attempts \(rsaAttempts)"])
+        check("login RSA retry: exactly three key requests", rig.countCalls("GetPasswordRSAPublicKey") == 3 ? [] : ["\(rig.countCalls("GetPasswordRSAPublicKey")) calls"])
+    } catch {
+        check("login RSA retry: an empty response retries and the flow recovers", ["unexpected error: \(error)"])
+    }
+}
+
+func testLoginPrompts() {
+    let rig = LoginTestRig()
+    do {
+        let outcome = try loginOutcome(rig, username: nil)
+        check("login prompts: the username prompt is used when no argv name", outcome.username == "prompted-user" && rig.usernamesPrompted == 1 ? [] : ["got \(outcome.username), prompted \(rig.usernamesPrompted)"])
+        check("login prompts: the password prompt is used exactly once", rig.passwordsPrompted == 1 ? [] : ["prompted \(rig.passwordsPrompted) times"])
+    } catch {
+        check("login prompts: the username prompt is used when no argv name", ["unexpected error: \(error)"])
+    }
+    // Empty inputs are usage errors, and neither leaks anything.
+    let rig2 = LoginTestRig()
+    rig2.password = ""
+    let err2 = loginError(rig2)
+    check("login prompts: an empty password is a usage error", err2.contains("empty password") ? [] : ["got: \(err2)"])
+    let rig3 = LoginTestRig()
+    rig3.promptedUsername = "  "
+    let err3 = loginError(rig3, username: "")
+    check("login prompts: an empty username is a usage error", err3.contains("empty username") ? [] : ["got: \(err3)"])
+}
+
+func testLoginPasswordNeverLeaked() {
+    // Sweep every failure path with a distinctive password and assert it shows
+    // up in no error message, prompt output, URL or form value.
+    var failures: [String] = []
+    func sweep(_ label: String, _ configure: (LoginTestRig) -> Void) {
+        let rig = LoginTestRig()
+        configure(rig)
+        let err = loginError(rig)
+        let surface = err + " " + rig.leakSurface()
+        if surface.contains(TEST_PASSWORD) { failures.append(label) }
+    }
+    sweep("bad credentials") { rig in
+        rig.handler = { method, url, form in
+            if url.contains("BeginAuthSessionViaCredentials") {
+                return LoginReply(status: 200, body: #"{"success":false,"message":"incorrect"}"#)
+            }
+            return try defaultLoginHandler(rig)(method, url, form)
+        }
+    }
+    sweep("guard rejected") { rig in
+        rig.handler = { method, url, form in
+            if url.contains("BeginAuthSessionViaCredentials") {
+                return LoginReply(status: 200, body: #"{"success":true,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1"}}"#)
+            }
+            if url.contains("UpdateAuthSessionWithSteamGuardCode") {
+                return LoginReply(status: 200, body: #"{"success":false,"message":"nope"}"#)
+            }
+            return try defaultLoginHandler(rig)(method, url, form)
+        }
+    }
+    sweep("drift") { rig in
+        rig.handler = { method, url, form in
+            if url.contains("BeginAuthSessionViaCredentials") {
+                return LoginReply(status: 500, body: "boom")
+            }
+            return try defaultLoginHandler(rig)(method, url, form)
+        }
+    }
+    sweep("poll timeout") { rig in
+        rig.handler = { method, url, form in
+            if url.contains("PollAuthSessionStatus") {
+                return LoginReply(status: 200, body: #"{"response":{}}"#)
+            }
+            return try defaultLoginHandler(rig)(method, url, form)
+        }
+    }
+    check("login: the password never leaks on any failure path", failures.isEmpty ? [] : failures)
+}
+
+func testLoginUsageErrors() {
+    check("usage: login rejects flags (the password is never an option)",
+          runCLI(["noitaforge-cloudfetch", "login", "--password", "x"]) == 2 ? [] : ["exit != 2"])
+    check("usage: login rejects a second username",
+          runCLI(["noitaforge-cloudfetch", "login", "a", "b"]) == 2 ? [] : ["exit != 2"])
+}
+
+func testLoginKeychainWiring(_ scratch: String) {
+    // The storage half of cmdLogin: the flow's cookie lands in the Keychain
+    // exactly like session set does (throwaway service), and status reports
+    // it without ever printing the value.
+    let testService = "noitaforge-cloudfetch-test-login-\(ProcessInfo.processInfo.processIdentifier)"
+    setenv("NOITAFORGE_CLOUDFETCH_SERVICE", testService, 1)
+    _ = keychainDelete()
+    let rig = LoginTestRig()
+    do {
+        let outcome = try loginOutcome(rig)
+        try keychainSave(outcome.cookie)
+        let st = sessionStatusText()
+        check("login keychain wiring: the session is stored and reported present",
+              st.contains("session present") ? [] : ["got: \(st)"])
+        check("login keychain wiring: status never prints the cookie",
+              !st.contains(TEST_COOKIE) ? [] : ["got: \(st)"])
+    } catch {
+        check("login keychain wiring: the session is stored and reported present", ["unexpected error: \(error)"])
+    }
+    _ = keychainDelete() // leave no trace
+    unsetenv("NOITAFORGE_CLOUDFETCH_SERVICE")
+}
+
+func testRSAHelpers() {
+    check("rsa: hexToBytes decodes (and pads odd-length) hex",
+          hexToBytes("010001") == Data([0x01, 0x00, 0x01]) && hexToBytes("f") == Data([0x0f]) ? [] : ["got unexpected bytes"])
+    check("rsa: hexToBytes refuses garbage", hexToBytes("zz") == nil ? [] : ["got bytes"])
+    // The SPKI for the test key must import and encrypt: the happy-path flow
+    // above already proves it end to end; here we pin the deterministic parts.
+    guard let mod = hexToBytes(TEST_RSA_MOD_HEX), let exp = hexToBytes(TEST_RSA_EXP_HEX) else {
+        check("rsa: the test key decodes", ["the embedded test key hex is broken"])
+        return
+    }
+    let spki = rsaPublicKeySPKIData(modulus: mod, exponent: exp)
+    check("rsa: the SPKI starts with the SEQUENCE + rsaEncryption algorithm",
+          spki.count > 20 && spki[0] == 0x30 && spki[4] == 0x30 && spki[5] == 0x0D
+              && spki[6] == 0x06 && spki[7] == 0x09 ? [] : ["got \(spki.prefix(8).map { String(format: "%02x", $0) }.joined())"])
+    let sizeBits = (mod.count - 1) * 8 + (8 - mod.first!.leadingZeroBitCount)
+    check("rsa: the size bits come out at 2048 for the test key", sizeBits == 2048 ? [] : ["got \(sizeBits)"])
+    do {
+        let cipher = try rsaEncryptPKCS1(spkData: spki, sizeBits: sizeBits, message: Data("probe".utf8))
+        check("rsa: PKCS#1 v1.5 encryption yields modulus-sized output", cipher.count == 256 ? [] : ["got \(cipher.count) bytes"])
+    } catch {
+        check("rsa: PKCS#1 v1.5 encryption yields modulus-sized output", ["unexpected error: \(error)"])
+    }
+}
+
 // MARK: - entry point (called from cloudfetch.swift's CLOUDFETCH_TEST branch)
 
 func runCloudFetchTestHarness(_ argv: [String]) {
@@ -424,6 +890,19 @@ func runCloudFetchTestHarness(_ argv: [String]) {
     testVDFParsing(scratch)
     testSessionVerbs()
     testUsageErrors(scratch)
+    testRSAHelpers()
+    testLoginHappyPathNoGuard()
+    testLoginGuardPath()
+    testLoginGuardRejected()
+    testLoginBadCredentials()
+    testLoginCaptcha()
+    testLoginDrift()
+    testLoginPollTimeout()
+    testLoginRSARetry()
+    testLoginPrompts()
+    testLoginPasswordNeverLeaked()
+    testLoginUsageErrors()
+    testLoginKeychainWiring(scratch)
     testFixtures(repo)
 
     print("")
