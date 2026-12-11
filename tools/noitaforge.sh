@@ -28,7 +28,7 @@ BENCH
                          (SCENE=, UNCAPPED=, SECS=, INTERVAL=, DELAY= env knobs)
   play                  tools/playprof.sh: sample a running game (SECS=, INTERVAL= env knobs)
 MODS
-  mod <command>           tools/mod-cli.sh (install|remove|enable|disable|list|save-preset|load-preset)
+  mod <command>           build/native/noitaforge-mod (install|remove|enable|disable|list|save-preset|load-preset)
 STATE
   snapshot <command>      tools/save-snapshot.sh (save|restore|list|delete)
   cloud <command>         tools/steam-sync.sh (test|sync|pull|list|probe|prune): sync the save
@@ -90,7 +90,8 @@ play)
     "$TOOLS/playprof.sh" "$@"
     ;;
 mod)
-    "$TOOLS/mod-cli.sh" "$@"
+    [ -x "$ROOT/build/native/noitaforge-mod" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
+    exec "$ROOT/build/native/noitaforge-mod" "$@"
     ;;
 snapshot)
     "$TOOLS/save-snapshot.sh" "$@"

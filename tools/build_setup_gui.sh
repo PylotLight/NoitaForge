@@ -23,4 +23,5 @@ compile_if_changed() {  # compile_if_changed <src> <out> [extra swiftc flags...]
 compile_if_changed tools/setup_gui/SetupApp.swift build/gui/Setup -parse-as-library
 compile_if_changed tools/wizard.swift build/native/wizard
 compile_if_changed tools/launcher.swift build/native/Launcher
-echo "build/gui/Setup + build/native/wizard + Launcher ($(du -h build/gui/Setup | cut -f1))"
+compile_if_changed tools/mod.swift build/native/noitaforge-mod
+echo "build/gui/Setup + build/native/wizard + Launcher + noitaforge-mod ($(du -h build/gui/Setup | cut -f1))"
