@@ -400,6 +400,7 @@ static int gl_dbg_sampzero;// probe: NOITAFORGE_SAMPZERO unbound-sampler census 
 static int gl_dbg_ffmulti; // probe: NOITAFORGE_FFMULTI multi-unit GL_TEXTURE_2D enable census
 static int gl_dbg_h5;      // probe: NOITAFORGE_H5PROBE VBO-offset draw exposure (spec vs draw buffer)
 static int gl_dbg_subimg;  // probe: NOITAFORGE_SUBIMG tex_upload sub-dimension census (Stage 2 latent)
+static int gl_dbg_fbogate; // NOITAFORGE_MTL_FBOGATE: scan TB.fbo for isfbo only under GLTRACE
 static double g_ptime_stg, g_ptime_idx; // QWEN-PERF2: last frame's staging / index-build time (PTIME)
 static long g_sz_binds, g_sz_unbound;   // SAMPZERO: prog-path sampler binds / binds with no texture
 static long g_fm_multi;                 // FFMULTI: multi-unit enable events
@@ -1313,7 +1314,7 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
                 static int psn;
                 GLuint btex = ST.tex_bind[p->usamp[u->loc]];
                 int isfbo = 0;
-                if (btex)
+                if (btex && (!gl_dbg_fbogate || GLTRACE))
                     for (int i = 0; i < TSLOTS; i++)
                         if (TB.fbo[i].id && TB.fbo[i].tex == btex) { isfbo = TB.fbo[i].id; break; }
                 int wantprog = (p->id == 204 || p->id == 180 || p->id == 192 || p->id == 156 || p->id == 60);
@@ -1340,7 +1341,7 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         {
             static int ffn;
             int isfbo = 0;
-            if (ST.tex_bind[ffU])
+            if (ST.tex_bind[ffU] && (!gl_dbg_fbogate || GLTRACE))
                 for (int i = 0; i < TSLOTS; i++)
                     if (TB.fbo[i].id && TB.fbo[i].tex == ST.tex_bind[ffU]) { isfbo = TB.fbo[i].id; break; }
             if (GLTRACE && (ffU != 0 || isfbo || ST.tex_bind[ST.cur_bind] != ST.tex_bind[ffU] || ST.cur_fbo == 287) &&
@@ -1478,6 +1479,7 @@ int gl_metal_init(void) {
     gl_dbg_ffmulti = getenv("NOITAFORGE_FFMULTI") != NULL;   // QWEN-PERF2 probe: multi-unit enable census
     gl_dbg_h5 = getenv("NOITAFORGE_H5PROBE") != NULL;       // QWEN-PERF2 probe: VBO-offset exposure census
     gl_dbg_subimg = getenv("NOITAFORGE_SUBIMG") != NULL;    // qwen-subq Stage 2: tex_upload sub-dim census
+    gl_dbg_fbogate = getenv("NOITAFORGE_MTL_FBOGATE") != NULL; // skip isfbo TSLOTS scans unless GLTRACE
     if (getenv("NOITAFORGE_GLRT")) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                      width:1280
