@@ -295,9 +295,9 @@ func readVisibleLine(prompt: String) -> String? {
 }
 
 // NOITAFORGE_CLOUDFETCH_DEBUG=1 turns on the login tail instrumentation:
-// poll token-field presence, the finalizelogin request/response shapes and
-// the cookie-jar names after the exchange. Shapes and presence only, never
-// values (see redactForDebug in the core).
+// poll token-field presence, the finalizelogin request/response shapes, the
+// transfer_info POSTs (URLs + statuses), and the cookie-jar names after the
+// exchange. Shapes and presence only, never values.
 let CLOUDFETCH_DEBUG_ENABLED: Bool = {
     let v = ProcessInfo.processInfo.environment["NOITAFORGE_CLOUDFETCH_DEBUG"] ?? ""
     return !v.isEmpty && v != "0"

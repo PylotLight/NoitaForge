@@ -155,7 +155,9 @@ func sessionStatusText() -> String {
 //      200 with an empty response, so this retries up to 5 times (scsd hotfix)
 //   3. RSA PKCS#1 v1.5 encrypt the password with that key, base64 it
 //   4. POST api IAuthenticationService/BeginAuthSessionViaCredentials/v1
-//      {persistence, encrypted_password, account_name, encryption_timestamp}
+//      {persistence, encrypted_password, account_name, encryption_timestamp,
+//      platform_type: 2 (WebBrowser: the store listing needs a web-audience
+//      session; see the request-site comment)}
 //      -> response.{client_id, steamid, request_id, allowed_confirmations};
 //      captcha_needed / requires_twofactor flags sit alongside
 //   5. Steam Guard, adaptive on allowed_confirmations (see the Steam Guard
@@ -625,32 +627,10 @@ func finishSteamLogin(deps: LoginDeps, refreshToken: String, accessToken: String
         throw RuntimeFault("could not read the steamid from the login session's tokens; \(LOGIN_DRIFT)")
     }
     deps.say("Steam did not issue a web cookie through finalizelogin; the session is stored via the access-token cookie chain")
+    deps.say("note: the store listing rejects this cookie shape (settled by the owner's live run); if list/fetch report a session error, use a code-guard login or paste a cookie with session set")
     deps.debug("tail: cookie built from the access-token chain (steamid \(steamID), token redacted)")
     return jsEncodeURIComponent("\(steamID)||\(token)")
 }
-
-// Debug lines must never carry secrets: collapse long token-like runs and
-// bound the length. Short keys and URLs survive; anything that looks like a
-// token becomes [redacted:N].
-func redactForDebug(_ s: String) -> String {
-    var out = ""
-    var run = ""
-    func flush() {
-        if run.count > 24 { out += "[redacted:\(run.count)]" } else { out += run }
-        run = ""
-    }
-    for ch in s {
-        if ch.isLetter || ch.isNumber || ch == "_" || ch == "-" || ch == "." || ch == "%" {
-            run.append(ch)
-        } else {
-            flush()
-            out.append(ch)
-        }
-    }
-    flush()
-    return String(out.prefix(400))
-}
-
 func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome {
     // 1. username: argv if given, else a visible prompt (not a secret)
     var username = (usernameArg ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -698,12 +678,20 @@ func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome 
     let encryptedPassword = try rsaEncryptPKCS1(spkData: spki, sizeBits: sizeBits, message: Data(password.utf8)).base64EncodedString()
     // From here on the password is gone; only its ciphertext travels.
 
-    // 6. BeginAuthSessionViaCredentials
+    // 6. BeginAuthSessionViaCredentials. platform_type 2 (WebBrowser) is
+    // sent explicitly: the store listing needs a WebBrowser-audience web
+    // session, and the only production-proven path for a confirmation-
+    // guarded login to end in a web cookie is node-steam-session's WebBrowser
+    // getWebCookies (finalizelogin + the settoken transfers). steampy omits
+    // the field, but its proven path is TOTP-only; with an approve-in-app
+    // guard the untyped session produced no cookie through settoken (the
+    // owner's live run), so the platform is declared now.
     let beginReply = try deps.http.perform("POST", "\(STEAM_API)/BeginAuthSessionViaCredentials/v1", [
         "persistence": "1",
         "encrypted_password": encryptedPassword,
         "account_name": username,
         "encryption_timestamp": rsaStamp,
+        "platform_type": "2",
     ], .urlEncoded)
     let beginJSON = parseJSON(beginReply.body)
     if beginReply.status == 401 || beginReply.status == 403 {
@@ -856,22 +844,32 @@ func finalizeSteamLogin(http: LoginHTTP, debug: @escaping (String) -> Void, refr
         "sessionid": sessionID,
         "redir": redir,
     ], .multipart)
-    debug("finalize: HTTP \(finalReply.status) body=\(redactForDebug(finalReply.body))")
+    // Body SHAPE only (keys + length), never the values: the transfer_info
+    // params are credential-like (they set the web cookie), and Valve's own
+    // error messages are sanitised before they surface.
     guard finalReply.status == 200, let finalJSON = parseJSON(finalReply.body) else {
+        debug("finalize: HTTP \(finalReply.status), body was not JSON (len \(finalReply.body.count)); \(LOGIN_DRIFT)")
         throw RuntimeFault("HTTP \(finalReply.status) from jwt/finalizelogin; \(LOGIN_DRIFT)")
     }
+    debug("finalize: HTTP 200 body_keys=\(finalJSON.keys.sorted().joined(separator: ",")) body_len=\(finalReply.body.count)")
     guard let transferInfo = finalJSON["transfer_info"] as? [[String: Any]],
           let finalSteamID = finalJSON["steamID"] as? String else {
         throw RuntimeFault("finalizelogin returned no transfer_info; \(LOGIN_DRIFT)")
     }
+    debug("finalize: transfer_info=\(transferInfo.count) entries, steamID present")
 
-    // The transfer redirects (best effort; the library never checks them)
+    // The transfer redirects (best effort; the library never checks them).
+    // These settoken POSTs are what should set the web steamLoginSecure
+    // cookie per domain, so they are logged (URL + status, never the params:
+    // they carry the transfer nonce + auth).
+    debug("tail: \(transferInfo.count) transfer_info entr\(transferInfo.count == 1 ? "y" : "ies") to POST")
     for entry in transferInfo {
         guard let url = entry["url"] as? String, let params = entry["params"] as? [String: Any] else { continue }
         var fields: [String: String] = [:]
         for (k, v) in params { fields[k] = jsonString(v) ?? "\(v)" }
         fields["steamID"] = finalSteamID // the scsd hotfix adds this
-        _ = try? http.perform("POST", url, fields, .multipart)
+        let transferReply = try? http.perform("POST", url, fields, .multipart)
+        debug("tail: transfer POST \(url) -> \(transferReply.map { "HTTP \($0.status)" } ?? "HTTP error")")
     }
 
     let jarNames = http.cookieNames?().joined(separator: ",") ?? "(unknown)"

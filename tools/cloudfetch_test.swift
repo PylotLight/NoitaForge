@@ -1469,10 +1469,6 @@ func testJWTSubAndCookieEncoding() {
     check("jwt sub: a two-part token yields nil", jwtSub("a.b") == nil ? [] : ["not nil"])
     check("encoding: pipes become %7C and JS-safe characters stay literal",
           jsEncodeURIComponent("123||abc.def-1_2~3") == "123%7C%7Cabc.def-1_2~3" ? [] : ["got \(jsEncodeURIComponent("123||abc.def-1_2~3"))"])
-    let long = String(repeating: "A", count: 200)
-    let redacted = redactForDebug(#"{"key":"\#(long)","short":"ok"}"#)
-    check("redact: long token runs are redacted, short shapes survive",
-          !redacted.contains(long) && redacted.contains("[redacted:") && redacted.contains("short") ? [] : ["got: \(redacted)"])
 }
 
 // MARK: - QR rotation UX tests
@@ -1589,6 +1585,8 @@ func testPasswordConfirmationTail() {
           rig.guardCodesPrompted == 0 && rig.callIndex("UpdateAuthSessionWithSteamGuardCode") == nil ? [] : ["prompted \(rig.guardCodesPrompted) times"])
     check("password+confirmation tail: the fallback is announced to the owner",
           rig.said.joined(separator: " ").contains("access-token cookie chain") ? [] : ["said: \(rig.said)"])
+    check("password+confirmation tail: the fallback warns the store listing rejects the shape",
+          rig.said.joined(separator: " ").contains("store listing rejects this cookie shape") ? [] : ["said: \(rig.said)"])
     check("password+confirmation tail: no token value reaches the debug lines",
           !rig.debugLines.joined(separator: " ").contains(accessToken) && !rig.debugLines.joined(separator: " ").contains("refresh-pw-1")
               ? [] : ["a token leaked into the debug lines"])
@@ -1636,6 +1634,63 @@ func testPasswordConfirmationTail() {
     }
     check("password tail: the fallback was not announced for a finalizing session",
           !rig3.said.joined(separator: " ").contains("access-token cookie chain") ? [] : ["said: \(rig3.said)"])
+}
+
+// MARK: - transfer capture tests (the owner's settoken regression question)
+//
+// The owner's live run: finalizelogin answered 200 with three settoken
+// transfers, the jar stayed empty, and the transfers were not logged, so the
+// capture could not show whether they ran. The loop was never dropped (it
+// lives in finalizeSteamLogin and the shared tail calls it), but now the
+// transfers are logged and the capture path is pinned offline: the settoken
+// POSTs must run, and the cookie they set must be the one captured.
+
+func testTransferCookieCapture() {
+    let rig = LoginTestRig()
+    rig.jar = [:]
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"requires_twofactor":false,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1"}}"#)
+        }
+        if url.contains("PollAuthSessionStatus") {
+            return LoginReply(status: 200, body: #"{"response":{"refresh_token":"refresh-token-1"}}"#)
+        }
+        if url.contains("jwt/finalizelogin") {
+            // Structurally fine, but finalizelogin itself sets no cookie.
+            return LoginReply(status: 200, body: #"{"steamID":"76561198000000000","transfer_info":[{"url":"https://store.steampowered.com/login/settoken","params":{"nonce":"transfernonce1","auth":"transferauth1"}},{"url":"https://steamcommunity.com/login/settoken","params":{"nonce":"transfernonce2","auth":"transferauth2"}}]}"#)
+        }
+        if url.contains("settoken") {
+            // The settoken POST is what sets the web cookie, like the real one.
+            rig.jar["steamLoginSecure"] = "76561198000000000::STORECOOKIE"
+            return LoginReply(status: 200, body: "{}")
+        }
+        if url.contains("steamcommunity.com") { return LoginReply(status: 200, body: "<html>seed</html>") }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig)
+        check("transfer capture: the cookie lands via the settoken POST, no fallback needed",
+              outcome.cookie == "76561198000000000::STORECOOKIE" ? [] : ["got \(outcome.cookie)"])
+    } catch {
+        check("transfer capture: the cookie lands via the settoken POST, no fallback needed", ["unexpected error: \(error)"])
+    }
+    let settokenForms = rig.forms.filter { $0.keys.contains("auth") }
+    check("transfer capture: every settoken POST ran with params + steamID (the scsd hotfix)",
+          settokenForms.count == 2 && settokenForms.allSatisfy { $0["nonce"] != nil && $0["auth"] != nil && $0["steamID"] == "76561198000000000" }
+              ? [] : ["got \(settokenForms)"])
+    check("transfer capture: no fallback was announced",
+          !rig.said.joined(separator: " ").contains("access-token cookie chain") ? [] : ["said: \(rig.said)"])
+    check("transfer capture: the transfers are logged (URLs + statuses, never the params)",
+          rig.debugLines.contains { $0.contains("transfer POST https://store.steampowered.com/login/settoken -> HTTP 200") }
+              && rig.debugLines.contains { $0.contains("transfer POST https://steamcommunity.com/login/settoken -> HTTP 200") }
+              && !rig.debugLines.joined(separator: " ").contains("transfernonce") && !rig.debugLines.joined(separator: " ").contains("transferauth")
+              ? [] : ["debug: \(rig.debugLines)"])
+    if let beginIdx = rig.callIndex("BeginAuthSessionViaCredentials") {
+        check("platform_type: the credentials begin request declares WebBrowser (2)",
+              rig.forms[beginIdx]["platform_type"] == "2" ? [] : ["got \(rig.forms[beginIdx].keys.sorted())"])
+    } else {
+        check("platform_type: the credentials begin request declares WebBrowser (2)", ["begin was never called"])
+    }
 }
 
 // MARK: - QR rendering tests (offline: Core Image renders locally)
@@ -1863,6 +1918,7 @@ func runCloudFetchTestHarness(_ argv: [String]) {
     testQRRotationUX()
     testPasswordTailEndToEnd()
     testPasswordConfirmationTail()
+    testTransferCookieCapture()
     testFixtures(repo)
 
     print("")
