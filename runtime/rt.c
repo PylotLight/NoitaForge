@@ -129,6 +129,14 @@ static int NTHUNKS;
 static HostFn HOST_FNS[MAX_HOST_FNS];
 static int NHOST_FNS;
 
+// Flat resolved-fn array so guest_call can dispatch import thunks without
+// rt_lookup + the noinline call_thunk frame (the only path for imports today:
+// GL/math/QPC/heap/sync calls, tens of thousands per frame). Populated by
+// call_thunk on first resolution and never changed after (thunk resolution is
+// write-once; hooks target guest pages, never thunks). Counting/tracing keep
+// the slow path so diagnostics stay exact.
+static GuestFn THUNK_FNS[MAX_THUNKS];
+
 static GuestFn find_host_fn(const char *dll, const char *name) {
     for (int i = 0; i < NHOST_FNS; i++)
         if (!strcasecmp(HOST_FNS[i].dll, dll) && !strcmp(HOST_FNS[i].name, name)) return HOST_FNS[i].fn;
@@ -275,12 +283,20 @@ static __attribute__((noinline)) void call_thunk(CPU *c, uint32_t target) {
             exit(4);
         }
         __atomic_store_n(&t->fn, f, __ATOMIC_RELEASE);
+        __atomic_store_n(&THUNK_FNS[i], f, __ATOMIC_RELEASE);
     }
     if (t->traced) trace_call(c, t, f);
     else f(c);
 }
 
 void guest_call(CPU *c, uint32_t target) {
+    if (__builtin_expect(target >= THUNK_BASE && (target - THUNK_BASE) % THUNK_STRIDE == 0, 0)) {
+        uint32_t i = (target - THUNK_BASE) / THUNK_STRIDE;
+        if (i < (uint32_t)__atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE)) {
+            GuestFn f = __atomic_load_n(&THUNK_FNS[i], __ATOMIC_RELAXED);
+            if (f && !COUNT_PATH && !THUNKS[i].traced) { f(c); return; }
+        }
+    }
     GuestFn f = rt_lookup(target);
     if (__builtin_expect(!f, 0)) call_thunk(c, target);
     else f(c);
