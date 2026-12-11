@@ -276,6 +276,7 @@ static int gated_mode(const char *bankdir, const char *dll) {
         CHECK(CB_STARTFAILED_F == 1 && CB_STARTING_F == 0 && CB_STARTED_F == 0,
               "cooldown second start inside interval failed=%d starting=%d started=%d (want 1/0/0)", CB_STARTFAILED_F, CB_STARTING_F, CB_STARTED_F);
         API->Studio_EventInstance_Release(b);
+        CHECK(CB_CREATED_F == 1 && CB_DESTROYED_F == 1, "cooldown failed release created=%d destroyed=%d (want 1/1)", CB_CREATED_F, CB_DESTROYED_F);
         usleep(90000);
         API->Studio_System_Update(SYS);
         API->Studio_EventDescription_CreateInstance(d, &c2);

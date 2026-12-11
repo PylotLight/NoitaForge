@@ -413,6 +413,7 @@ typedef struct Obj {
                                  flattened over clips (pass 9b) */
     int releasing;            /* stop-with-fadeout in progress */
     long start_seq;           /* Start order stamp (steal-oldest victim) */
+    int sf_fired;             /* START_FAILED fired for the current Start */
     struct Obj *sys_next; /* instance registry link */
     char name[];
 } Obj;
@@ -2903,6 +2904,14 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
      * mid-playback (oracle probe, pass 8), before DESTROYED. */
     voices_fire_stopped_pending(o);
     snap_unregister(o);
+    /* Pass 10: a START_FAILED instance released before its first
+     * Update still owes the guest its CREATED (stock sequence for a
+     * failed start is CREATED, START_FAILED, DESTROYED; counts, not
+     * order, are what native's synchronous model can match here). */
+    if (o->created_pending && o->sf_fired && o->cb) {
+        o->created_pending = 0;
+        fire(o, FM_EVENT_CALLBACK_CREATED, NULL);
+    }
     free(o->ahdsr_states);
     free(o->snap_states);
     free(o->clip_gains);
@@ -3171,9 +3180,11 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
         int was_playing = o->playing;
         if (start_gate(o, was_playing)) {
             o->playing = 0;
+            o->sf_fired = 1;
             fire(o, FM_EVENT_CALLBACK_START_FAILED, NULL);
             return FM_OK;
         }
+        o->sf_fired = 0;
         o->start_seq = ++START_SEQ;
     }
     o->playing = 1;
@@ -3259,6 +3270,7 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
      * exclusive semantics are implemented instead. */
     if (nclips > 0 && voiced == 0) {
         o->playing = 0;
+        o->sf_fired = 1;
         fire(o, FM_EVENT_CALLBACK_START_FAILED, NULL);
         return FM_OK;
     }
