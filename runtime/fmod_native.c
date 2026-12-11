@@ -3034,7 +3034,14 @@ int fmod_native_render(float *out, int frames) {
         long src0 = g0 - win0;
         long need_from = src0 < 0 ? 0 : src0;
         long need_to = src0 + frames > v->len ? v->len : src0 + frames;
-        if (need_to <= need_from) continue;
+        /* Pass 19: window skip must key on source position, not the
+         * mix clock. When the producer lags (load, or offline fast
+         * renders), spos freezes on underrun while g0 advances; the
+         * g0-based skip then discards the voice forever even though
+         * unplayed samples remain (mountain/enter sustain died at
+         * ~2.2 s this way). Late audio plays at block start instead. */
+        if (v->src_init && v->src_pos >= (double)v->len) continue;
+        if (!v->src_init && need_to <= need_from) continue;
         /* Pass 7+8: timeline-position clip controllers. Key 0 scales gain;
          * key 4 (pitch, multiply) and key 1 (rate, add-relative) feed the
          * resampling factor together with the parameter/modulator factors
@@ -3075,6 +3082,9 @@ int fmod_native_render(float *out, int frames) {
         v->last_rate = rate_f;
         double spos = v->src_pos;
         long out_n = need_to - need_from;
+        if (out_n <= 0) out_n = frames; /* behind: play late audio this block */
+        if (v->src_pos + (double)out_n > (double)v->len) out_n = (long)((double)v->len - v->src_pos);
+        if (out_n < 0) out_n = 0;
         for (long i = 0; i < out_n; i++) {
             long base = (long)floor(spos);
             long idx = base - v->src_base;
