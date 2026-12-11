@@ -219,6 +219,134 @@ fully-random trial of `0x1800ba83` looped past the harness timeout while
 the reference finished; with sane inputs the same function passes 8/8, so
 that reads as a random-input artifact, recorded here rather than hidden.
 
+## Adversarial verification (2026-12-12, fourth round): sanitizers + hostile inputs
+
+The five perf ports and the crash/stdio hardening were built and run under
+AddressSanitizer and ThreadSanitizer, plus adversarial crash-rotation inputs.
+Findings split into mine (fixed, test-first where a test can exist) and
+pre-existing (fixed where the fix is small and provable, labelled as such).
+
+### ASan: everything clean, first pass
+
+`-fsanitize=address` builds of heaptest (8 threads x 20k), envtest (313
+checks), crashtest, hosttest and benchrun_test all pass with no reports.
+ASan accepts the fixed guest mmap at `MEM_HOST_BASE`, so no structural
+waivers were needed. The one thing ASan cannot see is guest-memory logic
+races, which is what TSan below is for.
+
+### TSan: structural wrinkle, then clean
+
+TSan's runtime remaps the fixed 4 GiB guest mmap (it returned
+`0x7000000000` instead of `0x200000004000`), so `rt_init` exits before any
+test code runs. That is structural for tests as built, not a code finding.
+The workaround used here only: copy the runtime sources to a scratch dir,
+patch `MEM_HOST_BASE` to the address TSan actually grants, build TSan
+there. The repo sources are untouched by the workaround, and the detector
+was sanity-checked against a known race first (it fires). A future gate
+step for TSan would need either this copy trick or an env override for the
+guest base in `rt_init`; neither is wired in now.
+
+With that, heaptest under TSan is clean across repeated runs (8 runs total
+in this round, zero warnings): the per-thread caches, the destructor flush
+on thread exit, and cross-thread frees produce no races the detector can
+see. `os_unfair_lock` is properly intercepted by this toolchain, so the
+global-lock paths are genuinely synchronized in TSan's view rather than
+invisible.
+
+envtest under TSan initially reported three races and aborted at exit with
+all 309 checks passing. All three are pre-existing, none are in this
+branch's code:
+
+1. `gev_wait` (`runtime/thread.c`) read `Thread.done` under `GEV_LOCK`
+   while `thread_main` wrote it under the per-thread mutex. Formally a data
+   race (benign in practice on arm64 aligned ints, still UB). Fixed with an
+   atomic release store in `thread_main` and an atomic acquire load in
+   `gev_wait`; `exit_code` needed no change because its only cross-thread
+   reader already holds the same mutex after the done flag. TSan envtest
+   was the failing test; it is now clean.
+2. The test's own `THREAD_SEEN` global was stored atomically by the guest
+   thread stub but read plainly by the test main. Fixed to an atomic load
+   in the test. Test-only.
+
+After both fixes: TSan envtest rc=0, zero warnings, 313 checks. That run
+also includes a new concurrent `__RTDynamicCast` stress (4 threads x 5000
+casts over the same three COL/target keys, negative results included),
+which is the first concurrent exercise of the dcast cache anywhere; clean
+under TSan, which validates the EMPTY/WRITING/FOUND state machine's
+atomics rather than just its logic.
+
+### Crash rotation, hostile inputs (one real bug, fixed test-first)
+
+New crashtest checks (20 total now, all in temp dirs): long report names,
+borderline names (`crash-.txt` survives, `crash-1234567.txt` evicted,
+prefixed lookalikes survive), UTF-8 names, symlink to a victim file
+(link unlinked, victim intact), symlink to a directory (untouched),
+byte-cap exactness at the boundary (total == cap keeps all, cap+1 evicts
+exactly the oldest), and a directory chmodded read-only mid-rotation
+(unlink fails, rotation shrugs, files remain).
+
+The long-name check failed before the fix, as designed: `CrashEnt` capped
+names at 64 bytes, so a 90-character report name truncated on copy and
+rotation unlinked a nonexistent path forever. The buffer is now 256
+(`NAME_MAX` is 255), which covers every legal filename. The byte-cap
+exactness check initially failed for a test bug of mine (leftover reports
+from earlier sections polluted the byte accounting), not a rotation bug;
+the test now clears reports before the exactness section.
+
+For later wiring: the new checks live inside the existing `crashtest`
+binary, so the round-1 check.sh step already covers them with no change.
+
+### Review notes on the perf ports (read-only, one fix)
+
+- **FASTTHUNK**: counting and tracing keep the slow path. Verified with a
+  scratch harness: with import counting on, 5 thunk calls produce a count
+  of exactly 5 (no fast-path bypass). The traced check reads a write-once
+  flag published before the atomic thunk-count store, so the acquire load
+  in `guest_call` orders it correctly. No divergence found.
+- **HEAPCACHE**: refill/flush arithmetic checks out at the class edges
+  (refill allocates `CLASS_SIZE[cls] - HDR`, which lands back in class
+  `cls` by the table construction). One real window found by reading: a
+  *concurrent* double-free of the same pointer could pass the unlocked
+  `LIVE` check in both threads and link the block into two caches,
+  corrupting the heap silently. Sequential double-free was already fatal
+  (the `DEAD` check in `header()`), matching pre-cache behavior. Fixed by
+  claiming the block with a CAS on the LIVE word in the cached free path;
+  the loser takes the same `heap_fatal` the serialized code produced. No
+  dedicated race test exists because the observable outcome is process
+  exit (`heap_fatal`), which cannot be asserted in-process; the evidence
+  is the suites plus TSan staying clean with the CAS in place.
+- **DCASTCACHE**: the publish protocol is sound (relaxed field stores,
+  release store of the state word, acquire load before reading fields).
+  A WRITING slot makes readers compute uncached instead of blocking, and
+  a put that meets WRITING simply skips its insert; both degrade to the
+  uncached walk, never to a wrong delta. Negative deltas and the
+  second-instance cases are covered functionally in envtest and now under
+  concurrency (above).
+- **Buffered fgetc**: every non-read stdio op syncs first, and there is no
+  guest `fread` hostcall anywhere in the runtime to bypass the buffer
+  (verified by grep over all registrations; game reads go through
+  fgetc/fgetwc). `_lock_file` deliberately does not sync (it matches the
+  upstream port and the lock is host-advisory only). Added the missing
+  binary `ungetwc`/`fgetwc` round-trip coverage to envtest: push a wide
+  char back through the buffer and re-read it.
+
+### Final matrix (this round, at HEAD)
+
+| Suite | Normal | ASan | TSan |
+|---|---|---|---|
+| heaptest | ok | ok | ok x8 runs, 0 warnings (scratch-copy build, see above) |
+| envtest (313) | ok | ok | ok, 0 warnings (scratch-copy build) |
+| crashtest (20) | ok | ok | not run (single-threaded FS logic; ASan + hostile inputs cover it) |
+| hosttest | ok | ok | not run (single-threaded) |
+| benchrun_test | ok | ok | not run (single-threaded) |
+| luatest | ok | not run this round | not run |
+| engine build | clean, 100,214 fns stubbed 0 | | |
+
+Not run anywhere: `tools/check.sh` wholesale (launches the game), and no
+sanitizer wiring was added to it. Fix commits for this round: crash name
+buffer, heap free CAS, gev_wait atomic (pre-existing), envtest hardening
+(pre-existing test race plus new ungetwc and concurrent dcast checks).
+
 ## Verification (all offline, at final HEAD)
 
 - `./build/engine build` clean: 100,216 functions (stubbed 6), links
