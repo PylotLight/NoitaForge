@@ -452,6 +452,22 @@ def collect_raw(banks, r, lines, stats):
             add('befb', (bg.hex(),), 'BEFBUS\t%s\t%d\t%s%s' % (
                 bg.hex(), r.befb_by_guid[bg][0], buspath, vals))
             stats['befbs'] += 1
+    # Pass 19: static master-bus (bus:/) effect chain, in bank order.
+    _mb = r.mbus_by_guid.get(r.guid_by_path.get('bus:/'))
+    stats['mchain'] = 0
+    if _mb:
+        def _num2(v):
+            if isinstance(v, bool):
+                return int(v)
+            return v if isinstance(v, (int, float)) else 0
+        for _arr in ('a1', 'a2', 'a3'):
+            for _bg in _mb.get(_arr, []):
+                _fx = r.befb_by_guid.get(_bg)
+                if not _fx:
+                    continue
+                _vals = ''.join('\t%r' % (_num2(v),) for v in _fx[1])
+                lines.append('MCHAIN\t%d\t%d%s' % (stats['mchain'], _fx[0], _vals))
+                stats['mchain'] += 1
     for own, nested in sorted(gbus_nest.items()):
         add('gbusnest', (own.hex(),), 'GBUSNEST\t%s\t%s' % (own.hex(), nested.hex()))
         stats['gbusnests'] += 1

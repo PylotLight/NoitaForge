@@ -2573,6 +2573,32 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
     }
     sortrec_flush(out, arr, n);
     arr = NULL, n = cap = 0;
+    {   /* MCHAIN: static master-bus (bus:/) chain, bank order. */
+        for (int j = 0; j < db->nbus; j++) {
+            BusRec *br = &db->bus[j];
+            if (strcmp(path_of(db, br->own), "bus:/")) continue;
+            Guid *arrs[3] = {br->a1, br->a2, br->a3};
+            int ns_[3] = {br->n1, br->n2, br->n3};
+            int seq = 0;
+            for (int a = 0; a < 3; a++)
+                for (int k = 0; k < ns_[a]; k++) {
+                    BefbRec *fx = NULL;
+                    for (int bi = 0; bi < db->nbefb; bi++)
+                        if (!memcmp(db->befb[bi].own, arrs[a][k], 16)) { fx = &db->befb[bi]; break; }
+                    if (!fx) continue;
+                    fprintf(out, "MCHAIN\t%d\t%u", seq, fx->type);
+                    for (int vi = 0; vi < fx->nvals; vi++) {
+                        char vb[40];
+                        fmt_f(vb, sizeof vb, fx->vals[vi]);
+                        fprintf(out, "\t%s", vb);
+                    }
+                    fprintf(out, "\n");
+                    seq++;
+                    stats->mchain++;
+                }
+            break;
+        }
+    }
     /* GBUSNEST: GBUS own guid -> nested (parent) guid (pass 8; the
      * runtime resolves GBUS-owned PROP entries for an event by matching
      * the nested MBUS guid against EVTB slot 4). */

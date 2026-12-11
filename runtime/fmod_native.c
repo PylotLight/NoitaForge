@@ -236,6 +236,11 @@ typedef struct {
 typedef struct { unsigned char guid[16]; unsigned char param[16]; } CtroRecR;
 typedef struct { unsigned char guid[16]; char *path; } StrGuidR;
 typedef struct { unsigned char guid[16]; unsigned int type; char *bus_path; float vals[24]; int nvals; } BefbBusR;
+/* Pass 19: static master-bus (bus:/) effect chain in bank order
+ * (MCHAIN records). Stock applies it after every voice; native
+ * previously skipped it entirely (static chains unimplemented). */
+typedef struct { unsigned int type; float vals[24]; int nvals; } MasterFxR;
+static MasterFxR *MASTERFX; static int NMASTERFX;
 typedef struct { unsigned char gbus[16], nested[16]; } GbusNestR; /* GBUS own -> parent (pass 8) */
 
 static MapRecR *MAPS; static int NMAPS;
@@ -916,6 +921,14 @@ static void table_parse_stream(FILE *f) {
             b->type = (unsigned int)strtoul(fld[2], NULL, 0);
             b->bus_path = xstrdup(fld[3]);
             for (int vi = 4; vi < nf && b->nvals < 24; vi++) b->vals[b->nvals++] = strtof(fld[vi], NULL);
+        } else if (!strcmp(fld[0], "MCHAIN") && nf >= 3) {
+            /* MCHAIN seq type vals... (bank order; append order = seq) */
+            static int capmc = 0;
+            if (NMASTERFX >= capmc) { capmc = capmc ? capmc * 2 : 16; MASTERFX = realloc(MASTERFX, capmc * sizeof *MASTERFX); }
+            MasterFxR *m = &MASTERFX[NMASTERFX++];
+            memset(m, 0, sizeof *m);
+            m->type = (unsigned int)strtoul(fld[2], NULL, 0);
+            for (int vi = 3; vi < nf && m->nvals < 24; vi++) m->vals[m->nvals++] = strtof(fld[vi], NULL);
         } else if (!strcmp(fld[0], "GBUSNEST") && nf >= 3) {
             static int capgn = 0;
             if (NGBUSNESTS >= capgn) { capgn = capgn ? capgn * 2 : 256; GBUSNESTS = realloc(GBUSNESTS, capgn * sizeof *GBUSNESTS); }
@@ -2735,8 +2748,9 @@ static void voices_reap(void) {
 /* these apply as a stage on the summed mix per render block, with     */
 /* persistent state. Wet paths scale by the owning snapshot's          */
 /* envelope (snap_env); EQ gains apply unscaled. This is the           */
-/* snapshot-driven half of the bus effect chains; static bank chains   */
-/* (PAN aside from min/max, bus EQ/compression) remain unimplemented   */
+/* snapshot-driven half of the bus effect chains; the static master   */
+/* chain (bus:/) applies in mx_static_master below; per-bus static     */
+/* chains (PAN aside from min/max, bus EQ) remain unimplemented.       */
 /* (see docs/AUDIO-POC.md pass 8). Approximations: reverb early/late   */
 /* delays and HF shelf params are ignored (Schroeder combs only);      */
 /* flange depth <1 reads as depth*10 ms.                              */
@@ -2950,6 +2964,82 @@ static void mx_master_stage(float *out, int frames) {
             }
             /* other types: resolved but not applied (documented scope) */
         }
+    }
+}
+
+/* Pass 19: static master-bus (bus:/) chain in bank order (MCHAIN).
+ * Noita's master chain: LOWPASS_SIMPLE 17 kHz -> FADER +10 dB ->
+ * COMPRESSOR(-5 dB, 2.1:1, 62/88 ms) -> COMPRESSOR(-14 dB, 2.1:1,
+ * 62/88 ms) -> FADER +8 dB -> LIMITER(52 ms release, -1.3 dB
+ * ceiling) -> LOUDNESS_METER (ignored). Previously the whole chain
+ * was unimplemented: quiet material sat ~18 dB under stock (menu
+ * music inaudible) and loud sums peaked past 1.0 unclamped (stock
+ * peaks sit at the -1.3 dB limiter ceiling, 0.861). Compressor:
+ * per-channel gain-reduction smoothing (attack toward deeper GR,
+ * release back); limiter: instant attack to ceiling, smoothed
+ * release, per-channel unless its linked flag is set. */
+enum { MX2_FADER = 7, MX2_LIMITER = 11, MX2_COMPRESSOR = 18, MX2_LOWPASS_SIMPLE = 20 };
+typedef struct { float lp[16][2]; float comp_gr[16][2]; float lim_gain[16][2]; } MasterState;
+static MasterState MAST;
+static void mx_static_master(float *out, int frames) {
+    for (int fi = 0; fi < NMASTERFX; fi++) {
+        MasterFxR *fx = &MASTERFX[fi];
+        float *p = fx->vals;
+        int slot = fi < 16 ? fi : 15;
+        if (fx->type == MX2_LOWPASS_SIMPLE && fx->nvals >= 1) {
+            float a = (float)(1.0 - exp(-2.0 * 3.141592653589793 * (double)p[0] / 48000.0));
+            if (a < 0.0f) a = 0.0f;
+            if (a > 1.0f) a = 1.0f;
+            for (int i = 0; i < frames; i++)
+                for (int ch = 0; ch < 2; ch++) {
+                    float x = out[i * 2 + ch];
+                    float y = MAST.lp[slot][ch] + a * (x - MAST.lp[slot][ch]);
+                    MAST.lp[slot][ch] = y;
+                    out[i * 2 + ch] = y;
+                }
+        } else if (fx->type == MX2_FADER && fx->nvals >= 1) {
+            float g = db2lin(p[0]); /* gain, dB */
+            for (long i = 0; i < (long)frames * 2; i++) out[i] *= g;
+        } else if (fx->type == MX2_COMPRESSOR && fx->nvals >= 5) {
+            float thresh = p[0], ratio = p[1] > 1.0f ? p[1] : 1.0f;
+            float atk_a = (float)exp(-1.0 / ((p[2] * 0.001) * 48000.0));
+            float rel_a = (float)exp(-1.0 / ((p[3] * 0.001) * 48000.0));
+            float makeup = p[4];
+            for (int i = 0; i < frames; i++)
+                for (int ch = 0; ch < 2; ch++) {
+                    float x = out[i * 2 + ch];
+                    float in_db = 20.0f * log10f(fabsf(x) + 1e-12f);
+                    float over = in_db - thresh;
+                    float target = over > 0.0f ? -(1.0f - 1.0f / ratio) * over : 0.0f;
+                    float cur = MAST.comp_gr[slot][ch];
+                    float a = target < cur ? atk_a : rel_a;
+                    cur += (1.0f - a) * (target - cur);
+                    MAST.comp_gr[slot][ch] = cur;
+                    out[i * 2 + ch] = x * db2lin(cur + makeup);
+                }
+        } else if (fx->type == MX2_LIMITER && fx->nvals >= 3) {
+            float rel_a = (float)exp(-1.0 / ((p[0] * 0.001) * 48000.0));
+            float ceil_lin = db2lin(p[1]);
+            float pregain = db2lin(p[2]); /* maximizer gain (0 = none) */
+            int linked = fx->nvals >= 4 && p[3] > 0.5f;
+            for (int i = 0; i < frames; i++) {
+                float pk0 = fabsf(out[i * 2]) * pregain;
+                float pk1 = fabsf(out[i * 2 + 1]) * pregain;
+                float pk = linked ? (pk0 > pk1 ? pk0 : pk1) : 0.0f;
+                for (int ch = 0; ch < 2; ch++) {
+                    float pkh = linked ? pk : (ch ? pk1 : pk0);
+                    float want = 1.0f;
+                    if (pkh > ceil_lin && pkh > 0.0f) want = ceil_lin / pkh;
+                    float g = MAST.lim_gain[slot][ch];
+                    if (want < g) g = want; /* instant attack */
+                    else g += (1.0f - rel_a) * (want - g);
+                    if (!(g > 0.0f) || !isfinite(g)) g = 1.0f;
+                    MAST.lim_gain[slot][ch] = g;
+                    out[i * 2 + ch] *= pregain * g;
+                }
+            }
+        }
+        /* other master types (loudness meter etc.): no audio effect */
     }
 }
 
@@ -3179,6 +3269,7 @@ int fmod_native_render(float *out, int frames) {
         }
     }
     mx_master_stage(out, frames);
+    mx_static_master(out, frames); /* pass 19: bank master chain (bus:/) */
     /* Pass 13 defense in depth: never let a non-finite sample reach
      * the device/dump (a NaN mix is total silence in FMOD terms and
      * poisons downstream state). */

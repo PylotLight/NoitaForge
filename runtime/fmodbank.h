@@ -38,6 +38,7 @@ typedef struct {
     /* pass 7 modulator-graph records */
     int eventmbus, modbs, props, ctrls, curvs, maps, sefbs, snabs, ctros;
     int strguids, befbs;
+    int mchain; /* pass 19: static master-bus chain records */
     int gbusnests; /* pass 8: GBUS own -> nested MBUS guid */
     int sheet_clips, sheetsnaps, sheet_unresolved; /* pass 11 PMLB layers */
     int scatters; /* pass 11 SPIB scatterers */
