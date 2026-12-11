@@ -8,6 +8,8 @@ refuses to sync: the legacy AutoCloud uploads from the owner's Windows install,
 800+ files named like `Nolla_Games_Noita/save00/player.xml` under a folder
 column of "WinAppDataLocalLow", across slots save00 and save03 and friends.
 Native Swift, single file, no Python, built to be embeddable in the app later.
+The `login` verb gets a session without any devtools ritual: username, hidden
+password prompt, Steam Guard code when asked, cookie into the Keychain.
 
 ## Why: the platform gate
 
@@ -71,11 +73,65 @@ tool refuses to guess and lists the candidates instead. The cache is a name
 record, not a retrieval path: per the probe above, the client API will not
 serve those names.
 
+## login: the interactive Steam web login
+
+`login [<username>]` reproduces the reference tool's ease bar (`scsd -a
+<username>` then a prompt) without its Python stack:
+
+1. Username from argv, or a visible prompt (it is not a secret).
+2. Password at a hidden prompt (terminal echo off; a piped stdin read when not
+   at a terminal). There is deliberately no `--password` flag: the password is
+   never an option, so it can never land in shell history or `ps` output.
+3. The password is RSA-encrypted (PKCS#1 v1.5, the same padding python-rsa
+   uses) with Steam's per-login public key, and only the ciphertext travels.
+4. If Steam Guard is required, the flow asks for the 5-character code from the
+   Steam mobile app (visible prompt: the code is single-use and rotates every
+   30 seconds, so typo feedback matters). It is sent as code_type 3. Email
+   codes are not implemented; if Valve ever forces them, the drift error below
+   applies.
+5. When the session needs an app-side confirmation, the flow says so
+   ("approve it now") and polls for completion in a bounded loop (up to 30
+   tries, 2 seconds apart). The reference library polls once; the loop only
+   makes the wait survivable, the first successful poll wins.
+6. On success the resulting `steamLoginSecure` cookie goes into the Keychain
+   exactly like `session set` does, and the tool reports success plus the
+   cookie's age.
+
+The flow itself was pinned by reading the reference stack, nothing executed:
+bukson/steampy 1.2.0's `LoginExecutor` (the version scsd pins) plus scsd's own
+2025-02-14 overrides in its auth.py. In order: seed cookies at
+steamcommunity.com, `IAuthenticationService/GetPasswordRSAPublicKey/v1` (retried
+up to 5 times because Steam sometimes answers 200 with an empty response, an
+scsd hotfix), `BeginAuthSessionViaCredentials/v1` with the encrypted password,
+`UpdateAuthSessionWithSteamGuardCode/v1` for the code,
+`PollAuthSessionStatus/v1` for the refresh token, then
+`https://login.steampowered.com/jwt/finalizelogin` (multipart, per the scsd
+hotfix) and the `transfer_info` redirect chain it returns. The cookie is
+captured from the run's in-memory jar.
+
+**Fragility note.** Valve changes this flow over the years; the reference tool
+itself carries two 2025 hotfixes against it. Every step here checks the response
+shape it expects, and anything else raises: "login flow drifted; use 'session
+set' with a pasted cookie". The cookie-paste fallback therefore always works,
+even after a Valve change breaks `login`.
+
+**Password stance.** The password exists only in this process's memory, between
+the hidden prompt and the RSA step. It is never written anywhere, never logged,
+and never interpolated into an error message (Steam's own error messages are
+sanitised to one bounded line before they surface). The only thing that leaves
+the process is the resulting cookie, into the Keychain. The offline harness
+asserts all of this against every failure path with a mocked transport.
+
+Like everything in this tool, `login` has never been run against the live site
+by its builder; the owner's first real run is the validation (see Live test).
+
 ## Cookie and Keychain security model
 
-- The tool never sees a Steam password.
-- The only credential is the `steamLoginSecure` cookie value, copied from
-  browser devtools (see the live test below).
+- The tool never stores a Steam password. `login` holds one in memory only,
+  long enough to encrypt it for Steam's RSA endpoint (see the login section).
+- The credential that persists is the `steamLoginSecure` cookie value: from
+  `login`, captured automatically; from `session set`, pasted from browser
+  devtools (see the live test below).
 - `session set` reads it from stdin: a hidden prompt (terminal echo off) when
   typed at a TTY, a plain line read when piped. `--cookie` exists for scripting
   only and warns that the value lands in shell history.
@@ -95,6 +151,8 @@ serve those names.
 Run the binary with no arguments for the full usage text. Exit codes are house
 style: 0 ok, 1 runtime error, 2 usage error. Errors are prefixed "cloudfetch:".
 
+- `login [<username>]`: interactive Steam login, cookie into the Keychain. No
+  flags by design; the password comes from a prompt only.
 - `session set [--cookie <v> | --cookie-stdin]` / `session clear` /
   `session status`: the cookie lifecycle described above.
 - `list [--appid <id>] [--filter <substr>] [--offline] [--include-nf] [--vdf <path>]`:
@@ -130,22 +188,22 @@ Retries carry their own backoff and do not stack the jitter delay.
 
 ## Live test (the owner's step)
 
-This tool has never been run against the live site by its builder; the first
-real run needs the owner's cookie.
+This tool has never been run against the live site by its builder, `login`
+included; the owner's first real run is the validation.
 
-Getting the cookie value:
-
-1. Sign in to Steam in a browser (store.steampowered.com or steamcommunity.com).
-2. Open devtools: Application tab, Cookies, `https://store.steampowered.com`
-   (Chrome/Edge); Storage, Cookies (Firefox). The httpOnly cookie
-   `steamLoginSecure` is listed there (devtools shows httpOnly cookies;
-   `document.cookie` does not).
-3. Copy the Value (it starts with the steamID and contains "::").
-
-Suggested flow:
+Primary path, no devtools:
 
 ```
-build/native/noitaforge-cloudfetch session set          # paste the value at the hidden prompt
+build/native/noitaforge-cloudfetch login               # or: login your Steam username
+```
+
+Expected: the username prompt is skipped when passed as an argument, the
+password prompt is hidden, the Steam Guard prompt asks for the 5-character code
+from the Steam mobile app, and the end of the run reports the session stored
+with its age. Then:
+
+```
+build/native/noitaforge-cloudfetch session status
 build/native/noitaforge-cloudfetch list --filter save00/ | head
 build/native/noitaforge-cloudfetch fetch --filter save00/ --dry-run
 build/native/noitaforge-cloudfetch fetch --filter save00/
@@ -154,9 +212,21 @@ build/native/noitaforge-cloudfetch fetch --filter save00/
 Expected: `list` shows the legacy names with sizes and dates; `fetch` writes
 `Nolla_Games_Noita/save00/...` under
 `~/Library/Application Support/noitaforge/cloud-import/881100/` with the
-manifest beside them; re-running fetch skips everything. When the cookie
+manifest beside them; re-running fetch skips everything. When the session
 eventually expires (weeks to months), list and fetch say "session expired,
-re-run session set"; `session set` again.
+re-run session set"; `login` again, or use the fallback below.
+
+Fallback, the cookie-paste ritual (also what to use if `login` ever reports
+"login flow drifted"):
+
+1. Sign in to Steam in a browser (store.steampowered.com or steamcommunity.com).
+2. Open devtools: Application tab, Cookies, `https://store.steampowered.com`
+   (Chrome/Edge); Storage, Cookies (Firefox). The httpOnly cookie
+   `steamLoginSecure` is listed there (devtools shows httpOnly cookies;
+   `document.cookie` does not).
+3. Copy the Value (it starts with the steamID and contains "::").
+4. `build/native/noitaforge-cloudfetch session set` and paste at the hidden
+   prompt.
 
 ## The open Path-A question
 
@@ -190,6 +260,18 @@ rules (both shapes, 12am/12pm, year rollback, impossible days), the size rules
 with rounding epsilon, name/path split and escape refusal, the remotecache.vdf
 scanner against a synthetic VDF mirroring the real layout, auto-discovery under
 a fake HOME, the session verbs end to end, and the usage errors.
+
+The `login` flow is covered too, against a mocked transport (no network, no
+credentials): call sequence and form shapes against the pinned endpoints, the
+Steam Guard prompt (code uppercased, code_type 3, app-confirmation
+instructions), rejection paths, bad credentials, captcha, poll timeout, the
+RSA empty-response retry, and three drift cases that must all surface the
+"login flow drifted; use 'session set' with a pasted cookie" fallback. The
+real RSA step runs for real against a throwaway 2048-bit public key (generated
+once during development, public half only), so the SPKI builder, the SecKey
+import and the PKCS#1 v1.5 encryption are exercised offline. Password-leak
+assertions sweep every failure path: the password appears in no error message,
+prompt output, URL or form value.
 
 Optional real fixtures: the tests/html_data pages from the MIT-licensed
 pyscsd/steamCloudSaveDownloader repo, fetched into build/scratch/fixtures (not
