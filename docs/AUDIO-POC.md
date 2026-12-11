@@ -2299,3 +2299,106 @@ script used for the world run. Residual: natural-end
 SOUND_STOPPED shortfall on scatterer churn (pass-9c §4.4,
 unchanged); loop restart is a hard loop-point splice (no
 crossfade), like stock's default.
+
+## Pass 13 (2026-12-12, poc/audio3): audio bench + defect catalogue
+
+Owner round-2 verdict (loop-fill build): "many sounds not
+correct, bunch of reverb on other things". Response: stop
+fixing from reports; build the measurement loop.
+
+### Tier 1 bench (9383473, 712ab60; poc/fmod-engine/audiobench.c)
+
+One driver, two links: `-DBENCH_NATIVE` (native skeleton,
+offline render) and default (real FMOD dylibs, WAVWRITER_NRT
+capture - no device, no window, background-safe). Enumerates
+every event via per-bank GetEventList (cross-backend list
+agreement is itself checked: missing-event verdicts), triggers
+each at defaults / params-max / params-mid, renders a fixed
+window + 1 s tail, records RMS/peak/onset/tail/band/envelope
+buckets + PLAYED counts (+ sample names natively). FMOD-side
+segments are sliced from the single WAVWRITER file by
+silence runs, anchored to expected boundaries from per-segment
+update counts (NRT quantum is variable; greedy slicing
+misaligns - measured and fixed). Compare mode emits verdicts
+(pass / missing / silent-native / silent-fmod / both-silent /
+tail / envelope / onset / band / nan) with tolerances
+calibrated on an FMOD-vs-FMOD rerun (noise floor: pass 1935 +
+both-silent 123 of 2716 identical-backend rows; envelope/band
+residuals there are FMOD's own playlist/scatterer RNG variance
+- no seed API exists in 2.01.05). "Match" = within these
+tolerances, explicitly not bit-exact. Subset runs by pattern
+run in seconds; full matrices ~3 min (FMOD) / ~10 min
+(native) nice'd in the background:
+  audiobench-native OUT.tsv BANKDIR FMODDLL [pattern]
+  audiobench-fmod   OUT.tsv BANKDIR -        [pattern]
+  audiobench-fmod compare FMOD.tsv NATIVE.tsv MATRIX.tsv
+
+### Tier 2 record/replay (22255da recorder, c92d0c7 replayer)
+
+The bridge trace is the recorder (all replay-relevant calls
+logged with args + ms timestamps; getBus now logs the handle -
+legacy traces reconstruct bus handles by first-appearance
+order). poc/fmod-engine/replay.c re-drives a trace against the
+native skeleton offline at ~realtime pacing and dumps the mix
+via the pass-12 WAV knob. Proven on the owner's smoke trace
+(33/35 s audible, shaped like the live menu) and on the
+crashed scn-nativeA world trace (replays clean to rc=0 - the
+live crash is NOT in the native call sequence; it follows our
+STOPPED callback into guest code, needs a live repro to chase,
+recorded as open). Replay does not reproduce wall jitter or
+load-dependent stealing; scatterer/sheet timing comes from
+recorded offsets. Capture needs: ONE batched live launch
+(menu idle + D-walk + casts in a single session, FMOD side so
+the WAVWRITER oracle stream is canonical), only on explicit
+owner go-ahead.
+
+### Catalogue (bench2 = pre-fix fixes, bench4 = current)
+
+Verdicts native-vs-FMOD, AB-noise-filtered ("real" = native
+fails where FMOD-vs-FMOD passes): silent-native 219 -> 1,
+nan 6 -> 0, envelope 1158 -> 1086, band 357 -> 512 (metric
+sensitivity to resampler HF rolloff - see below), tail 27 ->
+60 (AB tail also 88: slicing/tail-window noise dominates).
+Fixes landed with gates this pass: mode-1 -80 dB contribution
+DROP (7209f27; bat/damage at lowpass=max FMOD-audible vs
+native-silent - the dispatcher drops contributions at/below
+-80 instead of muting), per-registration snapshot DSP state +
+sheet-snapshot dedupe + fb clamp + output sanitizer (f69e614;
+the 9 cave sheet registrations chained 9 series reverbs through
+ONE shared feedback state - resonant blowup to NaN in ~2.4 s,
+poisoning the process-global state forever after: in-world
+total silence from the first hills/cave activation, matching
+the owner's "nothing works" in world while menu wind (no
+snapshot active) played), nested sheet-only targets flattened
+(4e106ce; lantern/_destroy -> collision/glass now voices),
+bench DSP-clock-from-render (4e106ce; variant cooldowns were a
+bench artifact - wall-clock dt froze at 50x render speed),
+MBUS pair_a bus gain + INST f80 clip gain (34e3525; spray/loop
+ratio 18x off -> 1.14x; orb/rocket GBUS-pair evidence was
+PAN-at-origin + slice artifacts - GBUS pairs NOT applied,
+button_click GBUS -24 is not applied by FMOD either, pair
+semantics for GBUS remain unresolved and documented as such).
+
+### Remaining classes (labelled honestly)
+
+- envelope 1086 / band 512: gain staging residuals - static
+  bus chains (PAN gain/extent at real distances, serial
+  EQ/compression/limiters) unimplemented (pass-8 documented
+  gap), seeded-param clip ctrls on flattened nested clips
+  (lantern class: voices spawn but gains evaluate on owner
+  params instead of EVIB seeds - played>0 rms~0 rows).
+- tail 60 real: snapshot reverb scope - master stage feeds
+  returns from the full mix (pass-8 documented approximation);
+  owner-reported "bunch of reverb on other things" lives here.
+  Per-voice SEFB send routing is the known fix direction.
+- band metric itself: linear-interp resampling HF rolloff vs
+  FMOD decode - cubic interpolation is the candidate fix.
+- air_whoosh STOPPED reap race (pass-9c §4.4, unchanged);
+  SPIB u_a/gate39 semantics (unresolved, unenforced);
+  live crash after liquid_flow STOPPED (replay-clean offline).
+
+### Loop-region verdict (orchestrator fact-check)
+
+Zero LOOP chunks in all 2164 game samples: FMOD loops whole
+files for this content, exactly what pass-12 loop-fill does.
+Loop-region fidelity is not a divergence source here.
