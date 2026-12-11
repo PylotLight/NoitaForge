@@ -352,9 +352,12 @@ static const SetupEnt *setup_find(uint32_t crc) {
 
 int fsb5_vorbis_table_count(const char *dll_path) {
     os_unfair_lock_lock(&SETUP_LOCK);
-    if (!SETUPS_DONE) {
+    if (!SETUPS_DONE && dll_path) {
+        /* Pass 18: only latch DONE once a real dll path was offered;
+         * an early NULL-path decode must not poison the pool empty
+         * for the whole process. */
         SETUPS_DONE = 1;
-        if (dll_path) harvest_setups(dll_path);
+        harvest_setups(dll_path);
     }
     int n = NSETUPS;
     os_unfair_lock_unlock(&SETUP_LOCK);

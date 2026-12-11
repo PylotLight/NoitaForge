@@ -2190,10 +2190,38 @@ static void voices_fire_stopped_pending(Obj *inst) {
  * timeline clips pass (clip->pos, batch MIX_FRAMES); sheet spawns
  * pass (current instance pos, MIX_FRAMES - pos) so the sample starts
  * at the spawn instant. Returns 1 when a voice was created. */
+/* Pass 18: Vorbis setup harvest needs the game's PE fmod.dll. The
+ * explicit env wins; fall back to $NOITAFORGE_GAME_DIR/fmod.dll, then
+ * the bank dir's game root (<game>/data/audio/Desktop -> <game>).
+ * Without any of these, Vorbis voices fail to spawn silently while
+ * PCM voices (menu/ambience beds) still decode - the owner-exact-env
+ * regression (his config sets GAME_DIR but not the DLL env). */
+static const char *fm_dll_resolved(void) {
+    static char buf[1024];
+    const char *e = getenv("NOITAFORGE_NATIVE_FMOD_DLL");
+    if (e && *e) return e;
+    const char *g = getenv("NOITAFORGE_GAME_DIR");
+    if (g && *g) {
+        snprintf(buf, sizeof buf, "%s/fmod.dll", g);
+        FILE *f = fopen(buf, "rb");
+        if (f) { fclose(f); return buf; }
+    }
+    if (BANK_DIR[0]) {
+        const char *suf = "/data/audio/Desktop";
+        size_t bl = strlen(BANK_DIR), sl = strlen(suf);
+        if (bl > sl && !strcmp(BANK_DIR + bl - sl, suf)) {
+            snprintf(buf, sizeof buf, "%.*s/fmod.dll", (int)(bl - sl), BANK_DIR);
+            FILE *f = fopen(buf, "rb");
+            if (f) { fclose(f); return buf; }
+        }
+    }
+    return e;
+}
+
 static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     EventRec *r = inst->rec;
     Clip *c = &r->clips[i];
-    const char *dll = getenv("NOITAFORGE_NATIVE_FMOD_DLL");
+    const char *dll = fm_dll_resolved();
     Fsb5Bank *bank = bank_lookup(c->bank);
     if (!bank) return 0;
     Fsb5SampleInfo info;
