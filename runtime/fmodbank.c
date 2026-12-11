@@ -1866,9 +1866,16 @@ static void guid_hex(const Guid g, char hex[33]) {
     hex[32] = 0;
 }
 
-static float clip_gain_db_of(NfBankDb *db, const Guid wig) {
-    InstRec *ir = find_inst(db, wig);
-    return ir ? ir->f80 : 0.0f;
+static float clip_gain_db_of(NfBankDb *db, const Guid ig, const Guid wig) {
+    /* Pass 21: clip instrument f80 + candidate f80 sum (MUIT
+     * playlist instruments carry their own gain, e.g. -28.5 dB). */
+    InstRec *ir = find_inst(db, ig);
+    float g = ir ? ir->f80 : 0.0f;
+    if (memcmp(ig, wig, 16)) {
+        InstRec *wr = find_inst(db, wig);
+        if (wr) g += wr->f80;
+    }
+    return g;
 }
 
 /* resolve: 0 none, 1 sample, 2 nested */
@@ -2124,7 +2131,7 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                             char wb[64], ighex[33];
                             fmt_f(wb, sizeof wb, sc[k2].w);
                             guid_hex(clip->guid, ighex);
-                            { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, sc[k2].wig));
+                            { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, clip->guid, sc[k2].wig));
                             fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%s\t%d\t%s\t%d\t%d\t%s\n",
                                     top_path, 0, 0, sc[k2].bank, sc[k2].fsb,
                                     sc[k2].sample, wb, 0, ighex, -sidx, 0, gb); }
@@ -2219,7 +2226,7 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 char wb[64], ighex[33];
                 fmt_f(wb, sizeof wb, from_pl ? cands[ci2].w : 1.0);
                 guid_hex(clip->guid, ighex);
-                { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, cands[ci2].wig));
+                { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, clip->guid, cands[ci2].wig));
                 fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t%s\n",
                         top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
                         cands[ci2].sample,
@@ -2314,7 +2321,7 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
                 char wb[64], ighex[33];
                 fmt_f(wb, sizeof wb, from_pl ? cands[ci2].w : 1.0);
                 guid_hex(ig, ighex);
-                { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, cands[ci2].wig));
+                { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, ig, cands[ci2].wig));
                 fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t%s\n",
                         top_path, 0, 0, cands[ci2].bank, cands[ci2].fsb,
                         cands[ci2].sample,
