@@ -425,12 +425,16 @@ final class BackendsModel: ObservableObject {
     @Published var audio = "native"  // runtime default: NOITAFORGE_AUDIO unset is native
 }
 
-// Steam Cloud card state. The login runs the SAME flow as the CLI
-// (tools/cloudfetch_core.swift, compiled into this app too): username +
-// hidden password + Steam Guard code when asked, and the resulting
-// steamLoginSecure cookie into the Keychain. The password lives in memory
-// only; only the cookie is ever stored. Status reads come from the Keychain
-// (presence + age, never the value).
+// Steam Cloud card state. The login runs the SAME flows as the CLI
+// (tools/cloudfetch_core.swift, compiled into this app too): the password
+// flow (username + hidden password + adaptive Steam Guard, code when one is
+// offered) and the QR flow (BeginAuthSessionViaQR: scan + approve in the
+// Steam app, no password, no code); both end with the steamLoginSecure
+// cookie into the Keychain. The password lives in memory only; only the
+// cookie is ever stored. Status reads come from the Keychain (presence +
+// age, never the value).
+enum CloudLoginMode { case password, qr }
+
 @MainActor
 final class SteamCloudModel: ObservableObject {
     @Published var statusText = "checking..."
@@ -451,6 +455,21 @@ final class SteamCloudModel: ObservableObject {
     // ours that fails auth (401/403) calls noteCloudAuthFailure(); the card
     // then offers re-login until the next successful one.
     @Published var cloudAuthFailed = false
+    // QR login mode: the sheet switches between the password flow and the QR
+    // flow (BeginAuthSessionViaQR: scan + approve in the Steam app, no
+    // password, no code).
+    @Published var loginMode: CloudLoginMode = .password
+    @Published var qrImage: NSImage? = nil
+    @Published var qrStatus = ""
+    // The adaptive guard step can offer several guard methods; the login flow
+    // blocks on a semaphore until the owner picks one in the sheet.
+    @Published var guardOffers: [GuardOffer] = []
+    var guardChoiceIndex = 0
+    var guardSemaphore: DispatchSemaphore? = nil
+    // Cancel flag: the bounded polls check it between tries (the app's Cancel
+    // button; the CLI has no cancel, Ctrl-C kills the process).
+    private let cancelLock = NSLock()
+    private var cancelRequested = false
 
     init() {
         let pre = loginusersMostRecentAccount(homeDir: NSHomeDirectory()) ?? ""
@@ -486,13 +505,78 @@ final class SteamCloudModel: ObservableObject {
         Setup.append("[\(Setup.stamp())] steam cloud: an action failed auth; the card offers re-login\n")
     }
 
+    private func requestCancel() {
+        cancelLock.lock(); cancelRequested = true; cancelLock.unlock()
+        guardSemaphore?.signal() // unblock a pending guard choice too
+    }
+
+    private func isCancelled() -> Bool {
+        cancelLock.lock(); defer { cancelLock.unlock() }
+        return cancelRequested
+    }
+
+    private func resetCancel() {
+        cancelLock.lock(); cancelRequested = false; cancelLock.unlock()
+    }
+
     func cancelLogin() {
-        guard !busy else { return }
+        if busy {
+            requestCancel() // the flow exits at its next check and closes the sheet
+            return
+        }
         showLogin = false
         sheetError = ""
         sheetMessage = ""
         password = ""
         guardCode = ""
+        qrImage = nil
+        qrStatus = ""
+        guardOffers = []
+    }
+
+    func chooseGuard(_ index: Int) {
+        guard let sem = guardSemaphore else { return }
+        guardChoiceIndex = index
+        guardSemaphore = nil
+        sem.signal()
+    }
+
+    // Blocks the login thread until the owner picks a guard method in the
+    // sheet (or cancels). The semaphore is published before the offers, so
+    // the first tap always has something to signal.
+    private func awaitGuardChoice(_ offers: [GuardOffer]) throws -> Int {
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            self.guardSemaphore = sem
+            self.guardChoiceIndex = 0
+            self.guardOffers = offers
+            self.sheetMessage += "Steam offers several Steam Guard methods; pick one below\n"
+        }
+        sem.wait()
+        DispatchQueue.main.async {
+            self.guardSemaphore = nil
+            self.guardOffers = []
+        }
+        if isCancelled() { throw LoginCancelledFault() }
+        return guardChoiceIndex
+    }
+
+    private func makeLoginDeps(u: String, p: String, g: String) -> LoginDeps {
+        LoginDeps(
+            http: realLoginHTTP(),
+            readUsername: { u },
+            readPassword: { p },
+            readGuardCode: { g },
+            say: { [weak self] msg in
+                DispatchQueue.main.async { self?.sheetMessage += msg + "\n" }
+            },
+            sleep: { Thread.sleep(forTimeInterval: $0) },
+            chooseGuardType: { [weak self] offers in
+                guard let self = self else { throw RuntimeFault("the login sheet went away") }
+                return try self.awaitGuardChoice(offers)
+            },
+            cancelled: { [weak self] in self?.isCancelled() ?? false }
+        )
     }
 
     func startLogin() {
@@ -505,60 +589,111 @@ final class SteamCloudModel: ObservableObject {
         let g = guardCode.trimmingCharacters(in: .whitespacesAndNewlines)
         let p = password // snapshot on the main thread; the flow runs off it
         busy = true
+        resetCancel()
         sheetError = ""
         sheetMessage = "starting the Steam login...\n"
         Setup.append("[\(Setup.stamp())] steam cloud: login started for \(u)\n")
+        let deps = makeLoginDeps(u: u, p: p, g: g)
         // The flow is synchronous (network + bounded poll waits), so it runs
         // off the main thread; every UI touch comes back through main.
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result: Result<String, Error>
             do {
-                let deps = LoginDeps(
-                    http: realLoginHTTP(),
-                    readUsername: { u },
-                    readPassword: { p },
-                    readGuardCode: { g },
-                    say: { msg in
-                        DispatchQueue.main.async { self?.sheetMessage += msg + "\n" }
-                    },
-                    sleep: { Thread.sleep(forTimeInterval: $0) }
-                )
-                let outcome = try runLoginFlow(usernameArg: u, deps: deps)
-                result = .success(outcome.cookie)
+                result = .success(try runLoginFlow(usernameArg: u, deps: deps).cookie)
             } catch {
                 result = .failure(error)
             }
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.busy = false
-                switch result {
-                case .success(let cookie):
-                    do {
-                        try keychainSave(cookie)
-                        self.password = ""  // never keep it in UI state
-                        self.guardCode = ""
-                        self.showLogin = false
-                        self.sheetError = ""
-                        self.sheetMessage = ""
-                        self.cloudAuthFailed = false
-                        self.refreshStatus()
-                        Setup.append("[\(Setup.stamp())] steam cloud: login succeeded; session stored in the Keychain\n")
-                    } catch let e as RuntimeFault {
-                        self.sheetError = e.message
-                        Setup.append("[\(Setup.stamp())] steam cloud: login succeeded but the Keychain write failed: \(e.message)\n")
-                    } catch {
-                        self.sheetError = "\(error)"
-                    }
-                case .failure(let error):
-                    let msg: String
-                    if let rf = error as? RuntimeFault { msg = rf.message }
-                    else if let uf = error as? UsageFault { msg = uf.message }
-                    else { msg = "\(error)" }
-                    self.sheetError = msg
-                    Setup.append("[\(Setup.stamp())] steam cloud: login failed: \(msg)\n")
-                    if msg.contains("session expired") { self.noteCloudAuthFailure() }
+            DispatchQueue.main.async { self?.finishLogin(result) }
+        }
+    }
+
+    func startQRLogin() {
+        guard !busy else { return }
+        busy = true
+        resetCancel()
+        qrImage = nil
+        qrStatus = "starting the QR login..."
+        sheetError = ""
+        sheetMessage = ""
+        Setup.append("[\(Setup.stamp())] steam cloud: QR login started\n")
+        let deps = LoginDeps(
+            http: realLoginHTTP(),
+            readUsername: { throw UsageFault("login: the QR flow needs no username") },
+            readPassword: { throw UsageFault("login: the QR flow needs no password") },
+            readGuardCode: { throw UsageFault("login: the QR flow needs no guard code") },
+            say: { [weak self] msg in
+                DispatchQueue.main.async {
+                    self?.sheetMessage += msg + "\n"
+                    self?.qrStatus = msg
                 }
+            },
+            sleep: { Thread.sleep(forTimeInterval: $0) },
+            showQR: { [weak self] url in
+                let img = qrCGImage(url).flatMap { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+                DispatchQueue.main.async {
+                    self?.qrImage = img
+                    self?.qrStatus = img == nil
+                        ? "could not render the QR; see the messages above"
+                        : "scan with the Steam app (Steam Guard > Scan QR Code), then approve there"
+                }
+            },
+            cancelled: { [weak self] in self?.isCancelled() ?? false }
+        )
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result: Result<String, Error>
+            do {
+                result = .success(try runQRLoginFlow(deps: deps).cookie)
+            } catch {
+                result = .failure(error)
             }
+            DispatchQueue.main.async { self?.finishLogin(result) }
+        }
+    }
+
+    private func finishLogin(_ result: Result<String, Error>) {
+        busy = false
+        switch result {
+        case .success(let cookie):
+            do {
+                try keychainSave(cookie)
+                password = ""      // never keep it in UI state
+                guardCode = ""
+                qrImage = nil
+                qrStatus = ""
+                guardOffers = []
+                showLogin = false
+                sheetError = ""
+                sheetMessage = ""
+                cloudAuthFailed = false
+                refreshStatus()
+                Setup.append("[\(Setup.stamp())] steam cloud: login succeeded; session stored in the Keychain\n")
+            } catch let e as RuntimeFault {
+                sheetError = e.message
+                Setup.append("[\(Setup.stamp())] steam cloud: login succeeded but the Keychain write failed: \(e.message)\n")
+            } catch {
+                sheetError = "\(error)"
+            }
+        case .failure(let error):
+            if error is LoginCancelledFault {
+                // the owner cancelled; not a failure
+                showLogin = false
+                sheetError = ""
+                sheetMessage = ""
+                password = ""
+                guardCode = ""
+                qrImage = nil
+                qrStatus = ""
+                guardOffers = []
+                Setup.append("[\(Setup.stamp())] steam cloud: login cancelled\n")
+                return
+            }
+            let msg: String
+            if let rf = error as? RuntimeFault { msg = rf.message }
+            else if let uf = error as? UsageFault { msg = uf.message }
+            else { msg = "\(error)" }
+            sheetError = msg
+            Setup.append("[\(Setup.stamp())] steam cloud: login failed: \(msg)\n")
+            if msg.contains("session expired") { noteCloudAuthFailure() }
         }
     }
 }
@@ -568,14 +703,49 @@ struct SteamLoginSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Log in to Steam").font(.system(size: 15, weight: .semibold))
-            Text("The same login the CLI runs (noitaforge-cloudfetch login). The password is encrypted in memory for Steam's login endpoint and never stored; only the resulting session cookie goes into the Keychain. Steam Guard: read the 5-character code in the Steam app and paste it below if the login asks for one.")
-                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextField("Steam username", text: $scm.username)
-                .textFieldStyle(.roundedBorder)
-            SecureField("Steam password", text: $scm.password)
-                .textFieldStyle(.roundedBorder)
-            TextField("Steam Guard code (if asked)", text: $scm.guardCode)
-                .textFieldStyle(.roundedBorder)
+            Picker("", selection: $scm.loginMode) {
+                Text("Password").tag(CloudLoginMode.password)
+                Text("Scan QR code").tag(CloudLoginMode.qr)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(scm.busy)
+            if scm.loginMode == .password {
+                Text("The same login the CLI runs (noitaforge-cloudfetch login). The password is encrypted in memory for Steam's login endpoint and never stored; only the resulting session cookie goes into the Keychain. Steam Guard adapts to your account: if it offers a code, paste it below; if it wants an approval, just approve the sign-in in the Steam app.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                TextField("Steam username", text: $scm.username)
+                    .textFieldStyle(.roundedBorder)
+                SecureField("Steam password", text: $scm.password)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Steam Guard code (if asked)", text: $scm.guardCode)
+                    .textFieldStyle(.roundedBorder)
+            } else {
+                Text("QR login: no password, no code. Start the QR login, scan the code with the Steam mobile app (Steam Guard > Scan QR Code) and approve the sign-in there. Needs the Steam Guard Mobile Authenticator active. Only approve a QR this window just showed you - it is your own login attempt from this Mac.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let img = scm.qrImage {
+                    Image(nsImage: img)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 240, height: 240)
+                        .padding(8)
+                        .background(Color.white)
+                        .cornerRadius(6)
+                } else {
+                    Text(scm.busy ? "waiting for the QR..." : "press \"Start QR login\" to show the code")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Text(scm.qrStatus)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !scm.guardOffers.isEmpty {
+                Text("Steam offers several Steam Guard methods; pick one:")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                ForEach(Array(scm.guardOffers.enumerated()), id: \.offset) { idx, offer in
+                    GlassButton(title: guardOfferLabel(offer), system: "checkmark",
+                                action: { scm.chooseGuard(idx) })
+                }
+            }
             if !scm.sheetMessage.isEmpty {
                 Text(scm.sheetMessage)
                     .font(.system(size: 10)).foregroundStyle(.secondary)
@@ -588,10 +758,14 @@ struct SteamLoginSheet: View {
             }
             HStack(spacing: 6) {
                 if scm.busy { ProgressView().controlSize(.small) }
-                GlassButton(title: scm.busy ? "Working..." : "Log in", system: "key",
-                            action: { scm.startLogin() }, primary: true)
+                if scm.loginMode == .password {
+                    GlassButton(title: scm.busy ? "Working..." : "Log in", system: "key",
+                                action: { scm.startLogin() }, primary: true)
+                } else {
+                    GlassButton(title: scm.busy ? "Waiting..." : "Start QR login", system: "qrcode",
+                                action: { scm.startQRLogin() }, primary: true)
+                }
                 GlassButton(title: "Cancel", system: "xmark", action: { scm.cancelLogin() })
-                    .disabled(scm.busy)
             }
         }
         .padding(16)

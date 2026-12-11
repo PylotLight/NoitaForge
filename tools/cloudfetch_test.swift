@@ -425,6 +425,13 @@ final class LoginTestRig {
     var pollTries = 3
     var password = TEST_PASSWORD
     var promptedUsername = "prompted-user"
+    // Guard-choice and QR surfaces.
+    var chosenGuardIndex = 0
+    var guardChoicesMade = 0
+    var qrShown: [String] = []
+    // When set, the flow is "cancelled" once this many polls have happened.
+    var cancelAfterPolls: Int? = nil
+    var pollsSinceStart = 0
 
     func deps() -> LoginDeps {
         LoginDeps(
@@ -432,6 +439,7 @@ final class LoginTestRig {
                 perform: { method, url, form, _ in
                     self.calls.append("\(method) \(url)")
                     self.forms.append(form ?? [:])
+                    if url.contains("PollAuthSessionStatus") { self.pollsSinceStart += 1 }
                     if let handler = self.handler {
                         return try handler(method, url, form)
                     }
@@ -457,7 +465,13 @@ final class LoginTestRig {
             say: { self.said.append($0) },
             sleep: { self.sleepCalls.append($0) },
             pollInterval: 0.01,
-            pollTries: self.pollTries
+            pollTries: self.pollTries,
+            chooseGuardType: { offers in
+                self.guardChoicesMade += 1
+                return min(self.chosenGuardIndex, max(0, offers.count - 1))
+            },
+            showQR: { self.qrShown.append($0) },
+            cancelled: { self.cancelAfterPolls.map { self.pollsSinceStart >= $0 } ?? false }
         )
     }
 
@@ -553,8 +567,12 @@ func testLoginHappyPathNoGuard() {
     }
     if let finIdx = finIdx {
         let form = rig.forms[finIdx]
-        check("login happy path: finalizelogin carries nonce, sessionid and redir",
-              form["nonce"] == "refresh-token-1" && form["sessionid"] == "session-id-1" && form["redir"]?.contains("steamcommunity.com/login/home") == true
+        check("login happy path: finalizelogin carries nonce, a self-generated sessionid and redir",
+              form["nonce"] == "refresh-token-1"
+                  && form["sessionid"]?.count == 24
+                  && form["sessionid"]?.allSatisfy { "0123456789abcdef".contains($0) } == true
+                  && form["sessionid"] != "session-id-1" // ours to make, never the jar's
+                  && form["redir"]?.contains("steamcommunity.com/login/home") == true
                   ? [] : ["got \(form.keys.sorted())"])
     }
     if let transferIdx = transferIdx {
@@ -1027,6 +1045,356 @@ func testImport(_ scratch: String) {
     try? fm.removeItem(atPath: tempBase)
 }
 
+// MARK: - adaptive guard tests (the owner's "no code" blocker)
+//
+// The begin response's allowed_confirmations decides what the owner has to
+// do: type a code (authenticator/email), approve in the Steam app (nothing to
+// type), or choose when several guards are offered. Plus the sessionid fix:
+// finalize makes its own, so a missing steamcommunity.com sessionid cookie
+// can never break a login again.
+
+func planDescription(_ p: GuardPlan) -> String {
+    switch p {
+    case .noGuard: return "noGuard"
+    case .code(let o): return "code(\(o.type))"
+    case .approval(let l): return "approval(\(l.count))"
+    case .choice(let l): return "choice(\(l.count))"
+    }
+}
+
+func testAdaptiveGuard() {
+    func offers(_ types: [Int]) -> [GuardOffer] { types.map { GuardOffer(type: $0, message: nil) } }
+
+    // --- classification units (the node-steam-session rules) ---
+    let cases: [([Int], String)] = [
+        ([], "noGuard"),
+        ([1], "noGuard"),     // None: no guard at all
+        ([6], "noGuard"),     // MachineToken rides along, it is not an action
+        ([3], "code(3)"),     // authenticator code
+        ([2], "code(2)"),     // email code
+        ([4], "approval(1)"), // approve in the app: the owner's case
+        ([5], "approval(1)"), // approve via email
+        ([3, 4], "choice(2)"), // code + confirmation: pick one
+        ([2, 3], "choice(2)"), // email + authenticator: pick one
+        ([4, 5], "approval(2)"), // both confirmations: no choice; either approval completes
+        ([9], "approval(1)"), // unknown type: wait safely, never brick
+        ([1, 3], "code(3)"),  // None + code: the code is the action
+    ]
+    for (types, want) in cases {
+        let got = planDescription(classifyGuardPlan(offers(types)))
+        check("guard classification: \(types) -> \(want)", got == want ? [] : ["got \(got)"])
+    }
+
+    // --- parsing allowed_confirmations (nested shape, string type, message) ---
+    let json = parseJSON(#"{"response":{"allowed_confirmations":[{"confirmation_type":4,"associated_message":"Sign in from NoitaForge"},{"confirmation_type":"3"}]}}"#)!
+    let parsed = parseAllowedConfirmations(json)
+    check("guard parse: nested allowed_confirmations with message and string type",
+          parsed.count == 2 && parsed[0].type == 4 && parsed[0].message == "Sign in from NoitaForge" && parsed[1].type == 3 && parsed[1].message == nil
+              ? [] : ["got \(parsed.map { "\($0.type):\($0.message ?? "nil")" })"])
+    check("guard parse: a missing allowed_confirmations is empty (the drift fallback)",
+          parseAllowedConfirmations(parseJSON(#"{"response":{"client_id":"1"}}"#)!).isEmpty ? [] : ["not empty"])
+
+    // --- the approval-only flow: no code prompt at all (the owner's case) ---
+    let rig = LoginTestRig()
+    rig.jar = [:] // no sessionid cookie anywhere either; finalize must still work
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"requires_twofactor":true,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1","allowed_confirmations":[{"confirmation_type":4,"associated_message":"Sign in request from NoitaForge"}]}}"#)
+        }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig)
+        check("guard approval path: the flow completes without any code prompt",
+              outcome.cookie == TEST_COOKIE && rig.guardCodesPrompted == 0 ? [] : ["cookie \(outcome.cookie), prompted \(rig.guardCodesPrompted) times"])
+    } catch {
+        check("guard approval path: the flow completes without any code prompt", ["unexpected error: \(error)"])
+    }
+    check("guard approval path: the guard endpoint is never called",
+          rig.callIndex("UpdateAuthSessionWithSteamGuardCode") == nil ? [] : ["it was called"])
+    check("guard approval path: the approval instruction (with Steam's message) is surfaced",
+          rig.said.joined(separator: " ").contains("approve the sign-in request") && rig.said.joined(separator: " ").contains("Sign in request from NoitaForge")
+              ? [] : ["said: \(rig.said)"])
+
+    // --- the email-code path (code_type 2, new) ---
+    let rig2 = LoginTestRig()
+    rig2.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1","allowed_confirmations":[{"confirmation_type":2,"associated_message":"g mail.com"}]}}"#)
+        }
+        return try defaultLoginHandler(rig2)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig2)
+        check("guard email path: the flow completes", outcome.cookie == TEST_COOKIE ? [] : ["got \(outcome.cookie)"])
+    } catch {
+        check("guard email path: the flow completes", ["unexpected error: \(error)"])
+    }
+    if let guardIdx = rig2.callIndex("UpdateAuthSessionWithSteamGuardCode") {
+        check("guard email path: the code is sent as code_type 2",
+              rig2.forms[guardIdx]["code_type"] == "2" ? [] : ["got \(rig2.forms[guardIdx])"])
+    } else {
+        check("guard email path: the code is sent as code_type 2", ["no guard call"])
+    }
+    check("guard email path: the email instruction is surfaced",
+          rig2.said.joined(separator: " ").contains("code to your email") && rig2.said.joined(separator: " ").contains("g mail.com")
+              ? [] : ["said: \(rig2.said)"])
+
+    // --- the TOTP path keeps its old shape (code_type 3) ---
+    let rig3 = LoginTestRig()
+    rig3.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1","allowed_confirmations":[{"confirmation_type":3}]}}"#)
+        }
+        return try defaultLoginHandler(rig3)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig3)
+        check("guard totp path: the flow completes", outcome.cookie == TEST_COOKIE ? [] : ["got \(outcome.cookie)"])
+    } catch {
+        check("guard totp path: the flow completes", ["unexpected error: \(error)"])
+    }
+    if let guardIdx = rig3.callIndex("UpdateAuthSessionWithSteamGuardCode") {
+        check("guard totp path: the code is sent as code_type 3",
+              rig3.forms[guardIdx]["code_type"] == "3" && rig3.forms[guardIdx]["code"] == "AB12C" ? [] : ["got \(rig3.forms[guardIdx])"])
+    } else {
+        check("guard totp path: the code is sent as code_type 3", ["no guard call"])
+    }
+
+    // --- the choice path: both directions ---
+    let rig4 = LoginTestRig()
+    rig4.chosenGuardIndex = 0 // the code offer
+    rig4.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1","allowed_confirmations":[{"confirmation_type":3},{"confirmation_type":4}]}}"#)
+        }
+        return try defaultLoginHandler(rig4)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig4)
+        check("guard choice path (code picked): the flow completes", outcome.cookie == TEST_COOKIE ? [] : ["got \(outcome.cookie)"])
+    } catch {
+        check("guard choice path (code picked): the flow completes", ["unexpected error: \(error)"])
+    }
+    check("guard choice path (code picked): the chooser fired once and the code was submitted",
+          rig4.guardChoicesMade == 1 && rig4.guardCodesPrompted == 1 && rig4.callIndex("UpdateAuthSessionWithSteamGuardCode") != nil
+              ? [] : ["choices \(rig4.guardChoicesMade), prompts \(rig4.guardCodesPrompted)"])
+    let rig5 = LoginTestRig()
+    rig5.chosenGuardIndex = 1 // the confirmation offer
+    rig5.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1","allowed_confirmations":[{"confirmation_type":3},{"confirmation_type":4}]}}"#)
+        }
+        return try defaultLoginHandler(rig5)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig5)
+        check("guard choice path (approval picked): the flow completes without a prompt",
+              outcome.cookie == TEST_COOKIE && rig5.guardCodesPrompted == 0 ? [] : ["prompted \(rig5.guardCodesPrompted) times"])
+    } catch {
+        check("guard choice path (approval picked): the flow completes without a prompt", ["unexpected error: \(error)"])
+    }
+    check("guard choice path (approval picked): the chooser fired once",
+          rig5.guardChoicesMade == 1 ? [] : ["choices \(rig5.guardChoicesMade)"])
+
+    // --- the drift fallback: no allowed_confirmations means the old rules ---
+    let rig6 = LoginTestRig()
+    rig6.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            // requires_twofactor true but no allowed_confirmations (drift):
+            // the old unconditional TOTP prompt must still fire.
+            return LoginReply(status: 200, body: #"{"success":true,"requires_twofactor":true,"response":{"client_id":"cid-1","steamid":"76561198000000000","request_id":"rid-1"}}"#)
+        }
+        return try defaultLoginHandler(rig6)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig6)
+        check("guard drift fallback: requires_twofactor without allowed_confirmations still prompts",
+              outcome.cookie == TEST_COOKIE && rig6.guardCodesPrompted == 1 ? [] : ["prompted \(rig6.guardCodesPrompted) times"])
+    } catch {
+        check("guard drift fallback: requires_twofactor without allowed_confirmations still prompts", ["unexpected error: \(error)"])
+    }
+
+    // --- the sessionid fix: finalize works with no sessionid cookie anywhere ---
+    let rig7 = LoginTestRig()
+    rig7.jar = [:]
+    let rig8 = LoginTestRig()
+    rig8.jar = [:]
+    do {
+        let o7 = try loginOutcome(rig7)
+        let o8 = try loginOutcome(rig8)
+        check("sessionid: finalize works with no sessionid cookie in the jar",
+              o7.cookie == TEST_COOKIE && o8.cookie == TEST_COOKIE ? [] : ["got \(o7.cookie) / \(o8.cookie)"])
+    } catch {
+        check("sessionid: finalize works with no sessionid cookie in the jar", ["unexpected error: \(error)"])
+    }
+    let sid7 = rig7.forms.first(where: { $0["nonce"] != nil })?["sessionid"]
+    let sid8 = rig8.forms.first(where: { $0["nonce"] != nil })?["sessionid"]
+    check("sessionid: the finalize sessionid is a fresh random 24-hex string per run",
+          sid7?.count == 24 && sid7?.allSatisfy { "0123456789abcdef".contains($0) } == true
+              && sid8?.count == 24 && sid7 != sid8
+              ? [] : ["got \(sid7 ?? "nil") / \(sid8 ?? "nil")"])
+}
+
+// MARK: - QR login tests (mocked transport; no network, no credentials)
+
+func testQRLogin() {
+    // --- happy path: start, scan, rotated challenge, approve ---
+    let rig = LoginTestRig()
+    rig.jar = [:]
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaQR") {
+            return LoginReply(status: 200, body: #"{"response":{"client_id":"9001","request_id":"rid-qr","challenge_url":"https://s.team/q/1/9001","interval":0.01,"allowed_confirmations":[{"confirmation_type":4}]}}"#)
+        }
+        if url.contains("PollAuthSessionStatus") {
+            if rig.pollsSinceStart == 1 {
+                // scanned but not approved yet, and the challenge rotated
+                return LoginReply(status: 200, body: #"{"response":{"new_client_id":"9002","new_challenge_url":"https://s.team/q/1/9002","had_remote_interaction":true}}"#)
+            }
+            return LoginReply(status: 200, body: #"{"response":{"refresh_token":"refresh-qr-1","access_token":"access-qr-1","account_name":"qr-user","had_remote_interaction":true}}"#)
+        }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    do {
+        let outcome = try runQRLoginFlow(deps: rig.deps())
+        check("qr: the cookie comes back through the shared finalize tail", outcome.cookie == TEST_COOKIE ? [] : ["got \(outcome.cookie)"])
+        check("qr: the account name surfaces when the poll carries it", outcome.username == "qr-user" ? [] : ["got \(outcome.username)"])
+    } catch {
+        check("qr: the cookie comes back through the shared finalize tail", ["unexpected error: \(error)"])
+    }
+    check("qr: nothing was prompted (no username, no password, no code)",
+          rig.usernamesPrompted == 0 && rig.passwordsPrompted == 0 && rig.guardCodesPrompted == 0 ? [] : ["prompted"])
+    check("qr: the challenge URLs were rendered (initial + the rotated one)",
+          rig.qrShown == ["https://s.team/q/1/9001", "https://s.team/q/1/9002"] ? [] : ["got \(rig.qrShown)"])
+    check("qr: the request_id is never rendered into the QR output",
+          !rig.qrShown.joined(separator: " ").contains("rid-qr") ? [] : ["the request_id leaked"])
+    let pollForms = rig.forms.filter { $0["request_id"] != nil }
+    check("qr: the poll follows the rotated client id",
+          pollForms.count >= 2 && pollForms[0]["client_id"] == "9001" && pollForms[1]["client_id"] == "9002" ? [] : ["got \(pollForms)"])
+    check("qr: the scan, approval and security instructions are surfaced",
+          rig.said.joined(separator: " ").contains("scan the QR") && rig.said.joined(separator: " ").contains("approve the login in the app now") && rig.said.joined(separator: " ").contains("only approve a QR this tool just showed you")
+              ? [] : ["said: \(rig.said)"])
+    check("qr: the finalize tail ran with the QR refresh token as the nonce",
+          rig.forms.first(where: { $0["nonce"] != nil })?["nonce"] == "refresh-qr-1" ? [] : ["no finalize form with the QR nonce"])
+
+    // --- timeout ---
+    let rig2 = LoginTestRig()
+    rig2.pollTries = 2
+    rig2.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaQR") {
+            return LoginReply(status: 200, body: #"{"response":{"client_id":"9001","request_id":"rid-qr","challenge_url":"https://s.team/q/1/9001"}}"#)
+        }
+        if url.contains("PollAuthSessionStatus") { return LoginReply(status: 200, body: #"{"response":{}}"#) }
+        return try defaultLoginHandler(rig2)(method, url, form)
+    }
+    var err = ""
+    do { _ = try runQRLoginFlow(deps: rig2.deps()); err = "UNEXPECTED SUCCESS" } catch let e as RuntimeFault { err = e.message } catch { err = "\(error)" }
+    check("qr: timeout surfaces a clear error", err.contains("timed out waiting for the QR approval") ? [] : ["got: \(err)"])
+
+    // --- cancel stops the flow before any poll ---
+    let rig3 = LoginTestRig()
+    rig3.cancelAfterPolls = 0
+    rig3.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaQR") {
+            return LoginReply(status: 200, body: #"{"response":{"client_id":"9001","request_id":"rid-qr","challenge_url":"https://s.team/q/1/9001"}}"#)
+        }
+        return try defaultLoginHandler(rig3)(method, url, form)
+    }
+    do {
+        _ = try runQRLoginFlow(deps: rig3.deps())
+        check("qr: cancel stops the flow", ["no fault thrown"])
+    } catch is LoginCancelledFault {
+        check("qr: cancel stops the flow", [])
+    } catch {
+        check("qr: cancel stops the flow", ["wrong fault: \(error)"])
+    }
+    check("qr: cancel stops the flow before any poll", rig3.pollsSinceStart == 0 ? [] : ["polled \(rig3.pollsSinceStart) times"])
+
+    // --- a failed begin surfaces the drift fallback ---
+    let rig4 = LoginTestRig()
+    rig4.handler = { _, url, _ in
+        if url.contains("BeginAuthSessionViaQR") { return LoginReply(status: 500, body: "") }
+        return LoginReply(status: 404, body: "")
+    }
+    var err4 = ""
+    do { _ = try runQRLoginFlow(deps: rig4.deps()); err4 = "UNEXPECTED SUCCESS" } catch let e as RuntimeFault { err4 = e.message } catch { err4 = "\(error)" }
+    check("qr: a failed begin surfaces the drift fallback", err4.contains(LOGIN_DRIFT) ? [] : ["got: \(err4)"])
+
+    // --- a begin without a challenge URL is a drift error ---
+    let rig5 = LoginTestRig()
+    rig5.handler = { _, url, _ in
+        if url.contains("BeginAuthSessionViaQR") {
+            return LoginReply(status: 200, body: #"{"response":{"client_id":"9001","request_id":"rid-qr"}}"#)
+        }
+        return LoginReply(status: 404, body: "")
+    }
+    var err5 = ""
+    do { _ = try runQRLoginFlow(deps: rig5.deps()); err5 = "UNEXPECTED SUCCESS" } catch let e as RuntimeFault { err5 = e.message } catch { err5 = "\(error)" }
+    check("qr: a begin without a challenge URL is a drift error",
+          err5.contains("BeginAuthSessionViaQR returned no session") && err5.contains(LOGIN_DRIFT) ? [] : ["got: \(err5)"])
+}
+
+// MARK: - QR rendering tests (offline: Core Image renders locally)
+
+func testQRRenders() {
+    let text = "https://s.team/q/1/1234567890"
+    guard let mod = qrModuleMatrix(text) else {
+        check("qr render: the module matrix comes back", ["nil"])
+        return
+    }
+    check("qr render: the matrix is square", mod.count == mod[0].count ? [] : ["got \(mod.count) x \(mod[0].count)"])
+    // Trim any baked-in quiet zone, then check the finder-pattern corners: a
+    // QR code has them at top-left, top-right and bottom-left and nowhere
+    // else, which doubles as the orientation check.
+    func trimmed(_ m: [[Bool]]) -> [[Bool]] {
+        guard let minR = m.indices.first(where: { m[$0].contains(true) }),
+              let maxR = m.indices.last(where: { m[$0].contains(true) }) else { return m }
+        var minC = Int.max, maxC = 0
+        for r in minR...maxR {
+            for (c, v) in m[r].enumerated() where v { minC = min(minC, c); maxC = max(maxC, c) }
+        }
+        return Array(m[minR...maxR].map { Array($0[minC...maxC]) })
+    }
+    let t = trimmed(mod)
+    func finderOK(_ r0: Int, _ c0: Int) -> Bool {
+        guard r0 >= 0, c0 >= 0, r0 + 7 <= t.count, c0 + 7 <= t[0].count else { return false }
+        for i in 0..<7 {
+            for j in 0..<7 {
+                let ring = (i == 0 || i == 6 || j == 0 || j == 6)
+                let center = (i >= 2 && i <= 4 && j >= 2 && j <= 4)
+                if t[r0 + i][c0 + j] != (ring || center) { return false }
+            }
+        }
+        return true
+    }
+    check("qr render: the finder patterns are where the QR spec says (orientation)",
+          finderOK(0, 0) && finderOK(0, t[0].count - 7) && finderOK(t.count - 7, 0) && !finderOK(t.count - 7, t[0].count - 7)
+              ? [] : ["corner check failed"])
+    check("qr render: the trimmed matrix is a valid QR size (21 + 4k modules)",
+          t.count >= 21 && (t.count - 21) % 4 == 0 ? [] : ["got \(t.count)"])
+
+    // ASCII rendering: deterministic, blank quiet zone, block characters.
+    guard let ascii = qrASCIIRender(text), let ascii2 = qrASCIIRender(text) else {
+        check("qr render: the ASCII QR comes back", ["nil"])
+        return
+    }
+    check("qr render: the ASCII QR is deterministic", ascii == ascii2 ? [] : ["differs between calls"])
+    let lines = Array(ascii.split(separator: "\n", omittingEmptySubsequences: false).dropLast()) // the trailing "" after the last \n
+    check("qr render: the ASCII quiet zone is blank on all four borders",
+          !lines.isEmpty && lines.first!.allSatisfy { $0 == " " } && lines.last!.allSatisfy { $0 == " " }
+              && lines.allSatisfy { line in line.prefix(4).allSatisfy { $0 == " " } && line.suffix(4).allSatisfy { $0 == " " } }
+              ? [] : ["a border is not blank"])
+    check("qr render: the ASCII uses block characters", ascii.contains("█") ? [] : ["no blocks"])
+
+    // The CGImage (the app card's QR): square and module-scaled.
+    guard let img = qrCGImage(text, scale: 4) else {
+        check("qr render: the CGImage comes back", ["nil"])
+        return
+    }
+    check("qr render: the CGImage is square and module-scaled",
+          img.width == img.height && img.width % 4 == 0 && img.width > 84 ? [] : ["got \(img.width) x \(img.height)"])
+}
+
 // MARK: - username prefill tests (offline: synthetic and fake-home loginusers.vdf)
 
 func testUsernamePrefill(_ scratch: String) {
@@ -1183,6 +1551,9 @@ func runCloudFetchTestHarness(_ argv: [String]) {
     testLoginKeychainWiring(scratch)
     testImport(scratch)
     testUsernamePrefill(scratch)
+    testAdaptiveGuard()
+    testQRLogin()
+    testQRRenders()
     testFixtures(repo)
 
     print("")

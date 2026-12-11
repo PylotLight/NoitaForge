@@ -100,11 +100,16 @@ let USAGE_LINES: [String] = [
     "  noitaforge-cloudfetch <command> [options]",
     "",
     "Commands:",
-    "  login [<username>]                           interactive Steam login (no devtools, no",
+    "  login [--qr] [<username>]                   interactive Steam login (no devtools, no",
     "                                                cookie pasting): hidden password prompt,",
-    "                                                Steam Guard code when asked, and the",
-    "                                                resulting steamLoginSecure cookie straight",
-    "                                                into the Keychain. The password is",
+    "                                                adaptive Steam Guard (a code when one is",
+    "                                                offered; approval-only accounts just wait",
+    "                                                for the Steam app), and the resulting",
+    "                                                steamLoginSecure cookie straight into the",
+    "                                                Keychain. --qr skips password and code",
+    "                                                entirely: it shows a QR to scan with the",
+    "                                                Steam mobile app (Steam Guard > Scan QR",
+    "                                                Code) and approves there. The password is",
     "                                                in-memory only: never stored, never logged.",
     "  session set [--cookie <v> | --cookie-stdin]   store a pasted steamLoginSecure cookie in",
     "                                                the macOS Keychain (the login fallback).",
@@ -303,22 +308,62 @@ func realLoginDeps() -> LoginDeps {
             return line
         },
         say: { eprint("cloudfetch: \($0)") },
-        sleep: { Thread.sleep(forTimeInterval: $0) }
+        sleep: { Thread.sleep(forTimeInterval: $0) },
+        chooseGuardType: { offers in
+            // Several guard methods offered: a numbered prompt.
+            eprint("cloudfetch: Steam offers several Steam Guard methods; pick one:")
+            for (i, o) in offers.enumerated() {
+                eprint("cloudfetch:   \(i + 1). \(guardOfferLabel(o))")
+            }
+            guard let line = readVisibleLine(prompt: "guard method [1-\(offers.count)]") else {
+                throw UsageFault("login: no guard choice read from stdin")
+            }
+            let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let n = Int(t), n >= 1, n <= offers.count else {
+                throw UsageFault("login: the guard choice must be a number between 1 and \(offers.count)")
+            }
+            return n - 1
+        },
+        showQR: { url in
+            // The QR itself goes to stdout (scannable from the terminal);
+            // the challenge URL on stderr doubles as the fallback when the
+            // render fails. The request_id is never printed (the proto says
+            // it must not be rendered or displayed).
+            if let ascii = qrASCIIRender(url) {
+                print(ascii)
+            } else {
+                eprint("cloudfetch: could not render the QR; the challenge URL follows")
+            }
+            eprint("cloudfetch: QR challenge: \(url)")
+        }
     )
 }
 
 func cmdLogin(_ args: [String]) throws {
     var username: String? = nil
+    var qr = false
     for a in args {
+        if a == "--qr" { qr = true; continue }
         if a.hasPrefix("--") {
             throw UsageFault("login: unknown option \"\(a)\" (the password is never an option: it comes from a prompt)")
         }
         guard username == nil else { throw UsageFault("login: takes at most one username") }
         username = a
     }
-    let outcome = try runLoginFlow(usernameArg: username, deps: realLoginDeps())
+    let outcome: LoginOutcome
+    if qr {
+        // The QR flow needs no username, password or guard code: the phone's
+        // authenticator vouches and tells us who is signing in.
+        guard username == nil else {
+            throw UsageFault("login --qr does not take a username: the Steam app tells us who is signing in")
+        }
+        outcome = try runQRLoginFlow(deps: realLoginDeps())
+    } else {
+        outcome = try runLoginFlow(usernameArg: username, deps: realLoginDeps())
+    }
     try keychainSave(outcome.cookie)
-    eprint("cloudfetch: login succeeded for \(outcome.username); the session is stored in the Keychain (service \"\(keychainService())\", account \"\(KEYCHAIN_ACCOUNT)\")")
+    let who = outcome.username.isEmpty ? "" : " for \(outcome.username)"
+    eprint("cloudfetch: login succeeded\(who); the session is stored in the Keychain (service \"\(keychainService())\", account \"\(KEYCHAIN_ACCOUNT)\")")
     print(sessionStatusText()) // presence + cookie age, never the value
 }
 

@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CoreImage
 
 // cloudfetch_core.swift — the shared core of the Steam Cloud tools, compiled
 // into both the CLI (tools/cloudfetch.swift -> build/native/noitaforge-cloudfetch)
@@ -15,8 +16,14 @@ import Security
 //   service for tests, so the owner's entry is never touched)
 // - the session status report (presence + age, never the value)
 // - the interactive Steam web login flow: RSA PKCS#1 v1.5 (SecKey), the
-//   steampy/scsd-pinned endpoint sequence, the injectable LoginHTTP transport
-//   (the offline harness mocks it), and the bounded poll loop.
+//   steampy/scsd-pinned endpoint sequence, the adaptive Steam Guard step
+//   (allowed_confirmations: code vs approval vs choice), the injectable
+//   LoginHTTP transport (the offline harness mocks it), and the bounded poll
+//   loop
+// - the QR login flow (BeginAuthSessionViaQR -> render -> poll -> the shared
+//   finalize step), pinned from node-steam-session
+// - the QR renderers: the module matrix, the terminal ASCII blocks (CLI) and
+//   the CGImage (app card), both from Core Image's CIQRCodeGenerator
 //
 // Password stance: the login password exists only in memory, encrypted before
 // it travels; nothing here writes it anywhere or interpolates it into errors.
@@ -35,6 +42,9 @@ struct SessionExpiredFault: Error { // exit 1, never retried
     let message: String
     init(_ m: String) { message = m }
 }
+// The owner cancelled a running login (the app's Cancel button); surfaces
+// close the sheet quietly instead of showing it as a failure.
+struct LoginCancelledFault: Error {}
 
 func nonEmpty(_ s: String?) -> String? {
     guard let s = s, !s.isEmpty else { return nil }
@@ -146,16 +156,22 @@ func sessionStatusText() -> String {
 //   3. RSA PKCS#1 v1.5 encrypt the password with that key, base64 it
 //   4. POST api IAuthenticationService/BeginAuthSessionViaCredentials/v1
 //      {persistence, encrypted_password, account_name, encryption_timestamp}
-//      -> response.{client_id, steamid, request_id}; captcha_needed /
-//      requires_twofactor flags sit alongside
-//   5. Steam Guard: POST .../UpdateAuthSessionWithSteamGuardCode/v1
-//      {client_id, steamid, code_type: 3 (mobile authenticator), code}
+//      -> response.{client_id, steamid, request_id, allowed_confirmations};
+//      captcha_needed / requires_twofactor flags sit alongside
+//   5. Steam Guard, adaptive on allowed_confirmations (see the Steam Guard
+//      section): only code guards POST .../UpdateAuthSessionWithSteamGuardCode/
+//      v1 {client_id, steamid, code_type: 3 (TOTP) or 2 (email), code};
+//      confirmation guards skip the POST and just poll (the approval lands
+//      app-side); several guards let the user choose.
 //   6. POST .../PollAuthSessionStatus/v1 {client_id, request_id}
 //      -> response.refresh_token (the library polls once; this tool polls a
 //      bounded loop so an app-side confirmation can land)
 //   7. POST https://login.steampowered.com/jwt/finalizelogin (multipart, per
-//      the scsd hotfix) {nonce: refresh_token, sessionid, redir}
-//      -> sets steamLoginSecure; the JSON carries transfer_info + steamID
+//      the scsd hotfix) {nonce: refresh_token, sessionid, redir}. The
+//      sessionid is OURS to make (a random 24-hex string, per node-steam-
+//      session's getWebCookies); harvesting one from steamcommunity.com is
+//      not required and was unreliable. -> sets steamLoginSecure; the JSON
+//      carries transfer_info + steamID
 //   8. POST each transfer_info entry (params + steamID, per the scsd hotfix)
 //   9. take steamLoginSecure out of the run's cookie jar
 //
@@ -172,6 +188,91 @@ func sessionStatusText() -> String {
 // cookie-paste fallback so login can never brick the tool.
 
 let LOGIN_DRIFT = "login flow drifted; use 'session set' with a pasted cookie"
+
+// MARK: Steam Guard (the adaptive guard step)
+//
+// EAuthSessionGuardType, pinned from steammessages_auth.proto and
+// node-steam-session's generated enum:
+let GUARD_NONE = 1
+let GUARD_EMAIL_CODE = 2
+let GUARD_DEVICE_CODE = 3
+let GUARD_DEVICE_CONFIRMATION = 4
+let GUARD_EMAIL_CONFIRMATION = 5
+let GUARD_MACHINE_TOKEN = 6
+
+struct GuardOffer {
+    let type: Int
+    let message: String? // the proto's associated_message (e.g. the email domain)
+}
+
+// The begin response carries allowed_confirmations (field 4 of
+// CAuthentication_BeginAuthSessionViaCredentials_Response): the guard types
+// this session will accept. The JSON web API may nest it under "response" or
+// put it at the root; elements carry confirmation_type + associated_message,
+// and Steam mixes ints and strings, so everything goes through jsonString.
+func parseAllowedConfirmations(_ json: [String: Any]) -> [GuardOffer] {
+    let list = (json["response"] as? [String: Any])?["allowed_confirmations"] ?? json["allowed_confirmations"]
+    guard let arr = list as? [Any] else { return [] }
+    var out: [GuardOffer] = []
+    for item in arr {
+        guard let d = item as? [String: Any],
+              let t = jsonString(d["confirmation_type"]),
+              let type = Int(t.trimmingCharacters(in: .whitespaces)) else { continue }
+        out.append(GuardOffer(type: type, message: nonEmpty(d["associated_message"] as? String)))
+    }
+    return out
+}
+
+enum GuardPlan {
+    case noGuard                    // nothing to do; poll right away
+    case code(GuardOffer)           // one code guard (authenticator or email)
+    case approval([GuardOffer])     // confirmation guards only; wait for the approval
+    case choice([GuardOffer])       // several guards; the user picks one
+}
+
+// The node-steam-session classification (_processStartSessionResponse):
+// MachineToken rides along with the email-code flow and None means "no
+// guard", so neither is a user-facing action. Code guards need a typed code;
+// confirmation guards need nothing but the poll (the approval lands in the
+// Steam app). Unknown types are treated as approval-waiting: the safe
+// default, and the poll timeout surfaces the drift instead of bricking the
+// login. This is what unblocks accounts whose guard is app approval only:
+// there is no code to type, and the old unconditional prompt hit them with
+// the "empty Steam Guard code" dead end.
+func classifyGuardPlan(_ offers: [GuardOffer]) -> GuardPlan {
+    let actionable = offers.filter { $0.type != GUARD_MACHINE_TOKEN && $0.type != GUARD_NONE }
+    if actionable.isEmpty { return .noGuard }
+    let codeOffers = actionable.filter { $0.type == GUARD_DEVICE_CODE || $0.type == GUARD_EMAIL_CODE }
+    let confirmOffers = actionable.filter { $0.type == GUARD_DEVICE_CONFIRMATION || $0.type == GUARD_EMAIL_CONFIRMATION }
+    if codeOffers.isEmpty { return .approval(actionable) }
+    if confirmOffers.isEmpty {
+        return codeOffers.count == 1 ? .code(codeOffers[0]) : .choice(actionable)
+    }
+    // Codes and confirmations, or several of each: let the user choose.
+    return .choice(actionable)
+}
+
+func guardOfferLabel(_ o: GuardOffer) -> String {
+    switch o.type {
+    case GUARD_DEVICE_CODE: return "authenticator code (the 5-character code in the Steam app)"
+    case GUARD_EMAIL_CODE:
+        return "email code" + (o.message.map { " (Steam mentions \($0))" } ?? "")
+    case GUARD_DEVICE_CONFIRMATION: return "approve the sign-in in the Steam mobile app"
+    case GUARD_EMAIL_CONFIRMATION: return "approve the sign-in via the email Steam sent"
+    default: return "wait for the approval (guard type \(o.type))"
+    }
+}
+
+func approvalInstruction(_ offers: [GuardOffer]) -> String {
+    let viaEmail = offers.contains { $0.type == GUARD_EMAIL_CONFIRMATION }
+    var msg = viaEmail
+        ? "Steam Guard wants an approval, not a code: confirm the sign-in in the email Steam sent you; nothing to type here"
+        : "Steam Guard wants an approval, not a code: open the Steam mobile app and approve the sign-in request; nothing to type here"
+    for o in offers where o.type == GUARD_DEVICE_CONFIRMATION || o.type == GUARD_EMAIL_CONFIRMATION {
+        if let m = o.message, !m.isEmpty { msg += " (Steam says: \(m))"; break }
+    }
+    return msg
+}
 
 // MARK: RSA (PKCS#1 v1.5, matching python-rsa's encrypt used by steampy)
 
@@ -412,6 +513,14 @@ struct LoginDeps {
     var sleep: (Double) -> Void
     var pollInterval: Double = 2.0
     var pollTries: Int = 30
+    // Optional surface hooks, all defaulted so existing call sites keep
+    // working. chooseGuardType picks among several guard offers (an index
+    // into the array); showQR renders a QR challenge URL (the app draws it,
+    // the CLI prints ASCII blocks); cancelled lets the surface abort a
+    // bounded poll (the app's Cancel button).
+    var chooseGuardType: (([GuardOffer]) throws -> Int)? = nil
+    var showQR: ((String) -> Void)? = nil
+    var cancelled: () -> Bool = { false }
 }
 
 struct LoginOutcome {
@@ -420,6 +529,19 @@ struct LoginOutcome {
 }
 
 let STEAM_API = "https://api.steampowered.com/IAuthenticationService"
+
+// The finalize step's sessionid is ours to make: node-steam-session's
+// getWebCookies generates randomBytes(12) hex and posts it with the refresh
+// token; harvesting a sessionid cookie from steamcommunity.com is not
+// required, and requiring it is what broke the owner's credentials login
+// ("no sessionid cookie came back from steamcommunity.com").
+func generateSessionId() -> String {
+    var bytes = [UInt8](repeating: 0, count: 12)
+    if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess {
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+    return (0..<12).map { _ in UInt8.random(in: 0...255) }.map { String(format: "%02x", $0) }.joined()
+}
 
 func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome {
     // 1. username: argv if given, else a visible prompt (not a secret)
@@ -497,40 +619,47 @@ func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome 
         throw RuntimeFault("BeginAuthSessionViaCredentials returned no session; \(LOGIN_DRIFT)")
     }
 
-    // 7. Steam Guard: the mobile authenticator code (code_type 3). The flag is
-    // absent on some responses; the reference tool guards unconditionally, so
-    // an absent flag means "prompt for the code".
+    // 7. Steam Guard, adaptive on allowed_confirmations (pinned from
+    // node-steam-session's _processStartSessionResponse): only code guards
+    // prompt for a code; confirmation guards need nothing but the poll below
+    // (the approval lands in the Steam app); several guards let the user
+    // choose. When Steam omits allowed_confirmations (drift), the old
+    // behaviour is the fallback: requires_twofactor means "prompt for the
+    // TOTP code", absent means prompt too (the reference tool guards
+    // unconditionally).
     var requiresGuard = true
     if let v = beginJSON["requires_twofactor"] { requiresGuard = jsonTruthy(v) }
-    if requiresGuard {
-        deps.say("Steam Guard: open the Steam mobile app and read the 5-character code under Steam Guard")
-        let code = try deps.readGuardCode().trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard !code.isEmpty else { throw UsageFault("login: empty Steam Guard code") }
-        let guardReply = try deps.http.perform("POST", "\(STEAM_API)/UpdateAuthSessionWithSteamGuardCode/v1", [
-            "client_id": clientID,
-            "steamid": steamID,
-            "code_type": "3",
-            "code": code,
-        ], .urlEncoded)
-        guard guardReply.status == 200, let gJSON = parseJSON(guardReply.body) else {
-            if guardReply.status >= 400 && guardReply.status < 500 {
-                throw RuntimeFault("Steam Guard code rejected (HTTP \(guardReply.status)); re-run login with a fresh code")
-            }
-            throw RuntimeFault("HTTP \(guardReply.status) from UpdateAuthSessionWithSteamGuardCode; \(LOGIN_DRIFT)")
-        }
-        if let success = gJSON["success"], !jsonTruthy(success) {
-            let msg = (gJSON["message"] as? String).map(sanitizeSteamMessage)
-            throw RuntimeFault("Steam Guard code rejected (\(msg ?? "Steam turned the code down")); re-run login with a fresh code")
-        }
-        deps.say("if your Steam app is asking you to confirm a login, approve it now; waiting for Steam to finalize")
+    let offers = parseAllowedConfirmations(beginJSON)
+    let plan: GuardPlan
+    if offers.isEmpty {
+        plan = requiresGuard ? .code(GuardOffer(type: GUARD_DEVICE_CODE, message: nil)) : .noGuard
     } else {
+        plan = classifyGuardPlan(offers)
+    }
+    switch plan {
+    case .noGuard:
         deps.say("no Steam Guard challenge this time; waiting for Steam to finalize")
+    case .code(let offer):
+        try submitSteamGuardCode(offer, clientID: clientID, steamID: steamID, deps: deps)
+        deps.say("if your Steam app is asking you to confirm a login, approve it now; waiting for Steam to finalize")
+    case .approval(let list):
+        deps.say(approvalInstruction(list))
+    case .choice(let list):
+        let idx = try chooseGuardOffer(list, deps: deps)
+        let offer = list[idx]
+        if offer.type == GUARD_DEVICE_CODE || offer.type == GUARD_EMAIL_CODE {
+            try submitSteamGuardCode(offer, clientID: clientID, steamID: steamID, deps: deps)
+            deps.say("if your Steam app is asking you to confirm a login, approve it now; waiting for Steam to finalize")
+        } else {
+            deps.say(approvalInstruction([offer]))
+        }
     }
 
     // 8. Poll for the refresh token. The library polls once; this tool polls a
     // bounded loop so an app-side confirmation can land.
     var refreshToken: String? = nil
     for _ in 0..<max(1, deps.pollTries) {
+        if deps.cancelled() { throw LoginCancelledFault() }
         let pollReply = try deps.http.perform("POST", "\(STEAM_API)/PollAuthSessionStatus/v1", [
             "client_id": clientID,
             "request_id": requestID,
@@ -551,12 +680,63 @@ func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome 
         throw RuntimeFault("timed out waiting for Steam to confirm the login; re-run login")
     }
 
-    // 9. Finalize (multipart, per the scsd hotfix)
-    guard let sessionID = deps.http.cookie("sessionid"), !sessionID.isEmpty else {
-        throw RuntimeFault("no sessionid cookie came back from steamcommunity.com; \(LOGIN_DRIFT)")
+    // 9-11. Finalize: exchange the refresh token for the steamLoginSecure
+    // cookie (the shared tail, also used by the QR flow).
+    let cookie = try finalizeSteamLogin(http: deps.http, refreshToken: refreshToken)
+    return LoginOutcome(username: username, cookie: cookie)
+}
+
+// The guard code submission both the direct and the choice paths share.
+func submitSteamGuardCode(_ offer: GuardOffer, clientID: String, steamID: String, deps: LoginDeps) throws {
+    if offer.type == GUARD_EMAIL_CODE {
+        deps.say("Steam sent a code to your email" + (offer.message.map { " (Steam mentions \($0))" } ?? "") + "; enter it below")
+    } else {
+        deps.say("Steam Guard: open the Steam mobile app and read the 5-character code under Steam Guard")
     }
+    let code = try deps.readGuardCode().trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    guard !code.isEmpty else { throw UsageFault("login: empty Steam Guard code") }
+    let guardReply = try deps.http.perform("POST", "\(STEAM_API)/UpdateAuthSessionWithSteamGuardCode/v1", [
+        "client_id": clientID,
+        "steamid": steamID,
+        "code_type": "\(offer.type)", // 3 = mobile authenticator (TOTP), 2 = email code
+        "code": code,
+    ], .urlEncoded)
+    guard guardReply.status == 200, let gJSON = parseJSON(guardReply.body) else {
+        if guardReply.status >= 400 && guardReply.status < 500 {
+            throw RuntimeFault("Steam Guard code rejected (HTTP \(guardReply.status)); re-run login with a fresh code")
+        }
+        throw RuntimeFault("HTTP \(guardReply.status) from UpdateAuthSessionWithSteamGuardCode; \(LOGIN_DRIFT)")
+    }
+    if let success = gJSON["success"], !jsonTruthy(success) {
+        let msg = (gJSON["message"] as? String).map(sanitizeSteamMessage)
+        throw RuntimeFault("Steam Guard code rejected (\(msg ?? "Steam turned the code down")); re-run login with a fresh code")
+    }
+}
+
+func chooseGuardOffer(_ offers: [GuardOffer], deps: LoginDeps) throws -> Int {
+    if let chooser = deps.chooseGuardType {
+        let idx = try chooser(offers)
+        guard idx >= 0 && idx < offers.count else {
+            throw UsageFault("login: the guard choice \(idx) is out of range (0...\(offers.count - 1))")
+        }
+        return idx
+    }
+    // No chooser wired (a surface that forgot): prefer a code offer, else the
+    // first one. Deterministic, and both real surfaces wire a chooser.
+    if let i = offers.firstIndex(where: { $0.type == GUARD_DEVICE_CODE || $0.type == GUARD_EMAIL_CODE }) { return i }
+    return 0
+}
+
+// The login tail shared by the credentials and QR flows: the refresh token
+// goes to login.steampowered.com/jwt/finalizelogin (multipart, per the scsd
+// hotfix and node-steam-session's getWebCookies), the transfer redirects run,
+// and steamLoginSecure comes out of the cookie jar. The sessionid is ours to
+// make (a random 24-hex-char string, per node-steam-session); harvesting one
+// from steamcommunity.com is not required and was unreliable.
+func finalizeSteamLogin(http: LoginHTTP, refreshToken: String) throws -> String {
+    let sessionID = generateSessionId()
     let redir = "https://steamcommunity.com/login/home/?goto="
-    let finalReply = try deps.http.perform("POST", "https://login.steampowered.com/jwt/finalizelogin", [
+    let finalReply = try http.perform("POST", "https://login.steampowered.com/jwt/finalizelogin", [
         "nonce": refreshToken,
         "sessionid": sessionID,
         "redir": redir,
@@ -569,20 +749,243 @@ func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome 
         throw RuntimeFault("finalizelogin returned no transfer_info; \(LOGIN_DRIFT)")
     }
 
-    // 10. The transfer redirects (best effort; the library never checks them)
+    // The transfer redirects (best effort; the library never checks them)
     for entry in transferInfo {
         guard let url = entry["url"] as? String, let params = entry["params"] as? [String: Any] else { continue }
         var fields: [String: String] = [:]
         for (k, v) in params { fields[k] = jsonString(v) ?? "\(v)" }
         fields["steamID"] = finalSteamID // the scsd hotfix adds this
-        _ = try? deps.http.perform("POST", url, fields, .multipart)
+        _ = try? http.perform("POST", url, fields, .multipart)
     }
 
-    // 11. Capture the cookie
-    guard let cookie = deps.http.cookie("steamLoginSecure"), !cookie.isEmpty else {
+    guard let cookie = http.cookie("steamLoginSecure"), !cookie.isEmpty else {
         throw RuntimeFault("the login completed but no steamLoginSecure cookie came back; \(LOGIN_DRIFT)")
     }
-    return LoginOutcome(username: username, cookie: cookie)
+    return cookie
+}
+
+// MARK: the QR login flow
+//
+// Pinned from node-steam-session (startWithQR, the login-with-qr example and
+// the steammessages_auth protos); the same internal IAuthenticationService
+// family the credentials flow already uses:
+//
+//   1. POST IAuthenticationService/BeginAuthSessionViaQR/v1
+//      -> response.{client_id, challenge_url, request_id, interval,
+//         allowed_confirmations, version}. The challenge_url is the QR
+//         payload ("URL based on client ID, which will be rendered as QR
+//         code"); the request_id "must not be rendered in QR" and is not.
+//   2. We render the challenge URL (CLI: ASCII blocks, app: CIQRCodeGenerator)
+//      and the owner scans it with the Steam mobile app (Steam Guard >
+//      Scan QR Code) and approves there. The phone side calls
+//      UpdateAuthSessionWithMobileConfirmation; nothing for us to do.
+//   3. POST IAuthenticationService/PollAuthSessionStatus/v1 {client_id,
+//      request_id} until response.refresh_token arrives. The poll can carry
+//      new_client_id/new_challenge_url (a stale challenge: re-render and keep
+//      polling with the new client id), had_remote_interaction (the app has
+//      scanned: say so) and account_name.
+//   4. The refresh token goes through the shared finalize step (the same
+//      jwt/finalizelogin exchange as the credentials flow), so the QR path
+//      ends in the same steamLoginSecure cookie in the Keychain.
+//
+// No password, no guard code: the phone's authenticator vouches. The account
+// needs the Steam Guard Mobile Authenticator active. Security note (docs):
+// the QR is generated by this tool from a real auth session; the owner should
+// only approve a QR this tool just displayed (his own login attempt from his
+// own Mac).
+//
+// The session requests the WebBrowser platform type (token audience ['web'])
+// so the refresh token goes through the finalizelogin web-cookie exchange our
+// store endpoints are proven with. node-steam-session's QR example uses
+// MobileApp and turns the access token itself into the cookie
+// (steamLoginSecure=steamid||accessToken); that alternate chain is not wired
+// here because it is unverifiable offline and targets a different cookie
+// shape, and the drift fallback covers it if Valve changes the family.
+
+func runQRLoginFlow(deps: LoginDeps) throws -> LoginOutcome {
+    // Seed the community cookies like the credentials flow does (the same jar
+    // the finalize/transfer step works with); the QR session itself is
+    // anonymous until the phone approves it.
+    _ = try deps.http.perform("GET", "https://steamcommunity.com/", nil, .urlEncoded)
+
+    let beginReply = try deps.http.perform("POST", "\(STEAM_API)/BeginAuthSessionViaQR/v1", [
+        "platform_type": "2", // EAuthTokenPlatformType.WebBrowser: a web-audience token
+        "device_friendly_name": "NoitaForge",
+    ], .urlEncoded)
+    guard beginReply.status == 200, let beginJSON = parseJSON(beginReply.body),
+          let resp = beginJSON["response"] as? [String: Any] else {
+        throw RuntimeFault("HTTP \(beginReply.status) from BeginAuthSessionViaQR; \(LOGIN_DRIFT)")
+    }
+    guard let clientID = jsonString(resp["client_id"]), !clientID.isEmpty,
+          let requestID = jsonString(resp["request_id"]), !requestID.isEmpty,
+          let challengeURL = resp["challenge_url"] as? String, !challengeURL.isEmpty else {
+        throw RuntimeFault("BeginAuthSessionViaQR returned no session; \(LOGIN_DRIFT)")
+    }
+
+    deps.showQR?(challengeURL)
+    deps.say("scan the QR with the Steam mobile app (Steam Guard > Scan QR Code) and approve the sign-in there")
+    deps.say("security: only approve a QR this tool just showed you; it is your own login attempt from this Mac")
+
+    var pollInterval = deps.pollInterval
+    if let iv = (resp["interval"] as? NSNumber)?.doubleValue, iv >= 0.5, iv <= 60 { pollInterval = iv }
+
+    var refreshToken: String? = nil
+    var accountName: String? = nil
+    var scanned = false
+    var currentClientID = clientID
+    var confirmed = false
+    for _ in 0..<max(1, deps.pollTries) {
+        if deps.cancelled() { throw LoginCancelledFault() }
+        let pollReply = try deps.http.perform("POST", "\(STEAM_API)/PollAuthSessionStatus/v1", [
+            "client_id": currentClientID,
+            "request_id": requestID,
+        ], .urlEncoded)
+        if pollReply.status == 200, let pJSON = parseJSON(pollReply.body),
+           let pResp = pJSON["response"] as? [String: Any] {
+            // A stale challenge: Steam hands out a new client id + URL; re-render.
+            if let newURL = pResp["new_challenge_url"] as? String, !newURL.isEmpty {
+                if let newID = jsonString(pResp["new_client_id"]), !newID.isEmpty { currentClientID = newID }
+                deps.showQR?(newURL)
+                deps.say("Steam rotated the challenge; the QR was re-rendered, scan the new one")
+            }
+            if jsonTruthy(pResp["had_remote_interaction"]), !scanned {
+                scanned = true
+                deps.say("the Steam app scanned the code; approve the login in the app now")
+            }
+            if let token = pResp["refresh_token"] as? String, !token.isEmpty {
+                refreshToken = token
+                accountName = nonEmpty(pResp["account_name"] as? String)
+                confirmed = true
+                break
+            }
+        }
+        if pollReply.status == 401 || pollReply.status == 403 {
+            throw RuntimeFault("the QR login poll was rejected (HTTP \(pollReply.status)); \(LOGIN_DRIFT)")
+        }
+        deps.sleep(pollInterval)
+    }
+    guard confirmed, let refreshToken = refreshToken else {
+        throw RuntimeFault("timed out waiting for the QR approval; re-run login --qr (the QR needs the Steam Guard Mobile Authenticator active)")
+    }
+
+    let cookie = try finalizeSteamLogin(http: deps.http, refreshToken: refreshToken)
+    return LoginOutcome(username: accountName ?? "", cookie: cookie)
+}
+
+// MARK: QR rendering (the login --qr code)
+//
+// Core Image's CIQRCodeGenerator does the encoding; everything here is
+// rendering. The generator's output bitmap is thresholded and collapsed to
+// true modules by run-length analysis, so it does not matter whether the
+// filter emits one pixel per module or several, with or without a baked-in
+// quiet zone.
+
+func qrModuleMatrix(_ text: String, correctionLevel: String = "M") -> [[Bool]]? {
+    guard let data = text.data(using: .utf8), !data.isEmpty else { return nil }
+    let filter = CIFilter(name: "CIQRCodeGenerator")
+    filter?.setValue(data, forKey: "inputMessage")
+    filter?.setValue(correctionLevel, forKey: "inputCorrectionLevel")
+    guard let out = filter?.outputImage else { return nil }
+    // createCGImage at the natural size (no scaling, so no interpolation
+    // artifacts) and read the pixels straight from the data provider: CGImage
+    // bitmap data is top-down, so no context/flip games are needed.
+    let ciContext = CIContext(options: nil)
+    guard let cg = ciContext.createCGImage(out, from: CGRect(origin: .zero, size: out.extent.size)),
+          let provider = cg.dataProvider, let cfdata = provider.data,
+          let ptr = CFDataGetBytePtr(cfdata) else { return nil }
+    let w = cg.width, h = cg.height
+    guard w > 0, h > 0, w <= 1024, h <= 1024 else { return nil }
+    let bpr = cg.bytesPerRow
+    let bpp = cg.bitsPerPixel / 8
+    guard bpp >= 1 else { return nil }
+    var grid = [[Bool]](repeating: [Bool](repeating: false, count: w), count: h)
+    for y in 0..<h {
+        for x in 0..<w {
+            let base = y * bpr + x * bpp
+            let lum: Int
+            if bpp >= 3 { lum = (Int(ptr[base]) + Int(ptr[base + 1]) + Int(ptr[base + 2])) / 3 }
+            else { lum = Int(ptr[base]) }
+            grid[y][x] = lum < 128 // a dark module
+        }
+    }
+    // Collapse to modules: the smallest run of equal pixels in any row is one
+    // module (every run in a QR code is a multiple of the module size).
+    var m = Int.max
+    for row in grid {
+        var cur = row[0], len = 1
+        for c in row.dropFirst() {
+            if c == cur { len += 1 } else { m = min(m, len); cur = c; len = 1 }
+        }
+        m = min(m, len)
+    }
+    if m <= 1 || m == Int.max { return grid } // already at module scale (or degenerate)
+    let cellsY = grid.count / m
+    let cellsX = grid[0].count / m
+    guard cellsY > 0, cellsX > 0 else { return nil }
+    var mod = [[Bool]](repeating: [Bool](repeating: false, count: cellsX), count: cellsY)
+    for r in 0..<cellsY {
+        for c in 0..<cellsX {
+            mod[r][c] = grid[r * m + m / 2][c * m + m / 2]
+        }
+    }
+    return mod
+}
+
+// The terminal QR: half-block rows (the qrencode -t UTF8 trick), one char per
+// module column, two module rows per text row, with a four-module quiet zone.
+func qrASCIIRender(_ text: String, correctionLevel: String = "M", quietZone: Int = 4) -> String? {
+    guard let mod = qrModuleMatrix(text, correctionLevel: correctionLevel),
+          let first = mod.first, !first.isEmpty else { return nil }
+    let width = first.count
+    var padded: [[Bool]] = []
+    let padRow = [Bool](repeating: false, count: width + 2 * quietZone)
+    for _ in 0..<quietZone { padded.append(padRow) }
+    for row in mod {
+        padded.append([Bool](repeating: false, count: quietZone) + row + [Bool](repeating: false, count: quietZone))
+    }
+    for _ in 0..<quietZone { padded.append(padRow) }
+    var out = ""
+    var y = 0
+    while y < padded.count {
+        let top = padded[y]
+        let bottom = y + 1 < padded.count ? padded[y + 1] : [Bool](repeating: false, count: top.count)
+        for x in 0..<top.count {
+            switch (top[x], bottom[x]) {
+            case (true, true): out.append("█")
+            case (true, false): out.append("▀")
+            case (false, true): out.append("▄")
+            case (false, false): out.append(" ")
+            }
+        }
+        out.append("\n")
+        y += 2
+    }
+    return out
+}
+
+// The app card's QR: a crisp nearest-neighbour CGImage drawn straight from the
+// module matrix (the CLI renders the same matrix as ASCII instead).
+func qrCGImage(_ text: String, scale: Int = 8, quietZone: Int = 4, correctionLevel: String = "H") -> CGImage? {
+    guard let mod = qrModuleMatrix(text, correctionLevel: correctionLevel),
+          let first = mod.first, !first.isEmpty else { return nil }
+    let n = mod.count
+    let width = first.count
+    guard scale > 0 else { return nil }
+    let side = (n + 2 * quietZone) * scale
+    guard side <= 8192 else { return nil }
+    var bytes = [UInt8](repeating: 255, count: side * side) // white canvas
+    let cs = CGColorSpaceCreateDeviceGray()
+    guard let ctx = CGContext(data: &bytes, width: side, height: side, bitsPerComponent: 8,
+                              bytesPerRow: side, space: cs, bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+    ctx.setFillColor(gray: 0, alpha: 1)
+    for r in 0..<n {
+        for c in 0..<width where mod[r][c] {
+            let x = (c + quietZone) * scale
+            let yTop = (r + quietZone) * scale       // from the top of the matrix
+            ctx.fill(CGRect(x: x, y: side - yTop - scale, width: scale, height: scale))
+        }
+    }
+    return ctx.makeImage()
 }
 
 // MARK: username prefill (the Steam client's local loginusers.vdf)
