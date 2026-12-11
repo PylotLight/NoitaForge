@@ -225,7 +225,13 @@ static int gated_mode(const char *bankdir, const char *dll) {
         "BUS\tevent:/nf/snapowner\tbus:/ui\n"
         "CLIP\tevent:/nf/snapowner\t0\t28540\tui.bank\t0\t19\t-\t-\t1\t0\t"
         "00000000000000000000000000000000\t0\t0\n"
-        "SHEETSNP\tevent:/nf/snapowner\t1\t55555555,66666666,0.5,1.0\t-\tsnapshot:/nf/dimsnap\n";
+        "SHEETSNP\tevent:/nf/snapowner\t1\t55555555,66666666,0.5,1.0\t-\tsnapshot:/nf/dimsnap\n"
+        "EVENT\tnf.bank\tevent:/nf/scatter\t0\t0\t0\t0\t2147483647\t2\t0\n"
+        "SCATDEF\tevent:/nf/scatter\t1\t0.05\t0.05\t2\t100\t0\t4800000\n"
+        "CLIP\tevent:/nf/scatter\t0\t0\tui.bank\t0\t19\t-\t-\t1\t0\t"
+        "00000000000000000000000000000000\t-1\t0\n"
+        "CLIP\tevent:/nf/scatter\t0\t0\tui.bank\t0\t19\t-\t-\t1\t0\t"
+        "00000000000000000000000000000000\t-1\t0\n";
     char tmpl[] = "/tmp/nativetest-gated-XXXXXX";
     int fd = mkstemp(tmpl);
     CHECK(fd >= 0, "gated: mkstemp %s", tmpl);
@@ -449,6 +455,28 @@ static int gated_mode(const char *bankdir, const char *dll) {
         }
         CHECK(base > 0.005 && dim < base * 0.01,
               "snapowner sheet-snapshot send base_rms=%g dim_rms=%g (want dim << base)", base, dim);
+    }
+
+    /* Pass 11 scatterer: first child spawns at Start; further
+     * spawns follow the 50 ms DSP interval (oracle air_whoosh
+     * gaps of 5-7 Updates at the 52-74 ms SPIB pair). */
+    rc = API->Studio_System_GetEvent(SYS, "event:/nf/scatter", &d);
+    CHECK(rc == FM_OK && d, "scatter: get rc=%d", rc);
+    if (d) {
+        FMOD_STUDIO_EVENTINSTANCE *inst = NULL;
+        API->Studio_EventDescription_CreateInstance(d, &inst);
+        cb_reset(inst);
+        API->Studio_EventInstance_SetCallback(inst, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(inst);
+        CHECK(CB_PLAYED_F == 1 && fmod_native_active_voices() == 1,
+              "scatter immediate spawn played=%d voices=%d (want 1/1)", CB_PLAYED_F, fmod_native_active_voices());
+        for (int k = 0; k < 8; k++) {
+            usleep(40000);
+            API->Studio_System_Update(SYS);
+        }
+        API->Studio_System_Update(SYS);
+        CHECK(CB_PLAYED_F >= 4, "scatter interval spawns played=%d (want >=4)", CB_PLAYED_F);
+        API->Studio_EventInstance_Release(inst);
     }
 
     unlink(tmpl);
@@ -943,6 +971,32 @@ int main(int argc, char **argv) {
         CHECK(xrms > 0.005 && CB_PLAYED_F >= 1 && CB_STARTFAILED_F == 0,
               "explosion sheet voices rms=%g played=%d failed=%d", xrms, CB_PLAYED_F, CB_STARTFAILED_F);
         API->Studio_EventInstance_Release(xi);
+    }
+
+    /* Pass 11 scatterer churn on real banks: air_whoosh's SPIB
+     * interval (52-74 ms) spawns ~16 children/s in stock (live
+     * trace: 1326 PLAYED / 83 s from one instance). Native spawns
+     * on the same timer; expect a comparable PLAYED count over
+     * ~240 paced Updates (plus the 4 timeline WAIT clips). */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *aw = NULL;
+        rc = 0;
+        aw = get_event("event:/player/air_whoosh", &rc);
+        CHECK(rc == 0 && aw, "air_whoosh rc=%d", rc);
+        if (aw) {
+            FMOD_STUDIO_EVENTINSTANCE *awi = NULL;
+            API->Studio_EventDescription_CreateInstance(aw, &awi);
+            cb_reset(awi);
+            API->Studio_EventInstance_SetCallback(awi, test_cb, 0xffffffffu);
+            API->Studio_EventInstance_Start(awi);
+            for (int u = 0; u < 240; u++) {
+                API->Studio_System_Update(SYS);
+                usleep(3000);
+            }
+            printf("air_whoosh scatter played=%d\n", CB_PLAYED_F);
+            CHECK(CB_PLAYED_F >= 8, "air_whoosh scatter spawns played=%d (want >=8)", CB_PLAYED_F);
+            API->Studio_EventInstance_Release(awi);
+        }
     }
 
     /* Pass 8: marker-named parameter at max before Start sets the initial

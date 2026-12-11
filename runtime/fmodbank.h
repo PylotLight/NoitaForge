@@ -40,6 +40,7 @@ typedef struct {
     int strguids, befbs;
     int gbusnests; /* pass 8: GBUS own -> nested MBUS guid */
     int sheet_clips, sheetsnaps, sheet_unresolved; /* pass 11 PMLB layers */
+    int scatters; /* pass 11 SPIB scatterers */
 } NfTableStats;
 
 /*

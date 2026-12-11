@@ -41,6 +41,15 @@ from game banks). One line per record, tab-separated fields:
       (pass 11: parameter-sheet layer targeting a snapshot; the
       snapshot's sends/lowpass/DSP register on the owner instance
       while the condition holds on its finalvalues.)
+  SCATDEF\teventpath\tidx\tminint\tmaxint\tmaxconc\tprob\tpos\tlen
+      (pass 11: SPIB scatterer on this event's timeline; its child
+      candidate CLIP lines carry layer=-idx. The runtime spawns a
+      weighted-random child every uniform[minint,maxint] seconds
+      (each expiry gated by prob percent, SPIB gate5e) while the
+      parent timeline position is inside [pos,pos+len). maxconc is
+      SPIB u_a, carried but not enforced in v1 - oracle timing
+      shows air_whoosh running ~5 concurrent children at u_a=2,
+      so u_a is not a hard concurrency cap.)
   BUS\teventpath\tbuspath
       named bus for the event: EVTB slot-3 (IBSB) nested GUID resolved
       through the strings bank (bus:/game_sfx, bus:/music, bus:/Ui,
@@ -114,6 +123,7 @@ class ClipResolver:
         self.r = r
         self.wait_wg = {}    # ig -> (bank, waveform guid)
         self.playlist = {}   # ig -> [(wait ig, weight)]
+        self.spib = {}       # scatterer ig -> SPIB fields (pass 11)
         self.evit = {}       # ig -> (target guid, [(key, param guid, value)])
         self.wav_loc = {}    # waveform guid -> (bank, fsb, sample idx)
         import fsb5lib
@@ -142,6 +152,9 @@ class ClipResolver:
                         continue
                     pl = chunks.parse_plst(ch[b'PLST'][0])
                     self.playlist.setdefault(head[0][:16], list(pl['items']))
+                    if head is ch.get(b'SPIB') and b'SPIB' in ch:
+                        sp = chunks.parse_spib(ch[b'SPIB'][0])
+                        self.spib.setdefault(sp['own_guid'], sp)
             for ch in resolver._lists(data, bank, 'LISTEVIS', b'EVIT'):
                 ev = chunks.parse_evib(ch[b'EVIB'][0])
                 self.evit.setdefault(ev['own_guid'],
@@ -459,6 +472,7 @@ def main(argv):
     cr = ClipResolver(banks, r)
 
     group_counter = [0]
+    scat_counter = [0]  # per-top-event scatterer index (reset in main loop)
 
     def emit_clips(top_path, info, lines, stats, offset=0, seeded=None,
                    outer_conds=(), seen=frozenset(), depth=0,
@@ -466,6 +480,28 @@ def main(argv):
         for clip in info['clips']:
             ig = clip['guid']
             pos = offset + clip['position']
+            if ig in cr.spib and depth == 0 and offset == 0 and not sheet_layer:
+                # Pass 11 scatterer: runtime spawns children on its
+                # interval timer (SCATDEF), not at Start. Candidates
+                # are the scatterer's playlist samples at layer=-idx.
+                sp = cr.spib[ig]
+                scat_counter[0] += 1
+                sidx = scat_counter[0]
+                lines.append('SCATDEF\t%s\t%d\t%r\t%r\t%d\t%r\t%d\t%d' % (
+                    top_path, sidx, sp['pair_a'], sp['pair_b'], sp['u_a'],
+                    sp['gate5e'], clip['position'], clip['length']))
+                stats['scatters'] += 1
+                sres = cr.resolve_all(ig)
+                if sres is None or sres[0] != 'samples':
+                    stats['clip_unresolved'] += 1
+                    continue
+                for bn2, fsb_i, samp_i, wt in sres[1]:
+                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%r\t%d\t%s\t%d\t%d' % (
+                        top_path, 0, 0, bn2, fsb_i, samp_i, wt, 0, ig.hex(),
+                        -sidx, 0))
+                    stats['clips'] += 1
+                    stats['sheet_clips'] += 1
+                continue
             cond = cr.inst_cond(ig)
             res = cr.resolve_all(ig)
             if res is None:
@@ -692,6 +728,7 @@ def main(argv):
                     lines.append('MARKER\t%s\t%d\t%s' % (
                         path, pos, name.decode('utf-8', 'replace')))
                     stats['markers'] += 1
+        scat_counter[0] = 0
         emit_clips(path, info, lines, stats)
         emit_sheet_walk(path, info, lines, stats)
         for name, val in info['evtb']['user_props_f']:

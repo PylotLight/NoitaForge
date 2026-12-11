@@ -340,6 +340,13 @@ typedef struct {
 } SnabRec;
 typedef struct { float x, y; } MapKnot;
 typedef struct { Guid guid; MapKnot *knots; int nknots, capknots; } MapRec;
+/* Pass 11 scatterer definition (SPIB body fields). */
+typedef struct {
+    Guid own;
+    uint32_t u_a;
+    float pair_a, pair_b, gate5e;
+    uint32_t gate39;
+} SpibRec;
 
 struct NfBankDb {
     StrEnt *strings; int nstrings, capstrings;
@@ -363,6 +370,7 @@ struct NfBankDb {
     SefbRec *sefb; int nsefb, capsefb;
     SnabRec *snab; int nsnab, capsnab;
     MapRec *map; int nmap, capmap;
+    SpibRec *spib; int nspib, capspib;
     int paramid_checked, paramid_ok;
 };
 
@@ -978,13 +986,20 @@ static int parse_map(Cur *c, MapRec *r) {
     return cur_done(c);
 }
 
-static int parse_spib(Cur *c) {
-    Guid g; cur_guid(c, g);
-    (void)cur_u32(c); (void)cur_u32(c);
-    (void)cur_f32(c); (void)cur_f32(c);
-    (void)cur_u32(c); (void)cur_f32(c);
+static int parse_spib(Cur *c, SpibRec *r) {
+    memset(r, 0, sizeof *r);
+    cur_guid(c, r->own);
+    r->u_a = cur_u32(c); (void)cur_u32(c);
+    r->pair_a = cur_f32(c); r->pair_b = cur_f32(c);
+    r->gate39 = cur_u32(c); r->gate5e = cur_f32(c);
     (void)cur_u32(c); (void)cur_u32(c);
     return cur_done(c);
+}
+
+static SpibRec *find_spib(NfBankDb *db, const Guid g) {
+    for (int i = 0; i < db->nspib; i++)
+        if (!memcmp(db->spib[i].own, g, 16)) return &db->spib[i];
+    return NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1235,8 +1250,15 @@ static int item_playlist(PCtx *pc, size_t off, uint32_t sz, int is_spit) {
         const ChEnt *sb = ch_find(&l, "SPIB");
         if (sb) {
             Cur c = chunk_cur(pc->m, sb->off, sb->sz);
-            if (parse_spib(&c)) note_err(pc, &pc->counts->spib);
-            else note_ok(pc, &pc->counts->spib);
+            SpibRec rec;
+            if (parse_spib(&c, &rec)) note_err(pc, &pc->counts->spib);
+            else {
+                note_ok(pc, &pc->counts->spib);
+                if (!find_spib(pc->db, rec.own)) {
+                    GROW(pc->db->spib, pc->db->nspib, pc->db->capspib);
+                    pc->db->spib[pc->db->nspib++] = rec;
+                }
+            }
         } else note_err(pc, &pc->counts->spib);
     } else {
         handle_inst_item(pc, &l, own, &pc->counts->inst_muit);
@@ -1813,6 +1835,7 @@ void nf_banks_free(NfBankDb *db) {
     free(db->snab);
     for (int i = 0; i < db->nmap; i++) free(db->map[i].knots);
     free(db->map);
+    free(db->spib);
     free(db);
 }
 
@@ -1830,6 +1853,7 @@ typedef struct {
     FILE *out;
     NfTableStats *stats;
     int next_group;
+    int scat_idx; /* pass 11: per-event scatterer counter */
 } EmitCtx;
 
 static void guid_hex(const Guid g, char hex[33]) {
@@ -1967,6 +1991,44 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
         for (int ci = 0; ci < ns[ai]; ci++) {
             const TlClip *clip = &arrs[ai][ci];
             long pos = offset + (long)clip->pos;
+            /* Pass 11 scatterer (mirror of gen_native_table.py). */
+            if (depth == 0 && offset == 0 && !sheet_layer) {
+                SpibRec *sp = find_spib(db, clip->guid);
+                if (sp) {
+                    int sidx = ++ec->scat_idx;
+                    char pa[64], pb[64], pg[64];
+                    fmt_f(pa, sizeof pa, sp->pair_a);
+                    fmt_f(pb, sizeof pb, sp->pair_b);
+                    fmt_f(pg, sizeof pg, sp->gate5e);
+                    fprintf(ec->out, "SCATDEF\t%s\t%d\t%s\t%s\t%u\t%s\t%u\t%u\n",
+                            top_path, sidx, pa, pb, sp->u_a, pg,
+                            clip->pos, clip->len);
+                    ec->stats->scatters++;
+                    Guid tgt2;
+                    memset(tgt2, 0, 16);
+                    const EvitRec *ev2 = NULL;
+                    Cand *sc = NULL;
+                    int nsc = 0, capsc = 0, fpl = 0;
+                    int sres = collect_rec(db, clip->guid, 0, 1.0f, &sc, &nsc, &capsc,
+                                           &fpl, tgt2, &ev2);
+                    if (sres != 1) {
+                        ec->stats->clip_unresolved++;
+                    } else {
+                        for (int k2 = 0; k2 < nsc; k2++) {
+                            char wb[64], ighex[33];
+                            fmt_f(wb, sizeof wb, sc[k2].w);
+                            guid_hex(clip->guid, ighex);
+                            fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%s\t%d\t%s\t%d\t%d\n",
+                                    top_path, 0, 0, sc[k2].bank, sc[k2].fsb,
+                                    sc[k2].sample, wb, 0, ighex, -sidx, 0);
+                            ec->stats->clips++;
+                            ec->stats->sheet_clips++;
+                        }
+                    }
+                    free(sc);
+                    continue;
+                }
+            }
             InstCond *ic = inst_cond_of(db, clip->guid);
             Guid target;
             memset(target, 0, 16);
@@ -2464,7 +2526,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
     memset(stats, 0, sizeof *stats);
     stats->paramid_checked = db->paramid_checked;
     stats->paramid_ok = db->paramid_ok;
-    EmitCtx ec = {db, out, stats, 0};
+    EmitCtx ec = {db, out, stats, 0, 0};
     fprintf(out, "# noitaforge native resolver table (generated, do not commit)\n");
     /* stable order: sort pointers by (path, original index) */
     StrEnt **order = malloc(sizeof *order * (db->nstrings ? db->nstrings : 1));
@@ -2565,6 +2627,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
                 stats->markers++;
             }
             Guid seen[1] = {{0}};
+            ec.scat_idx = 0;
             emit_clips(&ec, path, tl, 0, NULL, 0, NULL, 0, seen, 0, 0, 0, 0);
         }
         {   /* pass 11: PMLB parameter-sheet layers */

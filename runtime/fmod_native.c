@@ -120,6 +120,19 @@ typedef struct Seg { int upper, lower; long pos; double tempo; } Seg;
 typedef struct Marker { long pos; char *name; } Marker;
 typedef struct UserProp { char *name; int type; float f; char *s; } UserProp;
 
+/* Pass 11 SPIB scatterer (SCATDEF): spawns a weighted-random child
+ * clip (layer == -idx) every uniform[minint,maxint] seconds while
+ * the parent position is inside [pos, pos+len); each expiry is
+ * gated by prob percent (SPIB gate5e). maxconc (SPIB u_a) is
+ * carried but unenforced (oracle timing contradicts a hard cap:
+ * air_whoosh runs ~5 concurrent children at u_a=2). */
+typedef struct {
+    int idx;
+    float minint, maxint, prob;
+    int maxconc;
+    long pos, len;
+} ScatterDef;
+
 /* Pass 11 PMLB sheet-snapshot layer (SHEETSNP): active while ALL
  * present conds hold on the owner instance's finalvalues. */
 typedef struct {
@@ -135,6 +148,8 @@ typedef struct EventRec {
     float min_dist, max_dist;
     SheetSnapDef *sheet_snaps; /* pass 11 */
     int nsheet_snaps, capsheet_snaps;
+    ScatterDef *scats; /* pass 11 */
+    int nscats, capscats;
     int ntimeline;    /* pass 11: layer==0 clip count (post-parse) */
     int nsheet_total; /* pass 11: layer clips + sheet_snaps */
     /* EVTB start gating (oracle-pinned, pass 10): max_instances (u50)
@@ -429,6 +444,7 @@ typedef struct Obj {
     unsigned char *sheet_on;  /* pass 11: per-clip sheet-active flags */
     void *sheet_snap_st;      /* pass 11: SheetSnapState[] parallel to
                                  rec->sheet_snaps */
+    void *scat_st;            /* pass 11: ScatterState[] parallel to rec->scats */
     int releasing;            /* stop-with-fadeout in progress */
     long start_seq;           /* Start order stamp (steal-oldest victim) */
     int sf_fired;             /* START_FAILED fired for the current Start */
@@ -443,6 +459,8 @@ typedef struct {
     Obj *hidden;
     AhdsrState *states; /* parallel to hidden->rec->snap_ahdsr */
 } SheetSnapState;
+
+typedef struct { double next_spawn; } ScatterState;
 
 static os_unfair_lock LOCK = OS_UNFAIR_LOCK_INIT;
 static Obj *NAMED[256];
@@ -677,6 +695,20 @@ static void table_parse_stream(FILE *f) {
                 if (sscanf(cs, "%x,%x,%f,%f", &i1, &i2, &lo, &hi) == 4)
                     sd->cond[k].id1 = i1, sd->cond[k].id2 = i2, sd->cond[k].lo = lo, sd->cond[k].hi = hi, sd->cond[k].present = 1;
             }
+        } else if (!strcmp(fld[0], "SCATDEF") && nf >= 9) {
+            /* Pass 11: SCATDEF eventpath idx minint maxint maxconc prob pos len */
+            EventRec *r = rec_find(fld[1]);
+            if (!r) continue;
+            GROW(r->scats, r->nscats, r->capscats);
+            ScatterDef *sd = &r->scats[r->nscats++];
+            memset(sd, 0, sizeof *sd);
+            sd->idx = atoi(fld[2]);
+            sd->minint = strtof(fld[3], NULL);
+            sd->maxint = strtof(fld[4], NULL);
+            sd->maxconc = atoi(fld[5]);
+            sd->prob = strtof(fld[6], NULL);
+            sd->pos = atol(fld[7]);
+            sd->len = atol(fld[8]);
         } else if (!strcmp(fld[0], "NESTEDCLIP") && nf >= 6) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -1038,7 +1070,8 @@ static void mod_resolve(void) {
         int tl = 0, sh = r->nsheet_snaps;
         for (int ci = 0; ci < r->nclips; ci++)
             if (r->clips[ci].layer > 0) sh++;
-            else tl++;
+            else if (r->clips[ci].layer == 0) tl++;
+            /* layer<0: scatterer candidates, counted separately */
         r->ntimeline = tl;
         r->nsheet_total = sh;
     }
@@ -1843,7 +1876,7 @@ static float sheet_prng_float(void) {
 /* Mark one chosen clip index per playlist group in chosen[]. */
 static void playlist_pick(EventRec *r, char *chosen) {
     for (int i = 0; i < r->nclips; i++) {
-        if (r->clips[i].layer > 0) continue; /* pass 11: sheet picks isolated */
+        if (r->clips[i].layer != 0) continue; /* pass 11: sheet/scatter picks isolated */
         if (r->clips[i].group <= 0 || chosen[i] == 2) continue;
         int g = r->clips[i].group;
         double total = 0;
@@ -2082,7 +2115,7 @@ static int voices_start(Obj *inst) {
     pthread_mutex_unlock(&VOICE_LOCK);
     int voiced = 0;
     for (int i = 0; i < r->nclips; i++) {
-        if (r->clips[i].layer > 0) continue; /* pass 11: sheet-managed */
+        if (r->clips[i].layer != 0) continue; /* pass 11: sheet/scatter-managed */
         if (chosen[i] != 1) continue;
         Clip *c = &r->clips[i];
         int pass = 1;
@@ -2312,6 +2345,56 @@ static void sheet_update(Obj *inst, int from_update) {
             snap_unregister(inst);
             fire(inst, FM_EVENT_CALLBACK_STOPPED, NULL);
         }
+    }
+}
+
+/* Pass 11 scatterer spawning (oracle-pinned timing, pass 11):
+ * first child spawns at Start; subsequent spawns every
+ * uniform[minint,maxint] DSP seconds, each expiry gated by prob
+ * percent. This is the air_whoosh churn mechanism (interval
+ * 0.052-0.074 s ~ 16 spawns/s) and the menu/main + ambience
+ * one-shot layers. Picks use the isolated sheet PRNG stream. */
+static void scatter_update(Obj *inst, int initial) {
+    EventRec *r = inst->rec;
+    if (!r || !inst->playing || !r->nscats || !inst->scat_st) return;
+    ScatterState *sts = (ScatterState *)inst->scat_st;
+    pthread_mutex_lock(&VOICE_LOCK);
+    long mf = MIX_FRAMES;
+    pthread_mutex_unlock(&VOICE_LOCK);
+    long spos = (long)inst->pos;
+    for (int si = 0; si < r->nscats; si++) {
+        ScatterDef *sd = &r->scats[si];
+        if (inst->pos < (double)sd->pos || inst->pos >= (double)(sd->pos + sd->len)) {
+            sts[si].next_spawn = DSP_SEC; /* ready when window re-enters */
+            continue;
+        }
+        if (!initial && DSP_SEC < sts[si].next_spawn) continue;
+        if (!initial && sd->prob < 100.0f && sheet_prng_float() * 100.0f >= sd->prob) {
+            /* probability gate closed this expiry */
+        } else {
+            double total = 0;
+            for (int j = 0; j < r->nclips; j++) {
+                Clip *c = &r->clips[j];
+                if (c->layer == -sd->idx && c->weight > 0) total += c->weight;
+            }
+            int pick = -1;
+            if (total > 0) {
+                double want = sheet_prng_float() * total;
+                for (int j = 0; j < r->nclips; j++) {
+                    Clip *c = &r->clips[j];
+                    if (c->layer != -sd->idx || c->weight <= 0) continue;
+                    if (want < c->weight) { pick = j; break; }
+                    want -= c->weight;
+                }
+            }
+            if (pick < 0)
+                for (int j = 0; j < r->nclips; j++)
+                    if (r->clips[j].layer == -sd->idx) { pick = j; break; }
+            if (pick >= 0)
+                voice_spawn_clip(inst, pick, spos, mf - spos);
+        }
+        double span = sd->maxint > sd->minint ? (double)(sd->maxint - sd->minint) : 0.0;
+        sts[si].next_spawn = DSP_SEC + (double)sd->minint + span * sheet_prng_float();
     }
 }
 
@@ -2951,6 +3034,7 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
         fire_sound_played_crossed(inst);
         fire_sound_stopped_ended(inst);
         sheet_update(inst, 1); /* pass 11 sheet transitions + auto-stop */
+        scatter_update(inst, 0); /* pass 11 scatterer spawns */
         EventRec *r = inst->rec;
         if (r && inst->playing && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0) {
             voices_fire_stopped_pending(inst);
@@ -3206,6 +3290,7 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
     sheet_detach_all(o);
     free(o->sheet_on);
     free(o->sheet_snap_st);
+    free(o->scat_st);
     snap_unregister(o);
     /* Pass 10: a START_FAILED instance released before its first
      * Update still owes the guest its CREATED (stock sequence for a
@@ -3536,7 +3621,7 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
             int mi = 0;
             for (int k = 0; k < r->nclips; k++) {
                 ClipModb1Def *mds = (ClipModb1Def *)r->clips[k].mdr1;
-                for (int j = 0; j < r->clips[k].nmdr1; j++) o->modb1_out[mi++] = modb1_draw(&mds[j], r->clips[k].layer > 0);
+                for (int j = 0; j < r->clips[k].nmdr1; j++) o->modb1_out[mi++] = modb1_draw(&mds[j], r->clips[k].layer != 0);
             }
         }
     }
@@ -3549,6 +3634,12 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
         o->sheet_on = calloc(r->nclips > 0 ? (size_t)r->nclips : 1, 1);
         o->sheet_snap_st = r->nsheet_snaps > 0
             ? calloc((size_t)r->nsheet_snaps, sizeof(SheetSnapState)) : NULL;
+    }
+    if (r && r->nscats) {
+        free(o->scat_st);
+        o->scat_st = calloc((size_t)r->nscats, sizeof(ScatterState));
+        ScatterState *sts = (ScatterState *)o->scat_st;
+        for (int i = 0; i < r->nscats; i++) sts[i].next_spawn = DSP_SEC;
     }
     snap_register(o);
     out_ensure();
@@ -3565,6 +3656,7 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
      * the finals values spawn now; later transitions run in Update).
      * After the marker shift so sheet windows stay aligned. */
     sheet_update(o, 0);
+    scatter_update(o, 1);
     /* START_FAILED (pass 9a): stock FMOD fires it when a Start has
      * instruments to voice but none could sound - all conditions failing
      * at the current parameter values - and it REPLACES STARTING/
