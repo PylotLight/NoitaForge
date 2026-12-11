@@ -16,7 +16,12 @@
 
 enum { FILE_SIZE = 32, F_FLAG = 12, F_FILE = 16, NIOB = 20, MAX_FILES = 1024 };
 enum { IOREAD = 0x1, IOWRT = 0x2, IORW = 0x80 };
-static struct { FILE *f; int binary; } FILES[MAX_FILES];
+// NOITAFORGE_FGETC: optional 64 KiB read buffer per file for the byte-wise
+// fgetc path (the game reads .wak contents through fgetc). buf[0..len) holds
+// host bytes [off, off+len); pos is the next unread index. Any host-side
+// operation on the FILE syncs first (seek back over unread bytes, drop buf).
+typedef struct { FILE *f; int binary; char *buf; size_t len, pos; long long off; } FileEnt;
+static FileEnt FILES[MAX_FILES];
 static uint32_t IOB;  // guest _iob[NIOB]
 static pthread_mutex_t FILES_LOCK = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t IOB_ONCE = PTHREAD_ONCE_INIT;
@@ -42,6 +47,51 @@ static FILE *hf(uint32_t gf) {  // host FILE of a guest FILE
     return FILES[i].f;
 }
 
+static int fgetc_buf_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NOITAFORGE_FGETC");
+        on = e && *e && strcmp(e, "0") ? 1 : 0;
+    }
+    return on;
+}
+
+static int file_idx(uint32_t gf) {
+    uint32_t i = gf ? rd32(gf + F_FILE) : MAX_FILES;
+    if (i >= MAX_FILES || !FILES[i].f) { fprintf(stderr, "guest FILE %#x is not open\n", gf); exit(6); }
+    return (int)i;
+}
+
+static void file_sync(int i) {  // seek the host FILE back to the logical position, drop buffered bytes
+    FileEnt *e = &FILES[i];
+    if (e->buf && e->pos < e->len) fseeko(e->f, (off_t)(e->off + (long long)e->pos), SEEK_SET);
+    if (e->buf) e->off += (long long)e->pos;
+    e->len = e->pos = 0;
+}
+
+static int file_getc(int i) {
+    if (!fgetc_buf_on() || i < 3) return fgetc(FILES[i].f);
+    FileEnt *e = &FILES[i];
+    if (e->pos >= e->len) {
+        if (!e->buf && !(e->buf = malloc(65536))) return fgetc(e->f);
+        e->off = (long long)ftello(e->f);
+        if (e->off < 0) return fgetc(e->f);  // non-seekable: stay on the host path
+        e->len = fread(e->buf, 1, 65536, e->f);
+        e->pos = 0;
+        if (!e->len) return EOF;
+    }
+    return (uint8_t)e->buf[e->pos++];
+}
+
+static int file_ungetc(int i, int ch) {
+    if (fgetc_buf_on() && i >= 3) {
+        FileEnt *e = &FILES[i];
+        if (e->buf && e->pos > 0 && (uint8_t)e->buf[e->pos - 1] == (uint8_t)ch) { e->pos--; return ch; }
+    }
+    file_sync(i);
+    return ungetc(ch, FILES[i].f);
+}
+
 static uint32_t crt_fopen(CPU *c, const char *win, const char *mode) {
     pthread_once(&IOB_ONCE, iob_init);
     char path[4096], hmode[8];
@@ -57,7 +107,8 @@ static uint32_t crt_fopen(CPU *c, const char *win, const char *mode) {
     pthread_mutex_lock(&FILES_LOCK);
     int i = 3;
     while (i < MAX_FILES && FILES[i].f) i++;
-    if (i < MAX_FILES) FILES[i].f = f, FILES[i].binary = binary;
+    if (i < MAX_FILES) FILES[i].f = f, FILES[i].binary = binary, free(FILES[i].buf), FILES[i].buf = NULL,
+                       FILES[i].len = FILES[i].pos = 0, FILES[i].off = 0;
     pthread_mutex_unlock(&FILES_LOCK);
     if (i == MAX_FILES) { fclose(f); crt_set_errno(c, EMFILE); return 0; }
     uint32_t gf = heap_calloc(1, FILE_SIZE);
@@ -76,6 +127,7 @@ HOST_CDECL(msvcr120, _wfsopen) {
 
 HOST_CDECL(msvcr120, fclose) {
     uint32_t gf = ARG(0), i = rd32(gf + F_FILE);
+    if (i < MAX_FILES && FILES[i].f) free(FILES[i].buf), FILES[i].buf = NULL, FILES[i].len = FILES[i].pos = 0;
     int r = fclose(hf(gf));
     if (i >= 3) {
         pthread_mutex_lock(&FILES_LOCK);
@@ -85,52 +137,63 @@ HOST_CDECL(msvcr120, fclose) {
     }
     ret_i32(c, r ? 0xffffffffu : 0);
 }
-HOST_CDECL(msvcr120, fflush) { ret_i32(c, fflush(ARG(0) ? hf(ARG(0)) : NULL) ? 0xffffffffu : 0); }
-HOST_CDECL(msvcr120, fwrite) { ret_i32(c, fwrite(ARG_PTR(0), ARG(1), ARG(2), hf(ARG(3)))); }
-HOST_CDECL(msvcr120, fputs) { ret_i32(c, fputs(ARG_STR(0), hf(ARG(1))) < 0 ? 0xffffffffu : 0); }
-HOST_CDECL(msvcr120, fputc) { ret_i32(c, (uint32_t)fputc((int)ARG(0), hf(ARG(1)))); }
-HOST_CDECL(msvcr120, fgetc) { ret_i32(c, (uint32_t)fgetc(hf(ARG(0)))); }
-HOST_CDECL(msvcr120, ungetc) { ret_i32(c, (uint32_t)ungetc((int)ARG(0), hf(ARG(1)))); }
-HOST_CDECL(msvcr120, fseek) { ret_i32(c, fseeko(hf(ARG(0)), (int32_t)ARG(1), (int)ARG(2)) ? 0xffffffffu : 0); }
+HOST_CDECL(msvcr120, fflush) {
+    if (ARG(0)) file_sync(file_idx(ARG(0)));
+    else for (int i = 3; i < MAX_FILES; i++) if (FILES[i].f) file_sync(i);
+    ret_i32(c, fflush(ARG(0) ? hf(ARG(0)) : NULL) ? 0xffffffffu : 0);
+}
+HOST_CDECL(msvcr120, fwrite) { int i = file_idx(ARG(3)); file_sync(i); ret_i32(c, fwrite(ARG_PTR(0), ARG(1), ARG(2), FILES[i].f)); }
+HOST_CDECL(msvcr120, fputs) { int i = file_idx(ARG(1)); file_sync(i); ret_i32(c, fputs(ARG_STR(0), FILES[i].f) < 0 ? 0xffffffffu : 0); }
+HOST_CDECL(msvcr120, fputc) { int i = file_idx(ARG(1)); file_sync(i); ret_i32(c, (uint32_t)fputc((int)ARG(0), FILES[i].f)); }
+HOST_CDECL(msvcr120, fgetc) { ret_i32(c, (uint32_t)file_getc(file_idx(ARG(0)))); }
+HOST_CDECL(msvcr120, ungetc) { ret_i32(c, (uint32_t)file_ungetc(file_idx(ARG(1)), (int)ARG(0))); }
+HOST_CDECL(msvcr120, fseek) { int i = file_idx(ARG(0)); file_sync(i); ret_i32(c, fseeko(FILES[i].f, (int32_t)ARG(1), (int)ARG(2)) ? 0xffffffffu : 0); }
 HOST_CDECL(msvcr120, _fseeki64) {  // (FILE *, __int64 offset, origin)
-    ret_i32(c, fseeko(hf(ARG(0)), (int64_t)ARG_I64(1), (int)ARG(3)) ? 0xffffffffu : 0);
+    int i = file_idx(ARG(0)); file_sync(i);
+    ret_i32(c, fseeko(FILES[i].f, (int64_t)ARG_I64(1), (int)ARG(3)) ? 0xffffffffu : 0);
 }
 HOST_CDECL(msvcr120, fgetpos) {  // fpos_t is a 64-bit offset
-    off_t p = ftello(hf(ARG(0)));
+    int i = file_idx(ARG(0)); file_sync(i);
+    off_t p = ftello(FILES[i].f);
     if (p < 0) return ret_i32(c, 0xffffffffu);
     wr64(ARG(1), (uint64_t)p);
     ret_i32(c, 0);
 }
-HOST_CDECL(msvcr120, fsetpos) { ret_i32(c, fseeko(hf(ARG(0)), (off_t)rd64(ARG(1)), SEEK_SET) ? 0xffffffffu : 0); }
+HOST_CDECL(msvcr120, fsetpos) { int i = file_idx(ARG(0)); file_sync(i); ret_i32(c, fseeko(FILES[i].f, (off_t)rd64(ARG(1)), SEEK_SET) ? 0xffffffffu : 0); }
 HOST_CDECL(msvcr120, setvbuf) {  // (FILE *, buf, mode, size): the guest buffer is not used
     int mode = ARG(2) == 4 ? _IONBF : ARG(2) == 0x40 ? _IOLBF : _IOFBF;
-    ret_i32(c, setvbuf(hf(ARG(0)), NULL, mode, ARG(3)) ? 0xffffffffu : 0);
+    int i = file_idx(ARG(0)); file_sync(i);
+    ret_i32(c, setvbuf(FILES[i].f, NULL, mode, ARG(3)) ? 0xffffffffu : 0);
 }
 HOST_CDECL(msvcr120, _lock_file) { flockfile(hf(ARG(0))); }
 HOST_CDECL(msvcr120, _unlock_file) { funlockfile(hf(ARG(0))); }
 
 HOST_CDECL(msvcr120, fgetwc) {
     uint32_t gf = ARG(0);
-    FILE *f = hf(gf);
-    int lo = fgetc(f);
+    int i = file_idx(gf);
+    (void)hf(gf);
+    int lo = file_getc(i);
     if (lo == EOF) return ret_i32(c, 0xffff);
-    if (!FILES[rd32(gf + F_FILE)].binary) return ret_i32(c, (uint32_t)lo);
-    int hi = fgetc(f);
+    if (!FILES[i].binary) return ret_i32(c, (uint32_t)lo);
+    int hi = file_getc(i);
     ret_i32(c, hi == EOF ? 0xffff : (uint32_t)(lo | hi << 8));
 }
 HOST_CDECL(msvcr120, fputwc) {
     uint32_t gf = ARG(1), ch = ARG(0) & 0xffff;
-    FILE *f = hf(gf);
-    int ok = FILES[rd32(gf + F_FILE)].binary ? fputc(ch & 0xff, f) != EOF && fputc(ch >> 8, f) != EOF
-                                              : ch < 0x100 && fputc((int)ch, f) != EOF;
+    int i = file_idx(gf);
+    file_sync(i);
+    FILE *f = FILES[i].f;
+    int ok = FILES[i].binary ? fputc(ch & 0xff, f) != EOF && fputc(ch >> 8, f) != EOF
+                             : ch < 0x100 && fputc((int)ch, f) != EOF;
     ret_i32(c, ok ? ch : 0xffff);
 }
 HOST_CDECL(msvcr120, ungetwc) {
     uint32_t gf = ARG(1), ch = ARG(0) & 0xffff;
-    FILE *f = hf(gf);
+    int i = file_idx(gf);
+    (void)hf(gf);
     if (ch == 0xffff) return ret_i32(c, 0xffff);
-    int ok = FILES[rd32(gf + F_FILE)].binary ? ungetc(ch >> 8, f) != EOF && ungetc(ch & 0xff, f) != EOF
-                                              : ch < 0x100 && ungetc((int)ch, f) != EOF;
+    int ok = FILES[i].binary ? file_ungetc(i, ch >> 8) != EOF && file_ungetc(i, ch & 0xff) != EOF
+                             : ch < 0x100 && file_ungetc(i, (int)ch) != EOF;
     ret_i32(c, ok ? ch : 0xffff);
 }
 
@@ -271,7 +334,7 @@ static uint32_t fprintf_host(FILE *f, const char *fmt, uint32_t va) {
     return w == n ? (uint32_t)n : 0xffffffffu;
 }
 HOST_CDECL(msvcr120, printf) { ret_i32(c, fprintf_host(stdout, ARG_STR(0), ARG_ADDR(1))); }
-HOST_CDECL(msvcr120, fprintf) { ret_i32(c, fprintf_host(hf(ARG(0)), ARG_STR(1), ARG_ADDR(2))); }
+HOST_CDECL(msvcr120, fprintf) { int i = file_idx(ARG(0)); file_sync(i); ret_i32(c, fprintf_host(FILES[i].f, ARG_STR(1), ARG_ADDR(2))); }
 HOST_CDECL(msvcr120, _vsnprintf) { ret_i32(c, vsnprintf_guest(ARG(0), ARG(1), ARG_STR(2), ARG(3))); }
 HOST_CDECL(msvcr120, vsprintf) { ret_i32(c, vsnprintf_guest(ARG(0), 0x7fffffff, ARG_STR(1), ARG(2))); }
 HOST_CDECL(msvcr120, sprintf_s) {  // (buf, size, fmt, ...): on overflow, an empty string and -1
