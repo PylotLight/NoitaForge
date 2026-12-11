@@ -5,6 +5,11 @@
  *     nativetest table TABLETSV FMODDLL   (BANKDIR from $NF_BANKDIR)
  *     nativetest gated BANKDIR FMODDLL
  *
+ * FMODDLL is the game's Windows PE32 fmod.dll: the Vorbis setup
+ * harvest reads it, and a macOS dylib yields no setups so every
+ * Vorbis clip start fails. BANKDIR holds the .bank files (e.g.
+ * <game>/data/audio/Desktop).
+ *
  * Drives FMOD_NATIVE_SKELETON through the FmodApi table the way the
  * bridge does, with the resolver table loaded either from the TSV
  * cache or by parsing the banks natively (pass 6: banks mode is the
