@@ -33,7 +33,7 @@ from your files, which is why this project is free and open.
 | --- | --- |
 | 🛠 **Native build** | around 100k functions lifted from x86 to ARM64 and compiled with ThinLTO. A few minutes the first time, seconds afterwards. |
 | 🧙 **Setup without a manual** | point it at Steam, GOG or a folder and it walks you through one step at a time. Command Line Tools is the only thing you ever install by hand. |
-| 🔊 **Sound** | Noita uses FMOD and we are not allowed to ship it, so setup asks once for your own installer. |
+| 🔊 **Sound** | Sound plays through a native audio backend that reads the game's own FMOD banks, so setup downloads nothing. The FMOD library path stays available as an optional fallback. |
 | ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client. Cloud saves: see Status. |
 | 💾 **Saves and mods** | per-save mod flags, named presets, whole-save snapshots and one-click rollback. |
 | 🧭 **Limits** | every function the game calls is translated. The six stubs left in a bundled runtime DLL have no callers; counted and named. Nothing is ever guessed. |
