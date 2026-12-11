@@ -2085,3 +2085,82 @@ stochastically as always (different seeds: 966 vs 750 created).
    keyboard script.
 5. MODB type-1 fit and the PAN keys 5/6/7 per the pass-9b ranking
    (unchanged).
+
+## Pass 10 (2026-12-11, poc/audio2)
+
+The pass-9c §3 follow-up traced stock's gating: it is NOT clip
+conditions. Census proof: zero tail-bearing instruments are TLNB
+clips (all 238 tail-bearing INSTs - 141 MUIT, 63 EVIT, 34 WAIT -
+are PMLB parameter-sheet instruments, a separate playback path
+native does not model; timeline clips carry no INST-tail
+conditions in Noita's banks, which is why clips_cond=0 is correct
+data, not a generator drop). The live START_FAILED set (generic/
+land, zombie/jump, generic/jump, liquid_droplet) gates on two
+EVTB fields the tables never carried, oracle-pinned against stock
+FMOD 2.01.05 (NOSOUND_NRT probes, scratch):
+
+- EVTB f_c is a per-description start cooldown (minimum DSP-clock
+  seconds between successful Starts). Discriminator: every probed
+  limited event has f_c > 0, every unlimited one f_c = 0. Burst
+  starts succeed once; generic/land (0.02) alternates success at
+  exactly two Updates between starts; zombie/jump (1.4) needs 200
+  spaced Updates; a failed attempt does not reset the timer; the
+  timer survives stop+release of the holder.
+- EVTB u50 + u_b are a concurrent-instance cap with stealing:
+  u50 = max playing instances (INT_MAX = unlimited), u_b = 0
+  fail-new (START_FAILED at cap), 1 unlimited in probes (2 of the
+  7 events), 2 steal oldest, 3 steal quietest (volume x distance
+  attenuation, oldest on ties). Victims get SOUND_STOPPED (if
+  played) + STOPPED before the new STARTING. Cooldown is checked
+  first (a cooldown-blocked start never steals).
+
+Emission: EVENT lines gain trailing max_instances / steal_mode /
+cooldown fields in both emitters (gen_native_table.py and
+fmodbank.c; old 7-field tables still parse, defaulting to
+unlimited). Parser parity re-verified: 23,577 records, zero
+mismatches. Native: start_gate in ei_start enforces cooldown on
+the accumulated Update clock (DSP_SEC) and the cap over the live
+instance registry; blocked starts fire START_FAILED exclusively
+and owe a CREATED at release (6ab0d95). Harness: gated mode grows
+cooldown/cap-fail/steal-oldest cases (24/24); banks and table
+modes hold the 68/1 baseline (the one failure is the pre-existing
+pass-9b modb1 correlation check); ASan clean in gated and banks
+modes; fmodtest 50/50.
+
+Native is now the default backend (d1e64be): NOITAFORGE_AUDIO
+unset selects the native skeleton in runtime/fmod.c,
+NOITAFORGE_AUDIO=fmod is the opt-in FMOD fallback. The setup
+window's audio switch lives in the main tree and was not touched
+here (this branch's SetupApp.swift has no backend gate).
+
+Live validation (one cast pair, rebuilt launcher, scratch saves,
+pgrep gate, frontmost once, caffeinate; native run with
+NOITAFORGE_AUDIO unset): both exited 0 and the native log shows
+the default-backend line. Menu beats identical (491/492 ms steps
+at 122 BPM, positions match). The SF set now gates natively:
+generic/land START_FAILED 138 / STARTED 54, zombie/jump 21/6,
+generic/jump 18/9 (the fmod run's trajectory had no jump bursts;
+land there: 40/8) - burst gating on both sides,
+counts trajectory-dependent as always. button_select: 1 start in
+both traces (the pass-9a 15-vs-0 diff did not reproduce; treated
+as that run's trajectory artifact). menu/main SOUND_PLAYED 2
+native vs 5 fmod in this pair's menu segment (pass-1's 85 s menu:
+15): diagnosed to the unresolved SPIB scatterer clip (pos-0,
+16 scatterers game-wide, clip_unresolved=16) whose children
+stock spawns over time; native plays the two pos-0 WAIT layers.
+Pre-existing gaps unchanged: air_whoosh re-trigger churn
+(fmod 1332 PLAYED from 1 instance here vs native 25 from 5),
+natural-end SOUND_STOPPED losses (generic/jump 3/9), and the
+PMLB parameter-sheet layer path (explosion-family layers by
+size/intensity/distance conditions; native is silent there).
+
+Honest limits of the gate: steal-quietest gain is volume x a
+linear min/max attenuation approximation (stock's PAN curve is
+not modelled); the cap counts instances (voice-count probing was
+inconclusive); restart-in-place skips the gate; u_b=1 is treated
+as unlimited on two probed events; a clip-condition-failed start
+still consumes the cooldown slot (accepted-start recording);
+cooldown clock is Update-accumulated wall time, stock's is DSP
+samples (equivalent live, not in headless harnesses without
+Updates). Ranked next: PMLB sheet layers (audible explosion
+family), scatterer spawning, air_whoosh churn mechanism.
