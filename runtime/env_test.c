@@ -936,8 +936,6 @@ int main(int argc, char **argv) {
     static const char *KNOWN_MISS[] = {
         "_acmdln", "_fmode", "_commode",  // crt_init binds them as data slots, never calls them
         "_pclose", "_popen",              // the survey's wide-fs cluster
-        "_libm_sse2_acos_precise", "_libm_sse2_cos_precise", "_libm_sse2_log10_precise",
-        "_libm_sse2_sin_precise", "_libm_sse2_sqrt_precise", "_libm_sse2_tan_precise",
         // The kernel32 watchdog cluster: one import each, 0 calls in the measured session, and
         // the survey parks them (ENGINE-SURVEY.md recommendation 6: a fake thread context across
         // guest threads is worse than the honest miss; the crash reporter answers the need).
