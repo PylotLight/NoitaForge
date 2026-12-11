@@ -999,6 +999,37 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* Pass 11 key22 scatterer gating on real banks: ambience's 12
+     * scatterers are gated by biome params (curve 0 at param 0).
+     * At defaults only timeline clips play; temple=1 additionally
+     * enables the temple scatterer (immediate first spawn). */
+    {
+        FMOD_STUDIO_EVENTDESCRIPTION *amb = NULL;
+        rc = 0;
+        amb = get_event("event:/ambience", &rc);
+        CHECK(rc == 0 && amb, "ambience rc=%d", rc);
+        if (amb) {
+            int played_def = 0, played_temple = 0;
+            for (int t = 0; t < 2; t++) {
+                FMOD_STUDIO_EVENTINSTANCE *ai = NULL;
+                API->Studio_EventDescription_CreateInstance(amb, &ai);
+                cb_reset(ai);
+                API->Studio_EventInstance_SetCallback(ai, test_cb, 0xffffffffu);
+                if (t == 1) API->Studio_EventInstance_SetParameterByName(ai, "temple", 1.0f, 1);
+                API->Studio_EventInstance_Start(ai);
+                for (int u = 0; u < 240; u++) {
+                    API->Studio_System_Update(SYS);
+                    usleep(3000);
+                }
+                if (t == 0) played_def = CB_PLAYED_F; else played_temple = CB_PLAYED_F;
+                API->Studio_EventInstance_Release(ai);
+            }
+            printf("ambience scatter gate default=%d temple1=%d\n", played_def, played_temple);
+            CHECK(played_temple > played_def,
+                  "ambience key22 gate default=%d temple1=%d (want temple > default)", played_def, played_temple);
+        }
+    }
+
     /* Pass 8: marker-named parameter at max before Start sets the initial
      * timeline position (loading04 start2=1 -> start at 13400 ms, marker
      * fires on first update, beats continue bar 4; oracle probe). */

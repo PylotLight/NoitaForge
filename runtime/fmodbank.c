@@ -2000,9 +2000,11 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                     fmt_f(pa, sizeof pa, sp->pair_a);
                     fmt_f(pb, sizeof pb, sp->pair_b);
                     fmt_f(pg, sizeof pg, sp->gate5e);
-                    fprintf(ec->out, "SCATDEF\t%s\t%d\t%s\t%s\t%u\t%s\t%u\t%u\n",
+                    char ighex2[33];
+                    guid_hex(clip->guid, ighex2);
+                    fprintf(ec->out, "SCATDEF\t%s\t%d\t%s\t%s\t%u\t%s\t%u\t%u\t%s\n",
                             top_path, sidx, pa, pb, sp->u_a, pg,
-                            clip->pos, clip->len);
+                            clip->pos, clip->len, ighex2);
                     ec->stats->scatters++;
                     Guid tgt2;
                     memset(tgt2, 0, 16);

@@ -487,9 +487,9 @@ def main(argv):
                 sp = cr.spib[ig]
                 scat_counter[0] += 1
                 sidx = scat_counter[0]
-                lines.append('SCATDEF\t%s\t%d\t%r\t%r\t%d\t%r\t%d\t%d' % (
+                lines.append('SCATDEF\t%s\t%d\t%r\t%r\t%d\t%r\t%d\t%d\t%s' % (
                     top_path, sidx, sp['pair_a'], sp['pair_b'], sp['u_a'],
-                    sp['gate5e'], clip['position'], clip['length']))
+                    sp['gate5e'], clip['position'], clip['length'], ig.hex()))
                 stats['scatters'] += 1
                 sres = cr.resolve_all(ig)
                 if sres is None or sres[0] != 'samples':

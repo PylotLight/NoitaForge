@@ -131,6 +131,9 @@ typedef struct {
     float minint, maxint, prob;
     int maxconc;
     long pos, len;
+    unsigned char spib[16]; /* SPIB guid (key22 PROP owner) */
+    void *k22_curv;         /* resolved key22 CURV (pass 11) */
+    int k22_param;          /* resolved driver param index, -1 none */
 } ScatterDef;
 
 /* Pass 11 PMLB sheet-snapshot layer (SHEETSNP): active while ALL
@@ -709,6 +712,8 @@ static void table_parse_stream(FILE *f) {
             sd->prob = strtof(fld[6], NULL);
             sd->pos = atol(fld[7]);
             sd->len = atol(fld[8]);
+            if (nf >= 10) parse_guid_hex(fld[9], sd->spib);
+            sd->k22_param = -1;
         } else if (!strcmp(fld[0], "NESTEDCLIP") && nf >= 6) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -1074,6 +1079,29 @@ static void mod_resolve(void) {
             /* layer<0: scatterer candidates, counted separately */
         r->ntimeline = tl;
         r->nsheet_total = sh;
+    }
+    /* Pass 11: resolve each scatterer's key22 spawn-rate controller
+     * (SPIB PROP key 22 -> CTRL -> CURV -> CTRO parameter). The
+     * ambience scatterers' curves map their biome parameter
+     * 0 -> 0, ~1 -> 1 (oracle: defaults gate all 12 off). */
+    for (int ri = 0; ri < NRECS; ri++) {
+        EventRec *r = &RECS[ri];
+        for (int si = 0; si < r->nscats; si++) {
+            ScatterDef *sd = &r->scats[si];
+            for (int pi = 0; pi < NPROPS && !sd->k22_curv; pi++) {
+                PropRecR *p = &PROPS[pi];
+                if (p->key != 22 || memcmp(p->owner, sd->spib, 16)) continue;
+                for (int ci = 0; ci < p->nctrl; ci++) {
+                    CtrlRecR *c = ctrl_by_guid(p->ctrl[ci]);
+                    if (!c) continue;
+                    CurvRecR *cv = curv_by_guid(c->curve);
+                    if (!cv) continue;
+                    sd->k22_curv = cv;
+                    sd->k22_param = ctrl_param_index(r, cv);
+                    break;
+                }
+            }
+        }
     }
     for (int i = 0; i < NPROPS && !VOLMAP; i++)
         if (PROPS[i].key == 0) VOLMAP = map_by_guid(PROPS[i].map);
@@ -2369,7 +2397,18 @@ static void scatter_update(Obj *inst, int initial) {
             continue;
         }
         if (!initial && DSP_SEC < sts[si].next_spawn) continue;
-        if (!initial && sd->prob < 100.0f && sheet_prng_float() * 100.0f >= sd->prob) {
+        /* Key22 spawn-rate factor (pass 11): curve(driver finalvalue)
+         * clamped [0,1] scales the probability; absent = 1. */
+        float factor = 1.0f;
+        if (sd->k22_curv && sd->k22_param >= 0 && inst->finals) {
+            factor = curv_eval_f((CurvRecR *)sd->k22_curv, inst->finals[sd->k22_param]);
+            if (factor < 0.0f) factor = 0.0f;
+            if (factor > 1.0f) factor = 1.0f;
+        }
+        float peff = sd->prob * factor;
+        if (initial && sd->k22_curv && factor <= 0.0f) {
+            /* gated off at Start (e.g. ambience biome param = 0) */
+        } else if (!initial && peff < 100.0f && sheet_prng_float() * 100.0f >= peff) {
             /* probability gate closed this expiry */
         } else {
             double total = 0;
