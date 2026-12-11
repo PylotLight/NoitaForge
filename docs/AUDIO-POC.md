@@ -2257,3 +2257,45 @@ cooldown clock is Update-accumulated wall time, stock's is DSP
 samples (equivalent live, not in headless harnesses without
 Updates). Ranked next: PMLB sheet layers (audible explosion
 family), scatterer spawning, air_whoosh churn mechanism.
+
+## Pass 12 (2026-12-11, poc/audio3): owner silence bug - loop beds
+
+Owner report on the merged native default: menu wind audible,
+"100s of sounds/music not working", no errors, AUHAL running.
+Root cause (WAV-proven): 991 of 2764 timeline clips are loop
+beds whose TLNB window is longer than their sample (ambience
+music beds: len 6960750 vs 233k-1.1M frame samples). The voice
+producer idled forever at sample EOF, so every bed went silent
+after its first pass; only scatterer one-shots and short SFX
+survived - exactly the reported symptom (wind spawns audible,
+everything continuous dead). Killed hypotheses with evidence:
+bus/master volumes are sane in traces (music 0.8, master 1.0),
+snapshot sends resolve sanely (cave/hills/vault have no sends),
+IBSB bus resolution works (pass-6 gain test), MASTER_VOLUME
+defaults 1.0. Harness never caught it because every RMS gate
+rendered clips with len <= frames after a 400 ms producer-fill
+sleep, and live verification was trace-only (callbacks fire
+whether or not the ring has audio).
+
+Fix (3521866): producer loop-fill - at EOF, voices whose clip
+window exceeds the sample reopen the decoder and append the
+next pass into the ring (monotonic write position), parking at
+EOF only once the mix clock passes the window end.
+Instrumentation (44554d5): NOITAFORGE_NATIVE_AUDIO_WAV dumps
+the mixed output (float32 WAV, header patched per block) -
+trace callbacks prove starts, this proves sound. Regression
+coverage in nativetest: gated loop-fill second-pass RMS case
+(37->39 checks), game-pattern master-volume gate (GetBus +
+bus_setVolume + master channel group + IBSB-routed Start,
+RMS asserted both directions). Live before/after (menu idle
+65 s, native default, WAV measured): before, 32/64 s audible
+with 15 s exact-zero stretches aligned to loop1 EOF + sparse
+scatterer gaps; after, 64/64 s audible (RMS 0.009-0.027).
+World cast (D-walk, 115 s): 114/115 s audible, world segment
+RMS 0.17-0.36; 1275 PLAYED incl. sheet-layer collision family
+(glass/rock/wood/gold/meat) voicing. One cast attempt stayed
+in menu (click flakiness, seed-dependent) - repeated-escape
+script used for the world run. Residual: natural-end
+SOUND_STOPPED shortfall on scatterer churn (pass-9c §4.4,
+unchanged); loop restart is a hard loop-point splice (no
+crossfade), like stock's default.
