@@ -2665,3 +2665,67 @@ param-gain notch family (loading05 start1=0.5 exact 0;
 generic/land inv sensitivity); band/tail classes unchanged.
 Confirmation listen recommended (same env as pass 16 +
 DEBUG_GAIN) to verify live.
+
+## Pass 18 (2026-12-12, poc/audio3): owner-exact decode regression + writer health
+
+Owner confirmation listen on pass-17 binary: gains healthy
+everywhere (min_busctrl=1), device fed nonzero, ears heard
+only wind - a regression vs pass 12. Recorder also died:
+WAV stopped at 1.65 s, trace at 3.3 s of a ~20 s session.
+
+Root cause (hypothesis a, CONFIRMED): the owner's env sets
+no NOITAFORGE_NATIVE_FMOD_DLL (dropped from his instructions
+after pass 12). Vorbis setups harvest ONLY from that env
+path; without it every Vorbis voice fails spawn silently.
+Codec split per family (dll-unset probes): menu/main +
+ambience are PCM (decode fine - the audible wind), while
+air_whoosh, button_select/click, liquid_flow, jetpack and
+the collision families are Vorbis (silent, healthy gains:
+no voice ever exists to gain-stage). Fix (fe5784e): resolve
+the dll from NOITAFORGE_GAME_DIR/fmod.dll, else the bank
+dir's game root (<game>/data/audio/Desktop -> <game>), and
+stop latching the harvest pool empty when the first decode
+sees a NULL path. Verified: all four Vorbis families at
+dll-unset RMS identical to dll-set; owner-exact replay
+(dll unset, GAME_DIR set) decodes and sounds.
+
+Writers (47195d3): both files stopped mid-session at
+different times (pass-17 listen: WAV 1.65 s / trace 3.3 s;
+pass-16 listen's trace survived 19.9 s) - host fds dying
+under the FILE*s (guest file-API translations closing host
+descriptors is the standing explanation; not directly
+observed). Both writers now check fwrite/fflush/ferror per
+block/line and reopen (WAV "r+b" append with header patch,
+trace "a") with a stderr note, instead of losing the rest
+of the session silently. Verified against /dev/full.
+Level telemetry (same commit, NOITAFORGE_NATIVE_DEBUG_GAIN):
+[level] per-second output RMS/peak measured on the final
+mix buffer plus per-event lvl= output sums in [gain-ev] -
+the number that matters, measured at the output.
+
+Hypotheses (b) release gain-freeze: released voices keep
+live gain computation (inst_mod_update continues while
+playing; probes audible). (c) prefill/pacing: replay at
+~realtime pacing reproduces levels faithfully (pass-17
+replay RMS matches owner-exact replay menu section);
+1692-voice counts are per-block iterations (~20 concurrent
+ambience voices), no starvation signature. (d) summing/
+steal: cap=64 with ~40-80 concurrent live voices is at the
+edge - steal-oldest can kill bed voices under churn, but
+the dominant silence was decode (no voices at all for
+Vorbis families). (e) regression bisect: the decode env
+gap dates to the pass-13 instruction change (owner config
+dropped FMOD_DLL after pass 12); pass-17 fixes (release,
+per-clip) verified not to regress audibility in replay.
+
+Gates: gated suite 39/39; dll-unset probes audible per
+family; owner-exact replay of the (truncated) trace:
+[level] menu secs RMS 0.028/0.017 with [gain-ev] lvl for
+button_select 0.016 - menu section audible under his exact
+env. Note his latest trace spans only 3.3 s (writer death
+before this fix), so the world section could not be
+re-proven from it; the pass-17 full-trace replay (19 s,
+dll-set) already proved world audibility post-release/
+per-clip fixes. Confirmation listen: same env as before
+(GAME_DIR + OUT=1 + WAV/TRACE/DEBUG_GAIN) - no FMOD_DLL
+needed anymore by design.
