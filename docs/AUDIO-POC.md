@@ -2221,15 +2221,31 @@ window, first child at Start. Harness: synth scatter case
 Updates in banks/table modes (was 5 starts / 25 PLAYED in the
 pass-10 live pair vs stock's 1332 from one instance).
 
-### Needs-live (after release)
+### Live results (release run, rebuilt launcher)
 
-1. Menu re-check: menu/main SOUND_PLAYED should now grow with
-   scatterer children (was 2 vs stock 5-15 by duration).
-2. Cast pair: explosion/collision SOUND_PLAYED > 0 natively;
-   air_whoosh PLAYED volume vs stock; sheet-only STOPPED timing.
-3. Ambience: snapshot-sheet sends active in caves (render RMS
-   or trace-visible sends); liquid_flow loop cadence over a
-   minute; scatterer spawn rates long-run (menu idle minutes).
+Menu idle pair (45 s): menu/main PLAYED fmod 10 vs native 9
+(was 2 pre-scatterer); beats identical 92/92 positions.
+Cast pair (110 s): air_whoosh PLAYED fmod 1334 (1 instance) vs
+native 680 (6 instances, churn reproduced; natural-end
+SOUND_STOPPED shortfall remains, pass-9c §4.4);
+liquid_flow 39 vs 41 (loop cadence matches); explosion_small
+native PLAYED 1 + STOPPED 1 (sheet-only auto-stop live);
+menu/main cast-segment PLAYED 5 vs 5.
+First cast-native run exposed ambience over-spawn (PLAYED 554
+vs stock 29): the 12 ambience scatterers carry key22 PROP
+controllers (CTRL/CURV from their biome parameter, curve
+0 -> 0, ~1 -> 1) scaling spawn probability - at defaults all
+12 are gated off. Implemented (4092e0f; SCATDEF carries the
+SPIB guid, runtime resolves the key22 curve+driver in
+mod_resolve, spawn probability = gate5e x clamp(curve(final))):
+oracle ambience probes (defaults 13 PLAYED = timeline only;
+temple=1 +4-6) and the harness gate check (default 13 vs
+temple=1 15) pin the model; live cast re-run: ambience PLAYED
+22 vs stock 29. Cave snapshot-sheet sends are not directly
+observable in traces (guest never starts snapshots; sends
+have no callback) - covered by the synth RMS gate instead.
+No START_FAILED bursts occurred in the final cast trajectory
+(seed-dependent; gating live-verified in pass 10).
 
 Honest limits of the gate: steal-quietest gain is volume x a
 linear min/max attenuation approximation (stock's PAN curve is
