@@ -13,7 +13,25 @@
 // builds, which skip every report. The honest exits below check before calling.
 void (*rt_crash_hook)(const char *what, CPU *c, uint32_t caller);
 
+uint8_t *guest_mem = (uint8_t *)MEM_HOST_BASE_DEFAULT;
+
 void rt_init(void) {
+    // Test-only override (see cpu.h): validated, page-aligned, room for the
+    // full 4 GiB window. Anything else is a loud refusal, never a silent
+    // fallback, so a typo cannot masquerade as a production run.
+    const char *e = getenv("NOITAFORGE_GUEST_BASE");
+    if (e && *e) {
+        char *end = NULL;
+        unsigned long long v = strtoull(e, &end, 0);
+        if (!end || *end || (v & 0xfff) || v < (1ull << 32) || v > (1ull << 47) - (1ull << 32)) {
+            fprintf(stderr, "[noitaforge] bad NOITAFORGE_GUEST_BASE %s (want a page-aligned "
+                            "address in [0x100000000, 0x7fff00000000])\n",
+                    e);
+            exit(2);
+        }
+        guest_mem = (uint8_t *)(uintptr_t)v;
+        fprintf(stderr, "[noitaforge] guest base override %s (sanitizer test builds only)\n", e);
+    }
     void *m = mmap(MEM, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (m == MAP_FAILED) { perror("mmap"); exit(2); }
     if (m != MEM) { fprintf(stderr, "guest memory mapped at %p, not %p\n", m, (void *)MEM); exit(2); }
