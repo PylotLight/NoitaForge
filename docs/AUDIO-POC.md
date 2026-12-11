@@ -2581,3 +2581,87 @@ of total/busctrl/bus/snap-send/LP factors, verified printing
 in probe): the collapsing factor will name itself in the
 silent window. BlackHole loopback remains unnecessary (his
 WAV itself carries the -140 dB window).
+
+## Pass 17 (2026-12-12, poc/audio3): release semantics + per-clip GBUS ctrls
+
+Owner telemetry listen (DEBUG_GAIN) named the collapsing
+factor exactly: min_busctrl 4.26e-08 (sec 6) -> ~1e-16
+(secs 10-13) while master/bus/snapf/LP stayed healthy; the
+WAV floor peak equals min_total. Two root causes, both fixed:
+
+### 1. Release killed voices instantly (1127195)
+
+Trace lifecycles: owner session start->release median 0.0 ms
+on every family (button_select x54, air_whoosh x116,
+jetpack x29, collisions) vs diag-worldD medians 67 ms-39 s.
+The guest's one-shot pattern is start+release same frame;
+stock FMOD lets sounds finish. Skeleton ei_release killed
+voices and freed the instance immediately => total silence
+for every release-style event (UI hover/click, loading
+music, one-shot collisions, scatterer parents). Fix: release
+marks the instance, detaches sheet/scatter/snapshot
+spawning, and destruction (STOPPED-pending flush, CREATED
+flush for START_FAILED instances, DESTROYED, free) defers to
+the studio_update reap pass once all voice windows passed
+(instance_voices_done vs MIX_FRAMES). A/B probe: button_select
+immediate-release RMS 0 -> 0.0067; button_click 0.0165;
+loading05 (start1=1) 0.0064 with immediate release.
+nativetest adaptations: pump-to-destroy before release
+assertions, drain/Stop hygiene between cases (gated 39/39;
+banks 75/3 - modb1 corr pre-existing, modb1 range + pitch
+sweep are state-sensitive checks flipped by the longer
+voice lifetimes; audio behavior verified by probes).
+
+### 2. GBUS busctrls attached per-event, summed over ~30 ctrls (f5b9dc4)
+
+Per-event telemetry in replay (gain-ev) reproduced the exact
+live minima on event:/ambience (1692 voices/s). Ambience
+carries ~30 key0 busctrls (MBUS + GBUS descendants); native
+summed every GBUS descendant's contributions onto every
+voice. At guest/live finals several ctrls sit just above the
+-80 dB drop cliff (curve outputs -39..-41.9 -> map_inv
+-62..-70 dB ea) and the sum reached -147 dB (sec 6) to
+-310 dB (secs 10-13) as biome params swept through the notch.
+Stock attaches GBUS PROP ctrls per playback-owner chain
+(dispatcher attachment, pass 7 ledger): each clip voice gets
+its INST nested_guid GBUS chain (1-3 ctrls) plus the MBUS
+ctrl. Fix: emitters resolve per-clip chains (INST nested ->
+GBUSNEST parents -> MBUS) and emit CLIPBUS records (959,
+parity exact); runtime restricts event-global busctrls to
+MBUS-owned and evaluates chain ctrls per clip into
+clip_gains. Gates: parity 25,268 records exact; ambience
+guest-finals probe min_busctrl 4.26e-08 -> 1 (RMS 0.0097
+first-block artifact -> 0.113 sustained; FMOD oracle at the
+same finals is quiet-but-audible, bench ambience ratios now
+envelope-class loud-side, not silent); air_whoosh live-vals
+min_busctrl 0.0011 -> 0.25; replay of the owner trace:
+ambience min_busctrl 1 (was 4.26e-08), menu secs 2-7 RMS
+0.020-0.045, world secs 8-17 RMS 0.19-0.44 (was -140 dB
+live). Gated suite 39/39.
+
+### Menu family verdicts (owner correction folded in)
+
+- ui/button_select + button_click: release bug (above).
+  Audible in replay secs 2-6 post-fix.
+- music/menu/loading05: release bug + sheet start1 gate
+  (probe start1=1 audible 0.0064; start1=0.5 collapses -
+  param-gain notch family, still open as envelope class).
+- music/menu/main: voices spawn (276-564/s in replay once
+  sheet layers activate); silence was release + busctrl
+  stack. Post-fix replay menu section RMS 0.020-0.045.
+- music_reverb registration at collapse onset (sec 6) is
+  coincidental timing (menu->world transition); min_snapf
+  stayed 1 throughout - not involved.
+- Voice churn 126->1692/s is ambience sheet voices counted
+  per render block (86 blocks/s x ~20 layers), not a leak;
+  reap/steal unaffected by the collapse.
+
+### Residuals
+
+Sheet-layer gain staging at defaults (native ambience
+over-present vs stock: bench var0 0.119 vs FMOD 1.2e-05 -
+sheet conds pass vacuously where stock gates layers off);
+param-gain notch family (loading05 start1=0.5 exact 0;
+generic/land inv sensitivity); band/tail classes unchanged.
+Confirmation listen recommended (same env as pass 16 +
+DEBUG_GAIN) to verify live.
