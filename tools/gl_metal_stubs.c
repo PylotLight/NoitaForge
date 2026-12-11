@@ -10,6 +10,9 @@
  * and Mach-O coalesces the two without a duplicate-symbol error. */
 #include <stddef.h>
 
+#define GL_SILENCE_DEPRECATION 1
+#include <OpenGL/gl.h>
+
 #include "glmetal.h"
 
 __attribute__((weak)) int gl_backend_metal;  /* the extern glmetal.h declares; 0 for the test links */
@@ -29,4 +32,16 @@ void gl_metal_present(void) {
 void *gl_host_fn(const char *name) {
     (void)name;
     return NULL;
+}
+
+/* GLDIET (runtime/opengl32.c, runtime/glmetal.m): no glmetal shadow in test
+ * links, so the stub answers the binding query the way gl_buf_ptr's fallback
+ * does; the reset is a no-op (sdltest runs with gl_backend_metal = 0). */
+uint32_t gl_shadow_bound_buffer(GLenum binding) {
+    GLint buf = 0;
+    glGetIntegerv(binding, &buf);
+    return (uint32_t)buf;
+}
+
+void gl_diet_reset(void) {
 }

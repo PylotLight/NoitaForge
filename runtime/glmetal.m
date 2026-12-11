@@ -402,6 +402,15 @@ static int gl_dbg_h5;      // probe: NOITAFORGE_H5PROBE VBO-offset draw exposure
 static int gl_dbg_subimg;  // probe: NOITAFORGE_SUBIMG tex_upload sub-dimension census (Stage 2 latent)
 static int gl_dbg_fbogate; // NOITAFORGE_MTL_FBOGATE: scan TB.fbo for isfbo only under GLTRACE
 static int gl_dbg_up1copy; // NOITAFORGE_MTL_UP1COPY: tex_upload passes px straight to replaceRegion
+static int diet_on(void) { // NOITAFORGE_GLDIET: shadow state + skip redundant GL forwards
+    static int v = -1;
+    if (v < 0) v = getenv("NOITAFORGE_GLDIET") != NULL;
+    return v;
+}
+static int arr_eq(const Arr *a, const Arr *b) {
+    return a->size == b->size && a->type == b->type && a->stride == b->stride && a->ptr == b->ptr &&
+           a->on == b->on && a->spec_buf == b->spec_buf;
+}
 static double g_ptime_stg, g_ptime_idx; // QWEN-PERF2: last frame's staging / index-build time (PTIME)
 static long g_sz_binds, g_sz_unbound;   // SAMPZERO: prog-path sampler binds / binds with no texture
 static long g_fm_multi;                 // FFMULTI: multi-unit enable events
@@ -1950,9 +1959,10 @@ void glClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
     GLFv(glClearColor, p_glClearColor, (r, g, b, a));
 }
 void glEnable(GLenum c) {
-    if (gl_backend_metal) {
-        if (c == GL_BLEND) ST.blend_on = 1;
-        if (c == GL_TEXTURE_2D) ST.tex2d_on[ST.cur_bind] = 1;  // per-unit: active texture unit
+    if (gl_backend_metal || diet_on()) {
+        int changed = 1;
+        if (c == GL_BLEND) changed = ST.blend_on != 1, ST.blend_on = 1;
+        if (c == GL_TEXTURE_2D) changed = ST.tex2d_on[ST.cur_bind] != 1, ST.tex2d_on[ST.cur_bind] = 1;  // per-unit: active texture unit
         if (c == GL_TEXTURE_2D && gl_dbg_ffmulti) {  // QWEN-PERF2 carryover (b): multi-unit enable census
             int m = 0, nn = 0;
             for (int i = 0; i < MAXUNITS; i++)
@@ -1964,23 +1974,26 @@ void glEnable(GLenum c) {
                     fprintf(stderr, "glmetal: ffmulti frame=%ld unit=%u mask=%#x\n", ST.present_n, ST.cur_bind, m);
             }
         }
-        if (c == GL_SCISSOR_TEST) ST.sc_on = 1;
+        if (c == GL_SCISSOR_TEST) changed = ST.sc_on != 1, ST.sc_on = 1;
         if (c == GL_TEXTURE_2D && fflog_on())  // EMBER-FRESH1: toggle-event log for star census correlation
             fprintf(stderr, "glmetal: tex2d event frame=%ld unit=%u on=1 binds=%u,%u,%u\n", ST.present_n, ST.cur_bind,
                     ST.tex_bind[0], ST.tex_bind[1], ST.tex_bind[2]);
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: libGL already holds this cap state
     }
     GLFv(glEnable, p_glEnable, (c));
 }
 void glDisable(GLenum c) {
-    if (gl_backend_metal) {
-        if (c == GL_BLEND) ST.blend_on = 0;
-        if (c == GL_TEXTURE_2D) ST.tex2d_on[ST.cur_bind] = 0;
-        if (c == GL_SCISSOR_TEST) ST.sc_on = 0;
+    if (gl_backend_metal || diet_on()) {
+        int changed = 1;
+        if (c == GL_BLEND) changed = ST.blend_on != 0, ST.blend_on = 0;
+        if (c == GL_TEXTURE_2D) changed = ST.tex2d_on[ST.cur_bind] != 0, ST.tex2d_on[ST.cur_bind] = 0;
+        if (c == GL_SCISSOR_TEST) changed = ST.sc_on != 0, ST.sc_on = 0;
         if (c == GL_TEXTURE_2D && fflog_on())
             fprintf(stderr, "glmetal: tex2d event frame=%ld unit=%u on=0 binds=%u,%u,%u\n", ST.present_n, ST.cur_bind,
                     ST.tex_bind[0], ST.tex_bind[1], ST.tex_bind[2]);
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: libGL already holds this cap state
     }
     GLFv(glDisable, p_glDisable, (c));
 }
@@ -2021,12 +2034,14 @@ static void tc_dump(void) {
 }
 
 void glBindTexture(GLenum t, GLuint id) {
-    if (gl_backend_metal) {
+    if (gl_backend_metal || diet_on()) {
+        int changed = ST.tex_bind[ST.cur_bind] != id;
         ST.tex_bind[ST.cur_bind] = id;
         tc_log(6, ST.cur_bind, (int)id, NULL);
         if (fflog_on())  // EMBER-FRESH1: bind trace for star-batch tex_bind[0]==0 audit
             fprintf(stderr, "glmetal: bindtex frame=%ld unit=%u id=%u target=%#x\n", ST.present_n, ST.cur_bind, id, t);
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: same texture already bound on this unit
     }
     GLFv(glBindTexture, p_glBindTexture, (t, id));
 }
@@ -2124,99 +2139,122 @@ void glDeleteTextures(GLsizei n, const GLuint *ids) {
     GLFv(glDeleteTextures, p_glDeleteTextures, (n, ids));
 }
 void glActiveTexture(GLenum u) {
-    if (gl_backend_metal) {
-        ST.cur_bind = (GLenum)(u - GL_TEXTURE0) < MAXUNITS ? u - GL_TEXTURE0 : 0;
+    if (gl_backend_metal || diet_on()) {
+        GLuint nu = (GLenum)(u - GL_TEXTURE0) < MAXUNITS ? u - GL_TEXTURE0 : 0;
+        int changed = ST.cur_bind != nu;
+        ST.cur_bind = nu;
         tc_log(7, ST.cur_bind, 0, NULL);
         if (fflog_on()) fprintf(stderr, "glmetal: activetex frame=%ld unit=%u\n", ST.present_n, ST.cur_bind);
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: already the active unit
     }
     GLFv(glActiveTexture, p_glActiveTexture, (u));
 }
 void glClientActiveTexture(GLenum u) {
-    if (gl_backend_metal) {
-        ST.cur_client = u - GL_TEXTURE0 < MAXUNITS ? u - GL_TEXTURE0 : 0;
+    if (gl_backend_metal || diet_on()) {
+        GLuint nu = u - GL_TEXTURE0 < MAXUNITS ? u - GL_TEXTURE0 : 0;
+        int changed = ST.cur_client != nu;
+        ST.cur_client = nu;
         tc_log(2, ST.cur_client, 0, NULL);
         static int cc;  // EMBER-FG287 probe: client-state call sequence (sampled)
         if (GLTRACE && (cc++ % 37) == 0)
             fprintf(stderr, "glmetal: clientActive u=%#x -> cur=%d tc0.on=%d tc1.on=%d\n", u, ST.cur_client, ST.tc[0].on,
                     ST.tc[1].on);
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: already the client-active unit
     }
     GLFv(glClientActiveTexture, p_glClientActiveTexture, (u));
 }
 void glEnableClientState(GLenum a) {
-    if (gl_backend_metal) {
-        if (a == GL_VERTEX_ARRAY) ST.vao.on = 1;
-        else if (a == GL_COLOR_ARRAY) ST.ca.on = 1;
-        else if (a == GL_TEXTURE_COORD_ARRAY) ST.tc[ST.cur_client].on = 1;
+    if (gl_backend_metal || diet_on()) {
+        int changed = 1;
+        if (a == GL_VERTEX_ARRAY) changed = ST.vao.on != 1, ST.vao.on = 1;
+        else if (a == GL_COLOR_ARRAY) changed = ST.ca.on != 1, ST.ca.on = 1;
+        else if (a == GL_TEXTURE_COORD_ARRAY) changed = ST.tc[ST.cur_client].on != 1, ST.tc[ST.cur_client].on = 1;
         tc_log(0, (int)a, 0, NULL);
         static int ec;  // EMBER-FG287 probe
         if (GLTRACE && (ec++ % 37) == 0)
             fprintf(stderr, "glmetal: enableClient %#x cur=%d tc0.on=%d tc1.on=%d vao=%d ca=%d\n", a, ST.cur_client,
                     ST.tc[0].on, ST.tc[1].on, ST.vao.on, ST.ca.on);
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: array already enabled
     }
     GLFv(glEnableClientState, p_glEnableClientState, (a));
 }
 void glDisableClientState(GLenum a) {
-    if (gl_backend_metal) {
-        if (a == GL_VERTEX_ARRAY) ST.vao.on = 0;
-        else if (a == GL_COLOR_ARRAY) ST.ca.on = 0;
-        else if (a == GL_TEXTURE_COORD_ARRAY) ST.tc[ST.cur_client].on = 0;
+    if (gl_backend_metal || diet_on()) {
+        int changed = 1;
+        if (a == GL_VERTEX_ARRAY) changed = ST.vao.on != 0, ST.vao.on = 0;
+        else if (a == GL_COLOR_ARRAY) changed = ST.ca.on != 0, ST.ca.on = 0;
+        else if (a == GL_TEXTURE_COORD_ARRAY) changed = ST.tc[ST.cur_client].on != 0, ST.tc[ST.cur_client].on = 0;
         tc_log(1, (int)a, 0, NULL);
         static int dc;  // EMBER-FG287 probe
         if (GLTRACE && (dc++ % 37) == 0)
             fprintf(stderr, "glmetal: disableClient %#x cur=%d tc0.on=%d tc1.on=%d vao=%d ca=%d\n", a, ST.cur_client,
                     ST.tc[0].on, ST.tc[1].on, ST.vao.on, ST.ca.on);
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: array already disabled
     }
     GLFv(glDisableClientState, p_glDisableClientState, (a));
 }
 void glVertexPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
-    if (gl_backend_metal) {
-        ST.vao = (Arr){s, ty, st, p, ST.vao.on, ST.arr_buf};  // spec_buf: QWEN-PERF2 H5 census
+    if (gl_backend_metal || diet_on()) {
+        Arr na = (Arr){s, ty, st, p, ST.vao.on, ST.arr_buf};  // spec_buf: QWEN-PERF2 H5 census
+        int changed = !arr_eq(&ST.vao, &na);
+        ST.vao = na;
         tc_log(4, s, st, p);
         static int pv;  // EMBER-FG287 probe: spec-time binding snapshot (sampled)
         if (GLTRACE && (pv++ % 997) == 0)
             fprintf(stderr, "glmetal: ptrspec vertex size=%d ty=%#x stride=%d ptr=%p bind=%u\n", s, ty, st, p, ST.arr_buf);
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: identical pointer spec already forwarded
     }
     GLFv(glVertexPointer, p_glVertexPointer, (s, ty, st, p));
 }
 void glColorPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
-    if (gl_backend_metal) {
-        ST.ca = (Arr){s, ty, st, p, ST.ca.on, ST.arr_buf};  // spec_buf: QWEN-PERF2 H5 census
+    if (gl_backend_metal || diet_on()) {
+        Arr na = (Arr){s, ty, st, p, ST.ca.on, ST.arr_buf};  // spec_buf: QWEN-PERF2 H5 census
+        int changed = !arr_eq(&ST.ca, &na);
+        ST.ca = na;
         tc_log(5, s, st, p);
         static int pc;  // EMBER-FG287 probe
         if (GLTRACE && (pc++ % 997) == 0)
             fprintf(stderr, "glmetal: ptrspec color size=%d ty=%#x stride=%d ptr=%p bind=%u\n", s, ty, st, p, ST.arr_buf);
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: identical pointer spec already forwarded
     }
     GLFv(glColorPointer, p_glColorPointer, (s, ty, st, p));
 }
 void glTexCoordPointer(GLint s, GLenum ty, GLsizei st, const void *p) {
-    if (gl_backend_metal) {
-        ST.tc[ST.cur_client] = (Arr){s, ty, st, p, ST.tc[ST.cur_client].on, ST.arr_buf};  // spec_buf: QWEN-PERF2 H5 census
+    if (gl_backend_metal || diet_on()) {
+        Arr na = (Arr){s, ty, st, p, ST.tc[ST.cur_client].on, ST.arr_buf};  // spec_buf: QWEN-PERF2 H5 census
+        int changed = !arr_eq(&ST.tc[ST.cur_client], &na);
+        ST.tc[ST.cur_client] = na;
         tc_log(3, ST.cur_client, st, p);
         static int pt;  // EMBER-FG287 probe
         if (GLTRACE && (pt++ % 997) == 0)
             fprintf(stderr, "glmetal: ptrspec tc%u size=%d ty=%#x stride=%d ptr=%p bind=%u\n", ST.cur_client, s, ty, st, p,
                     ST.arr_buf);
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: identical pointer spec already forwarded
     }
     GLFv(glTexCoordPointer, p_glTexCoordPointer, (s, ty, st, p));
 }
 void glBlendFunc(GLenum a, GLenum b) {
-    if (gl_backend_metal) {
+    if (gl_backend_metal || diet_on()) {
+        int changed = ST.sf != a || ST.df != b || ST.sb != a || ST.db != b;
         ST.sf = a, ST.df = b, ST.sb = a, ST.db = b;
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: blend funcs already set
     }
     GLFv(glBlendFunc, p_glBlendFunc, (a, b));
 }
 void glBlendFuncSeparate(GLenum a, GLenum b, GLenum c, GLenum d) {
-    if (gl_backend_metal) {
+    if (gl_backend_metal || diet_on()) {
+        int changed = ST.sf != a || ST.df != b || ST.sb != c || ST.db != d;
         ST.sf = a, ST.df = b, ST.sb = c, ST.db = d;
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: blend funcs already set
     }
     GLFv(glBlendFuncSeparate, p_glBlendFuncSeparate, (a, b, c, d));
 }
@@ -2230,9 +2268,11 @@ void glDrawArrays(GLenum mode, GLint first, GLsizei count) {
     GLFv(glDrawArrays, p_glDrawArrays, (mode, first, count));
 }
 void glUseProgram(GLuint p) {
-    if (gl_backend_metal) {
+    if (gl_backend_metal || diet_on()) {
+        int changed = ST.cur_prog != p;
         ST.cur_prog = p;
-        return;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: program already in use
     }
     GLFv(glUseProgram, p_glUseProgram, (p));
 }
@@ -2513,12 +2553,16 @@ void glFramebufferTexture2D(GLenum t, GLenum at, GLenum tt, GLuint tex, GLint lv
     GLFv(glFramebufferTexture2D, p_glFramebufferTexture2D, (t, at, tt, tex, lv));
 }
 void glBindBuffer(GLenum t, GLuint id) {
-    if (gl_backend_metal) {
-        if (t == GL_ARRAY_BUFFER) ST.arr_buf = id;
-        else if (t == GL_ELEMENT_ARRAY_BUFFER) ST.elem_buf = id;
-        else if (t == GL_PIXEL_UNPACK_BUFFER) ST.unpack_buf = id;
-        else if (t == GL_PIXEL_PACK_BUFFER) ST.pack_buf = id;
-        return;
+    if (gl_backend_metal || diet_on()) {
+        GLuint *slot = t == GL_ARRAY_BUFFER        ? &ST.arr_buf
+                       : t == GL_ELEMENT_ARRAY_BUFFER ? &ST.elem_buf
+                       : t == GL_PIXEL_UNPACK_BUFFER  ? &ST.unpack_buf
+                       : t == GL_PIXEL_PACK_BUFFER    ? &ST.pack_buf
+                                                      : NULL;
+        int changed = !slot || *slot != id;
+        if (slot) *slot = id;
+        if (gl_backend_metal) return;
+        if (!changed) return;  // GLDIET: buffer already bound to this target
     }
     GLFv(glBindBuffer, p_glBindBuffer, (t, id));
 }
@@ -2538,6 +2582,23 @@ static GLuint bound_buffer(GLenum t) {
     if (t == GL_PIXEL_UNPACK_BUFFER) return ST.unpack_buf;
     if (t == GL_PIXEL_PACK_BUFFER) return ST.pack_buf;
     return 0;
+}
+
+// GLDIET helpers: opengl32.c's gl_buf_ptr reads the shadow binding instead of
+// a libGL glGetIntegerv per pointer-spec call; sdl2.c resets the shadow on
+// context creation so a recreated context cannot inherit stale state.
+uint32_t gl_shadow_bound_buffer(GLenum t) { return bound_buffer(t); }
+void gl_diet_reset(void) {
+    ST.blend_on = ST.sc_on = 0;
+    ST.arr_buf = ST.elem_buf = ST.unpack_buf = ST.pack_buf = 0;
+    ST.cur_prog = ST.cur_bind = ST.cur_client = 0;
+    ST.sf = GL_ONE, ST.df = GL_ZERO, ST.sb = GL_ONE, ST.db = GL_ZERO;
+    for (int i = 0; i < MAXUNITS; i++) {
+        ST.tex2d_on[i] = 0;
+        ST.tex_bind[i] = 0;
+        ST.tc[i] = (Arr){0};
+    }
+    ST.vao = (Arr){0}, ST.ca = (Arr){0};
 }
 void glGetIntegerv(GLenum pn, GLint *out) {
     if (gl_backend_metal) {
@@ -3071,6 +3132,17 @@ void glPopAttrib(void) {
             for (int i = 0; i < MAXUNITS; i++) ST.tex2d_on[i] = (mask >> i) & 1;
         }
         return;
+    }
+    if (diet_on()) {  // GLDIET: pop restores libGL state we do not model; force
+                      // the next set of each filtered field to forward again
+        ST.blend_on = ST.sc_on = -1;
+        ST.sf = ST.df = ST.sb = ST.db = (GLenum)-1;
+        ST.vao = (Arr){.size = -1, .on = -1}, ST.ca = (Arr){.size = -1, .on = -1};
+        for (int i = 0; i < MAXUNITS; i++) {
+            ST.tex2d_on[i] = -1;
+            ST.tex_bind[i] = ~(GLuint)i;  // sentinel no generated id collides with in practice
+            ST.tc[i] = (Arr){.size = -1, .on = -1};
+        }
     }
     GLFv(glPopAttrib, p_glPopAttrib, ());
 }

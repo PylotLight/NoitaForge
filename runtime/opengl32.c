@@ -23,9 +23,20 @@ int gl_backend_current(void) {
     return CGLGetCurrentContext() != NULL;
 }
 
+__attribute__((weak)) uint32_t gl_shadow_bound_buffer(GLenum binding);  // glmetal.m; NULL in GL-only test links
+static int gl_diet_on(void) {  // NOITAFORGE_GLDIET (glmetal.m has the same probe)
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NOITAFORGE_GLDIET");
+        on = e != NULL;
+    }
+    return on;
+}
+
 void *gl_buf_ptr(GLenum binding, uint32_t p) {
     GLint buf = 0;
-    glGetIntegerv(binding, &buf);
+    if (gl_diet_on() && gl_shadow_bound_buffer) buf = (GLint)gl_shadow_bound_buffer(binding);
+    else glGetIntegerv(binding, &buf);
     return buf ? (void *)(uintptr_t)p : host_ptr(p);
 }
 
