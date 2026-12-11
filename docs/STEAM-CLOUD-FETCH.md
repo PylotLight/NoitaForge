@@ -123,7 +123,14 @@ serve those names.
    steamcommunity.com; requiring that cookie is what broke the owner's
    credentials login ("no sessionid cookie came back"). The sessionid travels
    in the finalizelogin form beside the refresh token (the `nonce`).
-7. On success the resulting `steamLoginSecure` cookie goes into the Keychain
+7. **The tail is shared with the QR flow** (`finishSteamLogin`): finalizelogin
+   first; when it yields no cookie (the shape an approve-in-app
+   (DeviceConfirmation) guard produces, exactly as the owner's live password
+   run hit), the access-token chain takes over:
+   `steamLoginSecure=<steamid>||<accessToken>` (percent-encoded), the access
+   token from the poll or `GenerateAccessTokenForApp`, the steamid from the
+   token's JWT sub claim. See the QR section's token-to-cookie verdict.
+8. On success the resulting `steamLoginSecure` cookie goes into the Keychain
    exactly like `session set` does, and the tool reports success plus the
    cookie's age.
 
@@ -206,20 +213,34 @@ credentials flow:
    from the poll, or from `GenerateAccessTokenForApp/v1` when the poll omits
    it, and the steamid is decoded from the token's JWT `sub` claim. With no
    access token anywhere, the run ends in a clear error naming the chain.
+   This tail is shared with the credentials flow (`finishSteamLogin`): the
+   owner's password login with his approve-in-app guard failed the same way,
+   so both paths run the same two attempts.
 
-**The token-to-cookie chain, verdict (updated after the owner's live run).**
+**The token-to-cookie chain, verdict (updated after the owner's live runs).**
 The live QR attempt proved the hard way what the reference implies: QR
 sessions do not finalize through jwt/finalizelogin (the exchange answered
-structurally fine but never set the cookie), because the QR/device-confirmation
-flow issues mobile-audience tokens. The wired chain is now node-steam-session's
-own: for QR, the web cookie is `steamLoginSecure=<steamid>||<accessToken>`
-(percent-encoded), built from the session's access token. Whether the store
-endpoints accept that cookie shape could not be verified offline (no network
-in the build constraints) and is the one open risk of the QR path: if
-`list`/`fetch` report a session error after a QR login, that shape is what
-they reject, and the fallbacks are the cookie paste (`session set`) and the
-adaptive-guard password flow. The debug instrumentation below exists exactly
-to settle this on the next live run.
+structurally fine but never set the cookie). The owner's password login with
+his approve-in-app (DeviceConfirmation) guard then failed the SAME way, which
+settles the general rule: **confirmation-confirmed sessions do not finalize,
+however they were started**: the guard being satisfied in the Steam app (or
+email) is what matters, not the credentials start. The wired chain is now
+node-steam-session's own and is SHARED by both flows (`finishSteamLogin`):
+finalizelogin first, and when it yields no cookie the access-token branch:
+the web cookie is `steamLoginSecure=<steamid>||<accessToken>`
+(percent-encoded), built from the session's access token (from the poll, or
+from `GenerateAccessTokenForApp` when the poll omits it), the steamid decoded
+from the token's JWT sub claim.
+
+**The open risk, re-confirmed.** Whether the store endpoints accept the
+`||` cookie shape could not be verified offline (no network in the build
+constraints), and it now applies to BOTH login paths, since both can end in
+that shape after a confirmation-confirmed session. The live test settles it:
+after any login, run `list`/`fetch`; if they report a session error, the
+`||` shape is what they reject. The fallbacks are the cookie paste
+(`session set`, the classic browser cookie) and the code-guard password path
+(a TOTP-code login may finalize through the ordinary web exchange; that is
+exactly what the debug instrumentation shows on the next live run).
 
 **Debug instrumentation.** `NOITAFORGE_CLOUDFETCH_DEBUG=1` turns on the login
 tail lines (stderr, `cloudfetch-debug:` prefix): each QR poll's token-field
@@ -236,10 +257,11 @@ anywhere else is somebody else's login attempt. The approval itself happens
 in the Steam app, which shows the requesting device and location before the
 owner confirms.
 
-`login --qr` has now been run against the live site once (by the owner): the
-start, render, scan and approve all worked; the tail failure it exposed is
-what this round's access-token chain fixes, and the next live run is the
-validation of that fix.
+`login --qr` and the password path have each been run against the live site
+once (by the owner): the QR start/render/scan/approve worked and its tail
+failed (fixed: the access-token chain); the password login with the
+approve-in-app guard failed at the same tail (fixed the same way, the tail is
+shared). The next live runs validate both fixes.
 
 ## import: fetch to play
 
@@ -400,8 +422,11 @@ Expected: the username prompt is skipped when passed as an argument (or shows
 the detected account as its default), the password prompt is hidden, Steam
 Guard adapts to the account: if a code is offered, the prompt asks for it; if
 only an approval is offered, the run says "approve the sign-in request" and
-just waits for the Steam app. The end of the run reports the session stored
-with its age. The zero-typing alternative:
+just waits for the Steam app. With an approval-type guard the tail may report
+"the session is stored via the access-token cookie chain" (finalizelogin does
+not finalize confirmation-confirmed sessions; see the QR section's verdict).
+The end of the run reports the session stored with its age. The zero-typing
+alternative:
 
 ```
 build/native/noitaforge-cloudfetch login --qr
@@ -523,7 +548,12 @@ live failure shape: finalizelogin answering 200 with transfer_info but no
 cookie in the jar must fall through to the access-token chain
 (`steamid||accessToken`, percent-encoded, steamid from the JWT sub claim);
 a poll without an access token must fetch one via GenerateAccessTokenForApp;
-no access token anywhere must be a clear error. Rotation UX is checked
+no access token anywhere must be a clear error. The SAME tail is checked for
+the credentials flow with the owner's exact scenario: password +
+DeviceConfirmation (approve-in-app) guard, mobile-audience token,
+finalizelogin 200-but-no-cookie, access-token chain wins, cookie captured;
+and a finalizing session must still take the finalizelogin cookie with no
+fallback announced. Rotation UX is checked
 (one full instruction, short counter lines after, the latest code rendered
 every time, the response `interval` honoured as a number or a string), and
 the password tail is checked end to end with an empty cookie jar so the old
