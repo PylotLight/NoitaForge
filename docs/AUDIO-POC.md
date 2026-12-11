@@ -2154,6 +2154,15 @@ natural-end SOUND_STOPPED losses (generic/jump 3/9), and the
 PMLB parameter-sheet layer path (explosion-family layers by
 size/intensity/distance conditions; native is silent there).
 
+Live re-verification after the CREATED flush (6ab0d95, rebuilt
+launcher, D-walk cast run, native default): generic/land
+CREATED 378 = STARTING 63 + START_FAILED 315, PLAYED = STARTED
+= 63 (no gated sound played; gate ratio matches stock's 83%),
+failed-instance sequence start -> START_FAILED -> release ->
+CREATED (flush) -> DESTROYED, menu beats identical, clean exit,
+pgrep clean. Two earlier short cast-only runs produced no land
+bursts at all (seed-dependent trajectories).
+
 Honest limits of the gate: steal-quietest gain is volume x a
 linear min/max attenuation approximation (stock's PAN curve is
 not modelled); the cap counts instances (voice-count probing was
