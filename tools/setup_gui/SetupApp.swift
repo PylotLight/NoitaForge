@@ -425,9 +425,174 @@ final class BackendsModel: ObservableObject {
     @Published var audio = "native"  // runtime default: NOITAFORGE_AUDIO unset is native
 }
 
+// Steam Cloud card state. The login runs the SAME flow as the CLI
+// (tools/cloudfetch_core.swift, compiled into this app too): username +
+// hidden password + Steam Guard code when asked, and the resulting
+// steamLoginSecure cookie into the Keychain. The password lives in memory
+// only; only the cookie is ever stored. Status reads come from the Keychain
+// (presence + age, never the value).
+@MainActor
+final class SteamCloudModel: ObservableObject {
+    @Published var statusText = "checking..."
+    @Published var hasSession = false
+    @Published var showLogin = false
+    @Published var busy = false
+    @Published var sheetMessage = ""
+    @Published var sheetError = ""
+    @Published var username = ""
+    @Published var password = ""
+    @Published var guardCode = ""
+    // The inline "session expired - log in again" affordance: any action of
+    // ours that fails auth (401/403) calls noteCloudAuthFailure(); the card
+    // then offers re-login until the next successful one.
+    @Published var cloudAuthFailed = false
+
+    init() { refreshStatus() }
+
+    func refreshStatus() {
+        do {
+            if let entry = try keychainCopy() {
+                hasSession = true
+                if let mod = entry.modified {
+                    statusText = "session stored (\(ageString(mod)))"
+                } else {
+                    statusText = "session stored"
+                }
+            } else {
+                hasSession = false
+                statusText = "no session stored"
+            }
+        } catch let e as RuntimeFault {
+            hasSession = false
+            statusText = "session unknown: \(e.message)"
+        } catch {
+            hasSession = false
+            statusText = "session unknown: \(error)"
+        }
+    }
+
+    func noteCloudAuthFailure() {
+        cloudAuthFailed = true
+        Setup.append("[\(Setup.stamp())] steam cloud: an action failed auth; the card offers re-login\n")
+    }
+
+    func cancelLogin() {
+        guard !busy else { return }
+        showLogin = false
+        sheetError = ""
+        sheetMessage = ""
+        password = ""
+        guardCode = ""
+    }
+
+    func startLogin() {
+        guard !busy else { return }
+        let u = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !u.isEmpty, !password.isEmpty else {
+            sheetError = "username and password are required"
+            return
+        }
+        let g = guardCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = password // snapshot on the main thread; the flow runs off it
+        busy = true
+        sheetError = ""
+        sheetMessage = "starting the Steam login...\n"
+        Setup.append("[\(Setup.stamp())] steam cloud: login started for \(u)\n")
+        // The flow is synchronous (network + bounded poll waits), so it runs
+        // off the main thread; every UI touch comes back through main.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result: Result<String, Error>
+            do {
+                let deps = LoginDeps(
+                    http: realLoginHTTP(),
+                    readUsername: { u },
+                    readPassword: { p },
+                    readGuardCode: { g },
+                    say: { msg in
+                        DispatchQueue.main.async { self?.sheetMessage += msg + "\n" }
+                    },
+                    sleep: { Thread.sleep(forTimeInterval: $0) }
+                )
+                let outcome = try runLoginFlow(usernameArg: u, deps: deps)
+                result = .success(outcome.cookie)
+            } catch {
+                result = .failure(error)
+            }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.busy = false
+                switch result {
+                case .success(let cookie):
+                    do {
+                        try keychainSave(cookie)
+                        self.password = ""  // never keep it in UI state
+                        self.guardCode = ""
+                        self.showLogin = false
+                        self.sheetError = ""
+                        self.sheetMessage = ""
+                        self.cloudAuthFailed = false
+                        self.refreshStatus()
+                        Setup.append("[\(Setup.stamp())] steam cloud: login succeeded; session stored in the Keychain\n")
+                    } catch let e as RuntimeFault {
+                        self.sheetError = e.message
+                        Setup.append("[\(Setup.stamp())] steam cloud: login succeeded but the Keychain write failed: \(e.message)\n")
+                    } catch {
+                        self.sheetError = "\(error)"
+                    }
+                case .failure(let error):
+                    let msg: String
+                    if let rf = error as? RuntimeFault { msg = rf.message }
+                    else if let uf = error as? UsageFault { msg = uf.message }
+                    else { msg = "\(error)" }
+                    self.sheetError = msg
+                    Setup.append("[\(Setup.stamp())] steam cloud: login failed: \(msg)\n")
+                    if msg.contains("session expired") { self.noteCloudAuthFailure() }
+                }
+            }
+        }
+    }
+}
+
+struct SteamLoginSheet: View {
+    @ObservedObject var scm: SteamCloudModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Log in to Steam").font(.system(size: 15, weight: .semibold))
+            Text("The same login the CLI runs (noitaforge-cloudfetch login). The password is encrypted in memory for Steam's login endpoint and never stored; only the resulting session cookie goes into the Keychain. Steam Guard: read the 5-character code in the Steam app and paste it below if the login asks for one.")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("Steam username", text: $scm.username)
+                .textFieldStyle(.roundedBorder)
+            SecureField("Steam password", text: $scm.password)
+                .textFieldStyle(.roundedBorder)
+            TextField("Steam Guard code (if asked)", text: $scm.guardCode)
+                .textFieldStyle(.roundedBorder)
+            if !scm.sheetMessage.isEmpty {
+                Text(scm.sheetMessage)
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            if !scm.sheetError.isEmpty {
+                Text(scm.sheetError)
+                    .font(.system(size: 11)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            HStack(spacing: 6) {
+                if scm.busy { ProgressView().controlSize(.small) }
+                GlassButton(title: scm.busy ? "Working..." : "Log in", system: "key",
+                            action: { scm.startLogin() }, primary: true)
+                GlassButton(title: "Cancel", system: "xmark", action: { scm.cancelLogin() })
+                    .disabled(scm.busy)
+            }
+        }
+        .padding(16)
+        .frame(width: 340)
+    }
+}
+
 struct ContentView: View {
     @StateObject var s = Setup()
     @StateObject var bm = BackendsModel()
+    @StateObject var scm = SteamCloudModel()
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             card
@@ -549,6 +714,42 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
             .padding(.top, 6)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Steam Cloud").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: scm.hasSession ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(scm.hasSession ? Color.green : Color.secondary)
+                    Text(scm.statusText)
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if scm.cloudAuthFailed {
+                    // The inline affordance: a saved action failed auth.
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11)).foregroundStyle(.orange)
+                            Text("session expired - log in again")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        GlassButton(title: "Log in again", system: "person.crop.circle.badge.questionmark",
+                                    action: { scm.showLogin = true })
+                    }
+                }
+                GlassButton(title: "Log in to Steam", system: "person.crop.circle.badge.key",
+                            action: { scm.showLogin = true })
+                Text("No devtools cookie-pasting: this runs the same login as the CLI (noitaforge-cloudfetch login), and only the session cookie is stored, in the Keychain. Listing, fetching and importing stay in the CLI for now.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.top, 6)
+            .sheet(isPresented: $scm.showLogin) {
+                SteamLoginSheet(scm: scm)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 if let bp = s.buildProg, s.running, s.statuses["build"] == "running", !s.cardPending {
                     ProgressView(value: bp)
