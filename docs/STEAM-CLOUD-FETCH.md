@@ -9,10 +9,12 @@ refuses to sync: the legacy AutoCloud uploads from the owner's Windows install,
 column of "WinAppDataLocalLow", across slots save00 and save03 and friends.
 Native Swift, single file, no Python, built to be embeddable in the app later.
 The `login` verb gets a session without any devtools ritual: username, hidden
-password prompt, Steam Guard code when asked, cookie into the Keychain. The
-same login also lives in the setup app as a Steam Cloud card (no terminal at
-all). The `import` verb closes the loop: a fetched tree goes back into the
-save, snapshot-first, so it can be played.
+password prompt, adaptive Steam Guard (a code when one is offered;
+approval-only accounts just wait for the Steam app), cookie into the
+Keychain; `login --qr` skips password and code entirely (scan + approve in
+the Steam app). The same logins also live in the setup app as a Steam Cloud
+card (no terminal at all). The `import` verb closes the loop: a fetched tree
+goes back into the save, snapshot-first, so it can be played.
 
 ## Why: the platform gate
 
@@ -93,16 +95,35 @@ serve those names.
    never an option, so it can never land in shell history or `ps` output.
 3. The password is RSA-encrypted (PKCS#1 v1.5, the same padding python-rsa
    uses) with Steam's per-login public key, and only the ciphertext travels.
-4. If Steam Guard is required, the flow asks for the 5-character code from the
-   Steam mobile app (visible prompt: the code is single-use and rotates every
-   30 seconds, so typo feedback matters). It is sent as code_type 3. Email
-   codes are not implemented; if Valve ever forces them, the drift error below
-   applies.
-5. When the session needs an app-side confirmation, the flow says so
-   ("approve it now") and polls for completion in a bounded loop (up to 30
-   tries, 2 seconds apart). The reference library polls once; the loop only
-   makes the wait survivable, the first successful poll wins.
-6. On success the resulting `steamLoginSecure` cookie goes into the Keychain
+4. **Adaptive Steam Guard**: the begin response carries `allowed_confirmations`
+   (the guard types this session will accept, pinned from
+   steammessages_auth.proto and node-steam-session). The flow adapts to what
+   Steam actually offers instead of prompting for a code unconditionally:
+   - **Code guards** (DeviceCode 3 = the 5-character authenticator code,
+     EmailCode 2 = the code from your email): a visible prompt (single-use,
+     30-second rotation, so typo feedback matters); sent as code_type 3 or 2.
+   - **Confirmation guards** (DeviceConfirmation 4 = approve in the Steam
+     mobile app, EmailConfirmation 5 = approve via the email Steam sent):
+     **no prompt at all**. The flow says "approve the sign-in in your Steam
+     app" and just polls; the approval lands app-side. This is what unblocks
+     accounts whose 2FA is app-approval only: there is no code to type, and
+     the old unconditional prompt hit them with an "empty Steam Guard code"
+     dead end.
+   - **Several guards offered**: the owner picks (CLI: numbered prompt; app
+     sheet: buttons). Two confirmation guards together are not a choice: both
+     are passive approvals and either one completes the login.
+   - **Unknown or missing `allowed_confirmations`** (drift): the old behaviour
+     is the fallback; `requires_twofactor` means "prompt for the TOTP code".
+5. When the session needs an app-side confirmation (or the guard was a code
+   that Steam may also confirm), the flow polls for completion in a bounded
+   loop (up to 30 tries, 2 seconds apart). The reference library polls once;
+   the loop only makes the wait survivable, the first successful poll wins.
+6. The finalize step makes its **own sessionid** (a random 24-hex string, per
+   node-steam-session's `getWebCookies`) instead of harvesting one from
+   steamcommunity.com; requiring that cookie is what broke the owner's
+   credentials login ("no sessionid cookie came back"). The sessionid travels
+   in the finalizelogin form beside the refresh token (the `nonce`).
+7. On success the resulting `steamLoginSecure` cookie goes into the Keychain
    exactly like `session set` does, and the tool reports success plus the
    cookie's age.
 
@@ -133,6 +154,62 @@ asserts all of this against every failure path with a mocked transport.
 
 Like everything in this tool, `login` has never been run against the live site
 by its builder; the owner's first real run is the validation (see Live test).
+
+## login --qr: scan with the Steam app
+
+`login --qr` skips the password and the guard code entirely: the QR is
+scanned with the Steam mobile app (Steam Guard > Scan QR Code) and approved
+there. The phone's authenticator vouches, so this is the zero-typing path for
+accounts with the Steam Guard Mobile Authenticator active. The flow is pinned
+from node-steam-session (`startWithQR`, its login-with-qr example, and the
+steammessages_auth protos); same internal IAuthenticationService family as the
+credentials flow:
+
+1. `POST IAuthenticationService/BeginAuthSessionViaQR/v1` (platform_type 2,
+   WebBrowser, so the token is web-audience) returns `client_id`,
+   `challenge_url`, `request_id`, `interval`, `allowed_confirmations`. The
+   challenge_url is the QR payload ("URL based on client ID, which will be
+   rendered as QR code"); the request_id "must not be rendered in QR" and is
+   not (never printed, never encoded).
+2. We render the challenge URL: the CLI prints it as ASCII blocks in the
+   terminal (half-block rows, the qrencode -t UTF8 trick, from the module
+   matrix Core Image's CIQRCodeGenerator produces); the app card shows it as a
+   large nearest-neighbour image. Both renderers are offline and deterministic.
+3. The owner scans with the Steam app and approves there. The phone side calls
+   `UpdateAuthSessionWithMobileConfirmation`; nothing for us to do.
+4. `PollAuthSessionStatus/v1` runs in a bounded loop. The poll can hand out
+   `new_client_id`/`new_challenge_url` (a stale challenge: the QR is
+   re-rendered and polling continues with the new client id),
+   `had_remote_interaction` (the app scanned: "approve the login in the app
+   now"), `account_name` (reported on success), and finally `refresh_token`.
+5. The refresh token goes through the **same finalize tail** as the
+   credentials flow (jwt/finalizelogin with the self-generated sessionid,
+   transfer redirects, cookie capture), so the QR path ends in the same
+   `steamLoginSecure` cookie in the Keychain.
+
+**The token-to-cookie chain, verdict.** The QR's refresh token is consumed by
+the same finalizelogin exchange the credentials flow uses; node-steam-session
+does exactly this for its WebBrowser-platform sessions (its `getWebCookies()`
+README entry: tokens can "obtain web session cookies"). This could not be
+verified against the live site (no network in the build constraints), so the
+QR path is best-effort in exactly the way the credentials path is: every step
+checks its response shape, and anything else raises the drift error. One
+alternate chain exists and is deliberately not wired: for MobileApp-platform
+sessions node-steam-session skips finalizelogin and turns the access token
+itself into the cookie (`steamLoginSecure=<steamid>||<accessToken>`,
+percent-encoded). That shape targets a different cookie format than our store
+endpoints are proven with, so if Valve ever forces the QR sessions to be
+MobileApp-only, the drift fallback (cookie paste) and the adaptive-guard
+password flow remain.
+
+**Security note.** The QR is generated by this tool from a real auth session
+started on this Mac. Only approve a QR this tool just displayed; a QR from
+anywhere else is somebody else's login attempt. The approval itself happens
+in the Steam app, which shows the requesting device and location before the
+owner confirms.
+
+Like `login`, `login --qr` has never been run against the live site by its
+builder; the owner's first real run is the validation.
 
 ## import: fetch to play
 
@@ -172,11 +249,23 @@ untouched; importing over an existing slot is the deliberate, forced choice.
 
 The setup app (tools/setup_gui, build/gui/Setup) carries a Steam Cloud card
 next to Backends: a session status line (present/age/none, read from the
-Keychain, never the value), a **Log in to Steam** button opening a sheet with
-username (prefilled with the detected Steam account), a SecureField password
-and a Steam Guard code field, and an inline "session expired - log in again"
-affordance that appears when an action of ours fails auth. The card runs the
-exact same login flow as the CLI: the login
+Keychain, never the value), a **Log in to Steam** button opening a sheet, and
+an inline "session expired - log in again" affordance that appears when an
+action of ours fails auth. The sheet has two modes on a segmented picker:
+
+- **Password** (the default): username (prefilled with the detected Steam
+  account), a SecureField password and a Steam Guard code field. The guard
+  step is adaptive like the CLI's: when Steam offers a code it is pasted
+  there; when Steam offers only an approval, the sheet says so and waits;
+  when several guards are offered, buttons appear and the flow blocks until
+  the owner picks one.
+- **Scan QR code**: the QR login (see above). **Start QR login** shows the
+  challenge as a large scannable image (CIQRCodeGenerator, nearest-neighbour)
+  with a status line ("scan with the Steam app, then approve there",
+  re-rendered automatically when Steam rotates the challenge). No password,
+  no code. Cancel aborts the bounded poll at its next check.
+
+The card runs the exact same login flows as the CLI: the login
 machinery lives in `tools/cloudfetch_core.swift`, a shared source file compiled
 into both the CLI and the app (the wakmodel.swift multi-file precedent). The
 password is typed into a SecureField, encrypted in memory for Steam's login
@@ -223,8 +312,11 @@ access to a Keychain item); "Always Allow" settles it.
 Run the binary with no arguments for the full usage text. Exit codes are house
 style: 0 ok, 1 runtime error, 2 usage error. Errors are prefixed "cloudfetch:".
 
-- `login [<username>]`: interactive Steam login, cookie into the Keychain. No
-  flags by design; the password comes from a prompt only.
+- `login [--qr] [<username>]`: interactive Steam login, cookie into the
+  Keychain. No password flag by design; the password comes from a prompt
+  only. Adaptive Steam Guard (code when one is offered; approval-only
+  accounts just wait for the Steam app). `--qr` skips password and code:
+  a QR to scan + approve in the Steam mobile app (see the QR section).
 - `session set [--cookie <v> | --cookie-stdin]` / `session clear` /
   `session status`: the cookie lifecycle described above.
 - `list [--appid <id>] [--filter <substr>] [--offline] [--include-nf] [--vdf <path>]`:
@@ -264,7 +356,7 @@ Retries carry their own backoff and do not stack the jitter delay.
 ## Live test (the owner's step)
 
 This tool has never been run against the live site by its builder, `login`
-included; the owner's first real run is the validation.
+and `login --qr` included; the owner's first real run is the validation.
 
 Primary path, no devtools:
 
@@ -272,10 +364,22 @@ Primary path, no devtools:
 build/native/noitaforge-cloudfetch login               # or: login your Steam username
 ```
 
-Expected: the username prompt is skipped when passed as an argument, the
-password prompt is hidden, the Steam Guard prompt asks for the 5-character code
-from the Steam mobile app, and the end of the run reports the session stored
-with its age. Then:
+Expected: the username prompt is skipped when passed as an argument (or shows
+the detected account as its default), the password prompt is hidden, Steam
+Guard adapts to the account: if a code is offered, the prompt asks for it; if
+only an approval is offered, the run says "approve the sign-in request" and
+just waits for the Steam app. The end of the run reports the session stored
+with its age. The zero-typing alternative:
+
+```
+build/native/noitaforge-cloudfetch login --qr
+```
+
+Expected: an ASCII QR in the terminal plus the challenge URL on stderr; scan
+it with the Steam mobile app (Steam Guard > Scan QR Code) and approve there;
+the run reports the session stored. If Steam rotates the challenge the QR is
+re-rendered. The QR needs the Steam Guard Mobile Authenticator active, and
+should only be approved from this tool's own display. Then:
 
 ```
 build/native/noitaforge-cloudfetch session status
@@ -350,6 +454,25 @@ once during development, public half only), so the SPKI builder, the SecKey
 import and the PKCS#1 v1.5 encryption are exercised offline. Password-leak
 assertions sweep every failure path: the password appears in no error message,
 prompt output, URL or form value.
+
+The adaptive guard and the QR login are covered offline too. Guard
+classification is checked against every confirmation type and combination
+(code vs approval vs choice, unknown types wait safely rather than brick),
+the approval-only path must complete with zero code prompts and never call
+the guard endpoint, the email path must submit code_type 2, the choice path
+must fire the chooser, and the drift fallback (requires_twofactor without
+allowed_confirmations) must still prompt. The sessionid fix is checked by
+running finalize with an empty cookie jar and asserting the finalize form
+carries a fresh random 24-hex sessionid, not the jar's. The QR flow is
+checked end to end against a mocked transport: the challenge URL is rendered
+(initial + the rotated one), the request_id is never rendered, the poll
+follows the rotated client id, nothing is prompted, the finalize tail runs
+with the QR refresh token, and the timeout/cancel/failed-begin/missing-
+challenge paths all surface clear errors. The QR renderers are checked
+offline (Core Image renders locally): the module matrix is square with the
+finder patterns where the QR spec puts them (an orientation check), the ASCII
+QR is deterministic with a blank quiet zone, and the CGImage is square and
+module-scaled.
 
 The `import` verb is covered offline too, against a fake fetched tree with a
 real manifest under build/scratch and a fake save root in the per-session temp
