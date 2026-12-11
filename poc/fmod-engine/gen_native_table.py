@@ -20,7 +20,7 @@ from game banks). One line per record, tab-separated fields:
   MARKER\teventpath\tpos_samples\tname        (named markers only)
   USERPROPF\teventpath\tname\tvalue
   USERPROPS\teventpath\tname\tvalue
-  CLIP\teventpath\tpos\tlen\tbank\tfsb\tsample\tcond1\tcond2\tweight\tgroup\tiguidhex
+  CLIP\teventpath\tpos\tlen\tbank\tfsb\tsample\tcond1\tcond2\tweight\tgroup\tiguidhex\tlayer\tloop
       cond = id1hex,id2hex,lo,hi (INST tail tag-17 GUID + range pair,
       identified by the parameter's spooky ID) or "-"
       weight/group (pass 6): playlist-origin clips emit one CLIP line
@@ -30,6 +30,17 @@ from game banks). One line per record, tab-separated fields:
       emit weight 1 / group 0 (pass 7 normalization). The trailing
       instrument GUID (pass 7) keys the instrument's PROP entries
       (CTRL/CURV controllers and MODB modulators on the clip).
+      layer/loop (pass 11): layer 0 marks timeline clips; layer > 0
+      marks PMLB parameter-sheet layer clips (spawned/stopped by the
+      runtime's continuous sheet evaluation, never Start-gated),
+      loop=1 when the flattened target timeline carries a TRNB
+      track (layer retriggers on natural end while its condition
+      holds). Trailing fields absent in pre-pass-11 tables parse
+      as 0/0.
+  SHEETSNP\teventpath\tlayer\tcond1\tcond2\tsnappath
+      (pass 11: parameter-sheet layer targeting a snapshot; the
+      snapshot's sends/lowpass/DSP register on the owner instance
+      while the condition holds on its finalvalues.)
   BUS\teventpath\tbuspath
       named bus for the event: EVTB slot-3 (IBSB) nested GUID resolved
       through the strings bank (bus:/game_sfx, bus:/music, bus:/Ui,
@@ -450,7 +461,8 @@ def main(argv):
     group_counter = [0]
 
     def emit_clips(top_path, info, lines, stats, offset=0, seeded=None,
-                   outer_conds=(), seen=frozenset(), depth=0):
+                   outer_conds=(), seen=frozenset(), depth=0,
+                   sheet_layer=0, sheet_loop=0):
         for clip in info['clips']:
             ig = clip['guid']
             pos = offset + clip['position']
@@ -494,7 +506,8 @@ def main(argv):
                 emit_clips(top_path, tinfo, lines, stats, offset=pos,
                            seeded=seed2,
                            outer_conds=outer_conds + ((cond,) if cond else ()),
-                           seen=seen | {tg}, depth=depth + 1)
+                           seen=seen | {tg}, depth=depth + 1,
+                           sheet_layer=sheet_layer, sheet_loop=sheet_loop)
                 continue
             _k, candidates, from_playlist = res
             conds = []
@@ -518,14 +531,118 @@ def main(argv):
                 gid = group_counter[0]
             for bn2, fsb_i, samp_i, wt in candidates:
                 # Pass 7: always emit weight/group + instrument GUID
-                # (standalone clips: weight 1, group 0).
-                lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s' % (
+                # (standalone clips: weight 1, group 0). Pass 11 adds
+                # sheet layer id + loop flag (0/0 for timeline clips).
+                lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s\t%d\t%d' % (
                     top_path, pos, clip['length'], bn2, fsb_i, samp_i,
                     cond1, cond2, wt if from_playlist else 1.0,
-                    gid if from_playlist else 0, ig.hex()))
+                    gid if from_playlist else 0, ig.hex(),
+                    sheet_layer, sheet_loop))
                 stats['clips'] += 1
+                if sheet_layer:
+                    stats['sheet_clips'] += 1
                 if conds:
                     stats['clips_cond'] += 1
+
+    def emit_sheet_walk(top_path, info, lines, stats, outer_conds=(),
+                        seeded=None, seen=frozenset(), layer_box=None):
+        """Pass 11: PMLB parameter-sheet layers for one event.
+
+        Sheet instruments are not on any timeline: stock spawns each
+        layer while its INST-tail parameter condition holds on the
+        owner's finalvalue (oracle-pinned continuous evaluation,
+        docs/AUDIO-POC.md pass 11). Sample layers flatten to CLIP
+        lines with layer>0 (runtime-managed, never Start-gated like
+        timeline clips); snapshot-target layers emit SHEETSNP.
+        Loop flag: the flattened target event's timeline carries a
+        TRNB track (liquid_flow layers retrigger on end; explosion
+        layers, trackless, play once)."""
+        if layer_box is None:
+            layer_box = [0]
+        for sg in info['evtb']['param_sheets']:
+            pm = r.pmlb_by_own.get(sg)
+            if not pm:
+                continue
+            for ig in pm['instruments']:
+                layer_box[0] += 1
+                layer = layer_box[0]
+                cond = cr.inst_cond(ig)
+                all_conds = list(outer_conds) + ([cond] if cond else [])
+                res = cr.resolve_all(ig)
+                if res is None:
+                    stats['sheet_unresolved'] += 1
+                    continue
+                if res[0] == 'nested':
+                    _k, tg, params = res
+                    tpath = r.path_by_guid.get(tg, '')
+                    if tpath.startswith('snapshot:/'):
+                        conds = []
+                        drop = False
+                        for c in all_conds:
+                            s = cr.cond_str(c, seeded)
+                            if s == ('drop',):
+                                drop = True
+                                break
+                            if s is None or s == ('static',) or not isinstance(s, str):
+                                continue
+                            conds.append(s)
+                        if drop:
+                            stats['clip_gated_drop'] += 1
+                            continue
+                        lines.append('SHEETSNP\t%s\t%d\t%s\t%s\t%s' % (
+                            top_path, layer,
+                            conds[0] if conds else '-',
+                            conds[1] if len(conds) > 1 else '-',
+                            tpath))
+                        stats['sheetsnaps'] += 1
+                        continue
+                    tinfo = r.event_info_by_guid(tg)
+                    if tinfo is None or tg in seen:
+                        stats['sheet_unresolved'] += 1
+                        continue
+                    seed2 = dict(seeded or {})
+                    for _key, pg, val in params:
+                        seed2[pg] = val
+                    loop = 1 if r.tracks_by_tl.get(tinfo['evtb']['guids'][2]) else 0
+                    emit_clips(top_path, tinfo, lines, stats, offset=0,
+                               seeded=seed2, outer_conds=tuple(all_conds),
+                               seen=seen | {tg}, depth=1,
+                               sheet_layer=layer, sheet_loop=loop)
+                    emit_sheet_walk(top_path, tinfo, lines, stats,
+                                    outer_conds=tuple(all_conds),
+                                    seeded=seed2, seen=seen | {tg},
+                                    layer_box=layer_box)
+                    continue
+                _k, candidates, from_playlist = res
+                conds = []
+                drop = False
+                for c in all_conds:
+                    s = cr.cond_str(c, seeded)
+                    if s == ('drop',):
+                        drop = True
+                        break
+                    if s is None or s == ('static',):
+                        continue
+                    conds.append(s)
+                if drop:
+                    stats['clip_gated_drop'] += 1
+                    continue
+                cond1 = conds[0] if conds else '-'
+                cond2 = conds[1] if len(conds) > 1 else '-'
+                if from_playlist:
+                    stats['playlist_clips'] += 1
+                    group_counter[0] += 1
+                    gid = group_counter[0]
+                for bn2, fsb_i, samp_i, wt in candidates:
+                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s\t%d\t%d' % (
+                        top_path, 0, 0, bn2, fsb_i, samp_i,
+                        cond1, cond2, wt if from_playlist else 1.0,
+                        gid if from_playlist else 0, ig.hex(),
+                        layer, 0))
+                    stats['clips'] += 1
+                    stats['sheet_clips'] += 1
+                    if conds:
+                        stats['clips_cond'] += 1
 
     lines = []
     stats = collections.Counter()
@@ -576,6 +693,7 @@ def main(argv):
                         path, pos, name.decode('utf-8', 'replace')))
                     stats['markers'] += 1
         emit_clips(path, info, lines, stats)
+        emit_sheet_walk(path, info, lines, stats)
         for name, val in info['evtb']['user_props_f']:
             lines.append('USERPROPF\t%s\t%s\t%r' % (
                 path, name.decode('utf-8', 'replace'), val))

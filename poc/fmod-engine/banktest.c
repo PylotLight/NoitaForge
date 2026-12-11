@@ -73,6 +73,8 @@ int main(int argc, char **argv) {
            stats.eventmbus, stats.modbs, stats.props, stats.ctrls, stats.curvs,
            stats.maps, stats.sefbs, stats.snabs, stats.ctros, stats.strguids, stats.befbs,
            stats.gbusnests);
+    printf("sheet_clips=%d sheetsnaps=%d sheet_unresolved=%d\n",
+           stats.sheet_clips, stats.sheetsnaps, stats.sheet_unresolved);
     nf_banks_free(db);
     return counts.errors ? 1 : 0;
 }

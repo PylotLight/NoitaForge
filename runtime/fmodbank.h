@@ -39,6 +39,7 @@ typedef struct {
     int eventmbus, modbs, props, ctrls, curvs, maps, sefbs, snabs, ctros;
     int strguids, befbs;
     int gbusnests; /* pass 8: GBUS own -> nested MBUS guid */
+    int sheet_clips, sheetsnaps, sheet_unresolved; /* pass 11 PMLB layers */
 } NfTableStats;
 
 /*

@@ -99,6 +99,8 @@ typedef struct Clip {
     ClipCond cond[2];
     float weight;  /* playlist candidate weight (pass 6); 1 standalone */
     int group;     /* playlist group id; 0 = standalone */
+    int layer;     /* pass 11: 0 = timeline clip, >0 = sheet layer id */
+    int sheet_loop; /* pass 11: retrigger on natural end while cond holds */
     unsigned char iguid[16]; /* instrument GUID (pass 7 PROP owner key) */
     void *ctrls;             /* ClipCtrlDef list (pass 7, opaque here) */
     int nctrls;
@@ -118,10 +120,23 @@ typedef struct Seg { int upper, lower; long pos; double tempo; } Seg;
 typedef struct Marker { long pos; char *name; } Marker;
 typedef struct UserProp { char *name; int type; float f; char *s; } UserProp;
 
+/* Pass 11 PMLB sheet-snapshot layer (SHEETSNP): active while ALL
+ * present conds hold on the owner instance's finalvalues. */
+typedef struct {
+    int layer;
+    ClipCond cond[2];
+    char *snap_path;
+    struct EventRec *snap_rec; /* resolved lazily by path */
+} SheetSnapDef;
+
 typedef struct EventRec {
     char *bank, *path;
     int length_ms, snapshot;
     float min_dist, max_dist;
+    SheetSnapDef *sheet_snaps; /* pass 11 */
+    int nsheet_snaps, capsheet_snaps;
+    int ntimeline;    /* pass 11: layer==0 clip count (post-parse) */
+    int nsheet_total; /* pass 11: layer clips + sheet_snaps */
     /* EVTB start gating (oracle-pinned, pass 10): max_instances (u50)
      * caps concurrent playing instances of this description;
      * steal_mode (u_b) picks fail-new (0), unlimited (1), steal oldest
@@ -411,12 +426,23 @@ typedef struct Obj {
     float *clip_rate;         /* per-clip rate factors (pass 8, key 1) */
     float *modb1_out;         /* per-instance drawn MODB type-1 outputs,
                                  flattened over clips (pass 9b) */
+    unsigned char *sheet_on;  /* pass 11: per-clip sheet-active flags */
+    void *sheet_snap_st;      /* pass 11: SheetSnapState[] parallel to
+                                 rec->sheet_snaps */
     int releasing;            /* stop-with-fadeout in progress */
     long start_seq;           /* Start order stamp (steal-oldest victim) */
     int sf_fired;             /* START_FAILED fired for the current Start */
     struct Obj *sys_next; /* instance registry link */
     char name[];
 } Obj;
+
+/* Pass 11 per-instance sheet-snapshot state. The hidden Obj carries
+ * only the snapshot envelope (snap_env) the send registry reads. */
+typedef struct {
+    int active;
+    Obj *hidden;
+    AhdsrState *states; /* parallel to hidden->rec->snap_ahdsr */
+} SheetSnapState;
 
 static os_unfair_lock LOCK = OS_UNFAIR_LOCK_INIT;
 static Obj *NAMED[256];
@@ -617,6 +643,9 @@ static void table_parse_stream(FILE *f) {
             c->sample = atoi(fld[6]);
             c->weight = 1.0f;
             if (nf >= 11) c->weight = strtof(fld[9], NULL), c->group = atoi(fld[10]);
+            /* Pass 11: sheet layer id + retrigger flag (absent = 0). */
+            if (nf >= 13) c->layer = atoi(fld[12]);
+            if (nf >= 14) c->sheet_loop = atoi(fld[13]);
             if (nf >= 12) parse_guid_hex(fld[11], c->iguid);
             for (int k = 0; k < 2; k++) {
                 const char *cs = fld[7 + k];
@@ -631,6 +660,23 @@ static void table_parse_stream(FILE *f) {
             if (!r) continue;
             free(r->bus_path);
             r->bus_path = xstrdup(fld[2]);
+        } else if (!strcmp(fld[0], "SHEETSNP") && nf >= 6) {
+            /* Pass 11: SHEETSNP eventpath layer cond1 cond2 snappath */
+            EventRec *r = rec_find(fld[1]);
+            if (!r) continue;
+            GROW(r->sheet_snaps, r->nsheet_snaps, r->capsheet_snaps);
+            SheetSnapDef *sd = &r->sheet_snaps[r->nsheet_snaps++];
+            memset(sd, 0, sizeof *sd);
+            sd->layer = atoi(fld[2]);
+            sd->snap_path = xstrdup(fld[5]);
+            for (int k = 0; k < 2; k++) {
+                const char *cs = fld[3 + k];
+                if (cs[0] == '-' && !cs[1]) continue;
+                unsigned int i1 = 0, i2 = 0;
+                float lo = 0, hi = 0;
+                if (sscanf(cs, "%x,%x,%f,%f", &i1, &i2, &lo, &hi) == 4)
+                    sd->cond[k].id1 = i1, sd->cond[k].id2 = i2, sd->cond[k].lo = lo, sd->cond[k].hi = hi, sd->cond[k].present = 1;
+            }
         } else if (!strcmp(fld[0], "NESTEDCLIP") && nf >= 6) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -986,6 +1032,16 @@ static int owner_is_event_bus(const unsigned char owner[16], EventRec *r) {
 static void mod_resolve(void) {
     if (MOD_RESOLVED || !NRECS) return;
     MOD_RESOLVED = 1;
+    /* Pass 11: per-record timeline/sheet clip counts. */
+    for (int ri = 0; ri < NRECS; ri++) {
+        EventRec *r = &RECS[ri];
+        int tl = 0, sh = r->nsheet_snaps;
+        for (int ci = 0; ci < r->nclips; ci++)
+            if (r->clips[ci].layer > 0) sh++;
+            else tl++;
+        r->ntimeline = tl;
+        r->nsheet_total = sh;
+    }
     for (int i = 0; i < NPROPS && !VOLMAP; i++)
         if (PROPS[i].key == 0) VOLMAP = map_by_guid(PROPS[i].map);
     for (int ri = 0; ri < NRECS; ri++) {
@@ -1751,7 +1807,8 @@ static float prng_float(void) {
  * different sequence), and interpolate (slot 6: linear, or geometric
  * for key 6 where both ends are positive - stock logf of a negative
  * end is NaN, guarded to linear here). */
-static float modb1_draw(ClipModb1Def *md) {
+static float sheet_prng_float(void);
+static float modb1_draw(ClipModb1Def *md, int sheet_stream) {
     float lo, hi;
     if (md->uc == 1) {
         lo = md->map ? map_fwd(md->map, -md->value) : -md->value;
@@ -1760,15 +1817,33 @@ static float modb1_draw(ClipModb1Def *md) {
         lo = -0.5f * md->value;
         hi = 0.5f * md->value;
     }
-    float frac = prng_float();
+    /* Pass 11: sheet clips draw from the isolated sheet stream so
+     * their ei_start draws never perturb timeline draw sequences. */
+    float frac = sheet_stream ? sheet_prng_float() : prng_float();
     if (md->key == 6 && lo > 0.0f && hi > 0.0f)
         return expf(logf(lo) + (logf(hi) - logf(lo)) * frac);
     return lo + (hi - lo) * frac;
 }
 
+/* Pass 11 sheet PRNG (isolated stream; see sheet_group_pick). */
+static uint32_t SHEET_PRNG_STATE;
+static float sheet_prng_float(void) {
+    if (!SHEET_PRNG_STATE) {
+        const char *seed = getenv("NOITAFORGE_NATIVE_PLAYLIST_SEED");
+        SHEET_PRNG_STATE = seed ? (uint32_t)strtoul(seed, NULL, 0) ^ 0x51ab3f9cu
+                                : (uint32_t)(now_ns() ^ (now_ns() >> 32));
+        if (!SHEET_PRNG_STATE) SHEET_PRNG_STATE = 0x9e3779b9u;
+    }
+    uint32_t x = SHEET_PRNG_STATE;
+    x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+    SHEET_PRNG_STATE = x;
+    return (float)(x >> 8) / 16777216.0f;
+}
+
 /* Mark one chosen clip index per playlist group in chosen[]. */
 static void playlist_pick(EventRec *r, char *chosen) {
     for (int i = 0; i < r->nclips; i++) {
+        if (r->clips[i].layer > 0) continue; /* pass 11: sheet picks isolated */
         if (r->clips[i].group <= 0 || chosen[i] == 2) continue;
         int g = r->clips[i].group;
         double total = 0;
@@ -1907,6 +1982,87 @@ static void voices_fire_stopped_pending(Obj *inst) {
     }
 }
 
+/* Spawn one voice for clip i (pass 11: shared by timeline Starts and
+ * sheet-layer spawns). start_pos/mix0 place the render window:
+ * timeline clips pass (clip->pos, batch MIX_FRAMES); sheet spawns
+ * pass (current instance pos, MIX_FRAMES - pos) so the sample starts
+ * at the spawn instant. Returns 1 when a voice was created. */
+static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
+    EventRec *r = inst->rec;
+    Clip *c = &r->clips[i];
+    const char *dll = getenv("NOITAFORGE_NATIVE_FMOD_DLL");
+    Fsb5Bank *bank = bank_lookup(c->bank);
+    if (!bank) return 0;
+    Fsb5SampleInfo info;
+    if (fsb5_sample_info(bank, c->fsb, c->sample, &info)) return 0;
+    if (!info.frames || info.channels < 1 || info.channels > 2) return 0;
+    char err[128] = {0};
+    Fsb5Decoder *dec = fsb5_decoder_open(bank, c->fsb, c->sample, dll, err, sizeof err);
+    if (!dec) return 0;
+    /* Cap stealing (pass 9a): only once the new voice is known to be
+     * creatable, so a clip whose sample fails to load never steals. */
+    {
+        pthread_mutex_lock(&VOICE_LOCK);
+        if (voice_count_locked() >= voice_cap()) {
+            Voice *victim = voice_oldest_finite_locked();
+            if (!victim) {
+                pthread_mutex_unlock(&VOICE_LOCK);
+                fsb5_decoder_close(dec);
+                return 0; /* every live voice loops: skip, as before */
+            }
+            Voice **link = &VOICES;
+            while (*link && *link != victim) link = &(*link)->next;
+            if (*link) *link = victim->next;
+            if (victim->inst) {
+                Voice **il = (Voice **)&victim->inst->voices;
+                while (*il && *il != victim) il = &(*il)->inext;
+                if (*il) *il = victim->inext;
+            }
+            victim->next = NULL, victim->inext = NULL;
+            pthread_mutex_lock(&victim->lock);
+            victim->dead = 1, victim->stop = 1;
+            pthread_cond_broadcast(&victim->cond);
+            pthread_mutex_unlock(&victim->lock);
+            Obj *vinst = victim->inst;
+            int fire_stop = vinst && victim->played_fired && !victim->stopped_fired;
+            if (fire_stop) victim->stopped_fired = 1; /* mark before firing */
+            pthread_mutex_unlock(&VOICE_LOCK);
+            if (fire_stop) fire_sound(vinst, victim, FM_EVENT_CALLBACK_SOUND_STOPPED);
+            voice_destroy(victim);
+        } else {
+            pthread_mutex_unlock(&VOICE_LOCK);
+        }
+    }
+    Voice *v = calloc(1, sizeof *v);
+    v->inst = inst;
+    v->clip_idx = i;
+    v->start_pos = start_pos;
+    v->len = c->len > 0 ? c->len : (long)info.frames;
+    v->mix0 = mix0;
+    v->channels = info.channels;
+    v->dec = dec;
+    v->bankname = xstrdup(c->bank);
+    v->sound_name = xstrdup(info.name[0] ? info.name : "");
+    v->loop = info.loop_end > info.loop_begin && info.loop_end > 0;
+    v->fsb = c->fsb;
+    v->sample = c->sample;
+    v->dllpath = dll ? xstrdup(dll) : NULL;
+    v->ring_cap = 48000L * 2;
+    v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)info.channels);
+    pthread_mutex_init(&v->lock, NULL);
+    pthread_cond_init(&v->cond, NULL);
+    if (pthread_create(&v->th, NULL, voice_producer, v)) {
+        fsb5_decoder_close(dec), free(v->ring), free(v->bankname), free(v->sound_name), free(v->dllpath), free(v);
+        return 0;
+    }
+    v->started = 1;
+    pthread_mutex_lock(&VOICE_LOCK);
+    v->next = VOICES, VOICES = v;
+    v->inext = (Voice *)inst->voices, inst->voices = v;
+    pthread_mutex_unlock(&VOICE_LOCK);
+    return 1;
+}
+
 /* Voices one Start. Returns the number of voices created (0 when the
  * record has no clips or every gated-in clip failed to voice). */
 static int voices_start(Obj *inst) {
@@ -1921,12 +2077,12 @@ static int voices_start(Obj *inst) {
     for (int i = 0; i < r->nclips; i++)
         if (r->clips[i].group <= 0) chosen[i] = 1;
     playlist_pick(r, chosen);
-    const char *dll = getenv("NOITAFORGE_NATIVE_FMOD_DLL");
     pthread_mutex_lock(&VOICE_LOCK);
     long m0 = MIX_FRAMES;
     pthread_mutex_unlock(&VOICE_LOCK);
     int voiced = 0;
     for (int i = 0; i < r->nclips; i++) {
+        if (r->clips[i].layer > 0) continue; /* pass 11: sheet-managed */
         if (chosen[i] != 1) continue;
         Clip *c = &r->clips[i];
         int pass = 1;
@@ -1941,81 +2097,222 @@ static int voices_start(Obj *inst) {
             /* Unknown parameter on this event: gate passes (v1). */
         }
         if (!pass) continue;
-        Fsb5Bank *bank = bank_lookup(c->bank);
-        if (!bank) continue;
-        Fsb5SampleInfo info;
-        if (fsb5_sample_info(bank, c->fsb, c->sample, &info)) continue;
-        if (!info.frames || info.channels < 1 || info.channels > 2) continue;
-        char err[128] = {0};
-        Fsb5Decoder *dec = fsb5_decoder_open(bank, c->fsb, c->sample, dll, err, sizeof err);
-        if (!dec) continue;
-        /* Cap stealing (pass 9a): only once the new voice is known to be
-         * creatable, so a clip whose sample fails to load never steals.
-         * The victim is unlinked and marked under VOICE_LOCK; its
-         * SOUND_STOPPED and thread join happen outside the lock. */
-        {
-            pthread_mutex_lock(&VOICE_LOCK);
-            if (voice_count_locked() >= voice_cap()) {
-                Voice *victim = voice_oldest_finite_locked();
-                if (!victim) {
-                    pthread_mutex_unlock(&VOICE_LOCK);
-                    fsb5_decoder_close(dec);
-                    continue; /* every live voice loops: skip, as before */
-                }
-                Voice **link = &VOICES;
-                while (*link && *link != victim) link = &(*link)->next;
-                if (*link) *link = victim->next;
-                if (victim->inst) {
-                    Voice **il = (Voice **)&victim->inst->voices;
-                    while (*il && *il != victim) il = &(*il)->inext;
-                    if (*il) *il = victim->inext;
-                }
-                victim->next = NULL, victim->inext = NULL;
-                pthread_mutex_lock(&victim->lock);
-                victim->dead = 1, victim->stop = 1;
-                pthread_cond_broadcast(&victim->cond);
-                pthread_mutex_unlock(&victim->lock);
-                Obj *vinst = victim->inst;
-                int fire_stop = vinst && victim->played_fired && !victim->stopped_fired;
-                if (fire_stop) victim->stopped_fired = 1; /* mark before firing */
-                pthread_mutex_unlock(&VOICE_LOCK);
-                if (fire_stop) fire_sound(vinst, victim, FM_EVENT_CALLBACK_SOUND_STOPPED);
-                voice_destroy(victim);
-            } else {
-                pthread_mutex_unlock(&VOICE_LOCK);
-            }
-        }
-        Voice *v = calloc(1, sizeof *v);
-        v->inst = inst;
-        v->clip_idx = i;
-        v->start_pos = c->pos;
-        v->len = c->len > 0 ? c->len : (long)info.frames;
-        v->mix0 = m0;
-        v->channels = info.channels;
-        v->dec = dec;
-        v->bankname = xstrdup(c->bank);
-        v->sound_name = xstrdup(info.name[0] ? info.name : "");
-        v->loop = info.loop_end > info.loop_begin && info.loop_end > 0;
-        v->fsb = c->fsb;
-        v->sample = c->sample;
-        v->dllpath = dll ? xstrdup(dll) : NULL;
-        v->ring_cap = 48000L * 2;
-        v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)info.channels);
-        pthread_mutex_init(&v->lock, NULL);
-        pthread_cond_init(&v->cond, NULL);
-        if (pthread_create(&v->th, NULL, voice_producer, v)) {
-            fsb5_decoder_close(dec), free(v->ring), free(v->bankname), free(v->sound_name), free(v->dllpath), free(v);
-            continue;
-        }
-        v->started = 1;
-        pthread_mutex_lock(&VOICE_LOCK);
-        v->next = VOICES, VOICES = v;
-        v->inext = (Voice *)inst->voices, inst->voices = v;
-        pthread_mutex_unlock(&VOICE_LOCK);
-        voiced++;
+        voiced += voice_spawn_clip(inst, i, c->pos, m0);
     }
     free(chosen);
     return voiced;
+}
+
+/* Pass 11: PMLB parameter-sheet layers. Stock evaluates each sheet
+ * instrument's INST-tail condition continuously on the owner's
+ * parameter finalvalues: entering the range spawns the layer's
+ * sound(s), leaving stops them; loop-flagged layers (generator:
+ * flattened target timeline carries a TRNB track - liquid_flow)
+ * retrigger on natural end while the condition holds, one-shot
+ * layers (explosion family, collision/glass) play once per entry.
+ * Sheet-only parents (no timeline clips) STOP themselves once no
+ * voice lives and no loop layer is pending (oracle: explosion and
+ * miner/death stop; liquid_flow loops forever). Conditions read
+ * finals (seek-smoothed), matching the oracle sweep behaviour. */
+static int conds_pass_finals(Obj *inst, ClipCond conds[2]) {
+    EventRec *r = inst->rec;
+    for (int k = 0; k < 2; k++) {
+        if (!conds[k].present) continue;
+        FMOD_STUDIO_PARAMETER_ID id = {conds[k].id1, conds[k].id2};
+        int idx = param_index_by_id(r, id);
+        if (idx >= 0 && inst->finals) {
+            float v = inst->finals[idx];
+            if (v < conds[k].lo || v > conds[k].hi) return 0;
+        }
+        /* Unknown parameter on this event: gate passes (v1). */
+    }
+    return 1;
+}
+
+static void voice_kill_clip(Obj *inst, int idx) {
+    Voice *v = voice_for_clip(inst, idx);
+    if (!v) return;
+    pthread_mutex_lock(&VOICE_LOCK);
+    Voice **link = &VOICES;
+    while (*link && *link != v) link = &(*link)->next;
+    if (*link) *link = v->next;
+    Voice **il = (Voice **)&inst->voices;
+    while (*il && *il != v) il = &(*il)->inext;
+    if (*il) *il = v->inext;
+    v->next = NULL, v->inext = NULL;
+    pthread_mutex_lock(&v->lock);
+    v->dead = 1, v->stop = 1;
+    pthread_cond_broadcast(&v->cond);
+    pthread_mutex_unlock(&v->lock);
+    int fire_stop = v->played_fired && !v->stopped_fired;
+    if (fire_stop) v->stopped_fired = 1; /* mark before firing */
+    pthread_mutex_unlock(&VOICE_LOCK);
+    if (fire_stop) fire_sound(inst, v, FM_EVENT_CALLBACK_SOUND_STOPPED);
+    voice_destroy(v);
+}
+
+static void sheet_snap_deactivate(SheetSnapState *st) {
+    if (!st->active) return;
+    snap_unregister(st->hidden);
+    free(st->states);
+    free(st->hidden);
+    st->states = NULL, st->hidden = NULL, st->active = 0;
+}
+
+static void sheet_detach_all(Obj *inst) {
+    EventRec *r = inst->rec;
+    if (!r) return;
+    if (inst->sheet_on && r->nclips > 0)
+        memset(inst->sheet_on, 0, (size_t)r->nclips);
+    SheetSnapState *sts = (SheetSnapState *)inst->sheet_snap_st;
+    if (sts)
+        for (int i = 0; i < r->nsheet_snaps; i++)
+            sheet_snap_deactivate(&sts[i]);
+}
+
+static int sheet_group_pick(Obj *inst, int gid) {
+    EventRec *r = inst->rec;
+    double total = 0;
+    for (int j = 0; j < r->nclips; j++) {
+        Clip *c = &r->clips[j];
+        if (c->layer <= 0 || c->group != gid) continue;
+        if (!conds_pass_finals(inst, c->cond)) continue;
+        total += c->weight > 0 ? c->weight : 0;
+    }
+    if (total <= 0) {
+        for (int j = 0; j < r->nclips; j++) {
+            Clip *c = &r->clips[j];
+            if (c->layer > 0 && c->group == gid && conds_pass_finals(inst, c->cond))
+                return j;
+        }
+        return -1;
+    }
+    double pick = sheet_prng_float() * total;
+    for (int j = 0; j < r->nclips; j++) {
+        Clip *c = &r->clips[j];
+        if (c->layer <= 0 || c->group != gid) continue;
+        if (!conds_pass_finals(inst, c->cond)) continue;
+        double w = c->weight > 0 ? c->weight : 0;
+        if (pick < w) return j;
+        pick -= w;
+    }
+    return -1;
+}
+
+static void sheet_update(Obj *inst, int from_update) {
+    EventRec *r = inst->rec;
+    if (!r || !inst->playing || !r->nsheet_total) return;
+    if (r->nclips > 0 && !inst->sheet_on) return;
+    if (r->nsheet_snaps > 0 && !inst->sheet_snap_st) return;
+    pthread_mutex_lock(&VOICE_LOCK);
+    long mf = MIX_FRAMES;
+    pthread_mutex_unlock(&VOICE_LOCK);
+    long spos = (long)inst->pos;
+    /* Standalone (non-playlist) sheet clips. */
+    for (int i = 0; i < r->nclips; i++) {
+        Clip *c = &r->clips[i];
+        if (c->layer <= 0 || c->group > 0) continue;
+        int in = conds_pass_finals(inst, c->cond);
+        if (in && !inst->sheet_on[i]) {
+            voice_spawn_clip(inst, i, spos, mf - spos);
+            inst->sheet_on[i] = 1;
+        } else if (in && inst->sheet_on[i] && c->sheet_loop && !voice_for_clip(inst, i)) {
+            voice_spawn_clip(inst, i, spos, mf - spos); /* retrigger */
+        } else if (!in && inst->sheet_on[i]) {
+            voice_kill_clip(inst, i);
+            inst->sheet_on[i] = 0;
+        }
+    }
+    /* Playlist sheet groups: one active candidate per group site. */
+    for (int i = 0; i < r->nclips; i++) {
+        Clip *c = &r->clips[i];
+        if (c->layer <= 0 || c->group <= 0) continue;
+        int first = 1;
+        for (int j = 0; j < i; j++)
+            if (r->clips[j].layer > 0 && r->clips[j].group == c->group) { first = 0; break; }
+        if (!first) continue;
+        int gid = c->group, active = -1;
+        for (int j = 0; j < r->nclips; j++)
+            if (r->clips[j].layer > 0 && r->clips[j].group == gid && inst->sheet_on[j]) active = j;
+        if (active >= 0 && !conds_pass_finals(inst, r->clips[active].cond)) {
+            voice_kill_clip(inst, active);
+            inst->sheet_on[active] = 0;
+            active = -1;
+        }
+        if (active >= 0 && r->clips[active].sheet_loop &&
+            conds_pass_finals(inst, r->clips[active].cond) &&
+            !voice_for_clip(inst, active))
+            voice_spawn_clip(inst, active, spos, mf - spos);
+        if (active < 0) {
+            int pick = sheet_group_pick(inst, gid);
+            if (pick >= 0) {
+                voice_spawn_clip(inst, pick, spos, mf - spos);
+                inst->sheet_on[pick] = 1;
+            }
+        }
+    }
+    /* Snapshot sheet layers. */
+    SheetSnapState *sts = (SheetSnapState *)inst->sheet_snap_st;
+    for (int si = 0; si < r->nsheet_snaps; si++) {
+        SheetSnapDef *sd = &r->sheet_snaps[si];
+        if (!sd->snap_rec) sd->snap_rec = rec_find(sd->snap_path);
+        if (!sd->snap_rec) continue;
+        SheetSnapState *st = &sts[si];
+        int in = conds_pass_finals(inst, sd->cond);
+        if (in && !st->active) {
+            Obj *hid = obj_new(K_INSTANCE, sd->snap_path);
+            hid->rec = sd->snap_rec;
+            hid->snap_env = 1.0f;
+            if (sd->snap_rec->nsnap_ahdsr) {
+                AhdsrDef *defs = (AhdsrDef *)sd->snap_rec->snap_ahdsr;
+                st->states = calloc(sd->snap_rec->nsnap_ahdsr, sizeof(AhdsrState));
+                float e = 1.0f;
+                for (int k = 0; k < sd->snap_rec->nsnap_ahdsr; k++) {
+                    ahdsr_trigger(&st->states[k], &defs[k], inst->mod_clock);
+                    e *= ahdsr_contrib(&defs[k], st->states[k].cur);
+                }
+                hid->snap_env = e;
+            }
+            st->hidden = hid;
+            st->active = 1;
+            snap_register(hid);
+        } else if (!in && st->active) {
+            sheet_snap_deactivate(st);
+        }
+        if (st->active && sd->snap_rec->nsnap_ahdsr && st->states) {
+            AhdsrDef *defs = (AhdsrDef *)sd->snap_rec->snap_ahdsr;
+            float e = 1.0f;
+            for (int k = 0; k < sd->snap_rec->nsnap_ahdsr; k++) {
+                float v = ahdsr_value(&st->states[k], inst->mod_clock);
+                e *= ahdsr_contrib(&defs[k], v);
+            }
+            st->hidden->snap_env = e;
+        }
+    }
+    /* Sheet-only parents stop themselves when idle (oracle pass 11):
+     * no live voice and no loop layer pending retrigger. */
+    if (from_update && r->ntimeline == 0 && inst->started && !inst->releasing) {
+        int live = inst->voices != NULL;
+        int pending = 0;
+        if (!live) {
+            for (int i = 0; i < r->nclips && !pending; i++) {
+                Clip *c = &r->clips[i];
+                if (c->layer <= 0 || !c->sheet_loop) continue;
+                if (c->group > 0 && !inst->sheet_on[i]) continue;
+                if (conds_pass_finals(inst, c->cond)) pending = 1;
+            }
+            for (int si = 0; si < r->nsheet_snaps && !pending; si++)
+                if (sts && sts[si].active) pending = 1;
+        }
+        if (!live && !pending) {
+            inst->playing = 0;
+            voices_fire_stopped_pending(inst);
+            voices_kill_instance(inst, 0);
+            sheet_detach_all(inst);
+            snap_unregister(inst);
+            fire(inst, FM_EVENT_CALLBACK_STOPPED, NULL);
+        }
+    }
 }
 
 static void voices_reap(void) {
@@ -2589,6 +2886,7 @@ static void inst_mod_update(Obj *inst, double dt) {
         voices_fire_stopped_pending(inst);
         voices_kill_instance(inst, 0);
         voices_reap();
+        sheet_detach_all(inst);
         snap_unregister(inst);
         fire(inst, FM_EVENT_CALLBACK_STOPPED, NULL);
     }
@@ -2652,11 +2950,13 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
         }
         fire_sound_played_crossed(inst);
         fire_sound_stopped_ended(inst);
+        sheet_update(inst, 1); /* pass 11 sheet transitions + auto-stop */
         EventRec *r = inst->rec;
-        if (r && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0) {
+        if (r && inst->playing && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0) {
             voices_fire_stopped_pending(inst);
             inst->pos = r->length_ms * 48.0;
             inst->playing = 0;
+            sheet_detach_all(inst);
             snap_unregister(inst);
             fire(inst, FM_EVENT_CALLBACK_STOPPED, NULL);
         }
@@ -2903,6 +3203,9 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
     /* Stock FMOD fires SOUND_STOPPED per sounding clip on release
      * mid-playback (oracle probe, pass 8), before DESTROYED. */
     voices_fire_stopped_pending(o);
+    sheet_detach_all(o);
+    free(o->sheet_on);
+    free(o->sheet_snap_st);
     snap_unregister(o);
     /* Pass 10: a START_FAILED instance released before its first
      * Update still owes the guest its CREATED (stock sequence for a
@@ -3091,6 +3394,7 @@ static FMOD_RESULT ei_setvolume(FMOD_STUDIO_EVENTINSTANCE *i, float v) {
 static void stop_instance_immediate(Obj *o) {
     voices_fire_stopped_pending(o);
     voices_kill_instance(o, 0);
+    sheet_detach_all(o);
     snap_unregister(o);
     if (o->playing) o->playing = 0;
     o->releasing = 0;
@@ -3232,13 +3536,23 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
             int mi = 0;
             for (int k = 0; k < r->nclips; k++) {
                 ClipModb1Def *mds = (ClipModb1Def *)r->clips[k].mdr1;
-                for (int j = 0; j < r->clips[k].nmdr1; j++) o->modb1_out[mi++] = modb1_draw(&mds[j]);
+                for (int j = 0; j < r->clips[k].nmdr1; j++) o->modb1_out[mi++] = modb1_draw(&mds[j], r->clips[k].layer > 0);
             }
         }
     }
+    /* Pass 11: fresh sheet-layer state per Start (previous hidden
+     * snapshot registrations are detached first). */
+    if (r && r->nsheet_total) {
+        sheet_detach_all(o);
+        free(o->sheet_on);
+        free(o->sheet_snap_st);
+        o->sheet_on = calloc(r->nclips > 0 ? (size_t)r->nclips : 1, 1);
+        o->sheet_snap_st = r->nsheet_snaps > 0
+            ? calloc((size_t)r->nsheet_snaps, sizeof(SheetSnapState)) : NULL;
+    }
     snap_register(o);
     out_ensure();
-    int nclips = r ? r->nclips : 0;
+    int nclips = r ? r->ntimeline : 0;
     int voiced = voices_start(o);
     if (o->pos > 0) {
         /* Marker start: shift voice windows so the render clock lines up
@@ -3247,6 +3561,10 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
         for (Voice *v = (Voice *)o->voices; v; v = v->inext) v->mix0 -= (long)o->pos;
         pthread_mutex_unlock(&VOICE_LOCK);
     }
+    /* Pass 11: initial sheet evaluation (layers already in range at
+     * the finals values spawn now; later transitions run in Update).
+     * After the marker shift so sheet windows stay aligned. */
+    sheet_update(o, 0);
     /* START_FAILED (pass 9a): stock FMOD fires it when a Start has
      * instruments to voice but none could sound - all conditions failing
      * at the current parameter values - and it REPLACES STARTING/
@@ -3262,9 +3580,11 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
      * the live START_FAILED set turned out to be the EVTB cooldown/
      * cap gate in start_gate above, not clip conditions - timeline
      * clips carry no INST-tail conditions in Noita's banks at all;
-     * the tail-bearing instruments are PMLB parameter-sheet layers,
-     * a separate unimplemented path. This clip-condition trigger
-     * remains for synthetic/EVIT-nested conditions.) Deviation from the brief: the brief's
+     * the tail-bearing instruments are PMLB parameter-sheet layers
+     * (pass 11: spawned by sheet_update, excluded from this trigger
+     * via ntimeline - sheet-only starts never START_FAILED, oracle
+     * miner/death probe). This clip-condition trigger remains for
+     * synthetic/EVIT-nested conditions.) Deviation from the brief: the brief's
      * "(or no clips)" half and "after the create/started checks"
      * ordering are contradicted by the probes above; the stock-verified
      * exclusive semantics are implemented instead. */
@@ -3295,6 +3615,7 @@ static FMOD_RESULT ei_stop(FMOD_STUDIO_EVENTINSTANCE *i, FMOD_STUDIO_STOP_MODE m
     }
     voices_fire_stopped_pending(o);
     voices_kill_instance(o, 0);
+    sheet_detach_all(o);
     snap_unregister(o);
     if (o->playing) o->playing = 0;
     o->releasing = 0;

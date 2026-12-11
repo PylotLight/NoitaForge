@@ -1922,10 +1922,44 @@ static int collect_rec(NfBankDb *db, const Guid ig, int depth, float wmul,
     return 0;
 }
 
+/* Shared condition evaluation (pass 11): formats up to two runtime
+ * cond strings from the cond list, honouring seeded EVIB values
+ * statically. Returns 1 when a seeded value fails (clip dropped). */
+static int eval_conds(const Cond *all, int nall, const Seed *seeded, int nseeded,
+                      char condstr[2][160], int *nconds_out) {
+    int nconds = 0;
+    for (int i = 0; i < nall; i++) {
+        float sv = 0;
+        int seeded_hit = 0;
+        for (int k = 0; k < nseeded; k++)
+            if (!memcmp(seeded[k].pg, all[i].pg, 16)) { sv = seeded[k].v, seeded_hit = 1; break; }
+        if (seeded_hit) {
+            if (sv < all[i].lo || sv > all[i].hi) return 1;
+            continue;
+        }
+        unsigned int i1, i2;
+        nf_guid_to_param_id(all[i].pg, &i1, &i2);
+        char lob[64], hib[64];
+        fmt_f(lob, sizeof lob, all[i].lo);
+        fmt_f(hib, sizeof hib, all[i].hi);
+        if (nconds < 2) snprintf(condstr[nconds], sizeof condstr[0], "%08x,%08x,%s,%s", i1, i2, lob, hib);
+        nconds++;
+    }
+    *nconds_out = nconds;
+    return 0;
+}
+
+static int tl_has_track(NfBankDb *db, const Guid tl) {
+    for (int i = 0; i < db->ntracks; i++)
+        if (!memcmp(db->tracks[i].tl, tl, 16)) return 1;
+    return 0;
+}
+
 static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long offset,
                        const Seed *seeded, int nseeded,
                        const Cond *outer, int nouter,
-                       Guid *seen, int nseen, int depth) {
+                       Guid *seen, int nseen, int depth,
+                       int sheet_layer, int sheet_loop) {
     NfBankDb *db = ec->db;
     const TlClip *arrs[2] = {tl->a1, tl->a2};
     int ns[2] = {tl->na1, tl->na2};
@@ -1992,33 +2026,109 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 int nsn2 = nseen < 31 ? nseen : 31;
                 for (int i = 0; i < nsn2; i++) memcpy(seen2[i], seen[i], 16);
                 memcpy(seen2[nsn2++], target, 16);
-                if (ttl) emit_clips(ec, top_path, ttl, pos, seed2, ns2, outer2, no2, seen2, nsn2, depth + 1);
+                if (ttl) emit_clips(ec, top_path, ttl, pos, seed2, ns2, outer2, no2, seen2, nsn2, depth + 1, sheet_layer, sheet_loop);
                 free(cands);
                 continue;
             }
             /* sample: evaluate conditions */
             Cond all[20];
-            int nall = nouter;
-            for (int i = 0; i < nall && i < 20; i++) all[i] = outer[i];
+            int nall = nouter < 20 ? nouter : 20;
+            for (int i = 0; i < nall; i++) all[i] = outer[i];
             if (ic && nall < 20) { memcpy(all[nall].pg, ic->pg, 16), all[nall].lo = ic->lo, all[nall].hi = ic->hi, nall++; }
             char condstr[2][160];
-            int nconds = 0, drop = 0;
-            for (int i = 0; i < nall && !drop; i++) {
-                float sv = 0;
-                int seeded_hit = 0;
-                for (int k = 0; k < nseeded; k++)
-                    if (!memcmp(seeded[k].pg, all[i].pg, 16)) { sv = seeded[k].v, seeded_hit = 1; break; }
-                if (seeded_hit) {
-                    if (sv < all[i].lo || sv > all[i].hi) drop = 1;
+            int nconds = 0;
+            if (eval_conds(all, nall, seeded, nseeded, condstr, &nconds)) { ec->stats->clip_gated_drop++; free(cands); continue; }
+            int gid = 0;
+            if (from_pl) {
+                ec->stats->playlist_clips++;
+                gid = ++ec->next_group;
+            }
+            for (int ci2 = 0; ci2 < ncands; ci2++) {
+                char wb[64], ighex[33];
+                fmt_f(wb, sizeof wb, from_pl ? cands[ci2].w : 1.0);
+                guid_hex(clip->guid, ighex);
+                fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\n",
+                        top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
+                        cands[ci2].sample,
+                        nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
+                        wb, gid, ighex, sheet_layer, sheet_loop);
+                ec->stats->clips++;
+                if (sheet_layer) ec->stats->sheet_clips++;
+                if (nconds > 0) ec->stats->clips_cond++;
+            }
+            free(cands);
+        }
+    }
+}
+
+/* Pass 11: PMLB parameter-sheet layers (mirror of
+ * gen_native_table.emit_sheet_walk). */
+static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
+                            const Seed *seeded, int nseeded,
+                            const Cond *outer, int nouter,
+                            Guid *seen, int nseen, int *layer_box) {
+    NfBankDb *db = ec->db;
+    for (int si = 0; si < e->nsheets; si++) {
+        Pmlb *pm = find_pmlb(db, e->sheets[si]);
+        if (!pm) continue;
+        for (int ii = 0; ii < pm->ninsts; ii++) {
+            Guid ig;
+            memcpy(ig, pm->insts[ii], 16);
+            int layer = ++(*layer_box);
+            InstCond *ic = inst_cond_of(db, ig);
+            Cond all[20];
+            int nall = nouter < 19 ? nouter : 19;
+            for (int i = 0; i < nall; i++) all[i] = outer[i];
+            if (ic) { memcpy(all[nall].pg, ic->pg, 16), all[nall].lo = ic->lo, all[nall].hi = ic->hi, nall++; }
+            Guid target;
+            memset(target, 0, 16);
+            const EvitRec *ev = NULL;
+            Cand *cands = NULL;
+            int ncands = 0, capcands = 0, from_pl = 0;
+            int res = collect_rec(db, ig, 0, 1.0f, &cands, &ncands, &capcands,
+                                  &from_pl, target, &ev);
+            if (!res) { ec->stats->sheet_unresolved++; free(cands); continue; }
+            char condstr[2][160];
+            int nconds = 0;
+            int drop = eval_conds(all, nall, seeded, nseeded, condstr, &nconds);
+            if (res == 2) {
+                const char *tpath = path_of(db, target);
+                if (!strncmp(tpath, "snapshot:/", 10)) {
+                    if (drop) { ec->stats->clip_gated_drop++; free(cands); continue; }
+                    fprintf(ec->out, "SHEETSNP\t%s\t%d\t%s\t%s\t%s\n",
+                            top_path, layer,
+                            nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
+                            tpath);
+                    ec->stats->sheetsnaps++;
+                    free(cands);
                     continue;
                 }
-                unsigned int i1, i2;
-                nf_guid_to_param_id(all[i].pg, &i1, &i2);
-                char lob[64], hib[64];
-                fmt_f(lob, sizeof lob, all[i].lo);
-                fmt_f(hib, sizeof hib, all[i].hi);
-                if (nconds < 2) snprintf(condstr[nconds], sizeof condstr[0], "%08x,%08x,%s,%s", i1, i2, lob, hib);
-                nconds++;
+                Evtb *tev = find_evtb(db, target);
+                int inseen = 0;
+                for (int i = 0; i < nseen; i++)
+                    if (!memcmp(seen[i], target, 16)) inseen = 1;
+                if (!tev || inseen) { ec->stats->sheet_unresolved++; free(cands); continue; }
+                Tl *ttl = find_tl(db, tev->guids[2]);
+                Seed seed2[64];
+                int ns2 = nseeded < 64 ? nseeded : 64;
+                for (int i = 0; i < ns2; i++) seed2[i] = seeded[i];
+                for (int i = 0; i < ev->nparams && ns2 < 64; i++) {
+                    int at = -1;
+                    for (int k = 0; k < ns2; k++)
+                        if (!memcmp(seed2[k].pg, ev->params[i].pg, 16)) at = k;
+                    if (at >= 0) seed2[at].v = ev->params[i].v;
+                    else memcpy(seed2[ns2].pg, ev->params[i].pg, 16),
+                         seed2[ns2].v = ev->params[i].v, ns2++;
+                }
+                Guid seen2[32];
+                int nsn2 = nseen < 31 ? nseen : 31;
+                for (int i = 0; i < nsn2; i++) memcpy(seen2[i], seen[i], 16);
+                memcpy(seen2[nsn2++], target, 16);
+                int loop = tl_has_track(db, tev->guids[2]);
+                if (ttl) emit_clips(ec, top_path, ttl, 0, seed2, ns2, all, nall, seen2, nsn2, 1, layer, loop);
+                emit_sheet_walk(ec, top_path, tev, seed2, ns2, all, nall, seen2, nsn2, layer_box);
+                free(cands);
+                continue;
             }
             if (drop) { ec->stats->clip_gated_drop++; free(cands); continue; }
             int gid = 0;
@@ -2029,13 +2139,14 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
             for (int ci2 = 0; ci2 < ncands; ci2++) {
                 char wb[64], ighex[33];
                 fmt_f(wb, sizeof wb, from_pl ? cands[ci2].w : 1.0);
-                guid_hex(clip->guid, ighex);
-                fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\n",
-                        top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
+                guid_hex(ig, ighex);
+                fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\n",
+                        top_path, 0, 0, cands[ci2].bank, cands[ci2].fsb,
                         cands[ci2].sample,
                         nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
-                        wb, gid, ighex);
+                        wb, gid, ighex, layer, 0);
                 ec->stats->clips++;
+                ec->stats->sheet_clips++;
                 if (nconds > 0) ec->stats->clips_cond++;
             }
             free(cands);
@@ -2454,7 +2565,12 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
                 stats->markers++;
             }
             Guid seen[1] = {{0}};
-            emit_clips(&ec, path, tl, 0, NULL, 0, NULL, 0, seen, 0, 0);
+            emit_clips(&ec, path, tl, 0, NULL, 0, NULL, 0, seen, 0, 0, 0, 0);
+        }
+        {   /* pass 11: PMLB parameter-sheet layers */
+            Guid seen[1] = {{0}};
+            int layer_box = 0;
+            emit_sheet_walk(&ec, path, e, NULL, 0, NULL, 0, seen, 0, &layer_box);
         }
         for (int i = 0; i < e->nupf; i++) {
             fmt_f(b1, sizeof b1, e->upf[i].v);

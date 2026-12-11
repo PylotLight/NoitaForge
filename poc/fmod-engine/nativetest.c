@@ -202,7 +202,30 @@ static int gated_mode(const char *bankdir, const char *dll) {
         "00000000000000000000000000000000\n"
         "EVENT\tnf.bank\tevent:/nf/stealold\t594\t0\t0\t0\t1\t2\t0\n"
         "CLIP\tevent:/nf/stealold\t0\t28540\tui.bank\t0\t19\t-\t-\t1\t0\t"
-        "00000000000000000000000000000000\n";
+        "00000000000000000000000000000000\n"
+        /* Pass 11 sheet layers: sp in [0.5,1] gates the layer. */
+        "EVENT\tnf.bank\tevent:/nf/sheetone\t594\t0\t0\t0\t2147483647\t2\t0\n"
+        "PARAM\tevent:/nf/sheetone\tsp\tparameter:/nf/sp\t55555555\t66666666\t0\t1\t0\t0\t0\n"
+        "CLIP\tevent:/nf/sheetone\t0\t28540\tui.bank\t0\t19\t55555555,66666666,0.5,1.0\t-\t1\t0\t"
+        "00000000000000000000000000000000\t1\t0\n"
+        "EVENT\tnf.bank\tevent:/nf/sheetonce\t0\t0\t0\t0\t2147483647\t2\t0\n"
+        "PARAM\tevent:/nf/sheetonce\tsp\tparameter:/nf/sp\t55555555\t66666666\t0\t1\t1\t0\t0\n"
+        "CLIP\tevent:/nf/sheetonce\t0\t4800\tui.bank\t0\t19\t55555555,66666666,0.5,1.0\t-\t1\t0\t"
+        "00000000000000000000000000000000\t1\t0\n"
+        "EVENT\tnf.bank\tevent:/nf/sheetloop\t0\t0\t0\t0\t2147483647\t2\t0\n"
+        "PARAM\tevent:/nf/sheetloop\tsp\tparameter:/nf/sp\t55555555\t66666666\t0\t1\t1\t0\t0\n"
+        "CLIP\tevent:/nf/sheetloop\t0\t4800\tui.bank\t0\t19\t55555555,66666666,0.5,1.0\t-\t1\t0\t"
+        "00000000000000000000000000000000\t1\t1\n"
+        "EVENT\tnf.bank\tsnapshot:/nf/dimsnap\t0\t0\t0\t1\t2147483647\t2\t0\n"
+        "EVENTMBUS\tsnapshot:/nf/dimsnap\t11111111111111111111111111111111\t00000000000000000000000000000000\t00000000000000000000000000000000\n"
+        "STRGUID\t22222222222222222222222222222222\tbus:/ui\n"
+        "SNAB\t11111111111111111111111111111111\t0\t0\t0\t0\t7\t22222222222222222222222222222222\t0\t-80\n"
+        "EVENT\tnf.bank\tevent:/nf/snapowner\t594\t0\t0\t0\t2147483647\t2\t0\n"
+        "PARAM\tevent:/nf/snapowner\tsp\tparameter:/nf/sp\t55555555\t66666666\t0\t1\t0\t0\t0\n"
+        "BUS\tevent:/nf/snapowner\tbus:/ui\n"
+        "CLIP\tevent:/nf/snapowner\t0\t28540\tui.bank\t0\t19\t-\t-\t1\t0\t"
+        "00000000000000000000000000000000\t0\t0\n"
+        "SHEETSNP\tevent:/nf/snapowner\t1\t55555555,66666666,0.5,1.0\t-\tsnapshot:/nf/dimsnap\n";
     char tmpl[] = "/tmp/nativetest-gated-XXXXXX";
     int fd = mkstemp(tmpl);
     CHECK(fd >= 0, "gated: mkstemp %s", tmpl);
@@ -334,6 +357,98 @@ static int gated_mode(const char *bankdir, const char *dll) {
         CHECK(fmod_native_active_voices() == 1, "stealold voices=%d (want 1)", fmod_native_active_voices());
         API->Studio_EventInstance_Release(b);
         API->Studio_EventInstance_Release(a);
+    }
+
+    /* Pass 11: sheet layer activation transitions on finalvalue.
+     * Start out-of-range: STARTED with no voice and no START_FAILED
+     * (sheet-only starts never fail, oracle miner/death). Setting
+     * sp=1 (ignore-seek) spawns the layer; clearing it stops it. */
+    rc = API->Studio_System_GetEvent(SYS, "event:/nf/sheetone", &d);
+    CHECK(rc == FM_OK && d, "sheetone: get rc=%d", rc);
+    if (d) {
+        FMOD_STUDIO_EVENTINSTANCE *inst = NULL;
+        API->Studio_EventDescription_CreateInstance(d, &inst);
+        cb_reset(inst);
+        API->Studio_EventInstance_SetCallback(inst, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(inst);
+        CHECK(CB_STARTED_F == 1 && CB_STARTFAILED_F == 0 && CB_PLAYED_F == 0 && fmod_native_active_voices() == 0,
+              "sheetone start out-of-range started=%d failed=%d played=%d voices=%d (want 1/0/0/0)",
+              CB_STARTED_F, CB_STARTFAILED_F, CB_PLAYED_F, fmod_native_active_voices());
+        API->Studio_EventInstance_SetParameterByName(inst, "sp", 1.0f, 1);
+        API->Studio_System_Update(SYS);
+        API->Studio_System_Update(SYS);
+        CHECK(CB_PLAYED_F == 1 && fmod_native_active_voices() == 1,
+              "sheetone activated played=%d voices=%d (want 1/1)", CB_PLAYED_F, fmod_native_active_voices());
+        API->Studio_EventInstance_SetParameterByName(inst, "sp", 0.0f, 1);
+        API->Studio_System_Update(SYS);
+        CHECK(CB_SOUNDSTOPPED_F == 1 && fmod_native_active_voices() == 0,
+              "sheetone deactivated soundstopped=%d voices=%d (want 1/0)", CB_SOUNDSTOPPED_F, fmod_native_active_voices());
+        API->Studio_EventInstance_Release(inst);
+    }
+
+    /* Pass 11: loop discrimination - a loop-flagged sheet layer
+     * retriggers after its voice ends while the condition holds;
+     * a one-shot layer does not (oracle: liquid_flow vs explosion). */
+    {
+        const char *paths[2] = {"event:/nf/sheetonce", "event:/nf/sheetloop"};
+        for (int t = 0; t < 2; t++) {
+            rc = API->Studio_System_GetEvent(SYS, paths[t], &d);
+            CHECK(rc == FM_OK && d, "sheetloop<%d>: get rc=%d", t, rc);
+            if (!d) continue;
+            FMOD_STUDIO_EVENTINSTANCE *inst = NULL;
+            API->Studio_EventDescription_CreateInstance(d, &inst);
+            cb_reset(inst);
+            API->Studio_EventInstance_SetCallback(inst, test_cb, 0xffffffffu);
+            API->Studio_EventInstance_SetParameterByName(inst, "sp", 1.0f, 1);
+            API->Studio_EventInstance_Start(inst);
+            usleep(300000);
+            float *buf = malloc(sizeof(float) * 4096 * 2);
+            fmod_native_render(buf, 4096);
+            fmod_native_render(buf, 4096);
+            free(buf);
+            API->Studio_System_Update(SYS);
+            usleep(50000);
+            API->Studio_System_Update(SYS);
+            API->Studio_System_Update(SYS);
+            if (t == 0)
+                CHECK(CB_PLAYED_F == 1 && fmod_native_active_voices() == 0,
+                      "sheetonce no-retrigger played=%d voices=%d (want 1/0)", CB_PLAYED_F, fmod_native_active_voices());
+            else
+                CHECK(CB_PLAYED_F >= 2 && fmod_native_active_voices() == 1,
+                      "sheetloop retriggered played=%d voices=%d (want >=2/1)", CB_PLAYED_F, fmod_native_active_voices());
+            API->Studio_EventInstance_Release(inst);
+        }
+    }
+
+    /* Pass 11: sheet-snapshot layer gates the snapshot's bus send.
+     * Owner renders audibly at sp=0; with sp=1 (snapshot active,
+     * -80 dB send to bus:/ui) the same render is ~silent. */
+    rc = API->Studio_System_GetEvent(SYS, "event:/nf/snapowner", &d);
+    CHECK(rc == FM_OK && d, "snapowner: get rc=%d", rc);
+    if (d) {
+        double base = 0, dim = 0;
+        for (int t = 0; t < 2; t++) {
+            FMOD_STUDIO_EVENTINSTANCE *inst = NULL;
+            API->Studio_EventDescription_CreateInstance(d, &inst);
+            if (t == 1) API->Studio_EventInstance_SetParameterByName(inst, "sp", 1.0f, 1);
+            API->Studio_EventInstance_Start(inst);
+            usleep(300000);
+            float *buf = malloc(sizeof(float) * 4096 * 2);
+            double acc = 0;
+            long done = 0;
+            while (done < 28540) {
+                int want = 28540 - done > 4096 ? 4096 : (int)(28540 - done);
+                fmod_native_render(buf, want);
+                for (int i = 0; i < want * 2; i++) acc += (double)buf[i] * buf[i];
+                done += want;
+            }
+            free(buf);
+            double rms = sqrt(acc / (28540 * 2));
+            if (t == 0) base = rms; else dim = rms;
+            API->Studio_EventInstance_Release(inst);
+        }
+        CHECK(base > 0.005 && dim < base * 0.01,
+              "snapowner sheet-snapshot send base_rms=%g dim_rms=%g (want dim << base)", base, dim);
     }
 
     unlink(tmpl);
@@ -805,6 +920,29 @@ int main(int argc, char **argv) {
               "no-clip no-start-failed failed=%d starting=%d started=%d",
               CB_STARTFAILED_F, CB_STARTING_F, CB_STARTED_F);
         API->Studio_EventInstance_Release(sfi);
+    }
+
+    /* Pass 11: explosion-family sheet layers voice on real banks:
+     * size=150 (ignore-seek) puts [20,188] + [70,200] in range, so
+     * the render is audible where a timeline-only backend is silent. */
+    if (boom) {
+        FMOD_STUDIO_EVENTINSTANCE *xi = NULL;
+        API->Studio_EventDescription_CreateInstance(boom, &xi);
+        cb_reset(xi);
+        API->Studio_EventInstance_SetCallback(xi, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_SetParameterByName(xi, "size", 150.0f, 1);
+        API->Studio_EventInstance_Start(xi);
+        usleep(400000);
+        float *xbuf = malloc(sizeof(float) * 48000 * 2);
+        fmod_native_render(xbuf, 48000);
+        double xacc = 0;
+        for (int i2 = 0; i2 < 48000 * 2; i2++) xacc += (double)xbuf[i2] * xbuf[i2];
+        free(xbuf);
+        double xrms = sqrt(xacc / (48000 * 2));
+        printf("explosion sheet rms=%g played=%d\n", xrms, CB_PLAYED_F);
+        CHECK(xrms > 0.005 && CB_PLAYED_F >= 1 && CB_STARTFAILED_F == 0,
+              "explosion sheet voices rms=%g played=%d failed=%d", xrms, CB_PLAYED_F, CB_STARTFAILED_F);
+        API->Studio_EventInstance_Release(xi);
     }
 
     /* Pass 8: marker-named parameter at max before Start sets the initial
