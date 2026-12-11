@@ -367,6 +367,93 @@ func testSaveRestore(_ work: String) {
     }
 }
 
+// MARK: - whole-save restore (restore-all: the retired save-snapshot.sh's contract)
+
+func testSaveRestoreAll(_ work: String) {
+    do {
+        let root = work + "/restore-all-good"
+        try makeGoodSave(root: root)
+        _ = try saveCreateSnapshot(name: "all-base", saveRoot: root, actionPrefix: "snapshot")
+        // Change the save after the snapshot: a slot file, a stray top-level
+        // file (only a whole-save restore brings those back), and an added
+        // slot that the snapshot never saw.
+        try saveTestWrite(root + "/save00/player.xml", "<player><name>changed</name></player>")
+        try saveTestWrite(root + "/stray-note.txt", "added after the snapshot")
+        try saveTestWrite(root + "/save02/player.xml", GOOD_PLAYER_XML)
+        let outcome = try saveRestoreAll(snapshotName: "all-base", saveRoot: root, dryRun: false)
+        check("restore-all: the whole save root matches the snapshot again",
+              saveTestRead(root + "/save00/player.xml") == GOOD_PLAYER_XML
+                  && !saveTestFm.fileExists(atPath: root + "/stray-note.txt")
+                  && !saveTestFm.fileExists(atPath: root + "/save02")
+                  && saveTestRead(root + "/save_shared/config.xml") == "<SaveSettings sandbox=\"0\" />"
+                  ? [] : ["the restored root diverged from the snapshot"])
+        check("restore-all: the pre-restore-all snapshot holds the changed state",
+              outcome.preSnapshot != nil
+                  && saveTestRead(outcome.preSnapshot! + "/save00/player.xml") == "<player><name>changed</name></player>"
+                  && saveTestRead(outcome.preSnapshot! + "/stray-note.txt") == "added after the snapshot"
+                  ? [] : ["the pre-restore-all snapshot diverged"])
+        // No stage/retired leftovers beside the save root.
+        let parent = (root as NSString).deletingLastPathComponent
+        let leftovers = ((try? saveTestFm.contentsOfDirectory(atPath: parent)) ?? [])
+            .filter { $0.contains("restore-all-stage") || $0.contains("restore-all-retired") }
+        check("restore-all: no stage or retired leftovers", leftovers.isEmpty ? [] : ["leftovers: \(leftovers)"])
+    } catch {
+        check("restore-all: the happy path runs", ["unexpected error: \(error)"])
+    }
+    do {
+        // Dry run writes nothing.
+        let root = work + "/restore-all-dry"
+        try makeGoodSave(root: root)
+        _ = try saveCreateSnapshot(name: "all-dry", saveRoot: root, actionPrefix: "snapshot")
+        try saveTestWrite(root + "/save00/player.xml", "<player><name>changed</name></player>")
+        let snapsBefore = saveListSnapshots().count
+        _ = try saveRestoreAll(snapshotName: "all-dry", saveRoot: root, dryRun: true)
+        check("restore-all: a dry run changes nothing",
+              saveTestRead(root + "/save00/player.xml") == "<player><name>changed</name></player>"
+                  && saveListSnapshots().count == snapsBefore
+                  ? [] : ["the dry run wrote something"])
+    } catch {
+        check("restore-all: a dry run changes nothing", ["unexpected error: \(error)"])
+    }
+    do {
+        // Error paths: missing snapshot, traversal name, symlink in the snapshot.
+        let root = work + "/restore-all-errors"
+        try makeGoodSave(root: root)
+        expectFault({ _ = try saveRestoreAll(snapshotName: "no-such-all", saveRoot: root, dryRun: false) },
+                    "restore-all: a missing snapshot is an error", containing: "does not exist", fault: SaveRuntimeFault.self)
+        expectFault({ _ = try saveRestoreAll(snapshotName: "../escape", saveRoot: root, dryRun: false) },
+                    "restore-all: a traversal name is a usage fault", containing: "single path component", fault: SaveUsageFault.self)
+        let snapRoot = saveSnapshotsRoot()
+        try saveTestWrite(snapRoot + "/all-link/save00/player.xml", GOOD_PLAYER_XML)
+        try saveTestFm.createSymbolicLink(atPath: snapRoot + "/all-link/evil", withDestinationPath: "/etc/passwd")
+        expectFault({ _ = try saveRestoreAll(snapshotName: "all-link", saveRoot: root, dryRun: false) },
+                    "restore-all: a symlink in the snapshot is refused", containing: "symlink", fault: SaveRuntimeFault.self)
+        // The refusals changed nothing.
+        check("restore-all: the refusals changed nothing",
+              saveTestRead(root + "/save00/player.xml") == GOOD_PLAYER_XML ? [] : ["the slot changed"])
+    } catch {
+        check("restore-all: the error paths fire", ["unexpected error: \(error)"])
+    }
+    do {
+        // No save root yet: no pre-snapshot, the root is created from the snapshot.
+        let root = work + "/restore-all-fresh"
+        let snapRoot = saveSnapshotsRoot()
+        try saveTestWrite(snapRoot + "/all-fresh/save00/player.xml", GOOD_PLAYER_XML)
+        try saveTestWrite(snapRoot + "/all-fresh/save_shared/config.xml", "<SaveSettings />")
+        let outcome = try saveRestoreAll(snapshotName: "all-fresh", saveRoot: root, dryRun: false)
+        check("restore-all: a missing save root is created, no snapshot needed",
+              outcome.preSnapshot == nil && saveTestRead(root + "/save00/player.xml") == GOOD_PLAYER_XML
+                  && saveTestRead(root + "/save_shared/config.xml") == "<SaveSettings />"
+                  ? [] : ["got pre=\(outcome.preSnapshot ?? "nil")"])
+    } catch {
+        check("restore-all: a missing save root is created", ["unexpected error: \(error)"])
+    }
+    // A save root under the game dir is refused (the shared root refusal).
+    let badRoot = saveGameDirValue() + "/sneaky-save"
+    expectFault({ _ = try saveRestoreAll(snapshotName: "all-base", saveRoot: badRoot, dryRun: false) },
+                "restore-all: a save root inside the game dir is refused", containing: "game directory", fault: SaveRuntimeFault.self)
+}
+
 // MARK: - backup + restore-backup
 
 func testSaveBackup(_ work: String) {
@@ -486,6 +573,8 @@ func testSaveCLI(_ work: String) {
     check("cli: backup without --slot is a usage error", runSaveCLI(["backup"]) == 2 ? [] : ["wrong exit"])
     // restore without --from is a usage error.
     check("cli: restore without --from is a usage error", runSaveCLI(["restore", "--slot", "save00"]) == 2 ? [] : ["wrong exit"])
+    // restore-all without --from is a usage error.
+    check("cli: restore-all without --from is a usage error", runSaveCLI(["restore-all"]) == 2 ? [] : ["wrong exit"])
 }
 
 // MARK: - entry point (called from save.swift's SAVETEST branch)
@@ -506,6 +595,7 @@ func runSaveTestHarness(_ args: [String]) {
     testSaveListing(work)
     testSaveSnapshots(work)
     testSaveRestore(work)
+    testSaveRestoreAll(work)
     testSaveBackup(work)
     testSaveCLI(work)
 

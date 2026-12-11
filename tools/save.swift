@@ -9,10 +9,11 @@ import Foundation
 //
 // The manager complements, not duplicates, the neighbours: steam-sync owns
 // the live Steam Cloud sync (QUEUE item 2, live validation pending),
-// cloudfetch's import owns the legacy AutoCloud fetch into the save, and
-// save-snapshot.sh is the legacy whole-save snapshot tool (this manager uses
-// the same snapshots directory and the same snapshot-first rule; the native
-// snapshot verb here is its replacement path).
+// cloudfetch's import owns the legacy AutoCloud fetch into the save, and it
+// replaced the retired save-snapshot.sh as the whole-save snapshot tool (this
+// manager uses the same snapshots directory and the same snapshot-first rule;
+// the dispatcher's snapshot verb routes the old save|restore|list|delete verbs
+// here, restore-all being the whole-save restore).
 //
 // Exit codes are house style: 0 ok, 1 runtime error (and 1 for an INVALID
 // validation), 2 usage error. Errors are prefixed "noitaforge-save:".
@@ -42,14 +43,21 @@ let SAVE_USAGE_LINES: [String] = [
     "                                                world_state.xml, persistent/),",
     "                                                truncation/corruption, symlinks.",
     "                                                Read-only. Exit 1 when INVALID.",
-    "  snapshot [<name>]                 snapshot the whole save into the snapshots",
-    "                                                dir (save-snapshot.sh's directory);",
+    "  snapshot [<name>]                 snapshot the whole save into the shared",
+    "                                                snapshots directory;",
     "                                                an automatic name when omitted.",
     "  restore --slot <name> --from <snapshot> [--dry-run]",
     "                                    restore one slot from a named snapshot.",
     "                                                Snapshot-first: the whole save is",
     "                                                snapshotted before anything is",
     "                                                written (pre-restore-<slot>-<ts>).",
+    "  restore-all --from <snapshot> [--dry-run]",
+    "                                    restore the WHOLE save root from a named",
+    "                                                snapshot (the retired save-snapshot.sh",
+    "                                                restore contract): snapshot-first",
+    "                                                (pre-restore-all-<ts>), then the save",
+    "                                                root is replaced with the snapshot's",
+    "                                                contents.",
     "  delete-snapshot <name>            delete a named snapshot.",
     "  backup --slot <name> [--to <dir>] export a slot to <dir>/<slot>-<timestamp>",
     "                                                (default: the backups dir) with a",
@@ -76,6 +84,7 @@ func printSaveUsage() {
 
 struct ValidateOpts { var slot: String? }
 struct RestoreOpts { var slot: String?; var from: String?; var dryRun = false }
+struct RestoreAllOpts { var from: String?; var dryRun = false }
 struct BackupOpts { var slot: String?; var to: String? }
 
 func parseValidateArgs(_ args: [String]) throws -> ValidateOpts {
@@ -113,6 +122,24 @@ func parseRestoreArgs(_ args: [String], _ verb: String) throws -> RestoreOpts {
     guard let slot = opts.slot, !slot.isEmpty else { throw SaveUsageFault("\(verb): --slot is required") }
     guard let from = opts.from, !from.isEmpty else { throw SaveUsageFault("\(verb): --from is required") }
     opts.slot = slot; opts.from = from
+    return opts
+}
+
+func parseRestoreAllArgs(_ args: [String]) throws -> RestoreAllOpts {
+    var opts = RestoreAllOpts()
+    var i = 0
+    while i < args.count {
+        switch args[i] {
+        case "--from":
+            guard i + 1 < args.count else { throw SaveUsageFault("restore-all: --from needs a value") }
+            opts.from = args[i + 1]; i += 2
+        case "--dry-run":
+            opts.dryRun = true; i += 1
+        default:
+            throw SaveUsageFault("restore-all: unknown option \"\(args[i])\" (run noitaforge-save with no arguments for usage)")
+        }
+    }
+    guard let from = opts.from, !from.isEmpty else { throw SaveUsageFault("restore-all: --from is required") }
     return opts
 }
 
@@ -179,6 +206,26 @@ func cmdRestore(_ opts: RestoreOpts) throws {
     saveEprint("noitaforge-save: post-restore validation: \(report.valid ? "VALID" : "INVALID (\(report.errorCount) error(s), \(report.warningCount) warning(s))")")
 }
 
+func cmdRestoreAll(_ opts: RestoreAllOpts) throws {
+    guard let from = opts.from else {
+        throw SaveUsageFault("restore-all: --from is required") // parse enforces; belt and braces
+    }
+    if opts.dryRun {
+        print("dry run: would snapshot the whole save first (snapshots/pre-restore-all-<timestamp>),")
+        print("dry run: then replace \(saveRootDir()) with snapshot \"\(from)\"'s contents.")
+        print("dry run: nothing was written.")
+        return
+    }
+    let outcome = try saveRestoreAll(snapshotName: from, saveRoot: saveRootDir(), dryRun: false)
+    if let pre = outcome.preSnapshot {
+        saveEprint("noitaforge-save: the previous save is protected at \(pre)")
+    }
+    saveEprint("noitaforge-save: the whole save was restored from snapshot \"\(from)\" at \(outcome.saveRoot)")
+    // Validate what was restored, so the owner sees the state immediately.
+    let report = try saveValidate(saveRoot: saveRootDir(), slot: nil)
+    saveEprint("noitaforge-save: post-restore validation: \(report.valid ? "VALID" : "INVALID (\(report.errorCount) error(s), \(report.warningCount) warning(s))")")
+}
+
 func cmdDeleteSnapshot(_ args: [String]) throws {
     guard args.count == 1 else {
         throw SaveUsageFault("delete-snapshot: takes exactly one name (run noitaforge-save with no arguments for usage)")
@@ -228,6 +275,7 @@ func runSaveCLI(_ args: [String]) -> Int32 {
         case "validate": return try cmdValidate(parseValidateArgs(rest)) ? 0 : 1
         case "snapshot": try cmdSnapshot(rest)
         case "restore": try cmdRestore(parseRestoreArgs(rest, "restore"))
+        case "restore-all": try cmdRestoreAll(parseRestoreAllArgs(rest))
         case "delete-snapshot": try cmdDeleteSnapshot(rest)
         case "backup": try cmdBackup(parseBackupArgs(rest))
         case "restore-backup": try cmdRestoreBackup(parseRestoreArgs(rest, "restore-backup"))

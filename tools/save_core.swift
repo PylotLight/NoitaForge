@@ -22,16 +22,18 @@ import Darwin
 //   corruption (0-byte and XML well-formedness checks on the game's own save
 //   XML), symlink findings
 // - the snapshot machinery: the same ~/Library/Application Support/noitaforge/
-//   snapshots directory save-snapshot.sh uses, the snapshot-first rule
+//   snapshots directory the retired save-snapshot.sh used (and this manager
+//   replaced it), the snapshot-first rule
 //   (snapshot the whole save before anything is written; a failed snapshot
 //   refuses the operation), and the backups root with a sha256 manifest
 //   (the cloudfetch-manifest precedent: verify every byte before restoring)
 //
 // Integration, not duplication: steam-sync owns the live Steam Cloud sync
 // (QUEUE item 2, the live validation still pending), cloudfetch's import owns
-// the legacy AutoCloud fetch into the save, save-snapshot.sh is the legacy
-// whole-save snapshot tool. This core is the local integrity/backup layer
-// around the save root they all share; see docs/SAVE-SYSTEM.md.
+// the legacy AutoCloud fetch into the save, and the retired save-snapshot.sh
+// was the whole-save snapshot tool this manager replaced. This core is the
+// local integrity/backup layer around the save root they all share; see
+// docs/SAVE-SYSTEM.md.
 
 // MARK: - errors (house exit-code style: 2 usage, 1 runtime)
 
@@ -256,8 +258,8 @@ struct SaveEntryInfo {
 }
 
 // Snapshots and backups live in fixed roots (the snapshots root is the same
-// one save-snapshot.sh and cloudfetch's import use). A missing root yields
-// an empty list; only directories count as entries.
+// one the retired save-snapshot.sh and cloudfetch's import use). A missing
+// root yields an empty list; only directories count as entries.
 func saveListEntries(root: String) -> [SaveEntryInfo] {
     var isDir: ObjCBool = false
     guard saveFm.fileExists(atPath: root, isDirectory: &isDir), isDir.boolValue else { return [] }
@@ -538,13 +540,13 @@ func saveFormatList(saveRoot: String) -> String {
     return lines.joined(separator: "\n")
 }
 
-// MARK: - snapshots (the save-snapshot.sh directory and rules)
+// MARK: - snapshots (the shared snapshots directory and rules)
 
 let SAVE_BACKUP_MANIFEST = "noitaforge-backup-manifest.txt"
 
 // name nil -> an automatic "<actionPrefix>-<timestamp>" (collisions bump -2,
 // -3, ...); a given name must be a single path component and must not exist
-// (save-snapshot.sh's rule). Copies the whole save root; a failed copy
+// (the retired save-snapshot.sh's rule). Copies the whole save root; a failed copy
 // refuses the caller (snapshot first, or nothing).
 func saveCreateSnapshot(name: String?, saveRoot: String, actionPrefix: String) throws -> String {
     let root = saveResolvedPath(saveRoot)
@@ -703,11 +705,9 @@ struct SaveRestoreOutcome {
     let slotPath: String
 }
 
-func saveReplaceSlot(slot: String, sourceDir: String, saveRoot: String, action: String,
-                     excludeNames: Set<String> = []) throws -> SaveRestoreOutcome {
-    try saveRequireSlotName(slot, action)
-    let root = saveResolvedPath(saveRoot)
-    // Absolute refusals (import precedent): the game dir and the repo tree.
+// The write refusals every save-root write shares (import precedent): the
+// game dir and the repo tree are never destinations.
+func saveRefuseDangerousSaveRoot(_ root: String) throws {
     let gameDir = saveResolvedPath(saveGameDirValue())
     if saveIsUnder(root, gameDir) {
         throw SaveRuntimeFault("refusing to write into the game directory \(gameDir) (save root: \(root))")
@@ -717,6 +717,14 @@ func saveReplaceSlot(slot: String, sourceDir: String, saveRoot: String, action: 
             throw SaveRuntimeFault("refusing to write into the repo tree \(repo) (save root: \(root))")
         }
     }
+}
+
+func saveReplaceSlot(slot: String, sourceDir: String, saveRoot: String, action: String,
+                     excludeNames: Set<String> = []) throws -> SaveRestoreOutcome {
+    try saveRequireSlotName(slot, action)
+    let root = saveResolvedPath(saveRoot)
+    // Absolute refusals (import precedent): the game dir and the repo tree.
+    try saveRefuseDangerousSaveRoot(root)
     let src = saveResolvedPath(sourceDir)
     var srcIsDir: ObjCBool = false
     guard saveFm.fileExists(atPath: src, isDirectory: &srcIsDir), srcIsDir.boolValue else {
@@ -821,4 +829,81 @@ func saveRestoreFromBackup(slot: String, backupDir: String, saveRoot: String,
     }
     return try saveReplaceSlot(slot: slot, sourceDir: dir, saveRoot: saveRoot,
                                action: "restore-backup", excludeNames: [SAVE_BACKUP_MANIFEST])
+}
+
+// MARK: - whole-save restore (the retired save-snapshot.sh's restore contract)
+//
+// save-snapshot.sh's `restore <name>` replaced the ENTIRE save dir from a
+// snapshot (rm -rf + cp -r), after backing the current state up. The native
+// manager restores one slot at a time; this is the whole-save counterpart, so
+// the dispatcher's `snapshot restore <name>` verb keeps its exact contract.
+// Snapshot-first like every other write here: the current save root is
+// copied to snapshots/pre-restore-all-<ts> before anything is replaced, and
+// a failed snapshot refuses the operation.
+
+struct SaveRestoreAllOutcome {
+    let preSnapshot: String? // nil = there was no save root to protect
+    let saveRoot: String
+}
+
+func saveRestoreAll(snapshotName: String, saveRoot: String, dryRun: Bool) throws -> SaveRestoreAllOutcome {
+    try saveRequirePathComponentName(snapshotName, "restore-all")
+    let root = saveResolvedPath(saveRoot)
+    // Absolute refusals (import precedent): the game dir and the repo tree.
+    try saveRefuseDangerousSaveRoot(root)
+    let snapRoot = saveResolvedPath(saveSnapshotsRoot())
+    let snapDir = snapRoot + "/" + snapshotName
+    var snapIsDir: ObjCBool = false
+    guard saveFm.fileExists(atPath: snapDir, isDirectory: &snapIsDir), snapIsDir.boolValue else {
+        throw SaveRuntimeFault("snapshot \"\(snapshotName)\" does not exist")
+    }
+    // The snapshot must not contain symlinks (import precedent: never copy
+    // through one; the game never writes them).
+    let entries = try saveWalkTree(root: snapDir)
+    if let link = entries.first(where: { $0.isSymlink }) {
+        throw SaveRuntimeFault("refusing: the snapshot \"\(snapshotName)\" contains a symlink (\(link.rel)); the game never writes symlinks")
+    }
+    if dryRun {
+        return SaveRestoreAllOutcome(preSnapshot: nil, saveRoot: root)
+    }
+    // Snapshot first (nothing to protect when there is no save root yet).
+    var preSnapshot: String? = nil
+    var rootIsDir: ObjCBool = false
+    if saveFm.fileExists(atPath: root, isDirectory: &rootIsDir), rootIsDir.boolValue {
+        preSnapshot = try saveCreateSnapshot(name: nil, saveRoot: root, actionPrefix: "pre-restore-all")
+    }
+    // Stage the snapshot beside the save root (same volume, so the swap is a
+    // move), retire the old root rather than deleting it first, then move the
+    // stage into place. A failed final move puts the old root back.
+    let parent = (root as NSString).deletingLastPathComponent
+    let leaf = (root as NSString).lastPathComponent
+    let base = leaf + "-restore-all-stage-" + saveFormatTimestamp()
+    var stage = parent + "/" + base
+    var n = 2
+    while saveFm.fileExists(atPath: stage) {
+        stage = parent + "/" + base + "-\(n)"
+        n += 1
+    }
+    let retired = parent + "/." + leaf + ".restore-all-retired-" + saveFormatTimestamp()
+    do {
+        try saveFm.copyItem(atPath: snapDir, toPath: stage)
+        var hadOld: ObjCBool = false
+        let existed = saveFm.fileExists(atPath: root, isDirectory: &hadOld)
+        if existed && hadOld.boolValue { try saveFm.moveItem(atPath: root, toPath: retired) }
+        do {
+            try saveFm.moveItem(atPath: stage, toPath: root)
+        } catch {
+            if existed && hadOld.boolValue { try? saveFm.moveItem(atPath: retired, toPath: root) }
+            try? saveFm.removeItem(atPath: stage)
+            throw SaveRuntimeFault("the whole-save restore failed (\(error)); the pre-restore-all snapshot holds the previous state")
+        }
+        if existed && hadOld.boolValue { try? saveFm.removeItem(atPath: retired) }
+    } catch let e as SaveRuntimeFault {
+        throw e
+    } catch {
+        try? saveFm.removeItem(atPath: stage)
+        if saveFm.fileExists(atPath: retired) { try? saveFm.moveItem(atPath: retired, toPath: root) }
+        throw SaveRuntimeFault("the whole-save restore failed (\(error)); the pre-restore-all snapshot holds the previous state")
+    }
+    return SaveRestoreAllOutcome(preSnapshot: preSnapshot, saveRoot: root)
 }
