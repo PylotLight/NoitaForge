@@ -535,6 +535,10 @@ Fsb5Decoder *fsb5_decoder_open(Fsb5Bank *b, int fsb, int sample, const char *dll
         if (!setup) { errf(err, cap, "Vorbis setup packet not harvested (pass fmod.dll)"); free(d); return NULL; }
         size_t ogg_len;
         d->ogg = build_ogg(b, fsb, sample, setup, &ogg_len);
+        if (getenv("FSB5_DUMP_OGG")) { /* pass 19 debug: dump rebuilt ogg for reference decode */
+            FILE *df = fopen(getenv("FSB5_DUMP_OGG"), "wb");
+            if (df) { fwrite(d->ogg, 1, ogg_len, df); fclose(df); }
+        }
         int e = 0;
         d->vorb = stb_vorbis_open_memory(d->ogg, (int)ogg_len, &e, NULL);
         if (!d->vorb) { errf(err, cap, "stb_vorbis open failed"); fsb5_decoder_close(d); return NULL; }

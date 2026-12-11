@@ -1952,12 +1952,17 @@ static void *voice_producer(void *arg) {
                     do_loop = mf2 < v->mix0 + v->start_pos + v->len;
                 }
             }
+            if (getenv("NOITAFORGE_NATIVE_DEBUG_PROD"))
+                fprintf(stderr, "[prod] eof bank=%s fsb=%d sample=%d loop_fill=%d do_loop=%d len=%ld src_frames=%ld err0\n",
+                        v->bankname ? v->bankname : "?", v->fsb, v->sample, v->loop_fill, do_loop, v->len, v->src_frames);
             if (do_loop) {
                 if (v->dec) fsb5_decoder_close(v->dec);
                 v->dec = NULL;
                 Fsb5Bank *b = v->bankname ? bank_lookup(v->bankname) : NULL;
                 char err[128] = {0};
                 if (b) v->dec = fsb5_decoder_open(b, v->fsb, v->sample, v->dllpath, err, sizeof err);
+                if (getenv("NOITAFORGE_NATIVE_DEBUG_PROD"))
+                    fprintf(stderr, "[prod] reopen dec=%p err=%s\n", (void *)v->dec, err);
                 if (v->dec) {
                     pthread_mutex_lock(&v->lock);
                     v->eof = 0;
