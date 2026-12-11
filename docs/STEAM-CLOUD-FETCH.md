@@ -152,8 +152,9 @@ sanitised to one bounded line before they surface). The only thing that leaves
 the process is the resulting cookie, into the Keychain. The offline harness
 asserts all of this against every failure path with a mocked transport.
 
-Like everything in this tool, `login` has never been run against the live site
-by its builder; the owner's first real run is the validation (see Live test).
+Like everything in this tool, `login` has been run against the live site only
+by the owner, and only against pre-fix builds (the sessionid failure it hit
+is fixed this round); the owner's re-run is the validation (see Live test).
 
 ## login --qr: scan with the Steam app
 
@@ -166,41 +167,68 @@ steammessages_auth protos); same internal IAuthenticationService family as the
 credentials flow:
 
 1. `POST IAuthenticationService/BeginAuthSessionViaQR/v1` (platform_type 2,
-   WebBrowser, so the token is web-audience) returns `client_id`,
+   kept because it is the shape proven live) returns `client_id`,
    `challenge_url`, `request_id`, `interval`, `allowed_confirmations`. The
    challenge_url is the QR payload ("URL based on client ID, which will be
    rendered as QR code"); the request_id "must not be rendered in QR" and is
    not (never printed, never encoded).
 2. We render the challenge URL: the CLI prints it as ASCII blocks in the
    terminal (half-block rows, the qrencode -t UTF8 trick, from the module
-   matrix Core Image's CIQRCodeGenerator produces); the app card shows it as a
-   large nearest-neighbour image. Both renderers are offline and deterministic.
+   matrix Core Image's CIQRCodeGenerator produces) under a "scan THIS code
+   (the latest one shown)" header; the app card shows it as a large
+   nearest-neighbour image with a status line. Both renderers are offline and
+   deterministic.
 3. The owner scans with the Steam app and approves there. The phone side calls
    `UpdateAuthSessionWithMobileConfirmation`; nothing for us to do.
-4. `PollAuthSessionStatus/v1` runs in a bounded loop. The poll can hand out
+4. `PollAuthSessionStatus/v1` runs in a bounded loop **at the response's own
+   `interval`** (Steam's challenges expire; polling at the rate Steam asks
+   for keeps the displayed QR current). The poll can hand out
    `new_client_id`/`new_challenge_url` (a stale challenge: the QR is
    re-rendered and polling continues with the new client id),
    `had_remote_interaction` (the app scanned: "approve the login in the app
-   now"), `account_name` (reported on success), and finally `refresh_token`.
-5. The refresh token goes through the **same finalize tail** as the
-   credentials flow (jwt/finalizelogin with the self-generated sessionid,
-   transfer redirects, cookie capture), so the QR path ends in the same
-   `steamLoginSecure` cookie in the Keychain.
+   now"), `account_name` (reported on success), `access_token`, and finally
+   `refresh_token`.
+   **Rotation UX:** Steam may rotate the challenge while the owner is still
+   getting ready to scan. The first rotation gets one full instruction
+   ("a NEW code is displayed now; always scan the LATEST code"); every later
+   rotation is one short counter line ("(challenge rotated again, xN; scan
+   the latest code)") instead of stacking full messages. The rendered code is
+   always the current one, and the CLI header says so on every render.
+5. **The tail.** The reference pairs QR with the MobileApp platform and
+   converts the session to web cookies via `getWebCookies()`'s access-token
+   branch: `steamLoginSecure = encodeURIComponent(steamid||accessToken)`, the
+   access token IS the cookie; it never finalizelogs a QR session. The
+   owner's live run confirmed the finalizelogin exchange yields no cookie for
+   a QR token (poll success, then "no steamLoginSecure cookie came back").
+   The flow therefore tries **finalizelogin first** (kept in case Steam ever
+   issues web-audience QR tokens) and **falls back to the documented
+   access-token chain**, which is the expected winner: the access token comes
+   from the poll, or from `GenerateAccessTokenForApp/v1` when the poll omits
+   it, and the steamid is decoded from the token's JWT `sub` claim. With no
+   access token anywhere, the run ends in a clear error naming the chain.
 
-**The token-to-cookie chain, verdict.** The QR's refresh token is consumed by
-the same finalizelogin exchange the credentials flow uses; node-steam-session
-does exactly this for its WebBrowser-platform sessions (its `getWebCookies()`
-README entry: tokens can "obtain web session cookies"). This could not be
-verified against the live site (no network in the build constraints), so the
-QR path is best-effort in exactly the way the credentials path is: every step
-checks its response shape, and anything else raises the drift error. One
-alternate chain exists and is deliberately not wired: for MobileApp-platform
-sessions node-steam-session skips finalizelogin and turns the access token
-itself into the cookie (`steamLoginSecure=<steamid>||<accessToken>`,
-percent-encoded). That shape targets a different cookie format than our store
-endpoints are proven with, so if Valve ever forces the QR sessions to be
-MobileApp-only, the drift fallback (cookie paste) and the adaptive-guard
-password flow remain.
+**The token-to-cookie chain, verdict (updated after the owner's live run).**
+The live QR attempt proved the hard way what the reference implies: QR
+sessions do not finalize through jwt/finalizelogin (the exchange answered
+structurally fine but never set the cookie), because the QR/device-confirmation
+flow issues mobile-audience tokens. The wired chain is now node-steam-session's
+own: for QR, the web cookie is `steamLoginSecure=<steamid>||<accessToken>`
+(percent-encoded), built from the session's access token. Whether the store
+endpoints accept that cookie shape could not be verified offline (no network
+in the build constraints) and is the one open risk of the QR path: if
+`list`/`fetch` report a session error after a QR login, that shape is what
+they reject, and the fallbacks are the cookie paste (`session set`) and the
+adaptive-guard password flow. The debug instrumentation below exists exactly
+to settle this on the next live run.
+
+**Debug instrumentation.** `NOITAFORGE_CLOUDFETCH_DEBUG=1` turns on the login
+tail lines (stderr, `cloudfetch-debug:` prefix): each QR poll's token-field
+presence (refresh_token/access_token/had_remote_interaction/account_name/
+new_client_id/new_challenge_url), the finalizelogin request shape and HTTP
+status, the truncated response body, and the cookie-jar NAMES after the
+exchange. Shapes and presence only, never values: token fields are logged as
+present/absent, form values are never logged, and long token-like runs in
+bodies are redacted. The password flow logs the same finalize tail.
 
 **Security note.** The QR is generated by this tool from a real auth session
 started on this Mac. Only approve a QR this tool just displayed; a QR from
@@ -208,8 +236,10 @@ anywhere else is somebody else's login attempt. The approval itself happens
 in the Steam app, which shows the requesting device and location before the
 owner confirms.
 
-Like `login`, `login --qr` has never been run against the live site by its
-builder; the owner's first real run is the validation.
+`login --qr` has now been run against the live site once (by the owner): the
+start, render, scan and approve all worked; the tail failure it exposed is
+what this round's access-token chain fixes, and the next live run is the
+validation of that fix.
 
 ## import: fetch to play
 
@@ -355,8 +385,10 @@ Retries carry their own backoff and do not stack the jitter delay.
 
 ## Live test (the owner's step)
 
-This tool has never been run against the live site by its builder, `login`
-and `login --qr` included; the owner's first real run is the validation.
+This tool has never been run against the live site by its builder; `login
+--qr` has been run once by the owner (start/render/scan/approve worked, the
+tail failed and is fixed this round), so both paths now await the owner's
+validating runs.
 
 Primary path, no devtools:
 
@@ -375,11 +407,23 @@ with its age. The zero-typing alternative:
 build/native/noitaforge-cloudfetch login --qr
 ```
 
-Expected: an ASCII QR in the terminal plus the challenge URL on stderr; scan
-it with the Steam mobile app (Steam Guard > Scan QR Code) and approve there;
-the run reports the session stored. If Steam rotates the challenge the QR is
-re-rendered. The QR needs the Steam Guard Mobile Authenticator active, and
-should only be approved from this tool's own display. Then:
+Expected: an ASCII QR in the terminal under a "scan THIS code" header plus
+the challenge URL on stderr; scan it with the Steam mobile app (Steam Guard >
+Scan QR Code) and approve there; the run reports the session stored. If
+Steam rotates the challenge the QR is re-rendered (one full instruction on
+the first rotation, one short counter line after that; always scan the
+latest code). The tail now falls back to the access-token cookie chain when
+finalizelogin yields nothing. The QR needs the Steam Guard Mobile
+Authenticator active, and should only be approved from this tool's own
+display. To see exactly what the tail did (token-field presence, the
+finalizelogin shape, the jar names), rerun with:
+
+```
+NOITAFORGE_CLOUDFETCH_DEBUG=1 build/native/noitaforge-cloudfetch login --qr
+```
+
+The `cloudfetch-debug:` lines carry shapes and presence only, never token
+values; send the console as-is. Then:
 
 ```
 build/native/noitaforge-cloudfetch session status
@@ -473,6 +517,18 @@ offline (Core Image renders locally): the module matrix is square with the
 finder patterns where the QR spec puts them (an orientation check), the ASCII
 QR is deterministic with a blank quiet zone, and the CGImage is square and
 module-scaled.
+
+The QR tail's token-to-cookie chain is covered too, including the owner's
+live failure shape: finalizelogin answering 200 with transfer_info but no
+cookie in the jar must fall through to the access-token chain
+(`steamid||accessToken`, percent-encoded, steamid from the JWT sub claim);
+a poll without an access token must fetch one via GenerateAccessTokenForApp;
+no access token anywhere must be a clear error. Rotation UX is checked
+(one full instruction, short counter lines after, the latest code rendered
+every time, the response `interval` honoured as a number or a string), and
+the password tail is checked end to end with an empty cookie jar so the old
+"no sessionid cookie" error can never come back. The debug instrumentation
+is checked for leaks: no token value reaches any debug line.
 
 The `import` verb is covered offline too, against a fake fetched tree with a
 real manifest under build/scratch and a fake save root in the per-session temp
