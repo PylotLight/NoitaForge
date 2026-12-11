@@ -2193,9 +2193,14 @@ static void fire_sound_played_crossed(Obj *inst) {
     for (int ci = 0; ci < inst->rec->nclips; ci++) {
         Voice *v = voice_for_clip(inst, ci);
         if (v && !v->played_fired && inst->pos >= (double)v->start_pos) {
-            if (inst->pos >= (double)(v->start_pos + v->len)) {
-                /* Window already passed (forward seek / marker start):
-                 * the clip never sounds, no callbacks (pass 8). */
+            if (inst->pos >= (double)(v->start_pos + v->len) && !v->src_init) {
+                /* Window already passed without rendering (forward
+                 * seek / marker start): the clip never sounds, no
+                 * callbacks (pass 8). Pass 20: if the voice did
+                 * render samples (coarse Update steps can jump over
+                 * short windows), stock fires PLAYED+STOPPED - the
+                 * src_init test distinguishes seek-skip from a
+                 * sounded-but-straddled window. */
                 v->played_fired = v->stopped_fired = 1;
                 continue;
             }
