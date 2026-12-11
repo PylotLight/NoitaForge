@@ -61,7 +61,10 @@ and whatever the mod CLI story still needs. Scope against ROADMAP before buildin
 Status 2026-12-11: scope done (build/modkit-scope.md in the main worktree, untracked). Ranking:
 the native mod-cli port first (parity-oracled, unblocks the kit), then the live Lua bridge MVP
 (guest-driven poll, file queue, behind NOITAFORGE_LUA_BRIDGE), then the .wak workbench (census
-gate first, read-only). M1 (mod CLI) starts on poc/modkit.
+gate first, read-only). M1 (mod CLI) landed on poc/modkit and merged into main: parity 63/63
+against the sh oracle (it caught a real CRLF grapheme bug in the port), sh tool retired,
+selftest 12/12 native-driven. M2/M3 (Lua bridge host tests, then the runtime behind
+NOITAFORGE_LUA_BRIDGE) start on poc/lua.
 
 ### 4. GUI app expansion
 Grow the setup/management app around the new tools as they land: cloud sync controls, save
