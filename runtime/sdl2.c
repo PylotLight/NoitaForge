@@ -18,8 +18,6 @@
 #include "hle.h"
 #include "joblog.h"
 
-__attribute__((weak)) void gl_diet_reset(void);  // glmetal.m GLDIET shadow; NULL in test links
-
 enum { HDR = 16, MAGIC = 0x484c4453 /* "SDLH" */ };
 enum { K_OPAQUE, K_SURFACE, K_FORMAT, K_PALETTE };
 
@@ -582,7 +580,6 @@ HOST_CDECL(SDL2, SDL_GL_SetSwapInterval) {  // int SDL_GL_SetSwapInterval(int in
 HOST_CDECL(SDL2, SDL_GL_CreateContext) {  // SDL_GLContext SDL_GL_CreateContext(SDL_Window * window)
     SDL_Window *w = sdl_host(ARG(0));
     void *ctx = gl_backend_metal ? gl_metal_create_context(SDL_GetWindowTitle(w)) : (void *)SDL_GL_CreateContext(w);
-    if (ctx && gl_diet_reset) gl_diet_reset();  // GLDIET: fresh context, fresh shadow defaults
     fprintf(stderr, "[noitaforge] SDL_GL_CreateContext metal=%d title='%s' ctx=%p\n", gl_backend_metal,
             SDL_GetWindowTitle(w), ctx);
     ret_i32(c, ctx ? sdl_handle(ctx) : 0);
