@@ -101,6 +101,7 @@ typedef struct Clip {
     int group;     /* playlist group id; 0 = standalone */
     int layer;     /* pass 11: 0 = timeline clip, >0 = sheet layer id */
     int sheet_loop; /* pass 11: retrigger on natural end while cond holds */
+    float clip_gain_lin; /* pass 13: INST f80 dB, linear */
     unsigned char iguid[16]; /* instrument GUID (pass 7 PROP owner key) */
     void *ctrls;             /* ClipCtrlDef list (pass 7, opaque here) */
     int nctrls;
@@ -164,6 +165,7 @@ typedef struct EventRec {
     int max_instances;
     int steal_mode;
     float cooldown;
+    float bus_gain_lin; /* pass 13: MBUS+GBUS pair_a chain, linear */
     double last_start_dsp; /* DSP_SEC of the last accepted Start */
     int has_last_start;
     Param *params;
@@ -612,12 +614,14 @@ static void table_parse_stream(FILE *f) {
             r->max_instances = 2147483647;
             r->steal_mode = 2;
             r->cooldown = 0.0f;
+            r->bus_gain_lin = 1.0f;
             if (nf >= 10) {
                 r->max_instances = (int)strtol(fld[7], NULL, 0);
                 r->steal_mode = atoi(fld[8]);
                 r->cooldown = strtof(fld[9], NULL);
                 if (r->max_instances <= 0) r->max_instances = 2147483647;
             }
+            if (nf >= 11) r->bus_gain_lin = db2lin(strtof(fld[10], NULL));
             NRECS = n; /* publish now: PARAM/SEG lines below attach by path */
         } else if (!strcmp(fld[0], "PARAM") && nf >= 11) {
             EventRec *r = rec_find(fld[1]);
@@ -665,8 +669,10 @@ static void table_parse_stream(FILE *f) {
             c->weight = 1.0f;
             if (nf >= 11) c->weight = strtof(fld[9], NULL), c->group = atoi(fld[10]);
             /* Pass 11: sheet layer id + retrigger flag (absent = 0). */
+            c->clip_gain_lin = 1.0f;
             if (nf >= 13) c->layer = atoi(fld[12]);
             if (nf >= 14) c->sheet_loop = atoi(fld[13]);
+            if (nf >= 15) c->clip_gain_lin = db2lin(strtof(fld[14], NULL));
             if (nf >= 12) parse_guid_hex(fld[11], c->iguid);
             for (int k = 0; k < 2; k++) {
                 const char *cs = fld[7 + k];
@@ -2795,9 +2801,12 @@ int fmod_native_render(float *out, int frames) {
         Obj *inst = v->inst;
         if (v->dead || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue;
         float gain = inst->volume * MASTER_VOLUME * bus_gain_for(inst->rec) *
+                     (inst->rec ? inst->rec->bus_gain_lin : 1.0f) *
                      inst->ahdsr_gain * inst->busctrl_gain;
         if (inst->clip_gains && inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->clip_gains[v->clip_idx];
+        if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
+            gain *= inst->rec->clips[v->clip_idx].clip_gain_lin;
         long win0 = v->mix0 + v->start_pos;
         long src0 = g0 - win0;
         long need_from = src0 < 0 ? 0 : src0;

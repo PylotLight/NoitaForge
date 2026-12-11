@@ -124,6 +124,7 @@ class ClipResolver:
         self.wait_wg = {}    # ig -> (bank, waveform guid)
         self.playlist = {}   # ig -> [(wait ig, weight)]
         self.spib = {}       # scatterer ig -> SPIB fields (pass 11)
+        self.sample_wig = {} # (bank,fsb,sample) -> wait ig (pass 13)
         self.evit = {}       # ig -> (target guid, [(key, param guid, value)])
         self.wav_loc = {}    # waveform guid -> (bank, fsb, sample idx)
         import fsb5lib
@@ -159,6 +160,8 @@ class ClipResolver:
                 ev = chunks.parse_evib(ch[b'EVIB'][0])
                 self.evit.setdefault(ev['own_guid'],
                                      (ev['target_guid'], list(ev['params'])))
+        for wig, loc in self.wav_loc.items():
+            self.sample_wig.setdefault(loc, wig)
 
     def inst_cond(self, ig):
         """(param guid, lo, hi) from the instrument's INST tagged tail
@@ -174,6 +177,11 @@ class ClipResolver:
             elif (tag & 0xff) == 32 and pg is not None:
                 return (pg, val[0], val[1])
         return None
+
+    def clip_gain_db(self, wig):
+        """INST f80 (per-clip volume dB) for the candidate instrument."""
+        ent = self.r.inst_by_guid.get(wig) if wig else None
+        return ent[1]['f80'] if ent else 0.0
 
     def cond_str(self, cond, seeded):
         """Format a runtime condition, or b'?' sentinel handled by caller:
@@ -218,7 +226,7 @@ class ClipResolver:
         if ig in self.wait_wg:
             bn, wg = self.wait_wg[ig]
             loc = self.wav_loc.get(wg)
-            return ('samples', [(loc[0], loc[1], loc[2], 1.0)], False) if loc else None
+            return ('samples', [(loc[0], loc[1], loc[2], 1.0, ig)], False) if loc else None
         if ig in self.playlist:
             out = []
             for wig, w in self.playlist[ig]:
@@ -231,8 +239,8 @@ class ClipResolver:
                         return None
                     if r[0] == 'nested':
                         return r
-                    return ('samples', [(r[1], r[2], r[3], 1.0)], False)
-                out.extend((b, f, s, w * sw) for b, f, s, sw in sub[1])
+                    return ('samples', [(r[1], r[2], r[3], 1.0, ig)], False)
+                out.extend((b, f, s, w * sw, wig2) for b, f, s, sw, wig2 in sub[1])
             return ('samples', out, True) if out else None
         if ig in self.evit:
             tg, params = self.evit[ig]
@@ -495,10 +503,10 @@ def main(argv):
                 if sres is None or sres[0] != 'samples':
                     stats['clip_unresolved'] += 1
                     continue
-                for bn2, fsb_i, samp_i, wt in sres[1]:
-                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%r\t%d\t%s\t%d\t%d' % (
+                for bn2, fsb_i, samp_i, wt, wig2 in sres[1]:
+                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%r\t%d\t%s\t%d\t%d\t%r' % (
                         top_path, 0, 0, bn2, fsb_i, samp_i, wt, 0, ig.hex(),
-                        -sidx, 0))
+                        -sidx, 0, cr.clip_gain_db(wig2)))
                     stats['clips'] += 1
                     stats['sheet_clips'] += 1
                 continue
@@ -573,15 +581,15 @@ def main(argv):
                 stats['playlist_clips'] += 1
                 group_counter[0] += 1
                 gid = group_counter[0]
-            for bn2, fsb_i, samp_i, wt in candidates:
+            for bn2, fsb_i, samp_i, wt, wig2 in candidates:
                 # Pass 7: always emit weight/group + instrument GUID
                 # (standalone clips: weight 1, group 0). Pass 11 adds
                 # sheet layer id + loop flag (0/0 for timeline clips).
-                lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s\t%d\t%d' % (
+                lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s\t%d\t%d\t%r' % (
                     top_path, pos, clip['length'], bn2, fsb_i, samp_i,
                     cond1, cond2, wt if from_playlist else 1.0,
                     gid if from_playlist else 0, ig.hex(),
-                    sheet_layer, sheet_loop))
+                    sheet_layer, sheet_loop, cr.clip_gain_db(wig2)))
                 stats['clips'] += 1
                 if sheet_layer:
                     stats['sheet_clips'] += 1
@@ -677,16 +685,26 @@ def main(argv):
                     stats['playlist_clips'] += 1
                     group_counter[0] += 1
                     gid = group_counter[0]
-                for bn2, fsb_i, samp_i, wt in candidates:
-                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s\t%d\t%d' % (
+                for bn2, fsb_i, samp_i, wt, wig2 in candidates:
+                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s\t%d\t%d\t%r' % (
                         top_path, 0, 0, bn2, fsb_i, samp_i,
                         cond1, cond2, wt if from_playlist else 1.0,
                         gid if from_playlist else 0, ig.hex(),
-                        layer, 0))
+                        layer, 0, cr.clip_gain_db(wig2)))
                     stats['clips'] += 1
                     stats['sheet_clips'] += 1
                     if conds:
                         stats['clips_cond'] += 1
+
+    # Pass 13: per-event bus gain in dB = the event MBUS's BUS float
+    # pair_a (the Studio editor bus-volume slider, 0.5 dB steps).
+    # GBUS descendant pairs are NOT summed: oracle renders prove
+    # spray/loop attenuates by its clip f80 (-24 dB) alone, not
+    # f80+GBUS (-35.5), and button_click's GBUS -24 is not applied
+    # by FMOD at all. GBUS pair semantics stay unresolved (ledger).
+    def bus_gain_db(info):
+        mbus = r.mbus_by_guid.get(info['evtb']['guids'][4])
+        return mbus['pair_a'] if mbus else 0.0
 
     lines = []
     stats = collections.Counter()
@@ -695,10 +713,10 @@ def main(argv):
         if info is None:
             continue
         bn = bank_of.get(guid, '?')
-        lines.append('EVENT\t%s\t%s\t%d\t%r\t%r\t%d\t%d\t%d\t%r' % (
+        lines.append('EVENT\t%s\t%s\t%d\t%r\t%r\t%d\t%d\t%d\t%r\t%r' % (
             bn, path, info['length_ms'], info['min_dist'], info['max_dist'],
             1 if info['snapshot'] else 0, info['evtb']['u50'],
-            info['evtb']['u_b'], info['evtb']['f_c']))
+            info['evtb']['u_b'], info['evtb']['f_c'], bus_gain_db(info)))
         stats['events'] += 1
         for p in info['params']:
             full = r.path_by_guid.get(p['param_guid'], '')

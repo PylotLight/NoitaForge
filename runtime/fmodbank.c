@@ -300,7 +300,7 @@ typedef struct {
     float f[6];
 } Prmb;
 typedef struct { Guid pg; float lo, hi; int has; } InstCond;
-typedef struct { Guid guid, track; InstCond cond; } InstRec;
+typedef struct { Guid guid, track; InstCond cond; float f80; } InstRec;
 typedef struct { uint32_t key; Guid pg; float v; } EvibParam;
 typedef struct {
     Guid own, target;
@@ -310,7 +310,7 @@ typedef struct { Guid ig, wg; char *bank; } WaitWg;
 typedef struct { Guid ig; float w; } PlItem;
 typedef struct { Guid own; PlItem *items; int nitems, capitems; char *bank; } Playlist;
 typedef struct { Guid wg; char *bank; int fsb, sample; } WavLoc;
-typedef struct { Guid own; Guid *a1; int n1, cap1; Guid *a2; int n2, cap2; Guid *a3; int n3, cap3; } BusRec;
+typedef struct { Guid own; Guid *a1; int n1, cap1; Guid *a2; int n2, cap2; Guid *a3; int n3, cap3; float pair_a, pair_b; } BusRec;
 enum { SB_GB = 0, SB_MB, SB_RB, SB_IB };
 typedef struct { Guid own; int kind; Guid nested; } SbRec;
 typedef struct {
@@ -731,7 +731,7 @@ static int parse_prmb(Cur *c, Prmb *p) {
 static int parse_inst(Cur *c, InstRec *r) {
     memset(r, 0, sizeof *r);
     cur_guid(c, r->track);
-    (void)cur_f32(c); (void)cur_f32(c);
+    r->f80 = cur_f32(c); (void)cur_f32(c);
     (void)cur_u32(c); (void)cur_u32(c);
     (void)cur_f32(c); (void)cur_f32(c); (void)cur_f32(c); (void)cur_f32(c);
     (void)cur_u32(c); (void)cur_u32(c);
@@ -824,7 +824,7 @@ static int parse_bus_body(Cur *c, BusRec *b) {
     {   /* bounded float pair */
         uint16_t bound = cur_u16(c);
         const uint8_t *start = c->p;
-        (void)cur_f32(c); (void)cur_f32(c);
+        b->pair_a = cur_f32(c); b->pair_b = cur_f32(c);
         if (start + bound > c->end) { c->err = 1; return -1; }
         c->p = start + bound;
     }
@@ -1863,6 +1863,11 @@ static void guid_hex(const Guid g, char hex[33]) {
     hex[32] = 0;
 }
 
+static float clip_gain_db_of(NfBankDb *db, const Guid wig) {
+    InstRec *ir = find_inst(db, wig);
+    return ir ? ir->f80 : 0.0f;
+}
+
 /* resolve: 0 none, 1 sample, 2 nested */
 static int resolve_clip(NfBankDb *db, const Guid ig, char **bank, int *fsb, int *sample,
                         Guid target, const EvitRec **evit_out, int depth) {
@@ -1895,7 +1900,7 @@ static InstCond *inst_cond_of(NfBankDb *db, const Guid ig) {
     return (r && r->cond.has) ? &r->cond : NULL;
 }
 
-typedef struct { char *bank; int fsb, sample; float w; } Cand;
+typedef struct { char *bank; int fsb, sample; float w; Guid wig; } Cand;
 
 /* Collect playlist candidates (gen_native_table.ClipResolver.resolve_all). */
 static int collect_rec(NfBankDb *db, const Guid ig, int depth, float wmul,
@@ -1908,6 +1913,7 @@ static int collect_rec(NfBankDb *db, const Guid ig, int depth, float wmul,
         GROW(*arr, *n, *cap);
         (*arr)[*n].bank = loc->bank, (*arr)[*n].fsb = loc->fsb,
         (*arr)[*n].sample = loc->sample, (*arr)[*n].w = wmul;
+        memcpy((*arr)[*n].wig, ig, 16);
         (*n)++;
         return 1;
     }
@@ -2025,9 +2031,10 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                             char wb[64], ighex[33];
                             fmt_f(wb, sizeof wb, sc[k2].w);
                             guid_hex(clip->guid, ighex);
-                            fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%s\t%d\t%s\t%d\t%d\n",
+                            { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, sc[k2].wig));
+                            fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%s\t%d\t%s\t%d\t%d\t%s\n",
                                     top_path, 0, 0, sc[k2].bank, sc[k2].fsb,
-                                    sc[k2].sample, wb, 0, ighex, -sidx, 0);
+                                    sc[k2].sample, wb, 0, ighex, -sidx, 0, gb); }
                             ec->stats->clips++;
                             ec->stats->sheet_clips++;
                         }
@@ -2118,11 +2125,12 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 char wb[64], ighex[33];
                 fmt_f(wb, sizeof wb, from_pl ? cands[ci2].w : 1.0);
                 guid_hex(clip->guid, ighex);
-                fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\n",
+                { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, cands[ci2].wig));
+                fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t%s\n",
                         top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
                         cands[ci2].sample,
                         nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
-                        wb, gid, ighex, sheet_layer, sheet_loop);
+                        wb, gid, ighex, sheet_layer, sheet_loop, gb); }
                 ec->stats->clips++;
                 if (sheet_layer) ec->stats->sheet_clips++;
                 if (nconds > 0) ec->stats->clips_cond++;
@@ -2211,11 +2219,12 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
                 char wb[64], ighex[33];
                 fmt_f(wb, sizeof wb, from_pl ? cands[ci2].w : 1.0);
                 guid_hex(ig, ighex);
-                fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\n",
+                { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, cands[ci2].wig));
+                fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t%s\n",
                         top_path, 0, 0, cands[ci2].bank, cands[ci2].fsb,
                         cands[ci2].sample,
                         nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
-                        wb, gid, ighex, layer, 0);
+                        wb, gid, ighex, layer, 0, gb); }
                 ec->stats->clips++;
                 ec->stats->sheet_clips++;
                 if (nconds > 0) ec->stats->clips_cond++;
@@ -2528,6 +2537,13 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
     (void)hex2;
 }
 
+/* Pass 13: per-event bus gain in dB = MBUS pair_a only (see
+ * gen_native_table.py bus_gain_db for the evidence). */
+static float bus_gain_db(NfBankDb *db, Evtb *e) {
+    BusRec *mb = find_bus(db, e->guids[4]);
+    return mb ? mb->pair_a : 0.0f;
+}
+
 int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
     NfTableStats local;
     memset(&local, 0, sizeof local);
@@ -2583,9 +2599,10 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
         fmt_f(b1, sizeof b1, mind);
         fmt_f(b2, sizeof b2, maxd);
         fmt_f(b3, sizeof b3, e->cooldown);
-        fprintf(out, "EVENT\t%s\t%s\t%ld\t%s\t%s\t%d\t%u\t%u\t%s\n",
+        { char bg[64]; fmt_f(bg, sizeof bg, bus_gain_db(db, e));
+        fprintf(out, "EVENT\t%s\t%s\t%ld\t%s\t%s\t%d\t%u\t%u\t%s\t%s\n",
                 e->bank, path, len_ms, b1, b2, snapshot,
-                e->max_instances, e->steal_mode, b3);
+                e->max_instances, e->steal_mode, b3, bg); }
         stats->events++;
         for (int i = 0; i < e->nsheets; i++) {
             Pmlb *pm = find_pmlb(db, e->sheets[i]);
