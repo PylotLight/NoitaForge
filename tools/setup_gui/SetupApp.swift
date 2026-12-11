@@ -698,6 +698,111 @@ final class SteamCloudModel: ObservableObject {
     }
 }
 
+// Save Manager card state: the local save system's integrity layer
+// (tools/save_core.swift, compiled into this app too, the cloudfetch_core
+// precedent). Lists slots, snapshots and backups; validate/snapshot/backup/
+// restore run the same code paths as the noitaforge-save CLI. Restore is
+// snapshot-first (the whole save is snapshotted before anything is written),
+// so the card's destructive action stays protected. The live Steam sync
+// stays steam-sync/cloudfetch; this card is the local layer only.
+@MainActor
+final class SaveManagerModel: ObservableObject {
+    @Published var statusText = "checking..."
+    @Published var slots: [SaveSlotInfo] = []
+    @Published var snapshots: [SaveEntryInfo] = []
+    @Published var backups: [SaveEntryInfo] = []
+    @Published var result = ""
+    @Published var busy = false
+    @Published var chosenSlot = ""
+    @Published var chosenSnapshot = ""
+
+    init() { refresh() }
+
+    func refresh() {
+        let root = saveResolvedPath(saveRootDir())
+        slots = saveListSlots(saveRoot: root)
+        snapshots = saveListSnapshots()
+        backups = saveListBackups()
+        let slotCount = slots.filter { $0.isSlotName }.count
+        statusText = slots.isEmpty
+            ? "no save root yet (\(root))"
+            : "\(slotCount) slot(s), \(snapshots.count) snapshot(s), \(backups.count) backup(s)"
+        // Keep the pickers valid.
+        if !slots.contains(where: { $0.name == chosenSlot }) {
+            chosenSlot = slots.first(where: { $0.isSlotName })?.name ?? slots.first?.name ?? ""
+        }
+        if !snapshots.contains(where: { $0.name == chosenSnapshot }) {
+            chosenSnapshot = snapshots.last?.name ?? "" // newest (sorted) last
+        }
+    }
+
+    private func run(_ label: String, _ work: @escaping () throws -> String) {
+        guard !busy else { return }
+        busy = true
+        result = ""
+        Setup.append("[\(Setup.stamp())] save manager: \(label) started\n")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome: Result<String, Error>
+            do { outcome = .success(try work()) } catch { outcome = .failure(error) }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.busy = false
+                switch outcome {
+                case .success(let msg):
+                    self.result = msg
+                    Setup.append("[\(Setup.stamp())] save manager: \(label): \(msg)\n")
+                case .failure(let error):
+                    let msg: String
+                    if let rf = error as? SaveRuntimeFault { msg = rf.message }
+                    else if let uf = error as? SaveUsageFault { msg = uf.message }
+                    else { msg = "\(error)" }
+                    self.result = msg
+                    Setup.append("[\(Setup.stamp())] save manager: \(label) failed: \(msg)\n")
+                }
+                self.refresh()
+            }
+        }
+    }
+
+    func validate() {
+        run("validate") {
+            let r = try saveValidate(saveRoot: saveRootDir(), slot: nil)
+            return r.valid
+                ? "VALID (\(r.warningCount) warning(s))"
+                : "INVALID: \(r.errorCount) error(s), \(r.warningCount) warning(s); the CLI's validate lists the findings"
+        }
+    }
+
+    func snapshotNow() {
+        run("snapshot") {
+            let dest = try saveCreateSnapshot(name: nil, saveRoot: saveRootDir(), actionPrefix: "gui")
+            return "snapshot stored: \((dest as NSString).lastPathComponent)"
+        }
+    }
+
+    func backupChosen() {
+        guard !chosenSlot.isEmpty else { result = "no slot to back up"; return }
+        let slot = chosenSlot
+        run("backup \(slot)") {
+            let dest = try saveCreateBackup(slot: slot, to: nil, saveRoot: saveRootDir())
+            return "slot \(slot) backed up: \((dest as NSString).lastPathComponent)"
+        }
+    }
+
+    func restoreChosen() {
+        guard !chosenSlot.isEmpty, !chosenSnapshot.isEmpty else {
+            result = "pick a slot and a snapshot first"
+            return
+        }
+        let slot = chosenSlot, snap = chosenSnapshot
+        run("restore \(slot)") {
+            let outcome = try saveRestoreFromSnapshot(slot: slot, snapshotName: snap, saveRoot: saveRootDir(), dryRun: false)
+            let pre = outcome.preSnapshot.map { " (previous save protected at \(($0 as NSString).lastPathComponent))" } ?? ""
+            return "slot \(slot) restored from \"\(snap)\"\(pre)"
+        }
+    }
+}
+
 struct SteamLoginSheet: View {
     @ObservedObject var scm: SteamCloudModel
     var body: some View {
@@ -777,6 +882,7 @@ struct ContentView: View {
     @StateObject var s = Setup()
     @StateObject var bm = BackendsModel()
     @StateObject var scm = SteamCloudModel()
+    @StateObject var svm = SaveManagerModel()
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             card
@@ -939,6 +1045,62 @@ struct ContentView: View {
             .sheet(isPresented: $scm.showLogin) {
                 SteamLoginSheet(scm: scm)
             }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Save Manager").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: svm.slots.isEmpty ? "circle" : "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(svm.slots.isEmpty ? Color.secondary : Color.green)
+                    Text(svm.statusText)
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(svm.slots.prefix(5).enumerated()), id: \.offset) { _, s in
+                    Text("\(s.name)  \(saveFormatBytes(s.bytes))  \(saveFormatDate(s.modified))")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if svm.slots.count > 5 {
+                    Text("+\(svm.slots.count - 5) more")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                if !svm.snapshots.isEmpty {
+                    Text("snapshots: \(svm.snapshots.map { $0.name }.joined(separator: ", "))")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).lineLimit(2)
+                }
+                if !svm.slots.isEmpty {
+                    Picker("slot", selection: $svm.chosenSlot) {
+                        ForEach(svm.slots.map { $0.name }, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                if !svm.snapshots.isEmpty {
+                    Picker("snapshot", selection: $svm.chosenSnapshot) {
+                        ForEach(svm.snapshots.map { $0.name }, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                if !svm.result.isEmpty {
+                    Text(svm.result)
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+                HStack(spacing: 6) {
+                    if svm.busy { ProgressView().controlSize(.small) }
+                    GlassButton(title: "Validate", system: "checkmark.shield", action: { svm.validate() })
+                    GlassButton(title: "Snapshot", system: "camera", action: { svm.snapshotNow() })
+                }
+                HStack(spacing: 6) {
+                    GlassButton(title: "Backup", system: "arrow.down.doc", action: { svm.backupChosen() })
+                    GlassButton(title: "Restore", system: "arrow.up.doc", action: { svm.restoreChosen() })
+                }
+                Text("The local save layer: validate the save tree, snapshot the whole save, back a slot up (sha256-manifested) and restore it. Restore is snapshot-first: the whole save is snapshotted before anything is written. The CLI (noitaforge-save) has the full verb set; the live Steam sync stays steam-sync/cloudfetch.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.top, 6)
             VStack(alignment: .leading, spacing: 4) {
                 if let bp = s.buildProg, s.running, s.statuses["build"] == "running", !s.cardPending {
                     ProgressView(value: bp)
