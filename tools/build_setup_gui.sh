@@ -15,7 +15,12 @@ compile_if_changed() {  # compile_if_changed <src> <out> [extra swiftc flags...]
     local src=$1 out=$2; shift 2
     mkdir -p "$(dirname "$out")"
     local now next=0
-    now=$(shasum -a 256 "$src" | cut -d' ' -f1)
+    # Hash the primary source plus any extra .swift inputs passed as flags, so
+    # multi-file builds (wak-preview = wakmodel.swift + wak_preview.swift)
+    # rebuild when a dependency changes, not just the primary file.
+    local hashfiles="$src" a
+    for a in "$@"; do case "$a" in *.swift) hashfiles="$hashfiles $a" ;; esac; done
+    now=$(shasum -a 256 $hashfiles | shasum -a 256 | cut -d' ' -f1)
     if [ ! -x "$out" ] || [ ! -f "$out.sha256" ] || [ "$(cat "$out.sha256")" != "$now" ]; then
         xcrun swiftc "$@" "$src" -o "$out" && codesign -s - -f "$out" && echo "$now" >"$out.sha256"
     fi
@@ -25,4 +30,5 @@ compile_if_changed tools/wizard.swift build/native/wizard
 compile_if_changed tools/launcher.swift build/native/Launcher
 compile_if_changed tools/mod.swift build/native/noitaforge-mod
 compile_if_changed tools/wak.swift build/native/noitaforge-wak
-echo "build/gui/Setup + build/native/wizard + Launcher + noitaforge-mod + noitaforge-wak ($(du -h build/gui/Setup | cut -f1))"
+compile_if_changed tools/wak_preview.swift build/native/noitaforge-wak-preview -parse-as-library tools/wakmodel.swift
+echo "build/gui/Setup + build/native/wizard + Launcher + noitaforge-mod + noitaforge-wak + noitaforge-wak-preview ($(du -h build/gui/Setup | cut -f1))"
