@@ -401,6 +401,7 @@ static int gl_dbg_ffmulti; // probe: NOITAFORGE_FFMULTI multi-unit GL_TEXTURE_2D
 static int gl_dbg_h5;      // probe: NOITAFORGE_H5PROBE VBO-offset draw exposure (spec vs draw buffer)
 static int gl_dbg_subimg;  // probe: NOITAFORGE_SUBIMG tex_upload sub-dimension census (Stage 2 latent)
 static int gl_dbg_fbogate; // NOITAFORGE_MTL_FBOGATE: scan TB.fbo for isfbo only under GLTRACE
+static int gl_dbg_up1copy; // NOITAFORGE_MTL_UP1COPY: tex_upload passes px straight to replaceRegion
 static double g_ptime_stg, g_ptime_idx; // QWEN-PERF2: last frame's staging / index-build time (PTIME)
 static long g_sz_binds, g_sz_unbound;   // SAMPZERO: prog-path sampler binds / binds with no texture
 static long g_fm_multi;                 // FFMULTI: multi-unit enable events
@@ -1480,6 +1481,7 @@ int gl_metal_init(void) {
     gl_dbg_h5 = getenv("NOITAFORGE_H5PROBE") != NULL;       // QWEN-PERF2 probe: VBO-offset exposure census
     gl_dbg_subimg = getenv("NOITAFORGE_SUBIMG") != NULL;    // qwen-subq Stage 2: tex_upload sub-dim census
     gl_dbg_fbogate = getenv("NOITAFORGE_MTL_FBOGATE") != NULL; // skip isfbo TSLOTS scans unless GLTRACE
+    gl_dbg_up1copy = getenv("NOITAFORGE_MTL_UP1COPY") != NULL; // single-copy tex_upload
     if (getenv("NOITAFORGE_GLRT")) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                      width:1280
@@ -1851,8 +1853,16 @@ static void tex_upload(Tex *t, GLsizei w, GLsizei h, const uint8_t *px, GLint xo
         t->t = [ST.dev newTextureWithDescriptor:d];
         if (!t->t) return;
     }
-    uint8_t *flip = malloc((size_t)w * h * 4);
-    if (!flip) return;
+    // NOITAFORGE_MTL_UP1COPY: replaceRegion reads withBytes synchronously, so the
+    // malloc+memcpy staging copy below is pure overhead; pass px straight through.
+    int direct = gl_dbg_up1copy && px;
+    uint8_t *flip = NULL;
+    const uint8_t *src = px;
+    if (!direct) {
+        flip = malloc((size_t)w * h * 4);
+        if (!flip) return;
+        src = flip;
+    }
     if (px) {
         static int upn;  // EMBER-POSTCHAIN probe: per-channel upload stats (incl. alpha) for large textures
         if (GLTRACE && w >= 256 && upn++ < 200) {
@@ -1874,11 +1884,11 @@ static void tex_upload(Tex *t, GLsizei w, GLsizei h, const uint8_t *px, GLint xo
         // No row flip (ember-texflip A/B): shaders pass GL UVs unchanged to Metal samplers, where
         // v=1 is the last memory row — so memory row 0 must hold GL data row 0. Flipping here made
         // sampled content upside-down within correctly placed quads (logo/buttons/text).
-        memcpy(flip, px, (size_t)w * h * 4);
+        if (!direct) memcpy(flip, px, (size_t)w * h * 4);
     } else {
         memset(flip, 0, (size_t)w * h * 4);
     }
-    [t->t replaceRegion:MTLRegionMake2D(xoff, yoff, w, h) mipmapLevel:0 slice:0 withBytes:flip
+    [t->t replaceRegion:MTLRegionMake2D(xoff, yoff, w, h) mipmapLevel:0 slice:0 withBytes:src
                bytesPerRow:(size_t)w * 4 bytesPerImage:(size_t)w * h * 4];
     free(flip);
     t->w = w, t->h = h;
