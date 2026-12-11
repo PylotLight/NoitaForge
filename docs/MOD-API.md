@@ -38,6 +38,60 @@ Raises a quit request; the SDL bridge delivers it as `SDL_QUIT` on the next
 written). Returns `code` (default 0). A mod that is done measuring ends the run
 itself instead of waiting for a watchdog.
 
+### Live bridge: `noitaforge_poll()` / `noitaforge_log(message)` (opt-in)
+
+With `NOITAFORGE_LUA_BRIDGE=1` in the game's environment, every state also gets
+two host globals, registered at the same points as the pair above. With the env
+unset (the default) they are not registered at all — `type(noitaforge_poll)` is
+`nil`, exactly as before the bridge existed. The budget
+(`NOITAFORGE_LUA_BRIDGE_MAXINSTR`, below) and the queue dir come from the same
+env family:
+
+| variable | meaning |
+|---|---|
+| `NOITAFORGE_LUA_BRIDGE=1` | enable the bridge (registry + the two globals) |
+| `NOITAFORGE_LUA_QUEUE=<dir>` | queue dir override (default `~/Library/Application Support/noitaforge/lua-bridge`, created `0700`) |
+| `NOITAFORGE_LUA_BRIDGE_MAXINSTR=<n>` | per-snippet instruction budget (default 1,000,000) |
+
+`tools/devbridge` is the preload mod: `OnWorldPostUpdate` calls
+`noitaforge_poll()` once per frame (a no-op where the global is absent). Poll
+does one scan of `<queue>/` and executes the oldest `queue/<id>.lua` (ids sort
+lexicographically, so clients should mint sortable ids) **on the calling state,
+on its owning thread** — never from a foreign thread — as the chunk
+`=bridge/<id>`, under an instruction-count hook (the JIT engine is paused for
+the snippet so the count can fire, and restored after) and the same guest-CPU
+save/restore discipline as a guest `lua_pcall`. The queue file is consumed when
+read (a snippet runs at most once). Poll returns `true` iff a snippet ran
+(ok or error), `false` on an empty queue or a refusal.
+
+Results land in `results/<id>.txt`: a `status: ok|error` line, then the payload
+— return values serialised with `tostring`, tab-separated, capped at 4096 bytes
+(`[truncated]` marks the cut). Errors (including a snippet calling a guest
+function that errors, a `coroutine.yield` — treated as an error, never resumed
+across the boundary — and budget exhaustion, whose message says `timeout`)
+become `status: error` with the error message as the payload; the game keeps
+running either way. Every execution appends an audit line
+(`[<epoch>] bridge state=<seq> id=<id> status=… bytes=<chunk size>`) to
+`bridge.log`; with `NOITAFORGE_TRACE_LUA=1` the same facts also go to stderr.
+`noitaforge_log(message)` appends the message verbatim to the same
+`bridge.log`, which rotates to `bridge.log.1` past 256 KiB. `noitaforge_telemetry`
+keeps its exact old semantics; the log sink is additive.
+
+The runtime keeps a registry of live states (in `luaL_newstate`/`lua_close`,
+generation-counted so a reused guest pointer never aliases a dead state) and
+rewrites `states.txt` in the queue dir on registry changes and executions:
+tab-separated rows `seq, guest (0x…), owner (pthread), opened (epoch), age_s,
+sandbox (bitmask sampled at open-libs: io=1 os=2 package=4 debug=8 ffi=16),
+last_poll (epoch), polls, generation`. Execution is *targeted* by enabling the
+dev mod in the intended save — there is no "main state" guessing.
+
+Sandbox: while any of the io/os/package/debug/ffi thunks is patched (sandbox
+on), poll audits `refused-sandbox` and takes the bridge's exit-10 guard —
+snippet execution in a patched state is refused outright, not merely warned
+about. Keep the sandbox off for bridge sessions (as `tools/perfbench.sh` does
+for its runs). A snippet that runs can mutate the world like any mod code:
+snapshot first if the save matters.
+
 ## Mod layout and manifest
 
 ```

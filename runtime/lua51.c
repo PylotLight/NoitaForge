@@ -1,8 +1,13 @@
+#include <dirent.h>
 #include <os/lock.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "lauxlib.h"
 #include "lua.h"
@@ -187,11 +192,436 @@ static int host_exit(lua_State *L) {
     noitaforge_raise_exit();
     return lua_pushinteger(L, code), 0;
 }
+// --- live Lua bridge (opt-in: NOITAFORGE_LUA_BRIDGE=1; docs/MOD-API.md) ---
+// Keeping to the add_telemetry injection points, the bridge adds two globals
+// (noitaforge_poll, noitaforge_log) alongside telemetry/exit — registered only
+// while enabled, so bridge-off states are indistinguishable from before.
+// Queue dir $NOITAFORGE_LUA_QUEUE or ~/Library/Application Support/noitaforge/lua-bridge (0700):
+//   queue/<id>.lua   snippets; poll consumes the lexicographically oldest, one per call
+//   results/<id>.txt "status: ok|error" line, then the payload (capped)
+//   bridge.log       noitaforge_log lines + poll audit lines (rotated past 256 KiB)
+//   states.txt       registry snapshot (tab-separated, rewritten on registry change/execution)
+// Execution runs only on the state's owning thread, only from inside that
+// state's Lua (the dev mod's OnWorldPostUpdate), and is refused (exit 10, the
+// sandbox_abort guard) while any sandbox thunk is patched.
+
+static int trace_lua(void);
+#define BRIDGE_MAX_STATES 256
+#define BRIDGE_RESULT_CAP 4096
+#define BRIDGE_LOG_MAX (256 * 1024)
+#define BRIDGE_HOOK_INTERVAL 1000
+#define BRIDGE_DEFAULT_MAXINSTR 1000000
+
+static int bridge_enabled(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("NOITAFORGE_LUA_BRIDGE");
+        on = v && *v && *v != '0';
+    }
+    return on;
+}
+
+typedef struct {
+    lua_State *L;
+    uint64_t seq, generation, opened, last_poll, polls;
+    uint32_t guest;
+    pthread_t owner;
+    int sandbox_mask, sampled, active;
+} BridgeState;
+static BridgeState BRIDGE_REG[BRIDGE_MAX_STATES];
+static uint64_t BRIDGE_SEQ, BRIDGE_GEN;
+static os_unfair_lock BRIDGE_LOCK = OS_UNFAIR_LOCK_INIT;
+static char BRIDGE_ENSURED[1024];
+
+static BridgeState *bridge_find(lua_State *L) {  // caller holds BRIDGE_LOCK
+    for (int i = 0; i < BRIDGE_MAX_STATES; i++)
+        if (BRIDGE_REG[i].active && BRIDGE_REG[i].L == L) return &BRIDGE_REG[i];
+    return NULL;
+}
+
+static char *bridge_dir(void) {  // malloc'd
+    const char *q = getenv("NOITAFORGE_LUA_QUEUE");
+    if (q && *q) return strdup(q);
+    const char *home = getenv("HOME");
+    if (!home || !*home) {
+        struct passwd *pw = getpwuid(getuid());
+        home = pw ? pw->pw_dir : "/tmp";
+    }
+    const char *suffix = "/Library/Application Support/noitaforge/lua-bridge";
+    char *d = malloc(strlen(home) + strlen(suffix) + 1);
+    if (d) { strcpy(d, home); strcat(d, suffix); }
+    return d;
+}
+
+static void bridge_mkdir_p(const char *path) {
+    char tmp[1024];
+    if (strlen(path) >= sizeof tmp) return;
+    strcpy(tmp, path);
+    for (char *p = tmp + 1; *p; p++)
+        if (*p == '/') { *p = 0; mkdir(tmp, 0700); *p = '/'; }
+    mkdir(tmp, 0700);
+}
+
+static int bridge_ensure_dirs(const char *dir) {
+    os_unfair_lock_lock(&BRIDGE_LOCK);
+    int hit = !strcmp(BRIDGE_ENSURED, dir);
+    os_unfair_lock_unlock(&BRIDGE_LOCK);
+    if (hit) return 1;
+    char sub[1024];
+    bridge_mkdir_p(dir);
+    if (snprintf(sub, sizeof sub, "%s/queue", dir) >= (int)sizeof sub) return 0;
+    bridge_mkdir_p(sub);
+    if (snprintf(sub, sizeof sub, "%s/results", dir) >= (int)sizeof sub) return 0;
+    bridge_mkdir_p(sub);
+    struct stat st;
+    int ok = stat(sub, &st) == 0 && S_ISDIR(st.st_mode);
+    if (ok) {
+        os_unfair_lock_lock(&BRIDGE_LOCK);
+        snprintf(BRIDGE_ENSURED, sizeof BRIDGE_ENSURED, "%s", dir);
+        os_unfair_lock_unlock(&BRIDGE_LOCK);
+    }
+    return ok;
+}
+
+static char *bridge_join(const char *dir, const char *rel) {  // malloc'd "<dir>/<rel>"
+    char *p = malloc(strlen(dir) + 1 + strlen(rel) + 1);
+    if (p) { strcpy(p, dir); strcat(p, "/"); strcat(p, rel); }
+    return p;
+}
+
+static void bridge_append_line(const char *dir, const char *line) {
+    char *logp = bridge_join(dir, "bridge.log");
+    if (!logp) return;
+    struct stat st;
+    if (stat(logp, &st) == 0 && st.st_size > BRIDGE_LOG_MAX) {
+        char *old = bridge_join(dir, "bridge.log.1");
+        if (old) { rename(logp, old); free(old); }
+    }
+    FILE *f = fopen(logp, "a");
+    if (f) { fputs(line, f); fputc('\n', f); fclose(f); }
+    free(logp);
+}
+
+static void bridge_audit(const char *dir, uint64_t seq, const char *id, const char *status, size_t bytes) {
+    char line[512];
+    snprintf(line, sizeof line, "[%llu] bridge state=%llu id=%s status=%s bytes=%zu",
+             (unsigned long long)time(NULL), (unsigned long long)seq, id, status, bytes);
+    bridge_append_line(dir, line);
+}
+
+static void bridge_write_states(const char *dir) {
+    if (!bridge_enabled() || !dir) return;
+    BridgeState copy[BRIDGE_MAX_STATES];
+    int n = 0;
+    uint64_t now = (uint64_t)time(NULL);
+    os_unfair_lock_lock(&BRIDGE_LOCK);
+    for (int i = 0; i < BRIDGE_MAX_STATES; i++)
+        if (BRIDGE_REG[i].active) copy[n++] = BRIDGE_REG[i];
+    os_unfair_lock_unlock(&BRIDGE_LOCK);
+    for (int i = 1; i < n; i++) {  // insertion sort by seq
+        BridgeState v = copy[i];
+        int j = i - 1;
+        while (j >= 0 && copy[j].seq > v.seq) { copy[j + 1] = copy[j]; j--; }
+        copy[j + 1] = v;
+    }
+    char *tmp = bridge_join(dir, "states.txt.tmp");
+    char *fin = bridge_join(dir, "states.txt");
+    FILE *f = tmp ? fopen(tmp, "w") : NULL;
+    if (!f) { free(tmp); free(fin); return; }
+    fprintf(f, "# seq\tguest\towner\topened\tage_s\tsandbox\tlast_poll\tpolls\tgeneration\n");
+    for (int i = 0; i < n; i++) {
+        BridgeState *e = &copy[i];
+        fprintf(f, "%llu\t0x%08x\t0x%llx\t%llu\t%llu\t%d\t%llu\t%llu\t%llu\n",
+                (unsigned long long)e->seq, e->guest, (unsigned long long)(uintptr_t)e->owner,
+                (unsigned long long)e->opened, (unsigned long long)(now >= e->opened ? now - e->opened : 0),
+                e->sandbox_mask, (unsigned long long)e->last_poll, (unsigned long long)e->polls,
+                (unsigned long long)e->generation);
+    }
+    fclose(f);
+    if (fin) rename(tmp, fin);
+    free(tmp);
+    free(fin);
+}
+
+static void bridge_register_state(lua_State *L) {
+    if (!bridge_enabled() || !L) return;
+    char *dir = bridge_dir();
+    if (dir) bridge_ensure_dirs(dir);
+    os_unfair_lock_lock(&BRIDGE_LOCK);
+    if (!bridge_find(L)) {
+        BridgeState *slot = NULL;
+        for (int i = 0; i < BRIDGE_MAX_STATES; i++)
+            if (!BRIDGE_REG[i].active) { slot = &BRIDGE_REG[i]; break; }
+        if (slot) {  // a full table of live states just goes unregistered (poll then refuses it)
+            *slot = (BridgeState){0};
+            slot->L = L;
+            slot->seq = ++BRIDGE_SEQ;
+            slot->generation = ++BRIDGE_GEN;  // monotonic: a reused guest pointer never aliases an old entry
+            slot->guest = gp(L);
+            slot->owner = pthread_self();
+            slot->opened = (uint64_t)time(NULL);
+            slot->active = 1;
+        }
+    }
+    os_unfair_lock_unlock(&BRIDGE_LOCK);
+    if (dir) { bridge_write_states(dir); free(dir); }
+}
+
+static void bridge_unregister_state(lua_State *L) {
+    if (!bridge_enabled() || !L) return;
+    os_unfair_lock_lock(&BRIDGE_LOCK);
+    BridgeState *e = bridge_find(L);
+    if (e) e->active = 0;  // tombstone: seq/generation are never reused
+    os_unfair_lock_unlock(&BRIDGE_LOCK);
+    char *dir = bridge_dir();
+    if (dir) { bridge_write_states(dir); free(dir); }
+}
+
+static void bridge_sample_sandbox(lua_State *L) {  // once per state, at its open-libs/open_base moment
+    if (!bridge_enabled()) return;
+    int changed = 0;
+    os_unfair_lock_lock(&BRIDGE_LOCK);
+    BridgeState *e = bridge_find(L);
+    if (e && !e->sampled) {
+        int mask = 0;
+        for (int i = 0; i < NSB; i++)
+            if (sandbox_patched(SANDBOX_THUNK[i])) mask |= 1 << i;
+        e->sandbox_mask = mask;
+        e->sampled = 1;
+        changed = 1;
+    }
+    os_unfair_lock_unlock(&BRIDGE_LOCK);
+    if (changed) {
+        char *dir = bridge_dir();
+        if (dir) { bridge_write_states(dir); free(dir); }
+    }
+}
+
+typedef struct { char *p; size_t len, cap; int truncated; } BridgeBuf;
+static void bridge_buf_add(BridgeBuf *b, const char *s, size_t n) {
+    size_t room = BRIDGE_RESULT_CAP > b->len ? BRIDGE_RESULT_CAP - b->len : 0;
+    if (n > room) { b->truncated = 1; n = room; }
+    if (b->len + n > b->cap) {
+        b->cap = (b->len + n) * 2 + 128;
+        b->p = realloc(b->p, b->cap);
+    }
+    if (b->p && n) memcpy(b->p + b->len, s, n);
+    b->len += n;
+}
+
+static void bridge_add_value(BridgeBuf *b, lua_State *L, int idx) {  // no luaL_tolstring in LuaJIT 2.1: tolstring, else the global
+    size_t len;
+    const char *s = lua_tolstring(L, idx, &len);
+    if (s) { bridge_buf_add(b, s, len); return; }
+    lua_getfield(L, LUA_GLOBALSINDEX, "tostring");
+    if (lua_isfunction(L, -1)) {
+        lua_pushvalue(L, idx);
+        if (lua_pcall(L, 1, 1, 0) == 0) {
+            s = lua_tolstring(L, -1, &len);
+            if (s) bridge_buf_add(b, s, len);
+            else bridge_buf_add(b, "<unprintable>", 13);
+            lua_pop(L, 1);
+            return;
+        }
+    }
+    lua_pop(L, 1);
+    bridge_buf_add(b, "<unprintable>", 13);
+}
+
+static __thread long BRIDGE_LEFT;
+static void bridge_hook(lua_State *L, lua_Debug *ar) {
+    (void)ar;
+    if (--BRIDGE_LEFT <= 0) luaL_error(L, "bridge snippet timeout: instruction budget exhausted");
+}
+static long bridge_maxinstr(void) {
+    static long cached = -1;
+    if (cached < 0) {
+        const char *v = getenv("NOITAFORGE_LUA_BRIDGE_MAXINSTR");
+        long n = v ? atol(v) : 0;
+        cached = n > 0 ? n : BRIDGE_DEFAULT_MAXINSTR;
+    }
+    return cached;
+}
+
+// luaJIT_setmode: declared locally because luajit.h is generated into build/luajit/src, which neither
+// build line (check.sh luatest, the engine launcher build) puts on the include path. Values are
+// LUAJIT_MODE_ENGINE(0) | LUAJIT_MODE_OFF(0x0000) / LUAJIT_MODE_ON(0x0100) from that header.
+int luaJIT_setmode(lua_State *L, int idx, int mode);
+#define BRIDGE_JIT_OFF 0x0000
+#define BRIDGE_JIT_ON 0x0100
+
+static int bridge_jit_on(lua_State *L) {  // best-effort jit.status() query; defaults to the library default (on)
+    int base = lua_gettop(L), on = 1;
+    lua_getfield(L, LUA_GLOBALSINDEX, "jit");
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, "status");
+        if (lua_isfunction(L, -1) && lua_pcall(L, 0, 1, 0) == 0) on = lua_toboolean(L, -1);
+    }
+    lua_settop(L, base);
+    return on;
+}
+
+static int bridge_poll_inner(lua_State *L) {  // 1 iff a snippet was executed (result written); sandbox refusal never returns
+    if (!bridge_enabled()) return 0;
+    char *dir = bridge_dir();
+    if (!dir || !bridge_ensure_dirs(dir)) { free(dir); return 0; }
+    int executed = 0;
+    char *qdir = bridge_join(dir, "queue");
+    char *pick = NULL;
+    DIR *d = qdir ? opendir(qdir) : NULL;
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            size_t len = strlen(e->d_name);
+            if (len > 4 && !strcmp(e->d_name + len - 4, ".lua") && (!pick || strcmp(e->d_name, pick) < 0)) {
+                free(pick);
+                pick = strdup(e->d_name);
+            }
+        }
+        closedir(d);
+    }
+    if (!pick) goto out;
+    pick[strlen(pick) - 4] = 0;  // the snippet id
+    uint64_t seq = 0;
+    pthread_t owner = NULL;
+    int known = 0;
+    os_unfair_lock_lock(&BRIDGE_LOCK);
+    BridgeState *entry = bridge_find(L);
+    if (entry) { seq = entry->seq; owner = entry->owner; known = 1; }
+    os_unfair_lock_unlock(&BRIDGE_LOCK);
+    int patched = 0;
+    for (int i = 0; i < NSB; i++)
+        if (sandbox_patched(SANDBOX_THUNK[i])) patched |= 1 << i;
+    if (patched) {
+        bridge_audit(dir, seq, pick, "refused-sandbox", 0);
+        sandbox_abort("noitaforge_poll in a sandbox-patched state");  // exit 10, the guard semantics
+    }
+    if (!known || !pthread_equal(owner, pthread_self()) || !rt_thread_cpu) {
+        bridge_audit(dir, seq, pick, known ? "refused-not-owner" : "refused-unknown-state", 0);
+        goto out;
+    }
+    {
+        char *qpath = NULL;
+        size_t qn = strlen(qdir) + 1 + (strlen(pick) + 4) + 1;
+        qpath = malloc(qn);
+        if (qpath) { strcpy(qpath, qdir); strcat(qpath, "/"); strcat(qpath, pick); strcat(qpath, ".lua"); }
+        FILE *f = qpath ? fopen(qpath, "rb") : NULL;
+        char *buf = NULL;
+        size_t len = 0, cap = 0;
+        if (f) {
+            char chunk[8192];
+            size_t r;
+            while ((r = fread(chunk, 1, sizeof chunk, f)) > 0) {
+                if (len + r > cap) { cap = (len + r) * 2 + 8192; buf = realloc(buf, cap); }
+                memcpy(buf + len, chunk, r);
+                len += r;
+            }
+            fclose(f);
+        }
+        if (qpath) unlink(qpath);  // consume on read: a snippet runs at most once
+        free(qpath);
+        if (!buf) buf = calloc(1, 1);  // an empty snippet still loadbuffers
+        if (trace_lua())
+            fprintf(stderr, "[lua] %p bridge state=%llu queue/%s.lua (%zu bytes)\n", (void *)L,
+                    (unsigned long long)seq, pick, len);
+        CPU *c = rt_thread_cpu;
+        int base = lua_gettop(L);
+        int jit_on = bridge_jit_on(L);
+        BRIDGE_LEFT = bridge_maxinstr() / BRIDGE_HOOK_INTERVAL;
+        if (BRIDGE_LEFT < 1) BRIDGE_LEFT = 1;
+        lua_sethook(L, bridge_hook, LUA_MASKCOUNT, BRIDGE_HOOK_INTERVAL);
+        if (jit_on) luaJIT_setmode(L, 0, BRIDGE_JIT_OFF);  // count hooks fire only in the interpreter
+        Saved s = save(c);
+        char chunkname[600];
+        snprintf(chunkname, sizeof chunkname, "=bridge/%s", pick);
+        int r = luaL_loadbuffer(L, buf, len, chunkname);
+        if (!r) r = lua_pcall(L, 0, LUA_MULTRET, 0);
+        if (r) restore(&s);  // the HOST(lua_pcall) discipline; LUA_YIELD lands here too, and is never resumed
+        lua_sethook(L, NULL, 0, 0);
+        if (jit_on) luaJIT_setmode(L, 0, BRIDGE_JIT_ON);
+        BridgeBuf out = {0};
+        if (!r) {
+            int top = lua_gettop(L);
+            for (int i = base + 1; i <= top; i++) {
+                if (i > base + 1) bridge_buf_add(&out, "\t", 1);
+                bridge_add_value(&out, L, i);
+            }
+        } else {
+            if (r == LUA_YIELD) bridge_buf_add(&out, "yielded across the bridge boundary (never resumed): ", 55);
+            bridge_add_value(&out, L, lua_gettop(L));
+        }
+        lua_settop(L, base);
+        char *rtmp = NULL, *rdest = NULL;
+        {
+            char rel[768];
+            snprintf(rel, sizeof rel, "results/%s.txt.tmp.%ld", pick, (long)getpid());
+            rtmp = bridge_join(dir, rel);
+            snprintf(rel, sizeof rel, "results/%s.txt", pick);
+            rdest = bridge_join(dir, rel);
+        }
+        FILE *rf = rtmp ? fopen(rtmp, "w") : NULL;
+        if (rf) {
+            fprintf(rf, "status: %s\n", r ? "error" : "ok");
+            if (out.len) fwrite(out.p, 1, out.len, rf);
+            if (out.truncated) fputs("\n[truncated]", rf);
+            fputc('\n', rf);
+            fclose(rf);
+            if (rdest) rename(rtmp, rdest);
+        }
+        free(rtmp);
+        free(rdest);
+        free(out.p);
+        free(buf);
+        bridge_audit(dir, seq, pick, r ? "error" : "ok", len);
+        if (trace_lua())
+            fprintf(stderr, "[lua] %p bridge state=%llu =bridge/%s %s\n", (void *)L,
+                    (unsigned long long)seq, pick, r ? "error" : "ok");
+        uint64_t now = (uint64_t)time(NULL);
+        os_unfair_lock_lock(&BRIDGE_LOCK);
+        entry = bridge_find(L);
+        if (entry) { entry->last_poll = now; entry->polls++; }
+        os_unfair_lock_unlock(&BRIDGE_LOCK);
+        bridge_write_states(dir);
+        executed = 1;
+    }
+out:
+    free(pick);
+    free(qdir);
+    free(dir);
+    return executed;
+}
+
+static int bridge_poll_fn(lua_State *L) {
+    lua_pushboolean(L, bridge_poll_inner(L));
+    return 1;
+}
+
+static int bridge_log_fn(lua_State *L) {
+    if (!bridge_enabled()) return 0;
+    const char *s = luaL_checkstring(L, 1);
+    char *dir = bridge_dir();
+    if (dir) {
+        if (bridge_ensure_dirs(dir)) bridge_append_line(dir, s);
+        free(dir);
+    }
+    return 0;
+}
+
+static void bridge_add_globals(lua_State *L) {
+    if (!bridge_enabled()) return;
+    lua_pushcfunction(L, bridge_poll_fn);
+    lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_poll");
+    lua_pushcfunction(L, bridge_log_fn);
+    lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_log");
+    bridge_sample_sandbox(L);
+}
+
 static void add_telemetry(lua_State *L) {
     lua_pushcfunction(L, telemetry);
     lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_telemetry");
     lua_pushcfunction(L, host_exit);
     lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_exit");
+    bridge_add_globals(L);
 }
 static int open_base(lua_State *L) {
     int r = luaopen_base(L);
@@ -224,9 +654,14 @@ HOST_CDECL(lua51, luaL_newstate) {
     pthread_once(&THUNKS_ONCE, thunks_init);
     lua_State *L = lua_newstate(guest_alloc, NULL);
     if (L) lua_atpanic(L, panic);
+    if (L) bridge_register_state(L);
     ret_i32(c, gp(L));
 }
-HOST_CDECL(lua51, lua_close) { lua_close(LS(0)); }
+HOST_CDECL(lua51, lua_close) {
+    lua_State *L = LS(0);
+    bridge_unregister_state(L);
+    lua_close(L);
+}
 HOST_CDECL(lua51, luaL_openlibs) {
     pthread_once(&THUNKS_ONCE, thunks_init);
     if (sandbox_patched(OPENLIBS_THUNK)) sandbox_abort("luaL_openlibs");
