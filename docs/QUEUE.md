@@ -55,6 +55,23 @@ game-driven call stream, with defect-catalogue-driven fixes, each gated by measu
 are halted while the owner uses the machine; any future capture is one batched quiet launch on
 the owner's go-ahead.
 
+Status 2026-12-12: the automated bench landed (poc/fmod-engine/audiobench.c, one scenario driver,
+two links, no window/device/input): all 966 events x up to 3 param variants (2716 rows), verdicts
+pass/missing/silent/tail/envelope/band/nan, tolerances calibrated on an FMOD-vs-FMOD noise floor.
+The offline trace replayer (replay.c) re-drives recorded streams against the native skeleton
+headlessly; proven on the owner's smoke trace. Catalogue measured, four defect classes fixed on
+poc/audio3: NaN blowup (9 ambience sheet layers shared one snapshot:/cave feedback state -> loop
+gain > 1 -> process-wide mix poisoning = the owner's in-world total silence, menu unaffected; fixed
+with per-registration DSP state, snapshot dedupe, feedback clamp, output sanitizer), -80 dB
+contributions dropped instead of muted, nested sheet-only targets, bench DSP clock, MBUS pair +
+f80 clip gains. silent-native 219 -> 1, nan 6 -> 0. Remaining, labelled: envelope/band
+gain-staging residuals (static bus chains, seeded-param ctrls on flattened clips, resampling HF
+rolloff) and tail rows = snapshot reverb scope (master stage feeds returns from the full mix; fix
+direction per-voice SEFB send routing) = the owner's "reverb on other things". Loop regions moot:
+zero LOOP chunks in all 2,164 samples. Open: one live crash after liquid_flow STOPPED (guest-
+callback side; replays clean offline). Tier-2 seeding needs one batched FMOD capture (~5-10 min,
+window once, quiet) on the owner's go-ahead; after it, no further live runs needed.
+
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
 `tools/noitaforge.sh cloud sync`, confirm the cloud holds the save, simulate a fresh machine by
