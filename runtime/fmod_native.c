@@ -107,6 +107,10 @@ typedef struct Clip {
     int nctrls;
     void *mdr1;              /* ClipModb1Def list (pass 8, opaque here) */
     int nmdr1;
+    unsigned char (*chain)[16]; /* pass 17: GBUS-chain busctrl GUIDs (CLIPBUS) */
+    int nchain, capchain;
+    void *busctrls;          /* BusCtrlDef[] resolved from chain (pass 17) */
+    int nbusctrls;
 } Clip;
 
 typedef struct NestedClip {
@@ -593,6 +597,7 @@ static int split_tabs(char *line, char **fields, int maxf) {
 
 static void table_parse_stream(FILE *f) {
     int cap = 0, n = 0;
+    EventRec *last_rec = NULL; /* pass 17: CLIPBUS attaches to last CLIP */
     char *line = NULL;
     size_t capline = 0;
     ssize_t len;
@@ -676,6 +681,7 @@ static void table_parse_stream(FILE *f) {
             if (nf >= 14) c->sheet_loop = atoi(fld[13]);
             if (nf >= 15) c->clip_gain_lin = db2lin(strtof(fld[14], NULL));
             if (nf >= 12) parse_guid_hex(fld[11], c->iguid);
+            last_rec = r;
             for (int k = 0; k < 2; k++) {
                 const char *cs = fld[7 + k];
                 if (cs[0] == '-' && !cs[1]) continue;
@@ -683,6 +689,21 @@ static void table_parse_stream(FILE *f) {
                 float lo = 0, hi = 0;
                 if (sscanf(cs, "%x,%x,%f,%f", &i1, &i2, &lo, &hi) == 4)
                     c->cond[k].id1 = i1, c->cond[k].id2 = i2, c->cond[k].lo = lo, c->cond[k].hi = hi, c->cond[k].present = 1;
+            }
+        } else if (!strcmp(fld[0], "CLIPBUS") && nf >= 2 && last_rec && last_rec->nclips > 0) {
+            /* Pass 17: per-clip GBUS-chain busctrl GUIDs, attached to
+             * the immediately preceding CLIP. */
+            Clip *c = &last_rec->clips[last_rec->nclips - 1];
+            char *p = fld[1];
+            while (p && *p) {
+                char *comma = strchr(p, ',');
+                char tmp[33];
+                size_t tl = comma ? (size_t)(comma - p) : strlen(p);
+                if (tl > 32) tl = 32;
+                memcpy(tmp, p, tl), tmp[tl] = 0;
+                GROW(c->chain, c->nchain, c->capchain);
+                parse_guid_hex(tmp, c->chain[c->nchain++]);
+                p = comma ? comma + 1 : NULL;
             }
         } else if (!strcmp(fld[0], "BUS") && nf >= 3) {
             EventRec *r = rec_find(fld[1]);
@@ -1134,7 +1155,9 @@ static void mod_resolve(void) {
                     r->ahdsr = realloc(r->ahdsr, (r->nahdsr + 1) * sizeof(AhdsrDef));
                     ahdsr_build(&((AhdsrDef *)r->ahdsr)[r->nahdsr++], m, p, 0);
                 }
-                for (int ci = 0; ci < p->nctrl; ci++) {
+                /* Pass 17: only MBUS-owned key-0 ctrls are event-global;
+                 * GBUS-owned ctrls attach per-clip via CLIPBUS chains. */
+                for (int ci = 0; !memcmp(p->owner, r->mbus_guid, 16) && ci < p->nctrl; ci++) {
                     CtrlRecR *c = ctrl_by_guid(p->ctrl[ci]);
                     if (!c) continue;
                     CurvRecR *cv = curv_by_guid(c->curve);
@@ -1284,6 +1307,28 @@ static void mod_resolve(void) {
                         md->map = map_by_guid(p->map);
                     }
                 }
+            }
+            /* Pass 17: per-clip GBUS-chain bus controllers (CLIPBUS). */
+            for (int gi = 0; gi < cl->nchain; gi++) {
+                CtrlRecR *c = ctrl_by_guid(cl->chain[gi]);
+                if (!c) continue;
+                CurvRecR *cv = curv_by_guid(c->curve);
+                if (!cv) continue;
+                if (guid_seen(seen2, n2, c->guid)) continue;
+                if (n2 >= cap2) { cap2 = cap2 ? cap2 * 2 : 8; seen2 = realloc(seen2, cap2 * sizeof *seen2); }
+                memcpy(seen2[n2++], c->guid, 16);
+                PropRecR *gp = NULL;
+                for (int pi2 = 0; pi2 < NPROPS; pi2++)
+                    if (!memcmp(PROPS[pi2].owner, c->target, 16) && PROPS[pi2].key == 0) { gp = &PROPS[pi2]; break; }
+                cl->busctrls = realloc(cl->busctrls, (cl->nbusctrls + 1) * sizeof(BusCtrlDef));
+                BusCtrlDef *d = &((BusCtrlDef *)cl->busctrls)[cl->nbusctrls++];
+                memset(d, 0, sizeof *d);
+                d->key = 0;
+                d->combine = gp ? gp->h1 : 2;
+                d->mode = gp ? gp->h2 : 1;
+                d->map = gp ? map_by_guid(gp->map) : NULL;
+                d->curv = cv;
+                d->param_idx = ctrl_param_index(r, cv);
             }
             free(seen2);
         }
@@ -3243,14 +3288,27 @@ static void inst_mod_update(Obj *inst, double dt) {
     for (int i = 0; i < r->nbusctrls; i++) {
         if (bcds[i].key != 0) continue; /* key-0 volume controllers only */
         float v;
+        float fv_dbg = -999.0f;
         if (bcds[i].param_idx >= 0) {
             float fv = 0;
             param_get(inst, bcds[i].param_idx, NULL, &fv);
+            fv_dbg = fv;
             v = curv_eval_f(bcds[i].curv, fv);
         } else {
             v = curv_eval_t(bcds[i].curv, (long)inst->pos);
         }
-        db += ctrl_contrib_db(&bcds[i], v);
+        float contrib = ctrl_contrib_db(&bcds[i], v);
+        if (getenv("NOITAFORGE_NATIVE_DEBUG_CTRL") && inst->rec && inst->rec->path &&
+            strstr(inst->rec->path, "ambience")) {
+            static int dbg_seen;
+            if (dbg_seen < 40) {
+                dbg_seen++;
+                fprintf(stderr, "[ctrl] %s i=%d pidx=%d fv=%.6g pos=%ld v=%.6g contrib=%.6g\n",
+                        inst->rec->path, i, bcds[i].param_idx, (double)fv_dbg, (long)inst->pos,
+                        (double)v, (double)contrib);
+            }
+        }
+        db += contrib;
     }
     inst->busctrl_gain = db2lin(db);
     if (inst->clip_gains) {
@@ -3263,6 +3321,15 @@ static void inst_mod_update(Obj *inst, double dt) {
                 float fv = 0;
                 param_get(inst, cds[k].param_idx, NULL, &fv);
                 cg *= db2lin(ctrl_contrib_db(&cds[k], curv_eval_f(cds[k].curv, fv)));
+            }
+            {
+                ClipCtrlDef *bcds2 = (ClipCtrlDef *)cl->busctrls;
+                for (int k = 0; k < cl->nbusctrls; k++) {
+                    if (bcds2[k].param_idx < 0) continue;
+                    float fv = 0;
+                    param_get(inst, bcds2[k].param_idx, NULL, &fv);
+                    cg *= db2lin(ctrl_contrib_db(&bcds2[k], curv_eval_f(bcds2[k].curv, fv)));
+                }
             }
             inst->clip_gains[ci] = cg;
         }

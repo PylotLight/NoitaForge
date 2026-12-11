@@ -300,7 +300,7 @@ typedef struct {
     float f[6];
 } Prmb;
 typedef struct { Guid pg; float lo, hi; int has; } InstCond;
-typedef struct { Guid guid, track; InstCond cond; float f80; } InstRec;
+typedef struct { Guid guid, track; InstCond cond; float f80; Guid nested; } InstRec;
 typedef struct { uint32_t key; Guid pg; float v; } EvibParam;
 typedef struct {
     Guid own, target;
@@ -741,6 +741,7 @@ static int parse_inst(Cur *c, InstRec *r) {
         uint16_t bound = cur_u16(c);
         const uint8_t *start = c->p;
         Guid ng; cur_guid(c, ng);
+        memcpy(r->nested, ng, 16); /* pass 17: GBUS chain resolution at emit */
         (void)cur_u32(c); (void)cur_u32(c);
         if (start + bound > c->end) { c->err = 1; return -1; }
         c->p = start + bound;
@@ -1855,6 +1856,7 @@ typedef struct {
     int next_group;
     int scat_idx; /* pass 11: per-event scatterer counter */
     int sheet_layer_box; /* pass 13: per-event sheet layer counter */
+    Guid mbus; /* pass 17: current event MBUS guid (CLIPBUS chain end) */
 } EmitCtx;
 
 static void guid_hex(const Guid g, char hex[33]) {
@@ -1990,6 +1992,58 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
                             const Seed *seeded, int nseeded,
                             const Cond *outer, int nouter,
                             Guid *seen, int nseen, int *layer_box);
+/* Pass 17: GBUS-chain key0 busctrl GUIDs for a clip voice: INST
+ * nested_guid -> GBUS (collect key0 ctrls) -> parent GBUS ... until
+ * the event MBUS (whose ctrls stay event-global in the runtime). */
+static int clip_chain_ctrls(NfBankDb *db, const Guid ig, const Guid mbus, Guid *out, int maxout) {
+    InstRec *ir = find_inst(db, ig);
+    if (!ir) return 0;
+    int mzero = 1;
+    for (int k = 0; k < 16; k++) mzero &= !mbus[k];
+    if (mzero) return 0;
+    Guid cur;
+    memcpy(cur, ir->nested, 16);
+    Guid seen[8];
+    int nseen = 0, n = 0;
+    for (int depth = 0; depth < 8; depth++) {
+        int zero = 1, dup = 0;
+        for (int k = 0; k < 16; k++) zero &= !cur[k];
+        if (zero) break;
+        for (int k = 0; k < nseen; k++)
+            if (!memcmp(seen[k], cur, 16)) dup = 1;
+        if (dup) break;
+        memcpy(seen[nseen++], cur, 16);
+        for (int pi = 0; pi < db->nprop; pi++) {
+            PropRec *p = &db->prop[pi];
+            if (memcmp(p->owner, cur, 16) || p->key != 0) continue;
+            for (int ci = 0; ci < p->nctrl && n < maxout; ci++) {
+                int d2 = 0;
+                for (int k = 0; k < n; k++)
+                    if (!memcmp(out[k], p->ctrl[ci], 16)) d2 = 1;
+                if (!d2) memcpy(out[n++], p->ctrl[ci], 16);
+            }
+        }
+        SbRec *sb = find_sb(db, cur);
+        if (!sb) break;
+        if (!memcmp(sb->nested, mbus, 16)) break;
+        memcpy(cur, sb->nested, 16);
+    }
+    return n;
+}
+
+static void emit_clipbus(EmitCtx *ec, const Guid ig) {
+    Guid out[16];
+    int n = clip_chain_ctrls(ec->db, ig, ec->mbus, out, 16);
+    if (!n) return;
+    fputs("CLIPBUS\t", ec->out);
+    for (int i = 0; i < n; i++) {
+        char h[33];
+        guid_hex(out[i], h);
+        fprintf(ec->out, "%s%s", i ? "," : "", h);
+    }
+    fputc('\n', ec->out);
+}
+
 static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long offset,
                        const Seed *seeded, int nseeded,
                        const Cond *outer, int nouter,
@@ -2035,6 +2089,7 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                             fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%s\t%d\t%s\t%d\t%d\t%s\n",
                                     top_path, 0, 0, sc[k2].bank, sc[k2].fsb,
                                     sc[k2].sample, wb, 0, ighex, -sidx, 0, gb); }
+                            emit_clipbus(ec, sc[k2].wig);
                             ec->stats->clips++;
                             ec->stats->sheet_clips++;
                         }
@@ -2131,6 +2186,7 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                         cands[ci2].sample,
                         nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
                         wb, gid, ighex, sheet_layer, sheet_loop, gb); }
+                emit_clipbus(ec, clip->guid);
                 ec->stats->clips++;
                 if (sheet_layer) ec->stats->sheet_clips++;
                 if (nconds > 0) ec->stats->clips_cond++;
@@ -2225,6 +2281,7 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
                         cands[ci2].sample,
                         nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
                         wb, gid, ighex, layer, 0, gb); }
+                emit_clipbus(ec, ig);
                 ec->stats->clips++;
                 ec->stats->sheet_clips++;
                 if (nconds > 0) ec->stats->clips_cond++;
@@ -2552,7 +2609,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
     memset(stats, 0, sizeof *stats);
     stats->paramid_checked = db->paramid_checked;
     stats->paramid_ok = db->paramid_ok;
-    EmitCtx ec = {db, out, stats, 0, 0, 0};
+    EmitCtx ec = {db, out, stats, 0, 0, 0, {0}};
     fprintf(out, "# noitaforge native resolver table (generated, do not commit)\n");
     /* stable order: sort pointers by (path, original index) */
     StrEnt **order = malloc(sizeof *order * (db->nstrings ? db->nstrings : 1));
@@ -2656,6 +2713,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
             Guid seen[1] = {{0}};
             ec.scat_idx = 0;
             ec.sheet_layer_box = 0;
+            memcpy(ec.mbus, e->guids[4], 16);
             emit_clips(&ec, path, tl, 0, NULL, 0, NULL, 0, seen, 0, 0, 0, 0);
         }
         {   /* pass 11: PMLB parameter-sheet layers */
