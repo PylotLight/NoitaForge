@@ -338,6 +338,15 @@ typedef struct {
     id<MTLCommandBuffer> cb;
     id<MTLRenderCommandEncoder> enc;
     id<MTLTexture> enc_tgt;  // QWEN-PERF1: texture the open encoder renders into (encoder batching)
+    // NOITAFORGE_MTL_ENCCACHE: last values sent to the current encoder (reset on creation)
+    id<MTLRenderPipelineState> enc_pso;
+    float enc_bcol[4];
+    int enc_bcol_valid;
+    MTLViewport enc_vp;
+    MTLScissorRect enc_sc;
+    int enc_vp_valid;
+    id<MTLTexture> enc_tex[64];
+    id<MTLSamplerState> enc_smp[64];
     id<CAMetalDrawable> drawable;
     GLuint cur_prog, cur_fbo, cur_bind, cur_client;
     GLuint arr_buf, elem_buf, unpack_buf, pack_buf;
@@ -402,6 +411,7 @@ static int gl_dbg_h5;      // probe: NOITAFORGE_H5PROBE VBO-offset draw exposure
 static int gl_dbg_subimg;  // probe: NOITAFORGE_SUBIMG tex_upload sub-dimension census (Stage 2 latent)
 static int gl_dbg_fbogate; // NOITAFORGE_MTL_FBOGATE: scan TB.fbo for isfbo only under GLTRACE
 static int gl_dbg_up1copy; // NOITAFORGE_MTL_UP1COPY: tex_upload passes px straight to replaceRegion
+static int gl_dbg_enccache; // NOITAFORGE_MTL_ENCCACHE: skip unchanged per-draw encoder state
 static int diet_on(void) { // NOITAFORGE_GLDIET: shadow state + skip redundant GL forwards
     static int v = -1;
     if (v < 0) v = getenv("NOITAFORGE_GLDIET") != NULL;
@@ -767,6 +777,40 @@ static int pclr_take(GLuint fbo, GLfloat c[4]) {  // consume pending clear for e
     return 0;
 }
 
+// NOITAFORGE_MTL_ENCCACHE helpers: a fresh encoder starts with default state,
+// so the cache is reset at creation (begin_pass) and never across encoders.
+static void enc_cache_reset(void) {
+    ST.enc_pso = nil;
+    ST.enc_bcol_valid = 0;
+    ST.enc_vp_valid = 0;
+    for (int i = 0; i < 64; i++) ST.enc_tex[i] = nil, ST.enc_smp[i] = nil;
+}
+static void enc_set_pso(id<MTLRenderPipelineState> pso) {
+    if (!gl_dbg_enccache || ST.enc_pso != pso) [ST.enc setRenderPipelineState:pso];
+    if (gl_dbg_enccache) ST.enc_pso = pso;
+}
+static void enc_set_bcol(void) {
+    if (gl_dbg_enccache && ST.enc_bcol_valid && ST.enc_bcol[0] == ST.bcol[0] && ST.enc_bcol[1] == ST.bcol[1] &&
+        ST.enc_bcol[2] == ST.bcol[2] && ST.enc_bcol[3] == ST.bcol[3])
+        return;
+    [ST.enc setBlendColorRed:ST.bcol[0] green:ST.bcol[1] blue:ST.bcol[2] alpha:ST.bcol[3]];
+    if (gl_dbg_enccache) {
+        ST.enc_bcol[0] = ST.bcol[0], ST.enc_bcol[1] = ST.bcol[1], ST.enc_bcol[2] = ST.bcol[2],
+        ST.enc_bcol[3] = ST.bcol[3], ST.enc_bcol_valid = 1;
+    }
+}
+static void enc_set_tex_smp(int slot, id<MTLTexture> tex, id<MTLSamplerState> smp) {
+    if (!gl_dbg_enccache || slot < 0 || slot >= 64) {
+        [ST.enc setFragmentTexture:tex atIndex:slot];
+        [ST.enc setFragmentSamplerState:smp atIndex:slot];
+        return;
+    }
+    if (ST.enc_tex[slot] == tex && ST.enc_smp[slot] == smp) return;
+    [ST.enc setFragmentTexture:tex atIndex:slot];
+    [ST.enc setFragmentSamplerState:smp atIndex:slot];
+    ST.enc_tex[slot] = tex, ST.enc_smp[slot] = smp;
+}
+
 static void begin_pass(id<MTLTexture> target) {
     // QWEN-PERF1 (qwen-perf-audit ordering item 1, bounded variant): batch encoders per
     // target/load-run. Consecutive draws to the SAME target with NO pending clear reuse the open
@@ -811,6 +855,7 @@ static void begin_pass(id<MTLTexture> target) {
                     (unsigned long)pd.colorAttachments[0].texture.height, cc.red, cc.green, cc.blue, cc.alpha);
     }
     ST.enc = [ST.cb renderCommandEncoderWithDescriptor:pd];
+    if (gl_dbg_enccache) enc_cache_reset();
     ST.enc_tgt = pd.colorAttachments[0].texture;  // QWEN-PERF1: batch key for the open encoder
     ST.frame_draws++;
     if (gl_dbg_flk)  // QWEN-FLK: pass structure per frame (target + clear consumption)
@@ -852,7 +897,6 @@ static void set_viewport(void) {
     int h = ft ? ft->h : gl_dbg_rt ? (int)gl_dbg_rt.height : (int)ST.layer.drawableSize.height;
     float sx = ST.vp[2] > 0 ? (float)w / ST.vp[2] : 1, sy = ST.vp[3] > 0 ? (float)h / ST.vp[3] : 1;
     MTLViewport v = {ST.vp[0] * sx, h - (ST.vp[1] + ST.vp[3]) * sy, ST.vp[2] * sx, ST.vp[3] * sy, 0, 1};
-    [ST.enc setViewport:v];
     // GL_SCISSOR_TEST: GL rect is window coords (origin bottom-left); scale like the viewport
     // (sx/sy against current vp), convert Y to Metal top-origin, clamp to the target.
     MTLScissorRect sr;
@@ -869,7 +913,14 @@ static void set_viewport(void) {
         if (y1 < y0) y1 = y0;
         sr = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};
     }
+    if (gl_dbg_enccache && ST.enc_vp_valid && ST.enc_vp.originX == v.originX && ST.enc_vp.originY == v.originY &&
+        ST.enc_vp.width == v.width && ST.enc_vp.height == v.height && ST.enc_vp.znear == v.znear &&
+        ST.enc_vp.zfar == v.zfar && ST.enc_sc.x == sr.x && ST.enc_sc.y == sr.y &&
+        ST.enc_sc.width == sr.width && ST.enc_sc.height == sr.height)
+        return;
+    [ST.enc setViewport:v];
     [ST.enc setScissorRect:sr];
+    if (gl_dbg_enccache) ST.enc_vp = v, ST.enc_sc = sr, ST.enc_vp_valid = 1;
 }
 
 static int tcprobe_on(void);  // EMBER-TCSTATE probe (defined near glBindTexture)
@@ -1227,8 +1278,8 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         }
     }
     begin_pass(ft ? ft->t : nil);
-    [ST.enc setRenderPipelineState:pso];
-    [ST.enc setBlendColorRed:ST.bcol[0] green:ST.bcol[1] blue:ST.bcol[2] alpha:ST.bcol[3]];  // glBlendColor constant
+    enc_set_pso(pso);
+    enc_set_bcol();  // glBlendColor constant
     [ST.enc setVertexBuffer:vbuf offset:voff atIndex:0];  // H3: arena suballocation (offset = cursor)
     // uniform blobs laid out by the translator's IR offsets
     GLsizei vsz = p ? p->ir.blob_v : 128;
@@ -1337,8 +1388,7 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
                             t && t->t ? (unsigned long)t->t.height : 0UL, p->uval[u->loc][0], p->uval[u->loc][1],
                             p->uval[u->loc][2], p->uval[u->loc][3]);
             }
-            [ST.enc setFragmentTexture:t && t->t ? t->t : ST.dummy atIndex:u->slot];
-            [ST.enc setFragmentSamplerState:sampler_for(t, p->usamp[u->loc]) atIndex:u->slot];
+            enc_set_tex_smp(u->slot, t && t->t ? t->t : ST.dummy, sampler_for(t, p->usamp[u->loc]));
         }
     } else {
         // EMBER-FRESH1: FF samples tex_bind[ffU] (single enabled unit; multiple -> unit0) — same unit
@@ -1362,8 +1412,7 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
                         ffU, ff_unit_mask(), ST.tex_bind[ffU], ffwhite, ST.tc[ffU].on, isfbo, ST.cur_bind,
                         ST.tex_bind[0], ST.tex_bind[ST.cur_bind], ST.cur_fbo);
         }
-        [ST.enc setFragmentTexture:t && t->t ? t->t : (ffwhite ? ST.white : ST.dummy) atIndex:0];
-        [ST.enc setFragmentSamplerState:sampler_for(t, ffU) atIndex:0];
+        enc_set_tex_smp(0, t && t->t ? t->t : (ffwhite ? ST.white : ST.dummy), sampler_for(t, ffU));
     }
     {
         extern long gl_dbg_ndraw, gl_dbg_npso;
@@ -1445,8 +1494,8 @@ static void draw_elements(GLenum mode, GLsizei count, GLenum type, const void *i
     id<MTLRenderPipelineState> pso = pso_for(p, ft ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatBGRA8Unorm);
     if (!pso) return;
     begin_pass(ft ? ft->t : nil);
-    [ST.enc setRenderPipelineState:pso];
-    [ST.enc setBlendColorRed:ST.bcol[0] green:ST.bcol[1] blue:ST.bcol[2] alpha:ST.bcol[3]];  // glBlendColor constant
+    enc_set_pso(pso);
+    enc_set_bcol();  // glBlendColor constant
     set_viewport();
     [ST.enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32
                       indexBuffer:ibuf indexBufferOffset:ioff];
@@ -1491,6 +1540,7 @@ int gl_metal_init(void) {
     gl_dbg_subimg = getenv("NOITAFORGE_SUBIMG") != NULL;    // qwen-subq Stage 2: tex_upload sub-dim census
     gl_dbg_fbogate = getenv("NOITAFORGE_MTL_FBOGATE") != NULL; // skip isfbo TSLOTS scans unless GLTRACE
     gl_dbg_up1copy = getenv("NOITAFORGE_MTL_UP1COPY") != NULL; // single-copy tex_upload
+    gl_dbg_enccache = getenv("NOITAFORGE_MTL_ENCCACHE") != NULL; // per-draw encoder-state cache
     if (getenv("NOITAFORGE_GLRT")) {
         MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                      width:1280
