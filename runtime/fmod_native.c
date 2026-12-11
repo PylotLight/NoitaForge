@@ -2172,6 +2172,25 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)info.channels);
     pthread_mutex_init(&v->lock, NULL);
     pthread_cond_init(&v->cond, NULL);
+    /* Pass 15: synchronous first-fill. A clip whose mix window ends
+     * inside the first render blocks after spawn (short one-shots at
+     * small timeline positions) was lost whenever the async producer
+     * thread had not decoded yet: the mixer underrun-breaks and the
+     * window passes forever (bench: 51 events played-but-silent).
+     * Decode one producer quantum here, before the thread starts and
+     * before the voice is linked; the producer continues from the
+     * decoder position this leaves behind. */
+    {
+        float prebuf[2048 * 2];
+        int r0 = fsb5_decoder_read(dec, prebuf, 2048);
+        if (r0 > 0) {
+            for (int i2 = 0; i2 < r0 * v->channels; i2++)
+                v->ring[i2] = prebuf[i2];
+            v->ring_write = r0;
+        } else {
+            v->eof = 1;
+        }
+    }
     if (pthread_create(&v->th, NULL, voice_producer, v)) {
         fsb5_decoder_close(dec), free(v->ring), free(v->bankname), free(v->sound_name), free(v->dllpath), free(v);
         return 0;
