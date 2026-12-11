@@ -16,10 +16,10 @@
 
 enum { FILE_SIZE = 32, F_FLAG = 12, F_FILE = 16, NIOB = 20, MAX_FILES = 1024 };
 enum { IOREAD = 0x1, IOWRT = 0x2, IORW = 0x80 };
-// NOITAFORGE_FGETC: optional 64 KiB read buffer per file for the byte-wise
-// fgetc path (the game reads .wak contents through fgetc). buf[0..len) holds
-// host bytes [off, off+len); pos is the next unread index. Any host-side
-// operation on the FILE syncs first (seek back over unread bytes, drop buf).
+// 64 KiB read buffer per file for the byte-wise fgetc path (the game reads
+// .wak contents through fgetc). buf[0..len) holds host bytes [off, off+len);
+// pos is the next unread index. Any host-side operation on the FILE syncs
+// first (seek back over unread bytes, drop buf).
 typedef struct { FILE *f; int binary; char *buf; size_t len, pos; long long off; } FileEnt;
 static FileEnt FILES[MAX_FILES];
 static uint32_t IOB;  // guest _iob[NIOB]
@@ -47,15 +47,6 @@ static FILE *hf(uint32_t gf) {  // host FILE of a guest FILE
     return FILES[i].f;
 }
 
-static int fgetc_buf_on(void) {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("NOITAFORGE_FGETC");
-        on = e && *e && strcmp(e, "0") ? 1 : 0;
-    }
-    return on;
-}
-
 static int file_idx(uint32_t gf) {
     uint32_t i = gf ? rd32(gf + F_FILE) : MAX_FILES;
     if (i >= MAX_FILES || !FILES[i].f) { fprintf(stderr, "guest FILE %#x is not open\n", gf); exit(6); }
@@ -70,7 +61,7 @@ static void file_sync(int i) {  // seek the host FILE back to the logical positi
 }
 
 static int file_getc(int i) {
-    if (!fgetc_buf_on() || i < 3) return fgetc(FILES[i].f);
+    if (i < 3) return fgetc(FILES[i].f);  // stdin/stdout/stderr: the host stream is already buffered
     FileEnt *e = &FILES[i];
     if (e->pos >= e->len) {
         if (!e->buf && !(e->buf = malloc(65536))) return fgetc(e->f);
@@ -84,7 +75,7 @@ static int file_getc(int i) {
 }
 
 static int file_ungetc(int i, int ch) {
-    if (fgetc_buf_on() && i >= 3) {
+    if (i >= 3) {
         FileEnt *e = &FILES[i];
         if (e->buf && e->pos > 0 && (uint8_t)e->buf[e->pos - 1] == (uint8_t)ch) { e->pos--; return ch; }
     }

@@ -247,21 +247,12 @@ static uint32_t rtti_pmd_offset(uint32_t complete, uint32_t bcd) {  // PMDtoOffs
     return off + mdisp;
 }
 
-// NOITAFORGE_DCASTCACHE: lock-free (col, target) -> delta cache. Both keys are
+// Lock-free (col, target) -> delta cache for __RTDynamicCast. Both keys are
 // immutable guest addresses and the delta depends only on them, so entries
 // never invalidate. State machine per slot: EMPTY -> WRITING -> FOUND/NOTFOUND.
 enum { DC_SLOTS = 8192, DC_MASK = DC_SLOTS - 1, DC_EMPTY = 0, DC_WRITING = 1, DC_FOUND = 2, DC_NOTFOUND = 3 };
 typedef struct { uint32_t col, target, state; int32_t delta; } DCE;
 static DCE DC_TAB[DC_SLOTS];
-
-static int dcastcache_on(void) {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("NOITAFORGE_DCASTCACHE");
-        on = e && *e && strcmp(e, "0") ? 1 : 0;
-    }
-    return on;
-}
 
 static uint32_t dc_hash(uint32_t col, uint32_t target) { return (col * 2654435761u ^ target * 0x9e3779b1u) & DC_MASK; }
 
@@ -311,10 +302,9 @@ HOST_CDECL(msvcr120, __RTDynamicCast) {
     uint32_t in = ARG(0), target = ARG(3), result = 0;
     if (!in) return ret_i32(c, 0);
     uint32_t col = rtti_col(in);
-    int use_cache = dcastcache_on();
     int32_t delta = 0;
     int found = 0;
-    if (use_cache && dc_get(col, target, &delta, &found)) {
+    if (dc_get(col, target, &delta, &found)) {
         result = found ? in + (uint32_t)delta : 0;
     } else {
         uint32_t complete = rtti_complete(in), chd = rd32(col + 16), n = rd32(chd + 8), bases = rd32(chd + 12);
@@ -324,7 +314,7 @@ HOST_CDECL(msvcr120, __RTDynamicCast) {
             if ((rd32(chd + 4) & (CHD_MULTINH | CHD_VIRTINH)) && (attr & BCD_AMBIGUOUS)) continue;
             result = complete + rtti_pmd_offset(complete, bcd);
         }
-        if (use_cache) dc_put(col, target, result != 0, (int32_t)(result - in));
+        dc_put(col, target, result != 0, (int32_t)(result - in));
     }
     if (!result && ARG(4)) {
         fprintf(stderr, "__RTDynamicCast: bad_cast of %#x to %s (exceptions unsupported)\n", in, (char *)P(target + 8));

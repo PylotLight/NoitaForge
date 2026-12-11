@@ -123,18 +123,10 @@ static int NTHUNKS;
 static HostFn HOST_FNS[MAX_HOST_FNS];
 static int NHOST_FNS;
 
-// NOITAFORGE_FASTTHUNK: flat resolved-fn array so guest_call can dispatch import
-// thunks without rt_lookup + the noinline call_thunk frame. Populated by
-// call_thunk on first resolution; NULL until then. Off by default.
+// Flat resolved-fn array so guest_call dispatches import thunks without rt_lookup
+// and the noinline call_thunk frame. call_thunk publishes an entry on first
+// resolution; until then it is NULL and guest_call falls through to the slow path.
 static GuestFn THUNK_FNS[MAX_THUNKS];
-static int FASTTHUNK_ON = -1;
-static int fastthunk_on(void) {
-    if (FASTTHUNK_ON < 0) {
-        const char *e = getenv("NOITAFORGE_FASTTHUNK");
-        FASTTHUNK_ON = e && *e && strcmp(e, "0") ? 1 : 0;
-    }
-    return FASTTHUNK_ON;
-}
 
 static GuestFn find_host_fn(const char *dll, const char *name) {
     for (int i = 0; i < NHOST_FNS; i++)
@@ -370,14 +362,13 @@ static __attribute__((noinline)) void call_thunk(CPU *c, uint32_t target) {
         }
         __atomic_store_n(&t->fn, f, __ATOMIC_RELEASE);
     }
-    if (fastthunk_on()) __atomic_store_n(&THUNK_FNS[i], f, __ATOMIC_RELEASE);
+    __atomic_store_n(&THUNK_FNS[i], f, __ATOMIC_RELEASE);
     if (t->traced) trace_call(c, t, f);
     else f(c);
 }
 
 void guest_call(CPU *c, uint32_t target) {
-    if (__builtin_expect(fastthunk_on(), 0) && target >= THUNK_BASE &&
-        (target - THUNK_BASE) % THUNK_STRIDE == 0) {
+    if (target >= THUNK_BASE && (target - THUNK_BASE) % THUNK_STRIDE == 0) {
         uint32_t i = (target - THUNK_BASE) / THUNK_STRIDE;
         if (__builtin_expect(i < (uint32_t)__atomic_load_n(&NTHUNKS, __ATOMIC_RELAXED), 1)) {
             GuestFn f = __atomic_load_n(&THUNK_FNS[i], __ATOMIC_RELAXED);

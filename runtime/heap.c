@@ -141,23 +141,14 @@ static void free_locked(uint32_t p) {
     }
 }
 
-// NOITAFORGE_HEAPCACHE: per-thread small-object caches. Blocks are taken from
-// the global lists in batches of 32 under LOCK and returned the same way;
-// large (span) allocations always take the global path. A pthread-key
-// destructor flushes a dying thread's cache back to the global lists.
+// Per-thread small-object caches: blocks are taken from the global lists in
+// batches of 32 under LOCK and returned the same way; large (span) allocations
+// always take the global path. A pthread-key destructor flushes a dying
+// thread's cache back to the global lists.
 typedef struct { uint32_t head[MAX_CLASSES], n[MAX_CLASSES]; } TCache;
 static __thread TCache *TC;
 static pthread_key_t TC_KEY;
 static pthread_once_t TC_ONCE = PTHREAD_ONCE_INIT;
-
-static int heapcache_on(void) {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("NOITAFORGE_HEAPCACHE");
-        on = e && *e && strcmp(e, "0") ? 1 : 0;
-    }
-    return on;
-}
 
 static void tc_flush_locked(TCache *tc) {  // LOCK held; splice each list onto the global one
     for (uint32_t cls = 0; cls < NCLASSES; cls++) {
@@ -187,7 +178,7 @@ static TCache *tcache(void) {
     return TC;
 }
 
-static uint32_t heap_alloc_cached(uint32_t size) {
+uint32_t heap_alloc(uint32_t size) {
     if (size > HEAP_HI - HEAP_LO || size + HDR > SMALL_MAX) {
         os_unfair_lock_lock(&LOCK);
         uint32_t p = alloc_locked(size);
@@ -224,7 +215,8 @@ static uint32_t heap_alloc_cached(uint32_t size) {
     return h + HDR;
 }
 
-static void heap_free_cached(uint32_t p) {
+void heap_free(uint32_t p) {
+    if (!p) return;
     uint32_t h = header(p), cls = rd32(h + 4);
     TCache *tc = cls == LARGE ? NULL : tcache();
     if (!tc) {
@@ -243,28 +235,12 @@ static void heap_free_cached(uint32_t p) {
     }
 }
 
-uint32_t heap_alloc(uint32_t size) {
-    if (heapcache_on()) return heap_alloc_cached(size);
-    os_unfair_lock_lock(&LOCK);
-    uint32_t p = alloc_locked(size);
-    os_unfair_lock_unlock(&LOCK);
-    return p;
-}
-
 uint32_t heap_calloc(uint32_t n, uint32_t size) {
     uint32_t total;
     if (__builtin_mul_overflow(n, size, &total)) return 0;
     uint32_t p = heap_alloc(total);
     if (p) memset(P(p), 0, total);
     return p;
-}
-
-void heap_free(uint32_t p) {
-    if (!p) return;
-    if (heapcache_on()) { heap_free_cached(p); return; }
-    os_unfair_lock_lock(&LOCK);
-    free_locked(p);
-    os_unfair_lock_unlock(&LOCK);
 }
 
 uint32_t heap_size(uint32_t p) {
