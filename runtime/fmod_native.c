@@ -1353,6 +1353,13 @@ static float ahdsr_contrib(AhdsrDef *d, float v) {
 static float ctrl_contrib_db(CtrlDef *d, float v) {
     float db = d->map ? map_inv(d->map, v) : v;
     float db0 = d->map ? map_inv(d->map, 0.0f) : 0.0f;
+    /* Pass 13 (bench-found): in the dispatcher's mode-1 branch,
+     * contributions at/below -80 dB after inverse mapping are
+     * DROPPED (constant 0x100eec9c, pass 7 pin), not applied as a
+     * mute. The bat/damage bus curve ends exactly at map_inv(-42)
+     * = -80 dB at param max: FMOD plays it at unity gain, native
+     * previously silenced it (219 bench rows). */
+    if (db - db0 <= -80.0f) return 0.0f;
     return db - db0;
 }
 
