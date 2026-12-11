@@ -1672,6 +1672,9 @@ typedef struct Voice {
     float last_rate;         /* last render consumption factor */
     char *sound_name;      /* FSB sample name for FMOD_STUDIO_SOUND_INFO */
     int loop;              /* sample carries a loop chunk */
+    long src_frames;       /* decoded sample length, frames (pass 12) */
+    int loop_fill;         /* clip window longer than sample: producer
+                              loops the sample to fill it (pass 12) */
     float lp[2];         /* snapshot lowpass state (pass 7) */
     int lp_init;
 } Voice;
@@ -1794,6 +1797,39 @@ static void *voice_producer(void *arg) {
         if (stop) break;
         int r = fsb5_decoder_read(v->dec, buf, 2048);
         if (r <= 0) {
+            /* Pass 12 loop-fill: a clip window longer than its sample
+             * loops the sample to fill (stock behaviour for the 991
+             * loop-bed clips; previously the producer idled at EOF
+             * and the bed went silent after one pass). The ring write
+             * position is monotonic, so the restart appends after the
+             * previous pass. Stops looping once the mix clock passes
+             * the window end (reap then owns the voice lifetime). */
+            int do_loop = 0;
+            if (v->loop_fill) {
+                pthread_mutex_lock(&v->lock);
+                int idle = v->stop || v->resync_pending;
+                pthread_mutex_unlock(&v->lock);
+                if (!idle) {
+                    pthread_mutex_lock(&VOICE_LOCK);
+                    long mf2 = MIX_FRAMES;
+                    pthread_mutex_unlock(&VOICE_LOCK);
+                    do_loop = mf2 < v->mix0 + v->start_pos + v->len;
+                }
+            }
+            if (do_loop) {
+                if (v->dec) fsb5_decoder_close(v->dec);
+                v->dec = NULL;
+                Fsb5Bank *b = v->bankname ? bank_lookup(v->bankname) : NULL;
+                char err[128] = {0};
+                if (b) v->dec = fsb5_decoder_open(b, v->fsb, v->sample, v->dllpath, err, sizeof err);
+                if (v->dec) {
+                    pthread_mutex_lock(&v->lock);
+                    v->eof = 0;
+                    pthread_mutex_unlock(&v->lock);
+                    continue;
+                }
+                /* reopen failed: fall through to EOF idle */
+            }
             pthread_mutex_lock(&v->lock);
             v->eof = 1;
             pthread_cond_broadcast(&v->cond);
@@ -2105,6 +2141,11 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     v->bankname = xstrdup(c->bank);
     v->sound_name = xstrdup(info.name[0] ? info.name : "");
     v->loop = info.loop_end > info.loop_begin && info.loop_end > 0;
+    v->src_frames = (long)info.frames;
+    /* Pass 12: clips whose timeline window exceeds the sample loop
+     * the sample to fill (991 timeline clips game-wide are loop beds
+     * with len >> frames; stock loops them, native idled at EOF). */
+    v->loop_fill = c->len > (long)info.frames;
     v->fsb = c->fsb;
     v->sample = c->sample;
     v->dllpath = dll ? xstrdup(dll) : NULL;

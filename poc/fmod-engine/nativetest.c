@@ -231,7 +231,12 @@ static int gated_mode(const char *bankdir, const char *dll) {
         "CLIP\tevent:/nf/scatter\t0\t0\tui.bank\t0\t19\t-\t-\t1\t0\t"
         "00000000000000000000000000000000\t-1\t0\n"
         "CLIP\tevent:/nf/scatter\t0\t0\tui.bank\t0\t19\t-\t-\t1\t0\t"
-        "00000000000000000000000000000000\t-1\t0\n";
+        "00000000000000000000000000000000\t-1\t0\n"
+        /* Pass 12 loop-fill: clip window (40000) longer than the
+         * sample (28540 frames) must loop the sample to fill. */
+        "EVENT\tnf.bank\tevent:/nf/loopfill\t1000\t0\t0\t0\t2147483647\t2\t0\n"
+        "CLIP\tevent:/nf/loopfill\t0\t40000\tui.bank\t0\t19\t-\t-\t1\t0\t"
+        "00000000000000000000000000000000\t0\t0\n";
     char tmpl[] = "/tmp/nativetest-gated-XXXXXX";
     int fd = mkstemp(tmpl);
     CHECK(fd >= 0, "gated: mkstemp %s", tmpl);
@@ -479,6 +484,35 @@ static int gated_mode(const char *bankdir, const char *dll) {
         API->Studio_EventInstance_Release(inst);
     }
 
+    /* Pass 12 loop-fill: the second pass of a longer-than-sample
+     * clip window renders audibly (producer loops the sample).
+     * Before the fix the voice went silent at sample EOF (28540)
+     * and frames [30000..40000] were zero. */
+    rc = API->Studio_System_GetEvent(SYS, "event:/nf/loopfill", &d);
+    CHECK(rc == FM_OK && d, "loopfill: get rc=%d", rc);
+    if (d) {
+        FMOD_STUDIO_EVENTINSTANCE *inst = NULL;
+        API->Studio_EventDescription_CreateInstance(d, &inst);
+        API->Studio_EventInstance_Start(inst);
+        usleep(400000);
+        float *buf = malloc(sizeof(float) * 45000 * 2);
+        long done = 0;
+        while (done < 45000) {
+            int want = 45000 - done > 4096 ? 4096 : (int)(45000 - done);
+            fmod_native_render(buf + done * 2, want);
+            done += want;
+            API->Studio_System_Update(SYS);
+            usleep(20000);
+        }
+        double acc2 = 0;
+        for (long i2 = 30000 * 2; i2 < 40000 * 2; i2++) acc2 += (double)buf[i2] * buf[i2];
+        double rms2 = sqrt(acc2 / (10000 * 2));
+        printf("loopfill second-pass rms=%g\n", rms2);
+        CHECK(rms2 > 0.003, "loopfill second pass rms=%g (want >0.003)", rms2);
+        free(buf);
+        API->Studio_EventInstance_Release(inst);
+    }
+
     unlink(tmpl);
     printf("nativetest[gated]: %d passed, %d failed\n", NPASS, NFAIL);
     return NFAIL ? 1 : 0;
@@ -580,6 +614,28 @@ int main(int argc, char **argv) {
         double rmsp = render_event_rms(click, 28540, NULL);
         CHECK(rmsp < 1e-6, "bus paused rms=%g", rmsp);
         API->Studio_Bus_SetPaused(bus, 0);
+    }
+
+    /* Pass 12 game-pattern master volume: the guest drives the
+     * master channel group every frame (master_setVolume in live
+     * traces); the mix must follow it both ways. */
+    {
+        FMOD_SYSTEM *core = NULL;
+        FMOD_CHANNELGROUP *mcg = NULL;
+        rc = API->Studio_System_GetCoreSystem(SYS, &core);
+        CHECK(rc == 0 && core, "master core rc=%d", rc);
+        if (core) {
+            rc = API->System_GetMasterChannelGroup(core, &mcg);
+            CHECK(rc == 0 && mcg, "master cg rc=%d", rc);
+            if (mcg && click) {
+                API->ChannelGroup_SetVolume(mcg, 0.0f);
+                double rms0 = render_event_rms(click, 28540, NULL);
+                API->ChannelGroup_SetVolume(mcg, 1.0f);
+                double rms1 = render_event_rms(click, 28540, NULL);
+                CHECK(rms1 > 0.01 && rms0 < 1e-6,
+                      "master volume gate rms0=%g rms1=%g", rms0, rms1);
+            }
+        }
     }
 
     /* rendered click vs direct fsb5 decode (ui.bank fsb0 sample19) */
