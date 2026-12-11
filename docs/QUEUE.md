@@ -22,10 +22,12 @@ by screenshots against the real game plus the gate.
 Status 2026-12-11: the targeted shim lives on poc/metal (gate green, pushed); the visual smoke
 test PASSed (menu and world textures, seams, geometry clean on the hardcoded binary).
 Supersampling via internal_size is a recorded dead end; the frame is CPU-bound, not GPU-bound.
-Six bench-verified CPU optimizations are hardcoded (e37ec47), and GLECTX plus MTL_STGSPEC sit
-behind default-off flags with a live A/B in progress. Host GL stays as the tested fallback behind
-NOITAFORGE_GL=gl; backend choice persists in settings and the launcher exports it. Full ledger:
-docs/METAL-POC.md.
+Six bench-verified CPU optimizations are hardcoded (e37ec47). GLECTX and MTL_STGSPEC were DROPPED
+on the 25-session jungle A/B (noise-floor nulls; 41cc533, docs/STGSPEC-GLECTX-AB.md). The merge
+decision into main is pending with the owner; the jungle re-eval lane (GLDIET, ENCCACHE, heap
+large-span lock experiment) is queued behind display availability. Host GL stays as the tested
+fallback behind NOITAFORGE_GL=gl; backend choice persists in settings and the launcher exports it.
+Full ledger: docs/METAL-POC.md.
 
 ## Queued, in order
 
@@ -41,6 +43,17 @@ The native backend is the shipped default (NOITAFORGE_AUDIO unset = native, =fmo
 and was live-verified against the FMOD oracle (menu beats 92/92 identical, scatterer children,
 key22-gated ambience, cast pair). Remaining gaps are documented in docs/AUDIO-POC.md: static bus
 chains, per-voice send routing, per-bus summing stage, SPIB u_a/gate39 semantics.
+
+Status 2026-12-11 (later): the owner ear-test found a silence bug: 991 of 2764 timeline clips are
+loop beds (window longer than sample) and the voice producer idled at sample EOF, so every bed
+died after its first pass. Fixed on poc/audio3 (3521866 producer loop-fill, 44554d5 native mix
+WAV dump, regression gates 39/39, pre-fix binary fails exactly the new gate). The owner's
+re-listen then reported broad fidelity gaps (spurious reverb tails, sounds not playing correctly,
+"too many to list"), so this item reopens as an automated fidelity bench: an FMOD-oracle
+full-coverage event matrix (offline, headless, rerunnable, nice'd) plus record/replay of the
+game-driven call stream, with defect-catalogue-driven fixes, each gated by measurement. Live runs
+are halted while the owner uses the machine; any future capture is one batched quiet launch on
+the owner's go-ahead.
 
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
@@ -65,6 +78,15 @@ gate first, read-only). M1 (mod CLI) landed on poc/modkit and merged into main: 
 against the sh oracle (it caught a real CRLF grapheme bug in the port), sh tool retired,
 selftest 12/12 native-driven. M2/M3 (Lua bridge host tests, then the runtime behind
 NOITAFORGE_LUA_BRIDGE) start on poc/lua.
+
+Status 2026-12-11 (later): M2/M3 landed on poc/lua (pushed c310f3b): lua_test 53 checks off-state
+(byte-identical proof) / 78 on-state including all four safety cases; M4 (live poll test) waits
+on display coordination. The .wak workbench built on poc/wak: census (all 13 invariants hold,
+14,745 files, NUL-separator layout facts), native CLI noitaforge-wak (list/info/extract/stats,
+7/7 harness, gap anomalies warn not fail per owner decision), and the previewer model layer
+(1,225 sprite defs, 3,282 live clips, 6/6 model tests, two real bugs caught) with a six-item
+visual checklist pending. Remaining in this item: wak ref-audit verb, wak.swift/wakmodel.swift
+parser unification, mod-CLI game-closed refusal hardening, previewer visual pass.
 
 ### 4. GUI app expansion
 Grow the setup/management app around the new tools as they land: cloud sync controls, save
