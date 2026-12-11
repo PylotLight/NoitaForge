@@ -1381,6 +1381,10 @@ static void snap_active_dispose(SnapActive *s);
 static SnapActive *SNAPS;
 static void snap_register(Obj *inst) {
     if (!inst->rec || !inst->rec->snapshot) return;
+    if (getenv("NOITAFORGE_NATIVE_DEBUG_SNAP"))
+        fprintf(stderr, "[snap] register %s env=%.4g sends=%d lps=%d fxs=%d\n",
+                inst->name, (double)inst->snap_env,
+                inst->rec->nsends, inst->rec->nlps, inst->rec->nfxs);
     SnapActive *s = malloc(sizeof *s);
     s->rec = inst->rec;
     s->inst = inst;
@@ -1390,6 +1394,8 @@ static void snap_register(Obj *inst) {
     SNAPS = s;
 }
 static void snap_unregister(Obj *inst) {
+    if (getenv("NOITAFORGE_NATIVE_DEBUG_SNAP"))
+        fprintf(stderr, "[snap] unregister %s\n", inst->name);
     SnapActive **link = &SNAPS;
     while (*link) {
         if ((*link)->inst == inst) {
@@ -1421,6 +1427,11 @@ static float snap_send_gain(const char *bus_path) {
                  * ducked the whole world mix by ~140 dB for 9 s). */
                 g *= (1.0f - env) + sends[i].gain * env;
     }
+    if (g < 0.99f && getenv("NOITAFORGE_NATIVE_DEBUG_SNAP")) {
+        static unsigned long long snap_dbg_calls;
+        if ((__sync_fetch_and_add(&snap_dbg_calls, 1) % 200000) == 0)
+            fprintf(stderr, "[snap] send_gain %s factor=%.6g\n", bus_path, (double)g);
+    }
     return g;
 }
 static float snap_lp_cutoff(const char *bus_path) {
@@ -1433,6 +1444,11 @@ static float snap_lp_cutoff(const char *bus_path) {
             if ((!strcmp(lps[i].bus_path, bus_path) || !strcmp(lps[i].bus_path, "bus:/")) &&
                 lps[i].cutoff > 0 && (!best || lps[i].cutoff < best))
                 best = lps[i].cutoff;
+    }
+    if (best > 0.0f && getenv("NOITAFORGE_NATIVE_DEBUG_SNAP")) {
+        static unsigned long long snap_dbg_calls;
+        if ((__sync_fetch_and_add(&snap_dbg_calls, 1) % 200000) == 0)
+            fprintf(stderr, "[snap] lp_cutoff %s fc=%.6g\n", bus_path, (double)best);
     }
     return best;
 }
