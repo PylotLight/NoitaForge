@@ -2163,6 +2163,74 @@ CREATED (flush) -> DESTROYED, menu beats identical, clean exit,
 pgrep clean. Two earlier short cast-only runs produced no land
 bursts at all (seed-dependent trajectories).
 
+## Pass 11 (2026-12-11, poc/audio2, offline)
+
+Deferred pass-9c items 2-3 (sheet layers, scatterers, air_whoosh
+churn), oracle-pinned and harness-verified; live confirmation
+pending (display held by another lane).
+
+### 1. PMLB parameter-sheet layers (87d41f5)
+
+Inventory: 91 events carry sheet instruments (230 total, all with
+INST-tail conditions); ~70 of them have no timeline clips at all
+(explosion family, collision/*, miner/goblin/shaman deaths,
+materials flows) and were silent natively. Oracle probes pinned
+the semantics: sheet layers evaluate continuously on the owner's
+parameter finalvalues (mid-playback sets spawn/stop layers;
+seek-swept values spawn in waves; a start with no layer in range
+still fires STARTED, never START_FAILED). Loop retrigger: layers
+whose flattened target timeline carries a TRNB track retrigger on
+natural end while the condition holds (liquid_flow, ~4.8 s
+period); trackless targets play once per entry (explosion).
+Sheet-only parents STOP themselves when idle (no live voice, no
+loop layer pending).
+
+Emission: sheet-derived clips are CLIP lines with layer>0 (loop
+flag from target tracks), snapshot-target layers are SHEETSNP
+records - both emitters, parity 24,301 records (incl. scatterer
+records below) / 0 mismatches. Runtime: sheet_update runs at
+Start and after finalvalue seeking in every Update, spawning via
+the shared voice_spawn_clip (pass-11 refactor of voices_start's
+spawn block), resolving snapshot sends through hidden per-layer
+instances with the target snapshot's AHDSR envelope. Timeline
+START_FAILED now keys on ntimeline only. Sheet playlist/MODB
+draws use an isolated PRNG stream (the shared stream's timeline
+sequence is preserved byte-for-byte - found via a pitch-sweep
+regression in banks mode, since fixed and re-verified).
+Harness: gated 34->37/37 (activation transitions, loop vs
+one-shot discrimination, snapshot send gate), banks/table 71/1
+(the 1 is the pre-existing modb1 correlation check; new real-data
+checks: explosion at size=150 renders RMS 0.182 from sheet layers
+where a timeline-only backend is silent).
+
+### 2. SPIB scatterers + air_whoosh churn (b2a9673)
+
+All 16 scatterers carry exactly one MUIT child playlist; SPIB
+fields read as: pair_a/pair_b = spawn interval seconds, gate5e =
+spawn probability percent, u_a carried unenforced (air_whoosh
+runs ~5 concurrent children at u_a=2, so it is not a hard cap -
+unidentified; gate39 likewise unidentified). Oracle timing:
+air_whoosh PLAYED gaps steady at 5-7 Updates (52-74 ms pair =
+the live trace's 1326 PLAYED/83 s churn - the pass-9c §4.2
+mystery was the scatterer, not the TLNB a1 window path);
+menu/main gaps fit interval x probability-30% (gate5e=30).
+Runtime: SCATDEF records + layer<0 candidate clips; spawns on
+the DSP clock while the parent position is inside the clip
+window, first child at Start. Harness: synth scatter case
+37/37 gated; real air_whoosh plays 21 sounds over 240 paced
+Updates in banks/table modes (was 5 starts / 25 PLAYED in the
+pass-10 live pair vs stock's 1332 from one instance).
+
+### Needs-live (after release)
+
+1. Menu re-check: menu/main SOUND_PLAYED should now grow with
+   scatterer children (was 2 vs stock 5-15 by duration).
+2. Cast pair: explosion/collision SOUND_PLAYED > 0 natively;
+   air_whoosh PLAYED volume vs stock; sheet-only STOPPED timing.
+3. Ambience: snapshot-sheet sends active in caves (render RMS
+   or trace-visible sends); liquid_flow loop cadence over a
+   minute; scatterer spawn rates long-run (menu idle minutes).
+
 Honest limits of the gate: steal-quietest gain is volume x a
 linear min/max attenuation approximation (stock's PAN curve is
 not modelled); the cap counts instances (voice-count probing was
