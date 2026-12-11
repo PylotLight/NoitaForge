@@ -4335,6 +4335,16 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
             }
         }
     }
+    /* Pass 20: initial-finalvalue semantics. Stock FMOD evaluates
+     * param-driven gains from the values set before Start (seek
+     * smoothing applies to changes while playing); native finals
+     * still held defaults, so the first render block(s) played at
+     * unity clip/busctrl gains (ambience var0 burst: bench native
+     * renders 4096-frame blocks before the first Update). Snap
+     * finals to values and evaluate gains once at Start. */
+    if (o->rec && o->values && o->finals)
+        for (int k = 0; k < o->rec->nparams; k++) o->finals[k] = o->values[k];
+    inst_mod_update(o, 0.0);
     /* Pass 11: fresh sheet-layer state per Start (previous hidden
      * snapshot registrations are detached first). */
     if (r && r->nsheet_total) {
