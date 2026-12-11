@@ -1381,6 +1381,21 @@ static void snap_active_dispose(SnapActive *s);
 static SnapActive *SNAPS;
 static void snap_register(Obj *inst) {
     if (!inst->rec || !inst->rec->snapshot) return;
+    /* Pass 16: re-Start must not stack duplicate registrations for
+     * the same instance (master-stage FX would apply N times). */
+    {
+        SnapActive **link = &SNAPS;
+        while (*link) {
+            if ((*link)->inst == inst) {
+                SnapActive *dead = *link;
+                *link = dead->next;
+                snap_active_dispose(dead);
+                free(dead);
+            } else {
+                link = &(*link)->next;
+            }
+        }
+    }
     if (getenv("NOITAFORGE_NATIVE_DEBUG_SNAP"))
         fprintf(stderr, "[snap] register %s env=%.4g sends=%d lps=%d fxs=%d\n",
                 inst->name, (double)inst->snap_env,
