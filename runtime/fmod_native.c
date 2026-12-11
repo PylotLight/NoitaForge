@@ -1361,13 +1361,18 @@ typedef struct SnapActive {
     EventRec *rec;
     Obj *inst;
     struct SnapActive *next;
+    void **fx_states; /* pass 13: per-registration DSP state pool */
+    int nfx_states;
 } SnapActive;
+static void snap_active_dispose(SnapActive *s);
 static SnapActive *SNAPS;
 static void snap_register(Obj *inst) {
     if (!inst->rec || !inst->rec->snapshot) return;
     SnapActive *s = malloc(sizeof *s);
     s->rec = inst->rec;
     s->inst = inst;
+    s->fx_states = NULL;
+    s->nfx_states = 0;
     s->next = SNAPS;
     SNAPS = s;
 }
@@ -1377,6 +1382,7 @@ static void snap_unregister(Obj *inst) {
         if ((*link)->inst == inst) {
             SnapActive *dead = *link;
             *link = dead->next;
+            snap_active_dispose(dead);
             free(dead);
             return;
         }
@@ -2353,14 +2359,30 @@ static void sheet_update(Obj *inst, int from_update) {
             }
         }
     }
-    /* Snapshot sheet layers. */
+    /* Snapshot sheet layers. Pass 13: layers targeting the SAME
+     * snapshot on this owner share ONE registration (stock snapshot
+     * activation is per-snapshot, not per-sheet-instrument: the
+     * ambience event has 9 cave sheets; registering cave 9x chained
+     * 9 series reverbs on the mix and blew up). The leader slot (first
+     * layer for the rec) owns the registration; group active = OR of
+     * member conditions. */
     SheetSnapState *sts = (SheetSnapState *)inst->sheet_snap_st;
     for (int si = 0; si < r->nsheet_snaps; si++) {
         SheetSnapDef *sd = &r->sheet_snaps[si];
         if (!sd->snap_rec) sd->snap_rec = rec_find(sd->snap_path);
         if (!sd->snap_rec) continue;
         SheetSnapState *st = &sts[si];
+        int leader = 1;
+        for (int j = 0; j < si; j++)
+            if (r->sheet_snaps[j].snap_rec == sd->snap_rec) { leader = 0; break; }
+        if (!leader) {
+            if (st->active) sheet_snap_deactivate(st);
+            continue;
+        }
         int in = conds_pass_finals(inst, sd->cond);
+        for (int j = si + 1; j < r->nsheet_snaps && !in; j++)
+            if (r->sheet_snaps[j].snap_rec == sd->snap_rec)
+                in = conds_pass_finals(inst, r->sheet_snaps[j].cond);
         if (in && !st->active) {
             Obj *hid = obj_new(K_INSTANCE, sd->snap_path);
             hid->rec = sd->snap_rec;
@@ -2527,23 +2549,25 @@ static void voices_reap(void) {
 
 enum { MX_REVERB = 19, MX_ECHO = 6, MX_FLANGE = 8, MX_CHORUS = 14, MX_MBEQ = 36 };
 
-typedef struct { float buf[2][4][2048]; int idx[4]; float fs[2][4]; } RevState;
-typedef struct { float buf[2][2][1024]; int idx[2]; } ApState;
-static RevState REV;
-static ApState RAP;
-static float *ECHO_BUF; static long ECHO_CAP, ECHO_IDX;
+/* Pass 13: DSP state is PER-EFFECT (SnapFxDef.state), never shared:
+ * the previous process-global REV/RAP/ECHO/EQST state let chained
+ * snapshot reverbs fight over one feedback buffer set, resonant
+ * blowup to Inf/NaN in ~2 s at ambience-max, and the poisoned
+ * state then NaN'd every subsequent mix in the process. */
+typedef struct { float buf[2][4][2048]; int idx[4]; float fs[2][4]; float apbuf[2][2][1024]; int apidx[2]; } RevState;
+typedef struct { float *buf; long cap, idx; } EchoState;
+typedef struct { float x1, x2, y1, y2; } BqState;
+typedef struct { BqState bq[5][2][4]; } EqState;
 typedef struct { float *buf; long cap, idx; double phase; } ModDlyState;
 static ModDlyState FLNG, CHOR;
-typedef struct { float x1, x2, y1, y2; } BqState;
-static BqState EQST[5][2][4];
 
-static float rev_allpass(int ch, int ap, float in, float fb) {
-    long ix = RAP.idx[ap];
-    float out = -in + RAP.buf[ch][ap][ix];
-    RAP.buf[ch][ap][ix] = in + out * fb;
+static float rev_allpass(RevState *st, int ch, int ap, float in, float fb) {
+    long ix = st->apidx[ap];
+    float out = -in + st->apbuf[ch][ap][ix];
+    st->apbuf[ch][ap][ix] = in + out * fb;
     return out;
 }
-static void mx_reverb(float *out, int frames, float *p, float env, int parallel) {
+static void mx_reverb(RevState *st, float *out, int frames, float *p, float env, int parallel) {
     static const int combd[4] = {1215, 1293, 1391, 1476}; /* 44.1k primes scaled */
     float decay_s = p[0] > 10.0f ? p[0] * 0.001f : 2.0f;
     float damp = 0.5f - 0.004f * p[6]; /* density % -> comb damping */
@@ -2551,7 +2575,7 @@ static void mx_reverb(float *out, int frames, float *p, float env, int parallel)
     if (damp > 0.9f) damp = 0.9f;
     float wet = db2lin(p[11]) * env, dry = db2lin(p[12]);
     for (int i = 0; i < frames; i++) {
-        int base = REV.idx[0];
+        int base = st->idx[0];
         for (int ch = 0; ch < 2; ch++) {
             float in = out[i * 2 + ch];
             float w = 0;
@@ -2560,42 +2584,43 @@ static void mx_reverb(float *out, int frames, float *p, float env, int parallel)
                  * eats roughly another third of the decay (measured
                  * pass 8: RT60 ~0.84 s at exponent 3.0 for 1.5 s nominal) */
                 float fb = powf(10.0f, -2.0f * (combd[c] / 48000.0f) / decay_s);
+                if (!(fb < 0.92f)) fb = 0.92f; /* stability margin; also catches inf/nan decay */
                 int rd = (base - combd[c]) & 2047;
-                float co = REV.buf[ch][c][rd];
-                float f = co * (1.0f - damp) + REV.fs[ch][c] * damp;
-                REV.fs[ch][c] = f;
-                REV.buf[ch][c][base] = in + f * fb;
+                float co = st->buf[ch][c][rd];
+                float f = co * (1.0f - damp) + st->fs[ch][c] * damp;
+                st->fs[ch][c] = f;
+                st->buf[ch][c][base] = in + f * fb;
                 w += co;
             }
             w *= 0.25f;
-            w = rev_allpass(ch, 0, w, 0.5f);
-            w = rev_allpass(ch, 1, w, 0.5f);
+            w = rev_allpass(st, ch, 0, w, 0.5f);
+            w = rev_allpass(st, ch, 1, w, 0.5f);
             out[i * 2 + ch] = parallel ? in + w * wet : in * dry + w * wet;
         }
-        REV.idx[0] = (base + 1) & 2047;
-        RAP.idx[0] = (RAP.idx[0] + 1) & 1023;
-        RAP.idx[1] = RAP.idx[0];
+        st->idx[0] = (base + 1) & 2047;
+        st->apidx[0] = (st->apidx[0] + 1) & 1023;
+        st->apidx[1] = st->apidx[0];
     }
 }
-static void mx_echo(float *out, int frames, float *p, float env, int parallel) {
-    if (!ECHO_BUF) { ECHO_CAP = 96000; ECHO_BUF = calloc((size_t)ECHO_CAP * 2, sizeof(float)); }
+static void mx_echo(EchoState *st, float *out, int frames, float *p, float env, int parallel) {
+    if (!st->buf) { st->cap = 96000; st->buf = calloc((size_t)st->cap * 2, sizeof(float)); }
     long dframes = (long)(p[0] * 48.0f);
     if (dframes < 1) dframes = 1;
-    if (dframes > ECHO_CAP) dframes = ECHO_CAP;
+    if (dframes > st->cap) dframes = st->cap;
     float fb = fabsf(p[1]) > 1.0f ? p[1] * 0.01f : p[1];
     if (fb > 0.95f) fb = 0.95f;
     if (fb < -0.95f) fb = -0.95f;
     float dry = db2lin(p[2]), wet = db2lin(p[3]) * env;
     for (int i = 0; i < frames; i++) {
-        long rd = (ECHO_IDX - dframes) % ECHO_CAP;
-        if (rd < 0) rd += ECHO_CAP;
+        long rd = (st->idx - dframes) % st->cap;
+        if (rd < 0) rd += st->cap;
         for (int ch = 0; ch < 2; ch++) {
             float in = out[i * 2 + ch];
-            float d = ECHO_BUF[rd * 2 + ch];
-            ECHO_BUF[ECHO_IDX * 2 + ch] = in + d * fb;
+            float d = st->buf[rd * 2 + ch];
+            st->buf[st->idx * 2 + ch] = in + d * fb;
             out[i * 2 + ch] = parallel ? in + d * wet : in * dry + d * wet;
         }
-        ECHO_IDX = (ECHO_IDX + 1) % ECHO_CAP;
+        st->idx = (st->idx + 1) % st->cap;
     }
 }
 static void mx_moddly(ModDlyState *s, float *out, int frames, float mixfrac, float depth_ms, float rate_hz, float env, int parallel) {
@@ -2627,7 +2652,7 @@ static void biquad(float *out1, BqState *s, float x, float b0, float b1, float b
     s->y2 = s->y1; s->y1 = y;
     *out1 = y;
 }
-static void mx_mbeq(float *out, int frames, float *p) {
+static void mx_mbeq(EqState *eq, float *out, int frames, float *p) {
     for (int i = 0; i < frames; i++) {
         for (int ch = 0; ch < 2; ch++) {
             float x = out[i * 2 + ch];
@@ -2678,8 +2703,9 @@ static void mx_mbeq(float *out, int frames, float *p) {
                 } else {
                     continue;
                 }
+                if (a0 == 0.0f || !isfinite(a0)) continue;
                 for (int st = 0; st < stages; st++)
-                    biquad(&x, &EQST[band][ch][st], x, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+                    biquad(&x, &eq->bq[band][ch][st], x, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
             }
             out[i * 2 + ch] = x;
         }
@@ -2700,16 +2726,50 @@ static void mx_master_stage(float *out, int frames) {
              * - see pass 8 notes). */
             int parallel = strcmp(fx->bus_path, "bus:/") != 0;
             float *p = fx->params;
-            if (fx->type == MX_REVERB && fx->nparams > 12) mx_reverb(out, frames, p, env, parallel);
-            else if (fx->type == MX_ECHO && fx->nparams > 3) mx_echo(out, frames, p, env, parallel);
+            /* Pass 13: state lives in the per-registration pool, never
+             * on the shared SnapFxDef (duplicate registrations of the
+             * same snapshot must not share feedback buffers). */
+            void **state_slot = NULL;
+            if (s->rec->nfxs > 0) {
+                if (!s->fx_states) {
+                    s->fx_states = calloc((size_t)s->rec->nfxs, sizeof(void *));
+                    s->nfx_states = s->rec->nfxs;
+                }
+                if (i < s->nfx_states) state_slot = &s->fx_states[i];
+            }
+            if (fx->type == MX_REVERB && fx->nparams > 12) {
+                if (state_slot && !*state_slot) *state_slot = calloc(1, sizeof(RevState));
+                if (state_slot) mx_reverb((RevState *)*state_slot, out, frames, p, env, parallel);
+            }
+            else if (fx->type == MX_ECHO && fx->nparams > 3) {
+                if (state_slot && !*state_slot) *state_slot = calloc(1, sizeof(EchoState));
+                if (state_slot) mx_echo((EchoState *)*state_slot, out, frames, p, env, parallel);
+            }
             else if (fx->type == MX_FLANGE && fx->nparams > 2)
                 mx_moddly(&FLNG, out, frames, p[0] * 0.01f, p[1] < 1.0f ? p[1] * 10.0f : p[1], p[2], env, parallel);
             else if (fx->type == MX_CHORUS && fx->nparams > 2)
                 mx_moddly(&CHOR, out, frames, p[0] * 0.01f, p[2], p[1], env, parallel);
-            else if (fx->type == MX_MBEQ && fx->nparams > 19 && !parallel) mx_mbeq(out, frames, p);
+            else if (fx->type == MX_MBEQ && fx->nparams > 19 && !parallel) {
+                if (state_slot && !*state_slot) *state_slot = calloc(1, sizeof(EqState));
+                if (state_slot) mx_mbeq((EqState *)*state_slot, out, frames, p);
+            }
             /* other types: resolved but not applied (documented scope) */
         }
     }
+}
+
+static void snap_active_dispose(SnapActive *s) {
+    if (!s || !s->fx_states) return;
+    SnapFxDef *fxs = (SnapFxDef *)s->rec->fxs;
+    for (int i = 0; i < s->nfx_states && i < s->rec->nfxs; i++) {
+        void *st = s->fx_states[i];
+        if (!st) continue;
+        if (fxs && fxs[i].type == MX_ECHO) free(((EchoState *)st)->buf);
+        free(st);
+    }
+    free(s->fx_states);
+    s->fx_states = NULL;
+    s->nfx_states = 0;
 }
 
 static void wav_dump(const float *out, int frames);
@@ -2824,6 +2884,11 @@ int fmod_native_render(float *out, int frames) {
         pthread_mutex_unlock(&v->lock);
     }
     mx_master_stage(out, frames);
+    /* Pass 13 defense in depth: never let a non-finite sample reach
+     * the device/dump (a NaN mix is total silence in FMOD terms and
+     * poisons downstream state). */
+    for (long i = 0; i < (long)frames * 2; i++)
+        if (!isfinite(out[i])) out[i] = 0.0f;
     MIX_FRAMES += frames;
     pthread_mutex_unlock(&VOICE_LOCK);
     wav_dump(out, frames);
