@@ -110,11 +110,11 @@ app)
     ;;
 fmod)
     [ -x "$ROOT/build/native/wizard" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
-    exec "$ROOT/build/native/wizard" --fmod "${2:?usage: noitaforge.sh fmod <installer.dmg>}"
+    exec "$ROOT/build/native/wizard" --fmod "${1:?usage: noitaforge.sh fmod <installer.dmg>}"
     ;;
 steam)
     [ -x "$ROOT/build/native/wizard" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
-    exec "$ROOT/build/native/wizard" --steam-dylib "${2:?usage: noitaforge.sh steam <dylib>}"
+    exec "$ROOT/build/native/wizard" --steam-dylib "${1:?usage: noitaforge.sh steam <dylib>}"
     ;;
 env)
     . "$TOOLS/noitaforge_env.sh"
