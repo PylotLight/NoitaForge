@@ -70,7 +70,7 @@ final class Setup: ObservableObject {
             let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
             let desired = min(self.flowH, max(120, tall - fixed))
             let targetH = min(fixed + desired + 60, tall)
-            let targetW: CGFloat = self.showLog ? 1000 : 380
+            let targetW: CGFloat = self.showLog ? 1000 : 424
             for w in NSApp.windows where w.isVisible {
                 var f = w.frame
                 guard abs(f.size.width - targetW) > 4 || abs(f.size.height - targetH) > 4 else { continue }
@@ -621,7 +621,7 @@ struct ContentView: View {
         .padding(.horizontal, 16)
         .padding(.top, 22)   // clear the traffic lights, which float over the glass; matched to the bottom's air
         .padding(.bottom, 34)
-        .frame(width: 340)
+        .frame(width: 384)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.cardH = $0 }
         .glassEffect(in: .rect(cornerRadius: 22))
     }
@@ -725,6 +725,6 @@ struct SetupApp: App {
             ContentView()
                 .containerBackground(for: .window) { Color.clear }  // let the desktop blur through
         }
-        .defaultSize(width: 380, height: 480)
+        .defaultSize(width: 424, height: 480)
     }
 }
