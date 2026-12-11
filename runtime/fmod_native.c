@@ -1407,10 +1407,19 @@ static float snap_send_gain(const char *bus_path) {
     float g = 1.0f;
     for (SnapActive *s = SNAPS; s; s = s->next) {
         float env = s->inst ? s->inst->snap_env : 1.0f;
+        if (env < 0.0f) env = 0.0f;
+        if (env > 1.0f) env = 1.0f;
         SnapSendDef *sends = (SnapSendDef *)s->rec->sends;
         for (int i = 0; i < s->rec->nsends; i++)
             if (!strcmp(sends[i].bus_path, bus_path))
-                g *= sends[i].gain * env;
+                /* Pass 15: snapshot sends are bus-volume OVERRIDES
+                 * blended by the snapshot envelope: dry stays unity
+                 * at env=0, full override at env=1. The previous
+                 * gain*env form zeroed every bus a registered-but-
+                 * inactive snapshot pointed at (owner listen:
+                 * fx_underwater/drugged registered at intensity~0
+                 * ducked the whole world mix by ~140 dB for 9 s). */
+                g *= (1.0f - env) + sends[i].gain * env;
     }
     return g;
 }
