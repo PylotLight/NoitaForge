@@ -103,7 +103,10 @@ Grow the setup/management app around the new tools as they land: cloud sync cont
 manager, audio backend switch, later a bench view. Native SwiftUI, matching the existing app.
 Status 2026-12-11: backend switch landed (Backends card in the setup window, settings file,
 launcher export; graphics toggle verified end-to-end metal vs gl; audio native option gated
-until the merge). Cloud sync controls, save manager and bench view still queued.
+until the merge). Known defect: the setup window pins 380pt wide (SetupApp.swift targetW) and
+the card 340, so the "Metal (experimental)" / "Native (experimental)" segment labels clip;
+widen the window or the card with the next GUI pass. Cloud sync controls, save manager and
+bench view still queued.
 
 ### 5. Perf bench runner with stored evals
 Build on runtime/bench.c: run benchmarks, store every run (version, date, machine), and diff
