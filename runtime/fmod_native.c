@@ -2995,11 +2995,29 @@ typedef OSStatus (*AUGetPropFn)(AudioUnit, AudioUnitPropertyID, AudioUnitScope, 
 typedef OSStatus (*AUInitFn)(AudioUnit);
 typedef OSStatus (*AUStartFn)(AudioUnit);
 
+/* Pass 14 device-path counters (NOITAFORGE_NATIVE_AUDIO_DEBUG=1):
+ * the mixer WAV dump proves the mix; these prove the device pull. */
+static unsigned long long AU_CB_COUNT, AU_FRAMES_PULLED, AU_FRAMES_NONZERO, AU_FRAMES_SKIPPED;
 static OSStatus auhal_render(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts,
                              UInt32 bus, UInt32 frames, AudioBufferList *io) {
     (void)ref, (void)flags, (void)ts, (void)bus;
-    if (io && io->mNumberBuffers >= 1 && io->mBuffers[0].mData && io->mBuffers[0].mDataByteSize >= frames * 8)
-        fmod_native_render((float *)io->mBuffers[0].mData, (int)frames);
+    unsigned long long cb = __sync_fetch_and_add(&AU_CB_COUNT, 1) + 1;
+    if (io && io->mNumberBuffers >= 1 && io->mBuffers[0].mData && io->mBuffers[0].mDataByteSize >= frames * 8) {
+        float *dst = (float *)io->mBuffers[0].mData;
+        fmod_native_render(dst, (int)frames);
+        if (getenv("NOITAFORGE_NATIVE_AUDIO_DEBUG")) {
+            __sync_fetch_and_add(&AU_FRAMES_PULLED, frames);
+            unsigned nz = 0;
+            for (UInt32 i = 0; i < frames; i++)
+                if (dst[i * 2] != 0.0f || dst[i * 2 + 1] != 0.0f) nz++;
+            __sync_fetch_and_add(&AU_FRAMES_NONZERO, nz);
+            if ((cb % 480) == 0)
+                fprintf(stderr, "[auhal] callbacks=%llu pulled=%llu nonzero=%llu skipped=%llu\n",
+                        cb, AU_FRAMES_PULLED, AU_FRAMES_NONZERO, AU_FRAMES_SKIPPED);
+        }
+    } else {
+        __sync_fetch_and_add(&AU_FRAMES_SKIPPED, frames);
+    }
     __sync_fetch_and_add(&RENDERED_FRAMES, frames);
     return noErr;
 }
