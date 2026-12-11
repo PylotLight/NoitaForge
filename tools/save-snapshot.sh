@@ -13,7 +13,7 @@
 #   tools/save-snapshot.sh delete <name>   delete a snapshot
 #
 # Snapshots include the entire save dir, so they're large (MB to GB depending on world state).
-# Mod presets (see tools/mod-cli.sh) are lighter-weight and only affect which mods are enabled.
+# Mod presets (tools/noitaforge.sh mod) are lighter-weight and only affect which mods are enabled.
 
 set -euo pipefail
 
@@ -36,7 +36,7 @@ Commands:
   delete <name>   Delete a snapshot
 
 Snapshots capture the entire save directory (world, player, config, etc.).
-For mod-only enable/disable, see tools/mod-cli.sh instead.
+For mod-only enable/disable, see tools/noitaforge.sh mod instead.
 EOF
     exit 2
 }

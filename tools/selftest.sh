@@ -30,40 +30,41 @@ cat >"$NOITAFORGE_SAVE/save01/mod_config.xml" <<'EOF'
 </Mods>
 EOF
 printf '<SaveSettings sandbox="0" />\n' >"$NOITAFORGE_SAVE/save_shared/config.xml"
-MC="$ROOT/tools/mod-cli.sh"
+MC="$ROOT/build/native/noitaforge-mod"
+[ -x "$MC" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
 SS="$ROOT/tools/save-snapshot.sh"
 
-# --- mod-cli --------------------------------------------------------------------------------------------
+# --- noitaforge-mod --------------------------------------------------------------------------------------------
 if "$MC" install "$FIX/src/AlphaMod" Alpha >/dev/null 2>&1 &&
    "$MC" install "$FIX/src/BetaMod" >/dev/null 2>&1 &&
    [ -d "$NOITAFORGE_GAME_DIR/mods/Alpha" ] && [ -d "$NOITAFORGE_GAME_DIR/mods/BetaMod" ]; then
-    ok "mod-cli install copies mod dirs (explicit name, and name-from-dir)"
+    ok "noitaforge-mod install copies mod dirs (explicit name, and name-from-dir)"
 else
-    bad "mod-cli install"
+    bad "noitaforge-mod install"
 fi
 
 if "$MC" enable Alpha >/dev/null 2>&1 &&
    grep -q 'enabled="1" name="Alpha"' "$NOITAFORGE_SAVE/save00/mod_config.xml" &&
    grep -q 'enabled="1" name="Alpha"' "$NOITAFORGE_SAVE/save01/mod_config.xml"; then
-    ok "mod-cli enable flips the flag in every save slot (adds when absent)"
+    ok "noitaforge-mod enable flips the flag in every save slot (adds when absent)"
 else
-    bad "mod-cli enable"
+    bad "noitaforge-mod enable"
 fi
 
 if "$MC" disable Alpha >/dev/null 2>&1 &&
    grep -q 'enabled="0" name="Alpha"' "$NOITAFORGE_SAVE/save00/mod_config.xml" &&
    grep -q 'enabled="0" name="Alpha"' "$NOITAFORGE_SAVE/save01/mod_config.xml" &&
    ! grep -q 'enabled="1" name="Alpha"' "$NOITAFORGE_SAVE/save01/mod_config.xml"; then
-    ok "mod-cli disable clears the flag everywhere"
+    ok "noitaforge-mod disable clears the flag everywhere"
 else
-    bad "mod-cli disable"
+    bad "noitaforge-mod disable"
 fi
 
 if "$MC" enable Beta >/dev/null 2>&1 && "$MC" save-preset p1 >/dev/null 2>&1 &&
    [ -f "$NOITAFORGE_PRESET_DIR/p1" ]; then
-    ok "mod-cli save-preset writes the on/off set"
+    ok "noitaforge-mod save-preset writes the on/off set"
 else
-    bad "mod-cli save-preset"
+    bad "noitaforge-mod save-preset"
 fi
 
 # move the set away from the preset, then apply the preset back
@@ -73,29 +74,29 @@ if "$MC" enable Alpha >/dev/null 2>&1 && "$MC" disable Beta >/dev/null 2>&1 &&
    grep -q 'enabled="0" name="Alpha"' "$NOITAFORGE_SAVE/save00/mod_config.xml" &&
    grep -q 'enabled="1" name="Beta"' "$NOITAFORGE_SAVE/save00/mod_config.xml" &&
    grep -q 'enabled="1" name="Beta"' "$NOITAFORGE_SAVE/save01/mod_config.xml"; then
-    ok "mod-cli load-preset restores the saved set in every slot"
+    ok "noitaforge-mod load-preset restores the saved set in every slot"
 else
-    bad "mod-cli load-preset"
+    bad "noitaforge-mod load-preset"
 fi
 
 listed=$("$MC" list 2>/dev/null)
 case "$listed" in
-*Alpha*Beta*) ok "mod-cli list reports installed mods and per-slot flags" ;;
-*) bad "mod-cli list" ;;
+*Alpha*Beta*) ok "noitaforge-mod list reports installed mods and per-slot flags" ;;
+*) bad "noitaforge-mod list" ;;
 esac
 
 if "$MC" remove Alpha >/dev/null 2>&1 && [ ! -d "$NOITAFORGE_GAME_DIR/mods/Alpha" ] &&
    ! grep -q 'name="Alpha"' "$NOITAFORGE_SAVE/save00/mod_config.xml" &&
    ! grep -q 'name="Alpha"' "$NOITAFORGE_SAVE/save01/mod_config.xml"; then
-    ok "mod-cli remove drops the dir and its entry in every save slot"
+    ok "noitaforge-mod remove drops the dir and its entry in every save slot"
 else
-    bad "mod-cli remove"
+    bad "noitaforge-mod remove"
 fi
 
 if "$MC" enable "bad name!" >/dev/null 2>&1; then
-    bad "mod-cli accepts an invalid mod name"
+    bad "noitaforge-mod accepts an invalid mod name"
 else
-    ok "mod-cli rejects invalid mod names"
+    ok "noitaforge-mod rejects invalid mod names"
 fi
 
 # --- save-snapshot ---------------------------------------------------------------------------------------

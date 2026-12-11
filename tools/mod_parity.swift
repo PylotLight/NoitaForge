@@ -205,10 +205,10 @@ guard let selftestText = try? String(contentsOfFile: repoRoot + "/tools/selftest
     dieH("cannot read \(repoRoot)/tools/selftest.sh")
 }
 var markerDiffs: [String] = []
-for m in ["mod-cli install copies mod dirs", "mod-cli enable flips the flag",
-          "mod-cli disable clears the flag", "mod-cli save-preset writes",
-          "mod-cli load-preset restores", "mod-cli list reports",
-          "mod-cli remove drops the dir", "mod-cli rejects invalid mod names"] {
+for m in ["noitaforge-mod install copies mod dirs", "noitaforge-mod enable flips the flag",
+          "noitaforge-mod disable clears the flag", "noitaforge-mod save-preset writes",
+          "noitaforge-mod load-preset restores", "noitaforge-mod list reports",
+          "noitaforge-mod remove drops the dir", "noitaforge-mod rejects invalid mod names"] {
     if !selftestText.contains(m) { markerDiffs.append("selftest.sh no longer contains oracle marker: '\(m)'") }
 }
 check("selftest mod-case oracle markers present", markerDiffs)
