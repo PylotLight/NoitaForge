@@ -244,6 +244,14 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     CRT("fseek", f, 2, 0);
     CHECK("fseek + fgetwc (binary: 2 bytes)", CRT("fgetwc", f), 'e' << 8 | 'n');
     CRT("fclose", f);
+    CHECK("fgetc on closed FILE: EOF", CRT("fgetc", f), 0xffffffff);
+    CHECK("... errno EBADF", rd32(CRT("_errno")), 9);
+    CHECK("fclose closed/NULL: EOF", CRT("fclose", f) == 0xffffffff && CRT("fclose", 0) == 0xffffffff, 1);
+    CHECK("fwrite NULL FILE: 0", CRT("fwrite", got, 1, 1, 0), 0);
+    CHECK("fseek NULL FILE: -1", CRT("fseek", 0, 0, 0), 0xffffffff);
+    f = CRT("fopen", name, gs("rb"));
+    CHECK("reopen after bad FILEs", CRT("fgetc", f), 'l');
+    CRT("fclose", f);
     CHECK("fopen missing: NULL", CRT("fopen", gs("no\\such\\file"), gs("r")), 0);
     CHECK("... errno ENOENT", rd32(CRT("_errno")), 2);
     uint32_t iob = CRT("__iob_func");
