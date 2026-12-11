@@ -202,6 +202,17 @@ never hard-fail on these.
    `data/schemas/` is a bonus reference — per-component `<Var>` schemas, the
    game's own authoritative attribute vocabulary for entity XMLs.
 
+**Gap-anomaly policy (owner decision, 2026-12-11).** The census layout facts —
+exactly one NUL after each entry's data and one trailing NUL at EOF — are not
+invariants on the same footing as I1–I13: offsets, sizes, names and bounds are
+load-bearing for correctness and still hard-fail, but a padding difference
+(e.g. a GOG build) must not make an otherwise readable archive unusable,
+since the tool only ever reads the owner's own licensed files. The phase-B
+CLI therefore treats gap anomalies (I14/I15 above) as loud warnings: a stderr
+line naming the offending entry at parse time, plus a count (and the lines) in
+`stats` output. Format drift stays visible in the output; it just stops
+blocking the read.
+
 ## Phase-C notes and open items
 
 - **Animation preview ships in v1**: sheet PNG + per-clip frame geometry +

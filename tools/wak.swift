@@ -2,8 +2,9 @@ import Foundation
 import Darwin
 
 // wak.swift — read-only .wak archive workbench (phase B, docs/WAK-FORMAT.md):
-// strict parser (invariants I1-I13 plus the census's verified NUL layout,
-// enforced as I14/I15) and the list/info/extract/stats verbs. Single-file
+// strict parser (invariants I1-I13 hard-fail; the census's verified NUL
+// layout, I14/I15, is warning-level per the owner's gap-anomaly policy in
+// docs/WAK-FORMAT.md) and the list/info/extract/stats verbs. Single-file
 // top-level script like mod.swift; built with no -O by build_setup_gui.sh.
 //
 // The archive defaults to <game dir>/data/data.wak, resolved like mod.swift
@@ -139,6 +140,7 @@ struct WakArchive {
     let entries: [WakEntry]
     let byName: [String: WakEntry]
     let byLowerName: [String: [WakEntry]]
+    let gapAnomalies: [String] // I14/I15 deviations: loud warnings, never failures
 }
 
 func invariantDie(_ tag: String, _ entryDesc: String, _ msg: String) -> Never {
@@ -174,6 +176,11 @@ func parseWak() -> WakArchive {
 
     var entries: [WakEntry] = []
     entries.reserveCapacity(count)
+    var gapAnomalies: [String] = []
+    func gapWarn(_ msg: String) { // warning-level only: visible on stderr, counted in stats
+        gapAnomalies.append(msg)
+        eprint("wak-cli: \(WAK_PATH): warning: \(msg)")
+    }
     var byName: [String: WakEntry] = [:]
     var seen: Set<String> = []
     var pos = 16
@@ -225,9 +232,12 @@ func parseWak() -> WakArchive {
             guard offset >= prevEnd else { // I11
                 invariantDie("I11", named, "data overlaps previous entry '\(prevName)' (ends at \(prevEnd))")
             }
-            // I14 (census layout fact, beyond I1-I13): exactly one NUL separator byte.
-            guard offset - prevEnd == 1, b[prevEnd] == 0 else {
-                invariantDie("I14", named, "expected exactly one NUL separator after '\(prevName)' at \(prevEnd), found a \(offset - prevEnd)-byte gap starting \(b[prevEnd] == 0 ? "NUL" : "non-NUL")")
+            // I14 (census layout fact, beyond I1-I13): exactly one NUL separator
+            // byte. Warning-level (owner gap-anomaly policy): padding drift must
+            // not block a usable archive, but stays loud and counted.
+            if offset - prevEnd != 1 || prevEnd >= fileSize || b[prevEnd] != 0 {
+                let start = prevEnd < fileSize ? (b[prevEnd] == 0 ? "NUL" : "non-NUL") : "EOF"
+                gapWarn("I14 gap anomaly at entry '\(name)': expected exactly one NUL separator after '\(prevName)' at \(prevEnd), found a \(offset - prevEnd)-byte gap starting \(start)")
             }
         }
         let e = WakEntry(index: i, name: name, offset: offset, size: size)
@@ -241,13 +251,13 @@ func parseWak() -> WakArchive {
     guard pos == tableEnd else { // I13
         invariantDie("I13", "entry table", "consumption ends at \(pos), table_end is \(tableEnd)")
     }
-    // I15 (census layout fact): one trailing NUL at EOF, nothing after the last entry.
-    guard fileSize - prevEnd == 1, b[prevEnd] == 0 else {
-        invariantDie("I15", "entry '\(prevName)'", "expected exactly one trailing NUL after the last entry (ends \(prevEnd), file size \(fileSize))")
+    // I15 (census layout fact): one trailing NUL at EOF. Warning-level, as I14.
+    if fileSize - prevEnd != 1 || prevEnd >= fileSize || b[prevEnd] != 0 {
+        gapWarn("I15 gap anomaly at entry '\(prevName)': expected exactly one trailing NUL after the last entry (ends \(prevEnd), file size \(fileSize))")
     }
     var byLower: [String: [WakEntry]] = [:]
     for e in entries { byLower[e.name.lowercased(), default: []].append(e) }
-    return WakArchive(path: WAK_PATH, bytes: b, tableEnd: tableEnd, entries: entries, byName: byName, byLowerName: byLower)
+    return WakArchive(path: WAK_PATH, bytes: b, tableEnd: tableEnd, entries: entries, byName: byName, byLowerName: byLower, gapAnomalies: gapAnomalies)
 }
 
 // MARK: - entry helpers (magic before decode; extensions lie)
@@ -588,6 +598,8 @@ func cmdStats(_ a: WakArchive) {
     if let l = largest { print("Largest entry: \(l.name) (\(l.size) bytes)") }
     print("Zero-size entries: \(zeros.count)")
     for z in zeros { print("  \(z.name)") }
+    print("Gap anomalies: \(a.gapAnomalies.count)")
+    for g in a.gapAnomalies { print("  \(g)") }
     print("Extensions:")
     for (ext, c) in extCounts.sorted(by: { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }) {
         print("  \(ext.isEmpty ? "(none)" : "." + ext) \(c)")

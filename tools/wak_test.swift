@@ -131,7 +131,7 @@ do {
         ("  fake: data/biome_impl/spliced/boss_arena/5.png", "fake 5"),
         ("  largest: data/biome_impl/spliced/lavalake2.png 2560x2392", "largest png"),
         ("palette 17", "palette count"), ("RGBA 5688", "rgba count"), ("RGB 3321", "rgb count"),
-        ("Zero-size entries: 2", "zero-size"),
+        ("Zero-size entries: 2", "zero-size"), ("Gap anomalies: 0", "gap anomalies (Steam layout is clean)"),
     ] : []
     for (needle, what) in must where !r.out.contains(needle) {
         diffs.append("stats missing \(what) ('\(needle)')")
@@ -381,9 +381,18 @@ do {
     putU32(&b6, at: 16 + 4, UInt32(10_000)) // entry #1 declared size runs past EOF
     expectError("truncated data", writeWak("truncated.wak", b6), tag: "I9", naming: "data/a.txt")
 
-    // Bonus: the census layout fact (single NUL separators) enforced as I14.
-    expectError("double NUL separator", writeWak("gap.wak", buildWak(entries: good, gapAfterFirst: 2)),
-              tag: "I14", naming: "data/b.txt")
+    // Bonus (owner gap-anomaly policy): the census layout fact (single NUL
+    // separators, I14) is warning-level now — a 2-byte gap parses fine, warns
+    // on stderr naming the entry, and is counted in stats.
+    let gapWak = writeWak("gap.wak", buildWak(entries: good, gapAfterFirst: 2))
+    let gapRun = run(["--wak", gapWak, "stats"])
+    if gapRun.code != 0 { diffs.append("gap-anomaly wak: exit \(gapRun.code), want 0 (\(gapRun.err))") }
+    if !gapRun.err.contains("I14") || !gapRun.err.contains("data/b.txt") {
+        diffs.append("gap-anomaly wak: stderr lacks I14 warning naming data/b.txt: \(gapRun.err)")
+    }
+    if !gapRun.out.contains("Gap anomalies: 1") {
+        diffs.append("gap-anomaly wak: stats lacks 'Gap anomalies: 1':\n\(gapRun.out)")
+    }
 
     // Extract must refuse to write back into the archive itself: an archive
     // named demo.wak holding one entry also named demo.wak, --out its parent.
