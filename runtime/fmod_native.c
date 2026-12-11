@@ -1765,7 +1765,13 @@ static void playlist_pick(EventRec *r, char *chosen) {
 }
 
 /* Voice cap (pass 6): producer threads are the scarce resource.
- * NOITAFORGE_NATIVE_MAX_VOICES, default 64. */
+ * NOITAFORGE_NATIVE_MAX_VOICES, default 64. At the cap, pass 9a steals
+ * the oldest finite (non-looping) voice for a gated-in clip instead of
+ * skipping the clip: SOUND_STOPPED fires on the stolen clip and the slot
+ * goes to the new one (stock FMOD keeps playing under load - the pass-8
+ * cast trace had native PLAYED/STOPPED 353/214 vs FMOD's 1789/1742 with
+ * the skip policy). Only looping voices are never stolen; if every live
+ * voice loops, the clip is skipped as before. */
 static int voice_cap(void) {
     const char *e = getenv("NOITAFORGE_NATIVE_MAX_VOICES");
     int cap = e ? atoi(e) : 64;
@@ -1777,6 +1783,34 @@ static int voice_count_locked(void) {
     for (Voice *v = VOICES; v; v = v->next)
         if (!v->dead) n++;
     return n;
+}
+
+/* The oldest live non-looping voice: the VOICES list is newest-first, so
+ * the last match scanning from the head is the oldest. NULL when every
+ * live voice loops (never steal those). VOICE_LOCK held. */
+static Voice *voice_oldest_finite_locked(void) {
+    Voice *victim = NULL;
+    for (Voice *v = VOICES; v; v = v->next)
+        if (!v->dead && !v->loop) victim = v;
+    return victim;
+}
+
+/* Stop and free one unlinked voice (reap and cap-steal paths). The voice
+ * must already be off both lists; the producer is joined here. */
+static void voice_destroy(Voice *v) {
+    pthread_mutex_lock(&v->lock);
+    v->stop = 1;
+    pthread_cond_broadcast(&v->cond);
+    pthread_mutex_unlock(&v->lock);
+    if (v->started) pthread_join(v->th, NULL);
+    fsb5_decoder_close(v->dec);
+    free(v->ring);
+    free(v->bankname);
+    free(v->sound_name);
+    free(v->dllpath);
+    pthread_mutex_destroy(&v->lock);
+    pthread_cond_destroy(&v->cond);
+    free(v);
 }
 
 static void voices_reap(void);
@@ -1847,9 +1881,11 @@ static void voices_fire_stopped_pending(Obj *inst) {
     }
 }
 
-static void voices_start(Obj *inst) {
+/* Voices one Start. Returns the number of voices created (0 when the
+ * record has no clips or every gated-in clip failed to voice). */
+static int voices_start(Obj *inst) {
     EventRec *r = inst->rec;
-    if (!r || !r->nclips) return;
+    if (!r || !r->nclips) return 0;
     /* Restarting an instance replaces its previous voices; their sounds
      * stop first (pass 8). */
     if (inst->started) voices_fire_stopped_pending(inst);
@@ -1863,6 +1899,7 @@ static void voices_start(Obj *inst) {
     pthread_mutex_lock(&VOICE_LOCK);
     long m0 = MIX_FRAMES;
     pthread_mutex_unlock(&VOICE_LOCK);
+    int voiced = 0;
     for (int i = 0; i < r->nclips; i++) {
         if (chosen[i] != 1) continue;
         Clip *c = &r->clips[i];
@@ -1878,12 +1915,6 @@ static void voices_start(Obj *inst) {
             /* Unknown parameter on this event: gate passes (v1). */
         }
         if (!pass) continue;
-        {
-            pthread_mutex_lock(&VOICE_LOCK);
-            int atcap = voice_count_locked() >= voice_cap();
-            pthread_mutex_unlock(&VOICE_LOCK);
-            if (atcap) continue;
-        }
         Fsb5Bank *bank = bank_lookup(c->bank);
         if (!bank) continue;
         Fsb5SampleInfo info;
@@ -1892,6 +1923,42 @@ static void voices_start(Obj *inst) {
         char err[128] = {0};
         Fsb5Decoder *dec = fsb5_decoder_open(bank, c->fsb, c->sample, dll, err, sizeof err);
         if (!dec) continue;
+        /* Cap stealing (pass 9a): only once the new voice is known to be
+         * creatable, so a clip whose sample fails to load never steals.
+         * The victim is unlinked and marked under VOICE_LOCK; its
+         * SOUND_STOPPED and thread join happen outside the lock. */
+        {
+            pthread_mutex_lock(&VOICE_LOCK);
+            if (voice_count_locked() >= voice_cap()) {
+                Voice *victim = voice_oldest_finite_locked();
+                if (!victim) {
+                    pthread_mutex_unlock(&VOICE_LOCK);
+                    fsb5_decoder_close(dec);
+                    continue; /* every live voice loops: skip, as before */
+                }
+                Voice **link = &VOICES;
+                while (*link && *link != victim) link = &(*link)->next;
+                if (*link) *link = victim->next;
+                if (victim->inst) {
+                    Voice **il = (Voice **)&victim->inst->voices;
+                    while (*il && *il != victim) il = &(*il)->inext;
+                    if (*il) *il = victim->inext;
+                }
+                victim->next = NULL, victim->inext = NULL;
+                pthread_mutex_lock(&victim->lock);
+                victim->dead = 1, victim->stop = 1;
+                pthread_cond_broadcast(&victim->cond);
+                pthread_mutex_unlock(&victim->lock);
+                Obj *vinst = victim->inst;
+                int fire_stop = vinst && victim->played_fired && !victim->stopped_fired;
+                if (fire_stop) victim->stopped_fired = 1; /* mark before firing */
+                pthread_mutex_unlock(&VOICE_LOCK);
+                if (fire_stop) fire_sound(vinst, victim, FM_EVENT_CALLBACK_SOUND_STOPPED);
+                voice_destroy(victim);
+            } else {
+                pthread_mutex_unlock(&VOICE_LOCK);
+            }
+        }
         Voice *v = calloc(1, sizeof *v);
         v->inst = inst;
         v->clip_idx = i;
@@ -1919,8 +1986,10 @@ static void voices_start(Obj *inst) {
         v->next = VOICES, VOICES = v;
         v->inext = (Voice *)inst->voices, inst->voices = v;
         pthread_mutex_unlock(&VOICE_LOCK);
+        voiced++;
     }
     free(chosen);
+    return voiced;
 }
 
 static void voices_reap(void) {
@@ -1950,19 +2019,7 @@ static void voices_reap(void) {
     while (dead) {
         Voice *v = dead;
         dead = v->next;
-        pthread_mutex_lock(&v->lock);
-        v->stop = 1;
-        pthread_cond_broadcast(&v->cond);
-        pthread_mutex_unlock(&v->lock);
-        if (v->started) pthread_join(v->th, NULL);
-        fsb5_decoder_close(v->dec);
-        free(v->ring);
-        free(v->bankname);
-        free(v->sound_name);
-        free(v->dllpath);
-        pthread_mutex_destroy(&v->lock);
-        pthread_cond_destroy(&v->cond);
-        free(v);
+        voice_destroy(v);
     }
 }
 

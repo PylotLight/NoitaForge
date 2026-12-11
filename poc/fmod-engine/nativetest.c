@@ -105,6 +105,34 @@ static void cb_reset(FMOD_STUDIO_EVENTINSTANCE *inst) {
     CB_LAST_MARKER_POS = CB_LAST_BEAT_POS = CB_LAST_BAR = CB_LAST_BEAT = -1;
 }
 
+/* Pass 9a voice-cap stealing: per-instance counters for a watch list, so
+ * one Start can be checked for the SOUND_STOPPED it steals from another
+ * instance (the single CB_INST filter above ignores other instances). */
+#define SW_N 3
+static FMOD_STUDIO_EVENTINSTANCE *SW_INST[SW_N];
+static int SW_PLAYED[SW_N], SW_STOPPED[SW_N], SW_STARTED[SW_N], SW_STOPPED_EV[SW_N];
+static FMOD_RESULT steal_cb(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE *ev, void *params) {
+    (void)params;
+    int idx = -1;
+    for (int i = 0; i < SW_N; i++)
+        if (SW_INST[i] == ev) idx = i;
+    if (idx < 0) return FM_OK;
+    switch (type) {
+    case FM_EVENT_CALLBACK_SOUND_PLAYED: SW_PLAYED[idx]++; break;
+    case FM_EVENT_CALLBACK_SOUND_STOPPED: SW_STOPPED[idx]++; break;
+    case FM_EVENT_CALLBACK_STARTED: SW_STARTED[idx]++; break;
+    case FM_EVENT_CALLBACK_STOPPED: SW_STOPPED_EV[idx]++; break;
+    default: break;
+    }
+    return FM_OK;
+}
+static void sw_reset(void) {
+    for (int i = 0; i < SW_N; i++) {
+        SW_INST[i] = NULL;
+        SW_PLAYED[i] = SW_STOPPED[i] = SW_STARTED[i] = SW_STOPPED_EV[i] = 0;
+    }
+}
+
 static FMOD_STUDIO_EVENTDESCRIPTION *get_event(const char *path, FMOD_RESULT *rc) {
     FMOD_STUDIO_EVENTDESCRIPTION *d = NULL;
     *rc = API->Studio_System_GetEvent(SYS, path, &d);
@@ -292,6 +320,41 @@ int main(int argc, char **argv) {
         CHECK(fmod_native_active_voices() == 2, "voice cap active=%d (want 2)", fmod_native_active_voices());
         API->Studio_EventInstance_Release(mi);
         CHECK(fmod_native_active_voices() == 0, "reap on release active=%d", fmod_native_active_voices());
+    }
+    /* Voice-cap stealing (pass 9a): at the cap, a gated-in clip steals
+     * the oldest finite voice instead of being skipped. Three one-clip
+     * button_click starts under cap=2: the third steals the first
+     * instance's voice (SOUND_STOPPED on the stolen clip), the newest
+     * plays, the middle instance is untouched, and the count stays at
+     * the cap. No render/Update in between, so nothing reaps by time. */
+    if (click) {
+        sw_reset();
+        for (int i2 = 0; i2 < SW_N; i2++) {
+            FMOD_STUDIO_EVENTINSTANCE *xi = NULL;
+            API->Studio_EventDescription_CreateInstance(click, &xi);
+            SW_INST[i2] = xi;
+            API->Studio_EventInstance_SetCallback(xi, steal_cb, 0xffffffffu);
+            API->Studio_EventInstance_Start(xi);
+        }
+        CHECK(fmod_native_active_voices() == 2, "steal cap active=%d (want 2)", fmod_native_active_voices());
+        CHECK(SW_PLAYED[0] == 1 && SW_STOPPED[0] == 1 && SW_STARTED[0] == 1 && SW_STOPPED_EV[0] == 0,
+              "steal oldest played=%d stopped=%d started=%d evstopped=%d (want 1/1/1/0)",
+              SW_PLAYED[0], SW_STOPPED[0], SW_STARTED[0], SW_STOPPED_EV[0]);
+        CHECK(SW_PLAYED[1] == 1 && SW_STOPPED[1] == 0 && SW_STARTED[1] == 1,
+              "steal middle played=%d stopped=%d started=%d (want 1/0/1)",
+              SW_PLAYED[1], SW_STOPPED[1], SW_STARTED[1]);
+        CHECK(SW_PLAYED[2] == 1 && SW_STOPPED[2] == 0 && SW_STARTED[2] == 1,
+              "steal newest played=%d stopped=%d started=%d (want 1/0/1)",
+              SW_PLAYED[2], SW_STOPPED[2], SW_STARTED[2]);
+        /* releasing the stolen instance must not double-fire STOPPED, and
+         * must not touch the two voices that survived (i1 + i2) */
+        API->Studio_EventInstance_Release(SW_INST[0]);
+        CHECK(SW_STOPPED[0] == 1 && fmod_native_active_voices() == 2,
+              "steal release active=%d stopped0=%d (want 2/1)", fmod_native_active_voices(), SW_STOPPED[0]);
+        API->Studio_EventInstance_Release(SW_INST[1]);
+        CHECK(fmod_native_active_voices() == 1, "steal release-mid active=%d (want 1)", fmod_native_active_voices());
+        API->Studio_EventInstance_Release(SW_INST[2]);
+        CHECK(fmod_native_active_voices() == 0, "steal reap-all active=%d (want 0)", fmod_native_active_voices());
     }
     unsetenv("NOITAFORGE_NATIVE_MAX_VOICES");
 
