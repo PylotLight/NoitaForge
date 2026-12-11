@@ -63,6 +63,29 @@ static int CB_SOUND_SUB;
 static int CB_MARKER_F, CB_BEAT_F;
 static char CB_LAST_MARKER[32];
 static int CB_LAST_MARKER_POS, CB_LAST_BEAT_POS, CB_LAST_BAR, CB_LAST_BEAT;
+
+/* Pass 17: Release defers destruction until voices end naturally
+ * (stock semantics). Pump renders to drive reap between cases. */
+static void pump_blocks(int n) {
+    float b[1024];
+    for (int i = 0; i < n; i++) {
+        API->Studio_System_Update(SYS);
+        fmod_native_render(b, 512);
+    }
+}
+static void drain_all(void) {
+    /* Render-heavy, update-rare: voice windows end by mix clock, and
+     * minimizing Update calls keeps global PRNG/DSP state close to
+     * the pre-pass-17 sequence later state-sensitive checks expect. */
+    float b[1024];
+    for (int i = 0; i < 2000 && fmod_native_active_voices() > 0; i++) {
+        for (int k = 0; k < 50; k++) fmod_native_render(b, 512);
+        API->Studio_System_Update(SYS);
+    }
+}
+static void pump_until_destroyed(void) {
+    for (int i = 0; i < 60000 && !CB_DESTROYED_F; i++) pump_blocks(1);
+}
 static FMOD_RESULT test_cb(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE *ev, void *params) {
     if (ev != CB_INST) return FM_OK;
     switch (type) {
@@ -173,6 +196,7 @@ static double render_event_rms(FMOD_STUDIO_EVENTDESCRIPTION *d, long frames, flo
         done += want;
     }
     free(buf);
+    API->Studio_EventInstance_Stop(inst, 1); /* pass 17: deferred release would linger */
     API->Studio_EventInstance_Release(inst);
     return frames ? sqrt(acc / (double)(frames * 2)) : 0;
 }
@@ -275,6 +299,7 @@ static int gated_mode(const char *bankdir, const char *dll) {
               CB_STARTFAILED_F, CB_STARTING_F, CB_STARTED_F, CB_PLAYED_F);
         CHECK(fmod_native_active_voices() == 0, "gated_fail voices=%d (want 0)", fmod_native_active_voices());
         API->Studio_EventInstance_Release(fi);
+        pump_blocks(4);
         CHECK(CB_DESTROYED_F == 1 && fmod_native_active_voices() == 0,
               "gated_fail release destroyed=%d voices=%d", CB_DESTROYED_F, fmod_native_active_voices());
     }
@@ -292,6 +317,7 @@ static int gated_mode(const char *bankdir, const char *dll) {
               CB_STARTFAILED_F, CB_STARTED_F, CB_PLAYED_F);
         CHECK(fmod_native_active_voices() == 1, "gated_ok voices=%d (want 1)", fmod_native_active_voices());
         API->Studio_EventInstance_Release(oi);
+        pump_until_destroyed();
         CHECK(CB_SOUNDSTOPPED_F == 1 && fmod_native_active_voices() == 0,
               "gated_ok release stopped=%d voices=%d (want 1/0)", CB_SOUNDSTOPPED_F, fmod_native_active_voices());
     }
@@ -315,6 +341,7 @@ static int gated_mode(const char *bankdir, const char *dll) {
         CHECK(CB_STARTFAILED_F == 1 && CB_STARTING_F == 0 && CB_STARTED_F == 0,
               "cooldown second start inside interval failed=%d starting=%d started=%d (want 1/0/0)", CB_STARTFAILED_F, CB_STARTING_F, CB_STARTED_F);
         API->Studio_EventInstance_Release(b);
+        pump_blocks(4);
         CHECK(CB_CREATED_F == 1 && CB_DESTROYED_F == 1, "cooldown failed release created=%d destroyed=%d (want 1/1)", CB_CREATED_F, CB_DESTROYED_F);
         usleep(90000);
         API->Studio_System_Update(SYS);
@@ -325,6 +352,7 @@ static int gated_mode(const char *bankdir, const char *dll) {
         CHECK(CB_STARTED_F == 1 && CB_STARTFAILED_F == 0, "cooldown start after interval started=%d failed=%d (want 1/0)", CB_STARTED_F, CB_STARTFAILED_F);
         API->Studio_EventInstance_Release(c2);
         API->Studio_EventInstance_Release(a);
+        drain_all();
     }
 
     /* Pass 10: cap fail-new (u50=1, u_b=0) - second concurrent Start
@@ -345,12 +373,14 @@ static int gated_mode(const char *bankdir, const char *dll) {
         CHECK(CB_STARTFAILED_F == 1 && CB_STARTED_F == 0, "capfail second start at cap failed=%d started=%d (want 1/0)", CB_STARTFAILED_F, CB_STARTED_F);
         API->Studio_EventInstance_Release(b);
         API->Studio_EventInstance_Release(a);
+        drain_all(); /* cap slot frees when the holder's sounds end */
         API->Studio_EventDescription_CreateInstance(d, &c2);
         cb_reset(c2);
         API->Studio_EventInstance_SetCallback(c2, test_cb, 0xffffffffu);
         API->Studio_EventInstance_Start(c2);
         CHECK(CB_STARTED_F == 1 && CB_STARTFAILED_F == 0, "capfail start after release started=%d failed=%d (want 1/0)", CB_STARTED_F, CB_STARTFAILED_F);
         API->Studio_EventInstance_Release(c2);
+        drain_all();
     }
 
     /* Pass 10: steal-oldest (u50=1, u_b=2) - the new Start stops the
@@ -373,6 +403,7 @@ static int gated_mode(const char *bankdir, const char *dll) {
         CHECK(fmod_native_active_voices() == 1, "stealold voices=%d (want 1)", fmod_native_active_voices());
         API->Studio_EventInstance_Release(b);
         API->Studio_EventInstance_Release(a);
+        drain_all();
     }
 
     /* Pass 11: sheet layer activation transitions on finalvalue.
@@ -400,6 +431,7 @@ static int gated_mode(const char *bankdir, const char *dll) {
         CHECK(CB_SOUNDSTOPPED_F == 1 && fmod_native_active_voices() == 0,
               "sheetone deactivated soundstopped=%d voices=%d (want 1/0)", CB_SOUNDSTOPPED_F, fmod_native_active_voices());
         API->Studio_EventInstance_Release(inst);
+        drain_all();
     }
 
     /* Pass 11: loop discrimination - a loop-flagged sheet layer
@@ -433,6 +465,7 @@ static int gated_mode(const char *bankdir, const char *dll) {
                 CHECK(CB_PLAYED_F >= 2 && fmod_native_active_voices() == 1,
                       "sheetloop retriggered played=%d voices=%d (want >=2/1)", CB_PLAYED_F, fmod_native_active_voices());
             API->Studio_EventInstance_Release(inst);
+            drain_all();
         }
     }
 
@@ -699,7 +732,12 @@ int main(int argc, char **argv) {
         API->Studio_EventInstance_Start(mi);
         CHECK(fmod_native_active_voices() == 2, "voice cap active=%d (want 2)", fmod_native_active_voices());
         API->Studio_EventInstance_Release(mi);
-        CHECK(fmod_native_active_voices() == 0, "reap on release active=%d", fmod_native_active_voices());
+        /* Pass 17: stock Release defers destruction until the bed
+         * voices end; Stop(IMMEDIATE) then reaps promptly. */
+        CHECK(fmod_native_active_voices() == 2, "release deferred active=%d (want 2)", fmod_native_active_voices());
+        API->Studio_EventInstance_Stop(mi, 1);
+        pump_blocks(4);
+        CHECK(fmod_native_active_voices() == 0, "reap after stop active=%d", fmod_native_active_voices());
     }
     /* Voice-cap stealing (pass 9a): at the cap, a gated-in clip steals
      * the oldest finite voice instead of being skipped. Three one-clip
@@ -732,8 +770,9 @@ int main(int argc, char **argv) {
         CHECK(SW_STOPPED[0] == 1 && fmod_native_active_voices() == 2,
               "steal release active=%d stopped0=%d (want 2/1)", fmod_native_active_voices(), SW_STOPPED[0]);
         API->Studio_EventInstance_Release(SW_INST[1]);
-        CHECK(fmod_native_active_voices() == 1, "steal release-mid active=%d (want 1)", fmod_native_active_voices());
+        CHECK(fmod_native_active_voices() == 2, "steal release-mid deferred active=%d (want 2)", fmod_native_active_voices());
         API->Studio_EventInstance_Release(SW_INST[2]);
+        drain_all();
         CHECK(fmod_native_active_voices() == 0, "steal reap-all active=%d (want 0)", fmod_native_active_voices());
     }
     unsetenv("NOITAFORGE_NATIVE_MAX_VOICES");
@@ -759,6 +798,7 @@ int main(int argc, char **argv) {
                 if (samp == cand[k]) hit = k;
             if (grc || hit < 0 || fsb != 0 || strcmp(bb, "animals.bank")) other++;
             else tally[hit]++;
+            API->Studio_EventInstance_Stop(di, 1);
             API->Studio_EventInstance_Release(di);
         }
         int distinct = (tally[0] > 0) + (tally[1] > 0) + (tally[2] > 0);
@@ -802,6 +842,7 @@ int main(int argc, char **argv) {
             CHECK(rms0 < 1e-4 && rms1 > 0.005 && rms1 > rms0 * 20,
                   "ahdsr attack rms0=%g rms1=%g", rms0, rms1);
             free(buf);
+            API->Studio_EventInstance_Stop(ai, 1);
             API->Studio_EventInstance_Release(ai);
         }
     }
@@ -829,6 +870,7 @@ int main(int argc, char **argv) {
                 free(buf);
                 if (pass) rms_hi = sqrt(acc / (4800 * 2));
                 else rms_lo = sqrt(acc / (4800 * 2));
+                API->Studio_EventInstance_Stop(bi2, 1);
                 API->Studio_EventInstance_Release(bi2);
             }
             printf("busctrl rms lowpass0=%g lowpass1=%g\n", rms_lo, rms_hi);
@@ -876,7 +918,7 @@ int main(int argc, char **argv) {
         mount = get_event("event:/music/mountain/enter", &rc);
         CHECK(rc == 0 && duckd && mount, "music_duck/mountain rc=%d", rc);
         if (duckd && mount) {
-            double base_rms = render_event_rms(mount, 96000, NULL);
+                    double base_rms = render_event_rms(mount, 96000, NULL);
             FMOD_STUDIO_EVENTINSTANCE *di = NULL;
             API->Studio_EventDescription_CreateInstance(duckd, &di);
             if (di) API->Studio_EventInstance_Start(di);
@@ -885,7 +927,7 @@ int main(int argc, char **argv) {
                    base_rms > 0 ? duck_rms / base_rms : 0);
             CHECK(base_rms > 0.005 && duck_rms > base_rms * 0.0005 && duck_rms < base_rms * 0.01,
                   "music_duck base=%g duck=%g (want ratio ~0.00316, not 0.0001)", base_rms, duck_rms);
-            if (di) API->Studio_EventInstance_Release(di);
+            if (di) { API->Studio_EventInstance_Stop(di, 1); API->Studio_EventInstance_Release(di); }
         }
     }
 
@@ -921,6 +963,7 @@ int main(int argc, char **argv) {
             CHECK(rms1 > 0.005 && rms0 < rms1 * 0.05,
                   "gbus ahdsr rms0=%g rms1=%g", rms0, rms1);
             free(buf);
+            API->Studio_EventInstance_Stop(ti, 1);
             API->Studio_EventInstance_Release(ti);
         }
     }
@@ -953,6 +996,7 @@ int main(int argc, char **argv) {
         CHECK(CB_SOUNDSTOPPED_F == 1 && CB_STOPPED_F == 1,
               "natural-end soundstopped=%d stopped=%d", CB_SOUNDSTOPPED_F, CB_STOPPED_F);
         API->Studio_EventInstance_Release(ki);
+        pump_until_destroyed();
         CHECK(CB_DESTROYED_F == 1, "destroyed=%d", CB_DESTROYED_F);
 
         /* mask filtering + stop mid-clip */
@@ -976,8 +1020,9 @@ int main(int argc, char **argv) {
         API->Studio_System_Update(SYS);
         API->Studio_EventInstance_Start(ki4);
         API->Studio_EventInstance_Release(ki4);
+        pump_until_destroyed();
         CHECK(CB_PLAYED_F == 1 && CB_SOUNDSTOPPED_F == 1 && CB_STOPPED_F == 0 && CB_DESTROYED_F == 1,
-              "release-mid-play played=%d soundstopped=%d stopped=%d destroyed=%d",
+              "release-mid-play (deferred) played=%d soundstopped=%d stopped=%d destroyed=%d",
               CB_PLAYED_F, CB_SOUNDSTOPPED_F, CB_STOPPED_F, CB_DESTROYED_F);
 
         FMOD_STUDIO_EVENTINSTANCE *ki3 = NULL;
@@ -1083,6 +1128,7 @@ int main(int argc, char **argv) {
                     usleep(3000);
                 }
                 if (t == 0) played_def = CB_PLAYED_F; else played_temple = CB_PLAYED_F;
+                API->Studio_EventInstance_Stop(ai, 1);
                 API->Studio_EventInstance_Release(ai);
             }
             printf("ambience scatter gate default=%d temple1=%d\n", played_def, played_temple);
@@ -1186,7 +1232,9 @@ int main(int argc, char **argv) {
                 printf("modb1 draw iter=%d best_rate=%.2f corr=%g\n", iter, best_rate, best_corr);
                 rates[nrates++] = best_rate;
                 if (best_corr > 0.85) corr_ok++;
+                API->Studio_EventInstance_Stop(oi, 1);
                 API->Studio_EventInstance_Release(oi);
+                pump_blocks(2); /* pass 17: deferred release needs a stop to not bleed */
             }
             double mean = 0;
             int distinct = 0;
@@ -1291,7 +1339,7 @@ int main(int argc, char **argv) {
             CHECK(hf1 < hf0 * 0.85, "teleport lp hf base=%g snap=%g", sqrt(hf0), sqrt(hf1));
             if (si3) API->Studio_EventInstance_Release(si3);
         }
-        /* reverb tail (hills) */
+            /* reverb tail (hills) */
         rc = 0;
         snapd2 = get_event("snapshot:/hills", &rc);
         CHECK(rc == 0 && snapd2, "hills rc=%d", rc);
@@ -1314,9 +1362,9 @@ int main(int argc, char **argv) {
             printf("hills reverb tail base=%g snap=%g\n", tail0, tail1);
             CHECK(tail1 > 0.0001 && tail1 > tail0 * 5 + 0.0001,
                   "reverb tail base=%g snap=%g", tail0, tail1);
-            if (si4) API->Studio_EventInstance_Release(si4);
+            if (si4) { API->Studio_EventInstance_Stop(si4, 1); API->Studio_EventInstance_Release(si4); }
         }
-        /* echo tail (drugged) */
+            /* echo tail (drugged) */
         rc = 0;
         snapd2 = get_event("snapshot:/drugged", &rc);
         CHECK(rc == 0 && snapd2, "drugged rc=%d", rc);
@@ -1339,7 +1387,7 @@ int main(int argc, char **argv) {
             printf("drugged echo tail base=%g snap=%g\n", tail0, tail1);
             CHECK(tail1 > 0.0003 && tail1 > tail0 * 5 + 0.0002,
                   "echo tail base=%g snap=%g", tail0, tail1);
-            if (si5) API->Studio_EventInstance_Release(si5);
+            if (si5) { API->Studio_EventInstance_Stop(si5, 1); API->Studio_EventInstance_Release(si5); }
         }
         free(cap1);
     }

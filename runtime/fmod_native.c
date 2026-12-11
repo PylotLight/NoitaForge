@@ -451,6 +451,8 @@ typedef struct Obj {
                                  rec->sheet_snaps */
     void *scat_st;            /* pass 11: ScatterState[] parallel to rec->scats */
     int releasing;            /* stop-with-fadeout in progress */
+    int released;             /* pass 17: Release called; destroy deferred
+                                 until voices end naturally (stock semantics) */
     long start_seq;           /* Start order stamp (steal-oldest victim) */
     int sf_fired;             /* START_FAILED fired for the current Start */
     struct Obj *sys_next; /* instance registry link */
@@ -2854,6 +2856,8 @@ static long GAIN_LAST_SEC = -1;
 static float GAIN_MIN_TOT = 1e30f, GAIN_MIN_BUSCTRL = 1e30f, GAIN_MIN_BUSF = 1e30f, GAIN_MIN_SNAPF = 1e30f;
 static int GAIN_VOICES, GAIN_LP_TINY;
 static char GAIN_MIN_SNAPBUS[64];
+static struct { EventRec *rec; float minbus; int voices; } GAIN_EV[256];
+static int GAIN_EV_N;
 
 /*
  * Mix frames of 48 kHz stereo float32 into out (zeroed first). Offline
@@ -2888,6 +2892,21 @@ int fmod_native_render(float *out, int frames) {
                     if (sf < GAIN_MIN_SNAPF) {
                         GAIN_MIN_SNAPF = sf;
                         snprintf(GAIN_MIN_SNAPBUS, sizeof GAIN_MIN_SNAPBUS, "%s", inst->rec->bus_path);
+                    }
+                }
+                if (inst->rec) {
+                    int ei = -1;
+                    for (int k = 0; k < GAIN_EV_N; k++)
+                        if (GAIN_EV[k].rec == inst->rec) { ei = k; break; }
+                    if (ei < 0 && GAIN_EV_N < 256) {
+                        ei = GAIN_EV_N++;
+                        GAIN_EV[ei].rec = inst->rec;
+                        GAIN_EV[ei].minbus = 1e30f;
+                        GAIN_EV[ei].voices = 0;
+                    }
+                    if (ei >= 0) {
+                        GAIN_EV[ei].voices++;
+                        if (inst->busctrl_gain < GAIN_EV[ei].minbus) GAIN_EV[ei].minbus = inst->busctrl_gain;
                     }
                 }
             }
@@ -2995,6 +3014,12 @@ int fmod_native_render(float *out, int frames) {
                     sec, GAIN_VOICES, (double)GAIN_MIN_TOT, (double)GAIN_MIN_BUSCTRL,
                     (double)GAIN_MIN_BUSF, (double)GAIN_MIN_SNAPF, GAIN_MIN_SNAPBUS,
                     GAIN_LP_TINY, (double)MASTER_VOLUME, nsnaps);
+            for (int k = 0; k < GAIN_EV_N; k++)
+                if (GAIN_EV[k].voices > 0)
+                    fprintf(stderr, "[gain-ev] sec=%ld %s voices=%d min_busctrl=%.6g\n",
+                            sec, GAIN_EV[k].rec->path ? GAIN_EV[k].rec->path : "?",
+                            GAIN_EV[k].voices, (double)GAIN_EV[k].minbus);
+            GAIN_EV_N = 0;
             GAIN_MIN_TOT = GAIN_MIN_BUSCTRL = GAIN_MIN_BUSF = GAIN_MIN_SNAPF = 1e30f;
             GAIN_VOICES = GAIN_LP_TINY = 0;
             GAIN_MIN_SNAPBUS[0] = 0;
@@ -3299,6 +3324,9 @@ static void inst_mod_update(Obj *inst, double dt) {
     }
 }
 
+static void instance_destroy(Obj *o); /* pass 17 deferred release reap */
+static int instance_voices_done(Obj *o);
+
 static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
     (void)s;
     long long now = now_ns();
@@ -3388,6 +3416,16 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
         memset(&tmp, 0, sizeof tmp);
         tmp.seek_up = g->seek_up, tmp.seek_down = g->seek_down;
         g->final = seek_step(g->final, g->value, &tmp, dt);
+    }
+    /* Pass 17: destroy released instances whose voice windows have
+     * all passed (separate pass: destruction frees the Obj). */
+    {
+        Obj *inst = INSTANCES;
+        while (inst) {
+            Obj *next = inst->sys_next;
+            if (inst->released && instance_voices_done(inst)) instance_destroy(inst);
+            inst = next;
+        }
     }
     voices_reap();
     return FM_OK;
@@ -3620,16 +3658,26 @@ static FMOD_RESULT desc_loadsampledata(FMOD_STUDIO_EVENTDESCRIPTION *d) { (void)
 /* ------------------------------------------------------------------ */
 
 static FMOD_BOOL ei_isvalid(FMOD_STUDIO_EVENTINSTANCE *i) { return i != NULL; }
-static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
-    Obj *o = O(i);
-    /* Stock FMOD fires SOUND_STOPPED per sounding clip on release
-     * mid-playback (oracle probe, pass 8), before DESTROYED. */
+/* Pass 17: deferred destruction for released instances. Stock FMOD
+ * Release does NOT halt audio: sounds play to their natural end and
+ * the instance is destroyed (DESTROYED) once the last voice ends.
+ * The skeleton previously killed voices and freed the instance in
+ * ei_release itself, which silenced the guest's standard
+ * start+release same-frame one-shot pattern entirely (owner listen:
+ * median start->release 0 ms on every family). Destruction now runs
+ * from the studio_update reap pass when all voice windows passed. */
+static int instance_voices_done(Obj *o) {
+    pthread_mutex_lock(&VOICE_LOCK);
+    long mf = MIX_FRAMES;
+    int done = 1;
+    for (Voice *v = (Voice *)o->voices; v; v = v->inext)
+        if (mf < v->mix0 + v->start_pos + v->len) { done = 0; break; }
+    pthread_mutex_unlock(&VOICE_LOCK);
+    return done;
+}
+
+static void instance_destroy(Obj *o) {
     voices_fire_stopped_pending(o);
-    sheet_detach_all(o);
-    free(o->sheet_on);
-    free(o->sheet_snap_st);
-    free(o->scat_st);
-    snap_unregister(o);
     /* Pass 10: a START_FAILED instance released before its first
      * Update still owes the guest its CREATED (stock sequence for a
      * failed start is CREATED, START_FAILED, DESTROYED; counts, not
@@ -3638,12 +3686,6 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
         o->created_pending = 0;
         fire(o, FM_EVENT_CALLBACK_CREATED, NULL);
     }
-    free(o->ahdsr_states);
-    free(o->snap_states);
-    free(o->clip_gains);
-    free(o->clip_pitch);
-    free(o->clip_rate);
-    free(o->modb1_out);
     voices_kill_instance(o, 1);
     voices_reap(); /* join producer threads now, not at next Update */
     fire(o, FM_EVENT_CALLBACK_DESTROYED, NULL);
@@ -3652,10 +3694,30 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
         while (*link && *link != o) link = &(*link)->sys_next;
         if (*link) *link = o->sys_next;
     }
+    free(o->ahdsr_states);
+    free(o->snap_states);
+    free(o->clip_gains);
+    free(o->clip_pitch);
+    free(o->clip_rate);
+    free(o->modb1_out);
     free(o->values);
     free(o->finals);
     free(o->events);
     free(o);
+}
+
+static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
+    Obj *o = O(i);
+    if (o->released) return FM_OK;
+    o->released = 1;
+    /* Stop new sheet/scatter/snapshot spawning; sounding voices keep
+     * playing to their natural ends (mixer state freed only at
+     * destruction, in instance_destroy). */
+    sheet_detach_all(o);
+    free(o->sheet_on); o->sheet_on = NULL;
+    free(o->sheet_snap_st); o->sheet_snap_st = NULL;
+    free(o->scat_st); o->scat_st = NULL;
+    snap_unregister(o);
     return FM_OK;
 }
 static FMOD_RESULT ei_getuserdata(FMOD_STUDIO_EVENTINSTANCE *i, void **u) { *u = O(i)->user; return FM_OK; }
