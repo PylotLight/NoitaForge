@@ -157,9 +157,10 @@ needs a rewrite. Ordered by what should ship first.
 ### 1. Save manager
 
 The honest answer to "no cloud saves" is that the app owns save state outright. The mechanics
-exist as scripts: tools/save-snapshot.sh takes whole-directory snapshots into
-~/Library/Application Support/noitaforge/snapshots, tools/mod-cli.sh flips per-save mod flags.
-What is missing is the surface:
+existed as scripts (tools/save-snapshot.sh took whole-directory snapshots into
+~/Library/Application Support/noitaforge/snapshots; tools/mod-cli.sh flipped per-save mod
+flags); both are now native (build/native/noitaforge-save and build/native/noitaforge-mod).
+What was missing is the surface:
 
 - Snapshot list in the app: name, time, size, one-click restore, delete, and a diff view
   (which files changed between two snapshots).

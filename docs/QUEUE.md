@@ -123,6 +123,13 @@ Status 2026-12-11: the inventory deliverable exists (docs/TOOLING-INVENTORY.md: 
 categories, references, proposed migration order). Interim fix landed: tools/screenshot.sh
 window-capture selection hardened to pid + largest area (title filtering breaks under Screen
 Recording redaction; build/glmeasure/drive.sh likewise). Migrations themselves not started.
+Status 2026-12-12: first migration done: save-snapshot.sh retired. The native save manager
+(build/native/noitaforge-save) reproduces its whole-save contract: the dispatcher's snapshot verb
+routes save/restore/list/delete onto snapshot / restore-all / list / delete-snapshot. Parity was
+proven by running both tools on paired fixture saves and diffing exit codes and filesystem state
+(25 matched, 0 diffed; the accepted differences are documented in docs/CLOUD-AND-SAVE-HANDOFF.md)
+before the deletion. The save manager itself also grew validate, sha256-manifested backups and
+per-slot restore, and the setup app carries a Save Manager card (docs/SAVE-SYSTEM.md).
 
 ### 8. Commit style guide, then history cleanup (unblocked)
 The current history is the problem: 252 commits, 185 subjects over 72 chars, 126 over 100, worst

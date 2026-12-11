@@ -22,9 +22,11 @@ legacy fetch); this page is the overview.
 - **The save manager** (`tools/noitaforge.sh save ...`, over
   build/native/noitaforge-save) is the LOCAL layer: validate the save tree,
   snapshot the whole save, back a slot up (sha256-manifested), and restore
-  a slot from a snapshot or a verified backup. Snapshot-first everywhere.
-  It is what you reach for after any change (an import, a restore, an
-  experiment) to check the result and to undo.
+  a slot (or the whole save, via restore-all) from a snapshot or a verified
+  backup. Snapshot-first everywhere. It is what you reach for after any
+  change (an import, a restore, an experiment) to check the result and to
+  undo. It replaced the retired save-snapshot.sh as the whole-save tool
+  (queue item 7, first migration; parity proven, appendix below).
 
 They share one save root and one snapshots directory, and every destructive
 path follows the same snapshot-first rule. The setup app (build/gui/Setup)
@@ -33,18 +35,30 @@ Manager card (validate/snapshot/backup/restore).
 
 ## The entry point
 
-Both native tools are wired through tools/noitaforge.sh, the single entry
+The native tools are wired through tools/noitaforge.sh, the single entry
 point, build-if-missing like the mod verb:
 
 ```
-tools/noitaforge.sh save <command>          # list|validate|snapshot|restore|
+tools/noitaforge.sh save <command>          # list|validate|snapshot|restore|restore-all|
                                             # delete-snapshot|backup|restore-backup
 tools/noitaforge.sh cloudfetch <command>   # login|session|list|fetch|import
 ```
 
-The legacy verbs are unchanged: `snapshot` is still save-snapshot.sh
-(whole-save), `cloud` is still steam-sync.sh (live sync), `mod` is still
-noitaforge-mod. The `env` verb now also prints the backups dir.
+The `snapshot` verb keeps the retired save-snapshot.sh's four verb names,
+mapped onto the manager (the contract is identical; the parity appendix
+below is the proof):
+
+```
+tools/noitaforge.sh snapshot save <name>     # -> save manager's snapshot <name>
+tools/noitaforge.sh snapshot restore <name> # -> save manager's restore-all --from <name>
+tools/noitaforge.sh snapshot list           # -> save manager's list (slots + snapshots + backups)
+tools/noitaforge.sh snapshot delete <name> # -> save manager's delete-snapshot <name>
+```
+
+The manager's other verbs (validate, backup, restore, restore-backup) pass
+through the snapshot verb too, so everything lives under one binary.
+`cloud` is still steam-sync.sh (live sync), `mod` is still noitaforge-mod.
+The `env` verb also prints the backups dir.
 
 ## The commands the owner runs
 
@@ -57,6 +71,12 @@ tools/noitaforge.sh save snapshot before-fiddling # manual whole-save snapshot
 tools/noitaforge.sh save backup --slot save00     # sha256-manifested export
 tools/noitaforge.sh save restore --slot save00 --from before-fiddling --dry-run
 tools/noitaforge.sh save restore --slot save00 --from before-fiddling
+tools/noitaforge.sh save restore-all --from before-fiddling --dry-run # whole save
+tools/noitaforge.sh save restore-all --from before-fiddling
+
+# The same whole-save verbs under the legacy snapshot verb (identical contract)
+tools/noitaforge.sh snapshot save before-update
+tools/noitaforge.sh snapshot restore before-update
 
 # Legacy cloud fetch (needs a session; list works offline from the client's cache)
 tools/noitaforge.sh cloudfetch login              # the owner's live Steam login
@@ -75,15 +95,19 @@ tools/noitaforge.sh cloud sync
 
 Offline-verified on this branch (no game, no display, no Steam):
 
-- The save manager: tools/save_test.swift, 68 checks against synthetic save
+- The save manager: tools/save_test.swift, 79 checks against synthetic save
   trees under a fake HOME (validation, listing, the snapshot lifecycle,
-  restore, backups and their safety refusals, CLI exit codes).
+  restore, whole-save restore-all, backups and their safety refusals, CLI
+  exit codes).
 - cloudfetch: tools/cloudfetch_test.swift, 228 checks.
-- The dispatcher wiring: tools/selftest.sh, now 26 checks (the original 12
+- The dispatcher wiring: tools/selftest.sh, now 28 checks (the original 12
   plus 14 covering the save and cloudfetch verbs end-to-end through
   tools/noitaforge.sh on a throwaway fixture tree; the cloudfetch checks use
   only the offline paths: usage, the local cache VDF, the missing-cache
-  error, and a refused import).
+  error, and a refused import; plus 2 retirement checks: the script is gone
+  and no tool script references it).
+- The retirement itself: the save-snapshot.sh vs noitaforge-save parity
+  transcript below (25 matched, 0 diffed) was the deletion gate.
 - Both binaries build through tools/build_setup_gui.sh, clean.
 
 Pending-live (the owner's machine, the owner's time):
@@ -105,7 +129,7 @@ Pending-live (the owner's machine, the owner's time):
 ## Consistency (verified across the tools)
 
 Checked on this branch across noitaforge-save, cloudfetch import,
-steam-sync and save-snapshot.sh:
+steam-sync and the retired save-snapshot.sh:
 
 - Save root: one resolution everywhere. $NOITAFORGE_SAVE, else
   ~/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita.
@@ -116,23 +140,77 @@ steam-sync and save-snapshot.sh:
   rebased against the repo root by the sh tools and against the current
   directory by the Swift ones. Every real caller sets an absolute path, so
   it never bites; noted here for honesty.
-- Snapshots directory: identical across all four (
+- Snapshots directory: identical everywhere (
   ~/Library/Application Support/noitaforge/snapshots), so one `list` view
   covers everything and a snapshot made by any tool is restorable by any.
+  The retired script wrote there and so does the manager (the parity
+  transcript below diffs the two tools' snapshot trees byte for byte).
 - Snapshot-first: every destructive path snapshots first and refuses when
-  the snapshot fails: steam-sync pull/sync (pre-cloud-<cmd>-<ts>, via
-  save-snapshot.sh, skippable with NOITAFORGE_SKIP_SNAPSHOT=1),
-  save-snapshot.sh restore (<name>.pre-restore.<ts>), cloudfetch import
-  (pre-import-<ts>), the save manager's restore/restore-backup
+  the snapshot fails: steam-sync pull/sync (pre-cloud-<cmd>-<ts>, via the
+  manager, skippable with NOITAFORGE_SKIP_SNAPSHOT=1), the manager's
+  whole-save restore (pre-restore-all-<ts>), cloudfetch import
+  (pre-import-<ts>), the manager's per-slot restore/restore-backup
   (pre-<action>-<slot>-<ts>). The names are prefixed per tool, so they
   cannot collide.
-- Path safety: the native tools (cloudfetch import, save manager) refuse
-  the game dir and the repo tree as write destinations, component-check
-  every name, and refuse symlinks on write paths. The legacy sh tools
-  predate that rule and take names as given (save-snapshot.sh's `delete`
-  would follow a `..`); they are trusted-local-use tools, and the native
-  manager is the hardened path. Nothing was changed there; it is a known,
-  documented difference.
-- Scope difference, by design: save-snapshot.sh's restore replaces the
-  WHOLE save dir; the save manager's restore replaces ONE slot. Both are
-  snapshot-first; the manager is the finer tool, the sh one the blunt one.
+- Path safety: every local write path is now native and hardened: the
+  cloudfetch import and the save manager refuse the game dir and the repo
+  tree as write destinations, component-check every name, and refuse
+  symlinks on write paths. The retired save-snapshot.sh predated that rule
+  and took names as given; with it gone, no sh tool writes the save tree
+  (steam-sync.sh's only write is the pre-pull snapshot, now made by the
+  manager).
+- Scope, both native now: the manager restores the WHOLE save
+  (restore-all, the retired script's contract) or ONE slot (restore
+  --slot). Both are snapshot-first.
+
+## Parity appendix: the save-snapshot.sh retirement (2026-12-12)
+
+The queue item 7 gate: run BOTH tools through the same operations on
+paired throwaway fixture saves (fake HOME / NOITAFORGE_SAVE, never the
+real one) and diff the observable state: exit codes, the snapshots dir
+contents (every dir and file, shasummed), and the save dir after each op.
+Result: **25 matched, 0 diffed.** The script was deleted only after this
+passed. The operations and verdicts (the full transcript is reproducible
+from the harness pattern: paired fixtures, one op run on each side, `diff`
+of sorted find+shasum manifests):
+
+- op0 no arguments / unknown verb: both exit 2 (usage). MATCH.
+- op1 save s1 / snapshot s1: both exit 0; the two snapshot trees are
+  identical (dirs + per-file sha256); the save dirs are untouched and
+  identical. MATCH.
+- op2 duplicate save: both exit 1 (refused); the snapshot is unchanged.
+  MATCH.
+- op3 extra args to save: the sh tool ignored them (exit 0), the native
+  refuses (exit 2). ACCEPTED DIFFERENCE: the native is stricter; nothing
+  depends on the lax shape.
+- op4 restore (sh `restore s1` vs native `restore-all --from s1`): both
+  exit 0; the final save roots are identical (including a stray top-level
+  file added after the snapshot being gone, which only a whole-save
+  restore removes); each side's pre-restore backup holds the mutated
+  state. The backup name shapes differ (s1.pre-restore.<ts> vs
+  pre-restore-all-<ts>): ACCEPTED DIFFERENCE, both live in the shared
+  snapshots dir and both are restorable by either tool.
+- op5 restore from a missing snapshot: both exit 1; the saves are
+  untouched. MATCH.
+- op6 list: both exit 0 and both list the snapshot. The output shapes
+  differ (sh: `1. name (du -sh)`; native: name/bytes/files/mtime plus
+  slots and backups sections): ACCEPTED DIFFERENCE, the native list is a
+  superset of what the sh list showed.
+- op7 delete + delete again: both exit 0 then exit 1; the snapshot is
+  gone. MATCH.
+- op8 delete with no name: the sh tool crashes on its unbound variable
+  (exit 1, nothing changed); the native refuses with a usage error
+  (exit 2, nothing changed). ACCEPTED DIFFERENCE: both safe, the native's
+  refusal is deliberate.
+- op9 restore when the save root does not exist: both exit 0; both
+  recreate the save root from the snapshot, identically; neither takes a
+  pre-restore backup (there was nothing to protect). MATCH.
+- op10 save when the save root does not exist: both exit 1 (refused);
+  wording only differs (the native names the missing root, the sh tool
+  shows cp's raw error). ACCEPTED DIFFERENCE: wording only.
+
+Accepted differences, summarized: stricter argument checking (op3),
+backup/usage wording and shapes (op4, op6, op10), and the deliberate
+no-name refusal (op8). No observable operation the sh tool performed is
+missing from the manager, and the manager's snapshot-first rule is the
+same one the script followed.

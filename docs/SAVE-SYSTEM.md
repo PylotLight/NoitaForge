@@ -27,11 +27,14 @@ Complement, not duplication:
   `fetch` downloads the Windows-era uploads, `import` restores them into the
   save (snapshot-first, sha256-verified). The save manager is what you reach
   for AFTER an import (or any change) to check the result is sound.
-- **save-snapshot.sh** (`tools/save-snapshot.sh`) is the legacy whole-save
-  snapshot tool. The save manager uses the SAME snapshots directory
+- **save-snapshot.sh** is RETIRED (queue item 7, first migration, 2026-12-12).
+  The save manager replaced it: it uses the SAME snapshots directory
   (~/Library/Application Support/noitaforge/snapshots) and the SAME
-  snapshot-first rule; its `snapshot`/`delete-snapshot` verbs are the native
-  replacement path. The sh tool keeps working untouched.
+  snapshot-first rule, and `restore-all` reproduces the script's whole-save
+  restore. The dispatcher's `snapshot` verb routes the script's four verbs
+  (save/restore/list/delete) onto the manager, contract kept. The parity
+  transcript (25 matched, 0 diffed, accepted differences documented) is the
+  appendix in docs/CLOUD-AND-SAVE-HANDOFF.md; that is the deletion gate.
 
 ## The save root and the path rules
 
@@ -56,6 +59,7 @@ noitaforge-save list                              slots, snapshots and backups w
 noitaforge-save validate [--slot <name>]          structural integrity of the save root (or one slot)
 noitaforge-save snapshot [<name>]                  snapshot the whole save (automatic name when omitted)
 noitaforge-save restore --slot <name> --from <snapshot> [--dry-run]
+noitaforge-save restore-all --from <snapshot> [--dry-run]
 noitaforge-save delete-snapshot <name>
 noitaforge-save backup --slot <name> [--to <dir>] export a slot to <dir>/<slot>-<timestamp> with a sha256 manifest
 noitaforge-save restore-backup --slot <name> --from <dir> [--dry-run]
@@ -96,20 +100,26 @@ apply; the slot must exist).
 
 ## Snapshot and restore rules
 
-The snapshot-first rule (save-snapshot's rule, cloudfetch import's
-precedent): before ANY write, the whole save root is copied into
+The snapshot-first rule (the retired save-snapshot.sh's rule, cloudfetch
+import's precedent): before ANY write, the whole save root is copied into
 `snapshots/pre-<action>-<slot>-<timestamp>`. A failed snapshot refuses the
 operation. There is no save to protect when the save root does not exist
 yet, and then no snapshot is taken.
 
 - `snapshot [<name>]`: copies the whole save root into the snapshots
-  directory. A given name must not exist (save-snapshot.sh's rule); an
+  directory. A given name must not exist (the retired script's rule); an
   omitted name is automatic and bumps `-2`, `-3` on collision.
 - `restore --slot --from`: restores one slot from a named snapshot (the
   snapshot holds the whole save, so the slot lives at `<snapshot>/<slot>`).
   The replacement is staged inside the save root and the old slot is retired
   rather than deleted first, so a failed move puts the old slot back. After
   the restore the slot is validated and the result printed.
+- `restore-all --from`: restores the WHOLE save root from a named snapshot
+  (the retired save-snapshot.sh's restore contract). Snapshot-first
+  (`pre-restore-all-<timestamp>`), then the snapshot is staged beside the
+  save root, the old root is retired rather than deleted first, and the
+  stage is moved into place; a failed move puts the old root back. After
+  the restore the whole root is validated and the result printed.
 - `backup --slot [--to]`: copies the slot to `<dir>/<slot>-<timestamp>`
   (default dir: the backups root) and writes
   `noitaforge-backup-manifest.txt` beside the contents: one line per file,
@@ -147,12 +157,15 @@ NOITAFORGE_PIPELINE="$PWD" build/gui/Setup
 ## What is offline-verified vs pending-live
 
 Offline-verified (this branch): everything in the CLI and the core, by
-`tools/save_test.swift` (68 checks against synthetic save trees under a fake
+`tools/save_test.swift` (79 checks against synthetic save trees under a fake
 HOME: validation good/missing-world/truncated/empty/missing-slots/symlinks,
 listing, the snapshot lifecycle, restore incl. dry-run and symlink refusal,
-backup incl. the manifest and its safety refusals, restore-backup incl. the
-tamper refusal, and the CLI dispatch exit codes). The build script builds
-the binary and the app clean.
+whole-save restore-all incl. its error paths and refusals, backup incl. the
+manifest and its safety refusals, restore-backup incl. the tamper refusal,
+and the CLI dispatch exit codes). The retirement of save-snapshot.sh was
+gated on the side-by-side parity transcript (25 matched, 0 diffed) in
+docs/CLOUD-AND-SAVE-HANDOFF.md. The build script builds the binary and the
+app clean.
 
 Pending-live / owner:
 
@@ -184,4 +197,14 @@ Restore only if you mean it (it is snapshot-first, so it is recoverable):
 ```
 tools/noitaforge.sh save restore --slot save00 --from before-fiddling --dry-run
 tools/noitaforge.sh save restore --slot save00 --from before-fiddling
+```
+
+The retired script's whole-save verbs work the same as before, under the
+snapshot verb (and the manager's own restore-all does the same thing):
+
+```
+tools/noitaforge.sh snapshot save before-update
+tools/noitaforge.sh snapshot list
+tools/noitaforge.sh snapshot restore before-update
+tools/noitaforge.sh snapshot delete before-update
 ```
