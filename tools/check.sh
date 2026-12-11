@@ -94,6 +94,15 @@ else
     echo "hosttest: FAIL, see $LOG/hosttest.log"; status=1
 fi
 
+# crashtest exercises crash-report rotation (runtime/crash.c) against a temp dir; no game involved.
+if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime \
+        runtime/crash_test.c runtime/crash.c runtime/rt.c runtime/proc.c runtime/heap.c \
+        -o build/crashtest >"$LOG/crashtest.log" 2>&1 && build/crashtest >>"$LOG/crashtest.log" 2>&1; then
+    echo "crashtest: ok $(grep -c ' ok ' "$LOG/crashtest.log") checks"
+else
+    echo "crashtest: FAIL, see $LOG/crashtest.log"; status=1
+fi
+
 # envtest needs build/noita/image.bin, which difftest writes, and build/gen_all/gl_gen.c (engine gen-gl via engine build).
 # The launcher's runtime files (engine runtime-list, engine/build.swift's LAUNCHER) minus main.c.
 HLE=$(./build/engine runtime-list | grep -v '^main.c$' | sed 's|^|runtime/|')

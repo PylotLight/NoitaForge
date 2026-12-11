@@ -13,10 +13,13 @@
 
 #include "crash.h"
 
+#include <dirent.h>
 #include <dlfcn.h>  // dladdr, Dl_info (macOS declares them here, not in a dladdr.h)
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -40,7 +43,7 @@ extern uint32_t crt_ue_filter;
 enum { REPORT_MAX = 4096, PATH_MAX_LEN = 4400 };
 static char BUF[REPORT_MAX];
 static int LEN;
-static char DIR[4096];
+static char CRASHDIR[4096];
 static char PATH[PATH_MAX_LEN];
 static char ALTSTACK[SIGSTKSZ * 2];
 
@@ -93,28 +96,28 @@ static void put_utc(int64_t epoch) {  // civil_from_days; no libc time formattin
 }
 
 static void crash_dir(void) {
-    if (DIR[0]) return;
+    if (CRASHDIR[0]) return;
     const char *e = getenv("NOITAFORGE_CRASH_DIR");
     if (e && *e) {
         int n = (int)strlen(e);
-        if (n >= (int)sizeof DIR) n = (int)sizeof DIR - 1;
-        memcpy(DIR, e, n);
-        DIR[n] = 0;
+        if (n >= (int)sizeof CRASHDIR) n = (int)sizeof CRASHDIR - 1;
+        memcpy(CRASHDIR, e, n);
+        CRASHDIR[n] = 0;
     } else {
         const char *home = getenv("HOME");
         static const char SUF[] = "/Library/Logs/noitaforge";
         int n = home ? (int)strlen(home) : 0;
-        if (n + (int)sizeof SUF < (int)sizeof DIR) {
-            memcpy(DIR, home ? home : "", n);
-            memcpy(DIR + n, SUF, sizeof SUF);
+        if (n + (int)sizeof SUF < (int)sizeof CRASHDIR) {
+            memcpy(CRASHDIR, home ? home : "", n);
+            memcpy(CRASHDIR + n, SUF, sizeof SUF);
         }
     }
-    mkdir(DIR, 0755);  // EEXIST is fine
+    mkdir(CRASHDIR, 0755);  // EEXIST is fine
 }
 
 static void report_path(int64_t epoch) {
     int n = 0;
-    for (const char *p = DIR; *p && n < (int)sizeof PATH - 32; ) PATH[n++] = *p++;
+    for (const char *p = CRASHDIR; *p && n < (int)sizeof PATH - 32; ) PATH[n++] = *p++;
     if (n && PATH[n - 1] != '/') PATH[n++] = '/';
     static const char PRE[] = "crash-";
     for (const char *p = PRE; *p; ) PATH[n++] = *p++;
@@ -131,6 +134,67 @@ static void report_path(int64_t epoch) {
     static const char SUF[] = ".txt";
     for (const char *p = SUF; *p; ) PATH[n++] = *p++;
     PATH[n] = 0;
+}
+
+// -- report rotation (init / honest-exit paths only; see crash.h) --
+
+typedef struct { char name[64]; int64_t mtime, size; } CrashEnt;
+
+static int crash_name(const char *s) {  // report_path's shape: crash-<pid>-<epoch>.txt
+    size_t n = strlen(s);
+    return n > 13 && strncmp(s, "crash-", 6) == 0 && strcmp(s + n - 4, ".txt") == 0;
+}
+
+static int crash_ent_cmp(const void *a, const void *b) {  // oldest first; name breaks ties
+    const CrashEnt *x = a, *y = b;
+    if (x->mtime != y->mtime) return x->mtime < y->mtime ? -1 : 1;
+    return strcmp(x->name, y->name);
+}
+
+void crash_rotate_dir(const char *dir, int max_files, int64_t max_bytes) {
+    if (!dir || !*dir) return;
+    if (max_files < 0) max_files = 0;
+    if (max_bytes < 0) max_bytes = 0;
+    DIR *d = opendir(dir);
+    if (!d) return;  // no directory yet: nothing to bound
+    CrashEnt *ents = NULL;
+    size_t n = 0, cap = 0;
+    int64_t total = 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (!crash_name(e->d_name)) continue;
+        char path[4400];
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(path, &st) || !S_ISREG(st.st_mode)) continue;
+        if (n == cap) {
+            CrashEnt *ne = realloc(ents, (cap = cap ? 2 * cap : 32) * sizeof *ents);
+            if (!ne) break;
+            ents = ne;
+        }
+        snprintf(ents[n].name, sizeof ents[n].name, "%s", e->d_name);
+        ents[n].mtime = (int64_t)st.st_mtime;
+        ents[n].size = (int64_t)st.st_size;
+        total += ents[n].size;
+        n++;
+    }
+    closedir(d);
+    if (n > 1) qsort(ents, n, sizeof *ents, crash_ent_cmp);
+    for (size_t i = 0; i < n && ((int64_t)i < (int64_t)n - max_files || total > max_bytes); i++) {
+        char path[4400];
+        snprintf(path, sizeof path, "%s/%s", dir, ents[i].name);
+        if (unlink(path) == 0) total -= ents[i].size;
+    }
+    free(ents);
+}
+
+static void crash_rotate_reserved(void) {  // leave room for the one report about to be written
+    int files = CRASH_KEEP_FILES;
+    int64_t bytes = CRASH_KEEP_BYTES;
+    const char *e = getenv("NOITAFORGE_CRASH_KEEP_FILES");
+    if (e && *e) { long v = strtol(e, NULL, 10); if (v >= 1 && v < 100000) files = (int)v; }
+    e = getenv("NOITAFORGE_CRASH_KEEP_BYTES");
+    if (e && *e) { long long v = strtoll(e, NULL, 10); if (v >= 0 && v < (1ll << 40)) bytes = v; }
+    crash_rotate_dir(CRASHDIR, files > 0 ? files - 1 : 0, bytes > REPORT_MAX ? bytes - REPORT_MAX : 0);
 }
 
 static void flush(void) {
@@ -269,6 +333,7 @@ static void emit(const char *what, CPU *c, uint32_t caller, int sig, int si_code
 
 static void note(const char *what, CPU *c, uint32_t caller) {  // rt_crash_hook
     crash_dir();
+    crash_rotate_reserved();  // honest-exit path: full stdio/dirent is safe here
     emit(what, c ? c : rt_thread_cpu, caller, 0, 0, 0, 0, 1);
     flush();
 }
@@ -307,6 +372,9 @@ static void crash_handler(int sig, siginfo_t *si, void *uc) {
 
 void crash_init(void) {
     crash_dir();
+    crash_rotate_reserved();  // bound reports a previous process died with (signal path never rotates)
+    if (access(CRASHDIR, W_OK))  // say so once, at startup, instead of silently losing every report
+        fprintf(stderr, "[noitaforge] crash: reports cannot be written to %s: %s\n", CRASHDIR, strerror(errno));
     stack_t ss;
     memset(&ss, 0, sizeof ss);
     ss.ss_sp = ALTSTACK;
