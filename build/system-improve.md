@@ -347,6 +347,41 @@ sanitizer wiring was added to it. Fix commits for this round: crash name
 buffer, heap free CAS, gev_wait atomic (pre-existing), envtest hardening
 (pre-existing test race plus new ungetwc and concurrent dcast checks).
 
+## Sanitizer gate + merge preview (2026-12-12, fifth round)
+
+**Guest-base override.** The TSan scratch-copy workaround from the previous
+round is gone. `runtime/rt.c` now maps the guest window through the
+`guest_mem` variable (default `MEM_HOST_BASE_DEFAULT`, unchanged), and
+`NOITAFORGE_GUEST_BASE` may override it in `rt_init` after validation
+(page-aligned, in range, garbage refused loudly with exit 2). Lifted code
+reaches guest memory only through `MEM`/`P`/`rd*`/`wr*`, so nothing
+encodes the base; grep confirms `MEM_HOST_BASE` appears only in `cpu.h`,
+`rt.c` (via the macro) and `crash.c` (runtime comparisons that follow the
+variable). Safety proof: with the variable unset, heaptest/crashtest/
+hosttest/envtest (313) all green exactly as before; invalid values
+(garbage, unaligned, out of range, trailing junk) all refuse; TSan
+heaptest and envtest reproduce against the real sources with
+`NOITAFORGE_GUEST_BASE=0x7000000000`, zero warnings.
+
+**tsangate.** `runtime/tsangate.c` (built by the engine build as
+`build/tsangate`) builds heaptest/envtest/crashtest/hosttest under ASan and
+TSan, runs them, prints the matrix, and exits nonzero on any build
+failure, test failure or sanitizer report. envtest inputs are checked up
+front and missing ones SKIP with the reason (never a false pass). Builds
+and logs go to `build/tsangate-runs/`. First full run: 8/8 pass, exit 0.
+Later check.sh wiring is one step (`build/tsangate` after the host tests);
+not wired this round, and `tools/check.sh` is untouched.
+
+**Merge preview.** `docs/MERGE-PREVIEW.md` records dry-run merges at the
+fetched heads (verified local == origin) run in a scratch mirror clone:
+main x system-improve clean (fast-forward), main x poc/metal 7 conflict
+files, system-improve x poc/metal 10 files, with per-hunk resolutions
+(system-improve sides win on the duplicated ports; `death_dump` and the
+GL survey need the noted one-token and deletion follow-ups; `sdl2.c`
+scripted input is the one genuinely manual hunk). Recommended order:
+system-improve into main first (clean), then poc/metal. Pair 3 was re-run
+at this round's final tip and the conflict list is identical.
+
 ## Verification (all offline, at final HEAD)
 
 - `./build/engine build` clean: 100,216 functions (stubbed 6), links
