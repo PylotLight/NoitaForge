@@ -415,14 +415,14 @@ enum Backends {
         let body = d.keys.sorted().map { "\($0)=\(d[$0]!)" }.joined(separator: "\n") + "\n"
         try? body.write(to: nfSettingsURL, atomically: true, encoding: .utf8)
     }
-    // Flip when the native audio backend merges into the shipped runtime; the launcher
+    // The native audio backend merged into the shipped runtime; the launcher
     // passes NOITAFORGE_AUDIO through either way.
-    static let nativeAudioInBuild = false
+    static let nativeAudioInBuild = true
 }
 
 final class BackendsModel: ObservableObject {
     @Published var gl = "gl"
-    @Published var audio = "fmod"
+    @Published var audio = "native"  // runtime default: NOITAFORGE_AUDIO unset is native
 }
 
 struct ContentView: View {
