@@ -2454,3 +2454,82 @@ save copies; owner-exact env vs measured env):
 Residual: full bench matrix rerun + catalogue recompute
 (130 pair-carrying events restaged to pass-12 levels + f80);
 pair_a/pair_b semantics; live crash; envelope/band classes.
+
+## Pass 15 (2026-12-12, poc/audio3): bench rerun, prefill fix, owner-listen analysis
+
+### Bench matrix reruns (bench5/6/7 vs FMOD bench5, AB floor bench5-vs-bench2 pass=2350)
+
+pass-13 bench4 -> bench5 (pair revert) -> bench6 (+prefill)
+-> bench7 (+snap blend): pass 288 -> 290 -> 319 -> 318;
+envelope 1528 -> 1485 -> 1401 -> 1400; band 601 -> 607 ->
+657 -> 657; tail 136 -> 180 -> 180 -> 181; silent-native
+3 throughout; nan 0. The pair revert is bench-neutral
+(bench has no guest bus volumes; live-proven in pass 14).
+
+### Played-but-silent class ROOT-CAUSED AND FIXED (1628bd9)
+
+145 rows / 51 events (lantern/destroy, liquid_droplet,
+button_select, most bullet_* creates) voiced (PLAYED fired,
+sample named) yet RMS exactly 0. Mechanism: mix-window race.
+Short clips at small timeline positions end inside the first
+512-frame render blocks after spawn; the async producer
+thread has not decoded yet, the mixer underrun-breaks, and
+the window passes forever. Deterministic offline (bench
+renders microseconds after spawn), probabilistic live under
+CPU load (dropped one-shots). Fix: synchronous first-fill
+(2048 frames) in voice_spawn_clip before the producer thread
+starts; producer continues from the advanced decoder.
+Gate: played-but-silent 145 rows/51 events -> 2 rows/2
+events (excavationsite/02 var1, smokecave/02 var1);
+subsets lantern 0 -> 0.0053-0.0097 RMS, bullet_smg 0 ->
+0.0053, liquid_droplet 0 -> 0.0019; nativetest gated 39/39.
+
+### Snapshot send blending (e1ed3b1)
+
+snap_send_gain multiplied dry bus gain by send_gain*env:
+a registered snapshot with env~0 zeroed every bus it points
+at. Sends are bus-volume overrides; correct blend is
+(1-env)+env*gain. Bench-neutral (no registration leaks
+across bench rows; bench7 ~ bench6); nativetest snapowner
+gate still passes. Debug instrumentation for the live path
+landed in 13c1596 (NOITAFORGE_NATIVE_DEBUG_SNAP: register/
+unregister + throttled send-factor/LP-cutoff lines).
+
+### Owner instrumented listen (build/nf-listen.wav/.trace)
+
+His session: menu audible, then ~9 s at ~-140 dB (every
+sample nonzero at ~2e-8 - resolves the AUHAL-nz "contradiction":
+the counter counts any nonzero float; RMS printing rounded
+to 0.0000), then audible chime at esc menu. Bisect:
+- H1 (pair revert overcorrected): REJECTED. busgain 0.0 is
+  unity gain; bench5/6/7 confirm no bench regression.
+- H2 (bus update path): guest sets ambience+reverb/ui bus
+  volumes to 0 at world load and ramps back over ~5 s
+  (trace-verified; stock-equal behaviour). Native follows
+  the ramp (WAV recovery aligns). Bus identity/update code
+  verified correct; game_sfx/music buses untouched by guest
+  yet silent in his WAV => a global factor, not bus drive.
+- H3 (missing ambience/music starts): REJECTED. event:/ambience
+  and fx/underwater+drugged start at world load (rel 7.3 s);
+  guest-side fine.
+- Replay of his trace (pre/post-prefill binaries, DSPCLOCK
+  on/off) renders the world section LOUD - the live factor
+  does not reproduce offline. Zero snapshot registrations in
+  replay (SHEETSNP conds unsatisfied at defaults; fx nested
+  snapshots have no registration path in the skeleton beyond
+  sheet layers). Remaining hypotheses: closed-loop guest
+  reaction to a wrong query return, or realtime thread race
+  on snapshot/bus state. Next diagnostic: owner re-listen
+  with NOITAFORGE_NATIVE_DEBUG_SNAP=1 added (captures
+  [snap] register/send_gain/lp_cutoff lines in the window).
+  BlackHole loopback NOT needed: his WAV itself measures the
+  -140 dB window (mix-side, not device-side).
+
+### Remaining classes (bench7, AB-filtered, session-weighted)
+
+envelope (top: generic/land param-gain insensitivity -
+675 session starts; poison/tick ~100x too quiet; jetpack/
+step/jump too loud - param-ctrl resolution on
+duplicate/orphan params is the family), band (resampler
+HF rolloff), tail (reverb scope). Distance/PAN gain still
+bench-invisible (origin) and unimplemented live.
