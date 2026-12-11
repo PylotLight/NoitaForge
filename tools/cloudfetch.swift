@@ -20,9 +20,11 @@ import Darwin
 // (service noitaforge-cloudfetch, account steamLoginSecure). `session set`
 // takes a pasted cookie as the fallback. Neither path writes a password or
 // cookie to disk or logs; session status never prints the value. `login --qr`
-// trades the password for a scan + approve in the Steam app; its tail tries
-// finalizelogin and falls back to the reference's access-token cookie chain
-// (QR sessions do not finalize; see docs/STEAM-CLOUD-FETCH.md).
+// trades the password for a scan + approve in the Steam app. The login tail
+// is shared by both paths (finishSteamLogin): finalizelogin first, and when
+// confirmation-confirmed sessions refuse to finalize (QR, and password +
+// approve-in-app) the reference's access-token cookie chain
+// (steamLoginSecure=steamid||accessToken). See docs/STEAM-CLOUD-FETCH.md.
 // NOITAFORGE_CLOUDFETCH_DEBUG=1 instruments the tail (shapes only, never
 // values).
 //

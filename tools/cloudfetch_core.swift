@@ -166,14 +166,18 @@ func sessionStatusText() -> String {
 //   6. POST .../PollAuthSessionStatus/v1 {client_id, request_id}
 //      -> response.refresh_token (the library polls once; this tool polls a
 //      bounded loop so an app-side confirmation can land)
-//   7. POST https://login.steampowered.com/jwt/finalizelogin (multipart, per
+//   7. The shared tail (finishSteamLogin): POST
+//      https://login.steampowered.com/jwt/finalizelogin (multipart, per
 //      the scsd hotfix) {nonce: refresh_token, sessionid, redir}. The
 //      sessionid is OURS to make (a random 24-hex string, per node-steam-
 //      session's getWebCookies); harvesting one from steamcommunity.com is
 //      not required and was unreliable. -> sets steamLoginSecure; the JSON
 //      carries transfer_info + steamID
 //   8. POST each transfer_info entry (params + steamID, per the scsd hotfix)
-//   9. take steamLoginSecure out of the run's cookie jar
+//   9. take steamLoginSecure out of the run's cookie jar; when the session's
+//      tokens do not finalize (the approve-in-app shape), fall back to the
+//      access-token chain: steamLoginSecure=encodeURIComponent(steamid||
+//      accessToken), the access token from the poll or GenerateAccessTokenForApp
 //
 // Password stance: the password exists only in this process's memory, between
 // the hidden prompt and the RSA step. It is never written anywhere, never
@@ -579,10 +583,10 @@ func jsEncodeURIComponent(_ s: String) -> String {
 
 // GenerateAccessTokenForApp: the access token for a refresh token (the
 // endpoint node-steam-session's refreshAccessToken uses). Needed only when a
-// poll confirms a QR session without an access token beside the refresh one.
-func generateAccessTokenForApp(deps: LoginDeps, refreshToken: String) throws -> String? {
+// poll confirms a session without an access token beside the refresh one.
+func generateAccessTokenForApp(http: LoginHTTP, refreshToken: String) throws -> String? {
     guard let sub = jwtSub(refreshToken) else { return nil }
-    let reply = try deps.http.perform("POST", "\(STEAM_API)/GenerateAccessTokenForApp/v1", [
+    let reply = try http.perform("POST", "\(STEAM_API)/GenerateAccessTokenForApp/v1", [
         "refresh_token": refreshToken,
         "steamid": sub,
         "renewal_type": "0", // ETokenRenewalType.None
@@ -592,6 +596,37 @@ func generateAccessTokenForApp(deps: LoginDeps, refreshToken: String) throws -> 
        let t = jsonString(resp["access_token"]), !t.isEmpty { return t }
     if let t = jsonString(json["access_token"]), !t.isEmpty { return t }
     return nil
+}
+
+// The login tail shared by the credentials and QR flows. Attempt 1 is the
+// finalizelogin web-cookie exchange (the scsd hotfix shape); when it yields
+// no cookie (the shape approve-in-app-confirmed sessions produce, QR
+// sessions included), attempt 2 is the reference's access-token chain
+// (node-steam-session's getWebCookies MobileApp branch): the access token IS
+// the web cookie, steamLoginSecure = encodeURIComponent(steamid||accessToken),
+// the steamid decoded from the token's JWT sub claim. The owner's live runs
+// proved attempt 1 fails for confirmation-confirmed sessions started EITHER
+// way (password + approve-in-app, and QR), so both flows run this tail.
+func finishSteamLogin(deps: LoginDeps, refreshToken: String, accessToken: String?) throws -> String {
+    do {
+        return try finalizeSteamLogin(http: deps.http, debug: deps.debug, refreshToken: refreshToken)
+    } catch {
+        deps.debug("tail: finalizelogin did not yield a cookie (\(error)); trying the access-token chain")
+    }
+    var at = accessToken
+    if at == nil || at!.isEmpty {
+        at = try generateAccessTokenForApp(http: deps.http, refreshToken: refreshToken)
+        deps.debug("tail: access token generated via GenerateAccessTokenForApp: \(at != nil ? "yes" : "no")")
+    }
+    guard let token = at, !token.isEmpty else {
+        throw RuntimeFault("the login finalized neither via finalizelogin nor via the access-token chain (no access token came back); \(LOGIN_DRIFT)")
+    }
+    guard let steamID = jwtSub(token) ?? jwtSub(refreshToken) else {
+        throw RuntimeFault("could not read the steamid from the login session's tokens; \(LOGIN_DRIFT)")
+    }
+    deps.say("Steam did not issue a web cookie through finalizelogin; the session is stored via the access-token cookie chain")
+    deps.debug("tail: cookie built from the access-token chain (steamid \(steamID), token redacted)")
+    return jsEncodeURIComponent("\(steamID)||\(token)")
 }
 
 // Debug lines must never carry secrets: collapse long token-like runs and
@@ -728,9 +763,11 @@ func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome 
         }
     }
 
-    // 8. Poll for the refresh token. The library polls once; this tool polls a
-    // bounded loop so an app-side confirmation can land.
+    // 8. Poll for the tokens. The library polls once; this tool polls a
+    // bounded loop so an app-side confirmation can land. The access token is
+    // kept beside the refresh one: the tail's fallback needs it.
     var refreshToken: String? = nil
+    var accessToken: String? = nil
     for _ in 0..<max(1, deps.pollTries) {
         if deps.cancelled() { throw LoginCancelledFault() }
         let pollReply = try deps.http.perform("POST", "\(STEAM_API)/PollAuthSessionStatus/v1", [
@@ -742,6 +779,7 @@ func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome 
            let pResp = pJSON["response"] as? [String: Any],
            let token = pResp["refresh_token"] as? String, !token.isEmpty {
             refreshToken = token
+            accessToken = nonEmpty(pResp["access_token"] as? String)
             break
         }
         if pollReply.status == 401 || pollReply.status == 403 {
@@ -753,9 +791,10 @@ func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome 
         throw RuntimeFault("timed out waiting for Steam to confirm the login; re-run login")
     }
 
-    // 9-11. Finalize: exchange the refresh token for the steamLoginSecure
-    // cookie (the shared tail, also used by the QR flow).
-    let cookie = try finalizeSteamLogin(http: deps.http, debug: deps.debug, refreshToken: refreshToken)
+    // 9-11. The shared tail: finalizelogin first, and when the session's
+    // tokens do not finalize (the approve-in-app shape), the reference's
+    // access-token cookie chain.
+    let cookie = try finishSteamLogin(deps: deps, refreshToken: refreshToken, accessToken: accessToken)
     return LoginOutcome(username: username, cookie: cookie)
 }
 
@@ -864,16 +903,19 @@ func finalizeSteamLogin(http: LoginHTTP, debug: @escaping (String) -> Void, refr
 //      (a stale challenge: re-render and keep polling with the new client
 //      id), had_remote_interaction (the app has scanned: say so),
 //      account_name, and access_token beside the refresh token.
-//   4. The tail. The reference pairs QR with the MobileApp platform and
-//      converts the session to web cookies via getWebCookies' access-token
-//      branch: steamLoginSecure = encodeURIComponent(steamid||accessToken),
-//      the access token IS the cookie. It never finalizelogs a QR session.
-//      The owner's live run confirmed the finalizelogin exchange yields no
-//      cookie for a QR token. We therefore try finalizelogin first (in case
-//      Steam ever issues web-audience QR tokens) and fall back to the
-//      documented access-token chain, which is the expected winner. Whether
-//      the store endpoints accept that cookie shape is unverifiable offline
-//      and documented as such in docs/STEAM-CLOUD-FETCH.md.
+//   4. The tail (finishSteamLogin, shared with the credentials flow). The
+//      reference pairs QR with the MobileApp platform and converts the
+//      session to web cookies via getWebCookies' access-token branch:
+//      steamLoginSecure = encodeURIComponent(steamid||accessToken), the
+//      access token IS the cookie. It never finalizelogs a QR session.
+//      The owner's live runs proved the finalizelogin exchange yields no
+//      cookie for confirmation-confirmed sessions started EITHER way (QR,
+//      and password + approve-in-app). The tail therefore tries
+//      finalizelogin first (kept in case Steam ever issues web-audience
+//      tokens) and falls back to the documented access-token chain, which
+//      is the expected winner. Whether the store endpoints accept that
+//      cookie shape is unverifiable offline and documented as such in
+//      docs/STEAM-CLOUD-FETCH.md.
 //
 // No password, no guard code: the phone's authenticator vouches. The account
 // needs the Steam Guard Mobile Authenticator active. Security note (docs):
@@ -967,33 +1009,10 @@ func runQRLoginFlow(deps: LoginDeps) throws -> LoginOutcome {
     }
     deps.debug("qr confirmed after \(pollNumber) poll(s), \(rotations) rotation(s); access_token from poll: \(accessToken != nil ? "present" : "absent")")
 
-    // The tail, in order of the pinned reference:
-    do {
-        // Attempt 1: finalizelogin (the shared credentials tail). Kept in
-        // case Steam ever issues web-audience tokens for QR sessions; the
-        // owner's live run showed it yields no cookie for them today.
-        let cookie = try finalizeSteamLogin(http: deps.http, debug: deps.debug, refreshToken: refreshToken)
-        return LoginOutcome(username: accountName ?? "", cookie: cookie)
-    } catch {
-        deps.debug("qr tail: finalizelogin did not yield a cookie (\(error)); trying the access-token chain")
-    }
-
-    // Attempt 2 (the documented QR chain): the access token IS the web
-    // cookie, steamLoginSecure = encodeURIComponent(steamid||accessToken),
-    // the steamid decoded from the token's JWT sub claim.
-    if accessToken == nil || accessToken!.isEmpty {
-        accessToken = try generateAccessTokenForApp(deps: deps, refreshToken: refreshToken)
-        deps.debug("qr tail: access token generated via GenerateAccessTokenForApp: \(accessToken != nil ? "yes" : "no")")
-    }
-    guard let at = accessToken, !at.isEmpty else {
-        throw RuntimeFault("the QR session finalized neither via finalizelogin nor via the access-token chain (no access token came back); \(LOGIN_DRIFT)")
-    }
-    guard let steamID = jwtSub(at) ?? jwtSub(refreshToken) else {
-        throw RuntimeFault("could not read the steamid from the QR session's tokens; \(LOGIN_DRIFT)")
-    }
-    let cookie = jsEncodeURIComponent("\(steamID)||\(at)")
-    deps.debug("qr tail: cookie built from the access-token chain (steamid \(steamID), token redacted)")
-    deps.say("the QR session is stored via the mobile-token cookie chain")
+    // The shared tail: finalizelogin first, then the reference's
+    // access-token cookie chain (QR sessions do not finalize; the same tail
+    // now serves the credentials flow, see finishSteamLogin).
+    let cookie = try finishSteamLogin(deps: deps, refreshToken: refreshToken, accessToken: accessToken)
     return LoginOutcome(username: accountName ?? "", cookie: cookie)
 }
 

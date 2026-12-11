@@ -711,7 +711,9 @@ func testLoginDrift() {
     let err2 = loginError(rig2)
     check("login drift (no transfer_info): the fallback message is exact",
           err2.contains("login flow drifted; use 'session set' with a pasted cookie") ? [] : ["got: \(err2)"])
-    // A completed login with no cookie in the jar.
+    // A completed login with no cookie in the jar AND no access token for
+    // the fallback chain (the refresh token is not a JWT): the drift error
+    // must still surface, naming both attempts.
     let rig3 = LoginTestRig()
     rig3.handler = { method, url, form in
         if url.contains("jwt/finalizelogin") {
@@ -720,8 +722,8 @@ func testLoginDrift() {
         return try defaultLoginHandler(rig3)(method, url, form)
     }
     let err3 = loginError(rig3)
-    check("login drift (no cookie): the fallback message is exact",
-          err3.contains("no steamLoginSecure") && err3.contains("login flow drifted; use 'session set' with a pasted cookie") ? [] : ["got: \(err3)"])
+    check("login drift (no cookie, no fallback): the fallback message is exact",
+          err3.contains("finalized neither via finalizelogin nor via the access-token chain") && err3.contains("login flow drifted; use 'session set' with a pasted cookie") ? [] : ["got: \(err3)"])
 }
 
 func testLoginPollTimeout() {
@@ -1543,6 +1545,99 @@ func testPasswordTailEndToEnd() {
               ? [] : ["debug: \(rig.debugLines)"])
 }
 
+// MARK: - password + approve-in-app tail tests (the owner's live failure)
+//
+// The owner's password login with his DeviceConfirmation (approve-in-app)
+// guard failed live with "the login completed but no steamLoginSecure cookie
+// came back": confirmation-confirmed sessions do not finalize, however they
+// were started. The credentials flow now runs the same tail as QR:
+// finalizelogin first, then the access-token cookie chain.
+
+func testPasswordConfirmationTail() {
+    let steamID = "76561198000000000"
+
+    // --- the owner's exact scenario: password + DeviceConfirmation guard,
+    // poll brings a mobile-audience token, finalizelogin answers 200 with
+    // transfer_info but no cookie lands: the access-token chain must win. ---
+    let accessToken = syntheticJWT(sub: steamID)
+    let rig = LoginTestRig()
+    rig.jar = [:]
+    rig.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"response":{"client_id":"cid-1","steamid":"\#(steamID)","request_id":"rid-1","allowed_confirmations":[{"confirmation_type":4}]}}"#)
+        }
+        if url.contains("PollAuthSessionStatus") {
+            return LoginReply(status: 200, body: #"{"response":{"refresh_token":"refresh-pw-1","access_token":"\#(accessToken)","account_name":"pw-user"}}"#)
+        }
+        if url.contains("jwt/finalizelogin") {
+            // The owner's live shape: structurally fine, no cookie in the jar.
+            return LoginReply(status: 200, body: #"{"steamID":"\#(steamID)","transfer_info":[{"url":"https://steamcommunity.com/transfer","params":{"openid":"op-1"}}]}"#)
+        }
+        if url.contains("/transfer") { return LoginReply(status: 200, body: "{}") }
+        if url.contains("steamcommunity.com") { return LoginReply(status: 200, body: "<html>seed</html>") }
+        return try defaultLoginHandler(rig)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig)
+        let want = jsEncodeURIComponent("\(steamID)||\(accessToken)")
+        check("password+confirmation tail: finalizelogin yielded no cookie, so the access-token chain wins",
+              outcome.cookie == want ? [] : ["got \(outcome.cookie.prefix(30))... want \(want.prefix(30))..."])
+    } catch {
+        check("password+confirmation tail: finalizelogin yielded no cookie, so the access-token chain wins", ["unexpected error: \(error)"])
+    }
+    check("password+confirmation tail: the guard was the approval, no code was prompted",
+          rig.guardCodesPrompted == 0 && rig.callIndex("UpdateAuthSessionWithSteamGuardCode") == nil ? [] : ["prompted \(rig.guardCodesPrompted) times"])
+    check("password+confirmation tail: the fallback is announced to the owner",
+          rig.said.joined(separator: " ").contains("access-token cookie chain") ? [] : ["said: \(rig.said)"])
+    check("password+confirmation tail: no token value reaches the debug lines",
+          !rig.debugLines.joined(separator: " ").contains(accessToken) && !rig.debugLines.joined(separator: " ").contains("refresh-pw-1")
+              ? [] : ["a token leaked into the debug lines"])
+
+    // --- variant: the poll omits the access token; the generator supplies
+    // one (the refresh token must be a JWT for its sub claim). ---
+    let refresh2 = syntheticJWT(sub: steamID)
+    let at2 = syntheticJWT(sub: steamID)
+    let rig2 = LoginTestRig()
+    rig2.jar = [:]
+    rig2.handler = { method, url, form in
+        if url.contains("BeginAuthSessionViaCredentials") {
+            return LoginReply(status: 200, body: #"{"success":true,"response":{"client_id":"cid-1","steamid":"\#(steamID)","request_id":"rid-1","allowed_confirmations":[{"confirmation_type":4}]}}"#)
+        }
+        if url.contains("PollAuthSessionStatus") {
+            return LoginReply(status: 200, body: #"{"response":{"refresh_token":"\#(refresh2)"}}"#)
+        }
+        if url.contains("GenerateAccessTokenForApp") {
+            return LoginReply(status: 200, body: #"{"response":{"access_token":"\#(at2)"}}"#)
+        }
+        if url.contains("jwt/finalizelogin") {
+            return LoginReply(status: 200, body: #"{"steamID":"\#(steamID)","transfer_info":[]}"#)
+        }
+        if url.contains("steamcommunity.com") { return LoginReply(status: 200, body: "<html>seed</html>") }
+        return try defaultLoginHandler(rig2)(method, url, form)
+    }
+    do {
+        let outcome = try loginOutcome(rig2)
+        let want = jsEncodeURIComponent("\(steamID)||\(at2)")
+        check("password+confirmation tail: a missing poll access token is fetched via GenerateAccessTokenForApp",
+              outcome.cookie == want ? [] : ["got \(outcome.cookie.prefix(30))..."])
+    } catch {
+        check("password+confirmation tail: a missing poll access token is fetched via GenerateAccessTokenForApp", ["unexpected error: \(error)"])
+    }
+
+    // --- the normal case is untouched: when finalizelogin DOES yield the
+    // cookie, the fallback never runs (the default handler sets it). ---
+    let rig3 = LoginTestRig()
+    do {
+        let outcome = try loginOutcome(rig3)
+        check("password tail: a finalizing session still takes the finalizelogin cookie",
+              outcome.cookie == TEST_COOKIE ? [] : ["got \(outcome.cookie)"])
+    } catch {
+        check("password tail: a finalizing session still takes the finalizelogin cookie", ["unexpected error: \(error)"])
+    }
+    check("password tail: the fallback was not announced for a finalizing session",
+          !rig3.said.joined(separator: " ").contains("access-token cookie chain") ? [] : ["said: \(rig3.said)"])
+}
+
 // MARK: - QR rendering tests (offline: Core Image renders locally)
 
 func testQRRenders() {
@@ -1767,6 +1862,7 @@ func runCloudFetchTestHarness(_ argv: [String]) {
     testJWTSubAndCookieEncoding()
     testQRRotationUX()
     testPasswordTailEndToEnd()
+    testPasswordConfirmationTail()
     testFixtures(repo)
 
     print("")
