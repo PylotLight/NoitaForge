@@ -299,7 +299,7 @@ func engineBuild(_ args: [String]) {
     let luaCFlags = ["-I", luaSrc + "/src", "-fexceptions"]
     var srcs = chunkSrcs
     srcs += [genDir + "/table.c", genDir + "/sdl2_gen.c", genDir + "/gl_gen.c"]
-    srcs += (["rt.c"] + (noHarness ? [] : ["harness.c", "bench.c"])).map { root + "/runtime/" + $0 }
+    srcs += (["rt.c"] + (noHarness ? [] : ["harness.c", "bench.c", "bench_store.c", "benchrun.c"])).map { root + "/runtime/" + $0 }
     srcs += LAUNCHER.map { root + "/runtime/" + $0 }
     srcs += SDL_FILES.map { root + "/runtime/" + $0 }
     srcs += LUA_FILES.map { root + "/runtime/" + $0 }
@@ -400,7 +400,7 @@ func engineBuild(_ args: [String]) {
     bprog(90, "luajit", "building")
     let luaLib = buildLuajit()
     let launcherNames = LAUNCHER + SDL_FILES + LUA_FILES + ["sdl2_gen.c", "gl_gen.c"]
-    let onlyStems = Set(["harness", "bench"] + launcherNames.map { stemOf($0) })
+    let onlyStems = Set(["harness", "bench", "benchrun", "bench_store"] + launcherNames.map { stemOf($0) })
     let common = srcs.filter { !onlyStems.contains(stemOf($0)) }.map { objOf($0, flagsKey: flagsKeyFor($0)) }
     var link = ["clang"] + Array(pgoFlags.prefix(1))
     if lto != "off" {
@@ -410,6 +410,7 @@ func engineBuild(_ args: [String]) {
     if order { link += ["-Wl,-order_file,\(pOrder)"] }
     let exe = root + "/build/harness_all"
     let bench = root + "/build/bench"
+    let benchrun = root + "/build/benchrun"
     let launcher = root + "/build/noitaforge"
     let objByStem = Dictionary(srcs.map { (stemOf($0), objOf($0, flagsKey: flagsKeyFor($0))) }, uniquingKeysWith: { $1 })
     if !noHarness {
@@ -419,13 +420,16 @@ func engineBuild(_ args: [String]) {
         bprog(95, "link", "bench")
         let r2 = runProc(link + common + [objByStem["bench"]!, "-o", bench])
         guard r2.code == 0 else { fail("link bench failed:\n" + String(r2.err.suffix(2000))) }
+        bprog(96, "link", "benchrun")
+        let r4 = runProc(link + common + [objByStem["benchrun"]!, objByStem["bench_store"]!, "-o", benchrun])
+        guard r4.code == 0 else { fail("link benchrun failed:\n" + String(r4.err.suffix(2000))) }
     }
     bprog(98, "link", "noitaforge")
     let launcherObjs = launcherNames.map { objByStem[stemOf($0)]! }
     let r3 = runProc(link + common + launcherObjs + [luaLib] + sdlConfig("--libs")
         + ["-framework", "OpenGL", "-framework", "CoreVideo", "-o", launcher])
     guard r3.code == 0 else { fail("link noitaforge failed:\n" + String(r3.err.suffix(2000))) }
-    for target in [launcher, exe, bench] where FileManager.default.fileExists(atPath: target) {
+    for target in [launcher, exe, bench, benchrun] where FileManager.default.fileExists(atPath: target) {
         let sg = runProc(["codesign", "-s", "-", "-f", target])
         guard sg.code == 0 else { fail("codesign \(target) failed:\n" + String(sg.err.suffix(500))) }
     }
