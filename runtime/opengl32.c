@@ -8,7 +8,32 @@
 
 int gl_backend_metal;
 __attribute__((weak)) int gl_metal_current(void);
+
+// GLECTX (NOITAFORGE_GLECTX): cache the per-call GL_CTX query (CGLGetCurrentContext in GL mode,
+// the weak gl_metal_current call in Metal mode). SDL_GL_CreateContext / SDL_GL_DeleteContext
+// (sdl2.c, in both generators' HAND sets) publish the lifecycle answer with gl_ctx_set; until
+// one does, the cache is UNKNOWN and gl_backend_current asks as before, so a context made
+// outside these hostcalls (the host tests) keeps the live answer. The cached flag is a
+// process-wide "a context lives", not per-thread current-ness: sound for the game's single
+// render thread, which is what the opt-in flag exists to acknowledge.
+static int gl_ctx_cache = -1;  // -1 unknown; 0/1 the cached GL_CTX answer (atomic, as rt.c's)
+
+void gl_ctx_set(int on) { __atomic_store_n(&gl_ctx_cache, on, __ATOMIC_RELEASE); }
+
+static int gl_ctx_cache_on(void) {  // NOITAFORGE_GLECTX, read once
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NOITAFORGE_GLECTX");
+        on = e != NULL;
+    }
+    return on;
+}
+
 int gl_backend_current(void) {
+    if (gl_ctx_cache_on()) {
+        int v = __atomic_load_n(&gl_ctx_cache, __ATOMIC_ACQUIRE);
+        if (v >= 0) return v;
+    }
     if (gl_backend_metal) {
         if (!gl_metal_current) {
             static int p;

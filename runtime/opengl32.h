@@ -12,6 +12,7 @@
 // once at startup and gl_backend_current() is what every generated thunk gates on.
 extern int gl_backend_metal;
 int gl_backend_current(void);
+void gl_ctx_set(int on);  // GLECTX: publish the GL_CTX lifecycle answer (sdl2.c create/delete)
 #define GL_CTX gl_backend_current()
 
 void *gl_buf_ptr(GLenum binding, uint32_t p);

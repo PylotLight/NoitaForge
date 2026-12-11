@@ -198,7 +198,15 @@ int main(void) {
         } else {
             printf("(one display: drag-to-another-display check skipped)\n");
         }
-        if (ctx) SDL_GL_DeleteContext(ctx);
+        if (ctx) {
+            // The hand-written SDL_GL_DeleteContext hostcall (both generators' HAND sets; it
+            // fences the GLECTX context cache), not the raw SDL call: guest handle in, host
+            // context out. Off-mode the cache write is inert (stub link), on-mode it clears
+            // the published flag; the delete itself happens either way.
+            uint32_t gc = sdl_handle(ctx);
+            SDL("SDL_GL_DeleteContext", gc);
+            CHECK("DeleteContext: pops ret only", popped, 4);
+        }
         if (w) SDL_DestroyWindow(w);
 
         int n = (int)SDL("SDL_GetNumDisplayModes", 0), too_big = 0, desktop_listed = 0;
