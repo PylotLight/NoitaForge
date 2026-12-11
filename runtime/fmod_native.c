@@ -2929,7 +2929,10 @@ static long GAIN_LAST_SEC = -1;
 static float GAIN_MIN_TOT = 1e30f, GAIN_MIN_BUSCTRL = 1e30f, GAIN_MIN_BUSF = 1e30f, GAIN_MIN_SNAPF = 1e30f;
 static int GAIN_VOICES, GAIN_LP_TINY;
 static char GAIN_MIN_SNAPBUS[64];
-static struct { EventRec *rec; float minbus; int voices; } GAIN_EV[256];
+static struct { EventRec *rec; float minbus; int voices; double sumabs; } GAIN_EV[256];
+static double LVL_ACC;
+static float LVL_PEAK;
+static long LVL_LAST_SEC = -1;
 static int GAIN_EV_N;
 
 /*
@@ -2953,6 +2956,7 @@ int fmod_native_render(float *out, int frames) {
             gain *= inst->clip_gains[v->clip_idx];
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->rec->clips[v->clip_idx].clip_gain_lin;
+        int gain_ei = -1;
         if (GAIN_DEBUG_ON != 0) {
             if (GAIN_DEBUG_ON < 0) GAIN_DEBUG_ON = getenv("NOITAFORGE_NATIVE_DEBUG_GAIN") ? 1 : 0;
             if (GAIN_DEBUG_ON) {
@@ -2976,9 +2980,11 @@ int fmod_native_render(float *out, int frames) {
                         GAIN_EV[ei].rec = inst->rec;
                         GAIN_EV[ei].minbus = 1e30f;
                         GAIN_EV[ei].voices = 0;
+                        GAIN_EV[ei].sumabs = 0;
                     }
                     if (ei >= 0) {
                         GAIN_EV[ei].voices++;
+                        gain_ei = ei;
                         if (inst->busctrl_gain < GAIN_EV[ei].minbus) GAIN_EV[ei].minbus = inst->busctrl_gain;
                     }
                 }
@@ -3044,6 +3050,7 @@ int fmod_native_render(float *out, int frames) {
             }
             if (v->channels == 1) {
                 float x0 = smp0 * gain;
+                if (GAIN_DEBUG_ON == 1 && gain_ei >= 0) GAIN_EV[gain_ei].sumabs += fabsf(x0);
                 if (lp_alpha > 0) {
                     if (!v->lp_init) { v->lp[0] = v->lp[1] = x0; v->lp_init = 1; }
                     v->lp[0] += lp_alpha * (x0 - v->lp[0]);
@@ -3057,6 +3064,7 @@ int fmod_native_render(float *out, int frames) {
                 }
             } else {
                 float x0 = smp0 * gain, x1 = smp1 * gain;
+                if (GAIN_DEBUG_ON == 1 && gain_ei >= 0) GAIN_EV[gain_ei].sumabs += fabsf(x0) + fabsf(x1);
                 if (lp_alpha > 0) {
                     if (!v->lp_init) { v->lp[0] = x0; v->lp[1] = x1; v->lp_init = 1; }
                     v->lp[0] += lp_alpha * (x0 - v->lp[0]);
@@ -3089,9 +3097,10 @@ int fmod_native_render(float *out, int frames) {
                     GAIN_LP_TINY, (double)MASTER_VOLUME, nsnaps);
             for (int k = 0; k < GAIN_EV_N; k++)
                 if (GAIN_EV[k].voices > 0)
-                    fprintf(stderr, "[gain-ev] sec=%ld %s voices=%d min_busctrl=%.6g\n",
+                    fprintf(stderr, "[gain-ev] sec=%ld %s voices=%d min_busctrl=%.6g lvl=%.6g\n",
                             sec, GAIN_EV[k].rec->path ? GAIN_EV[k].rec->path : "?",
-                            GAIN_EV[k].voices, (double)GAIN_EV[k].minbus);
+                            GAIN_EV[k].voices, (double)GAIN_EV[k].minbus,
+                            GAIN_EV[k].voices ? GAIN_EV[k].sumabs / ((double)GAIN_EV[k].voices * 512.0) : 0.0);
             GAIN_EV_N = 0;
             GAIN_MIN_TOT = GAIN_MIN_BUSCTRL = GAIN_MIN_BUSF = GAIN_MIN_SNAPF = 1e30f;
             GAIN_VOICES = GAIN_LP_TINY = 0;
@@ -3102,8 +3111,24 @@ int fmod_native_render(float *out, int frames) {
     /* Pass 13 defense in depth: never let a non-finite sample reach
      * the device/dump (a NaN mix is total silence in FMOD terms and
      * poisons downstream state). */
-    for (long i = 0; i < (long)frames * 2; i++)
+    for (long i = 0; i < (long)frames * 2; i++) {
         if (!isfinite(out[i])) out[i] = 0.0f;
+        if (GAIN_DEBUG_ON == 1) {
+            LVL_ACC += (double)out[i] * out[i];
+            float a = fabsf(out[i]);
+            if (a > LVL_PEAK) LVL_PEAK = a;
+        }
+    }
+    if (GAIN_DEBUG_ON == 1) {
+        long sec = (MIX_FRAMES + frames) / 48000;
+        if (sec != LVL_LAST_SEC) {
+            LVL_LAST_SEC = sec;
+            fprintf(stderr, "[level] sec=%ld rms=%.6g peak=%.6g\n", sec,
+                    sqrt(LVL_ACC / (48000.0 * 2.0)), (double)LVL_PEAK);
+            LVL_ACC = 0;
+            LVL_PEAK = 0;
+        }
+    }
     MIX_FRAMES += frames;
     pthread_mutex_unlock(&VOICE_LOCK);
     wav_dump(out, frames);
@@ -3122,7 +3147,7 @@ static void wav_dump(const float *out, int frames) {
     if (!path || !*path) return;
     pthread_mutex_lock(&WAV_LOCK);
     if (!WAVF) {
-        WAVF = fopen(path, "wb");
+        WAVF = fopen(path, WAV_FRAMES ? "r+b" : "wb"); /* pass 18: reopen appends after fd death */
         if (!WAVF) { pthread_mutex_unlock(&WAV_LOCK); return; }
         unsigned char hdr[44] = {0};
         memcpy(hdr, "RIFF", 4);
@@ -3141,7 +3166,18 @@ static void wav_dump(const float *out, int frames) {
         fwrite(hdr, 1, 44, WAVF);
     }
     fseek(WAVF, 0, SEEK_END);
-    fwrite(out, sizeof(float), (size_t)frames * 2, WAVF);
+    if (fwrite(out, sizeof(float), (size_t)frames * 2, WAVF) != (size_t)frames * 2 ||
+        fflush(WAVF) != 0 || ferror(WAVF)) {
+        /* Pass 18: the fd can die under us in a live session (guest
+         * file-API translations closing host descriptors killed both
+         * writers in the pass-17 listen). Drop and reopen next block
+         * instead of losing the rest of the recording silently. */
+        fclose(WAVF);
+        WAVF = NULL;
+        fprintf(stderr, "[noitaforge-native] wav dump write failed, will reopen\n");
+        pthread_mutex_unlock(&WAV_LOCK);
+        return;
+    }
     WAV_FRAMES += (uint64_t)frames;
     uint32_t bytes = (uint32_t)(WAV_FRAMES * 2 * 4);
     uint32_t riff = bytes + 36;
