@@ -1412,7 +1412,7 @@ static float ahdsr_contrib(AhdsrDef *d, float v) {
     }
     return v * d->scale;
 }
-static float ctrl_contrib_db(CtrlDef *d, float v) {
+static float ctrl_contrib_db(CtrlDef *d, float v, int drop80) {
     float db = d->map ? map_inv(d->map, v) : v;
     float db0 = d->map ? map_inv(d->map, 0.0f) : 0.0f;
     /* Pass 13 (bench-found): in the dispatcher's mode-1 branch,
@@ -1420,8 +1420,16 @@ static float ctrl_contrib_db(CtrlDef *d, float v) {
      * DROPPED (constant 0x100eec9c, pass 7 pin), not applied as a
      * mute. The bat/damage bus curve ends exactly at map_inv(-42)
      * = -80 dB at param max: FMOD plays it at unity gain, native
-     * previously silenced it (219 bench rows). */
-    if (db - db0 <= -80.0f) return 0.0f;
+     * previously silenced it (219 bench rows).
+     * Pass 19: the drop applies to the event-global MBUS-owned bus
+     * controllers only (the drop80=1 call site). Instrument clip ctrls
+     * and per-clip GBUS chain ctrls keep the full
+     * -80 dB: stock ambience at defaults is silent because its
+     * clip curves start at -42 (map_inv -80 stands), while native
+     * dropping them played every layer at unity (world-start
+     * summing past clipping, bench ambience var0 0.119 vs FMOD
+     * 1.2e-05). */
+    if (drop80 && db - db0 <= -80.0f) return 0.0f;
     return db - db0;
 }
 
@@ -3056,7 +3064,7 @@ int fmod_native_render(float *out, int frames) {
                 if (cds[ci2].param_idx >= 0) continue;
                 float cvv = curv_eval_t(cds[ci2].curv, tpos);
                 if (cds[ci2].key == 0) {
-                    gain *= db2lin(ctrl_contrib_db(&cds[ci2], cvv));
+                    gain *= db2lin(ctrl_contrib_db(&cds[ci2], cvv, 0));
                 } else if (cds[ci2].key == 4) {
                     pitch_tl *= cvv;
                 } else if (cds[ci2].key == 1) {
@@ -3411,7 +3419,7 @@ static void inst_mod_update(Obj *inst, double dt) {
         } else {
             v = curv_eval_t(bcds[i].curv, (long)inst->pos);
         }
-        float contrib = ctrl_contrib_db(&bcds[i], v);
+        float contrib = ctrl_contrib_db(&bcds[i], v, 1);
         if (getenv("NOITAFORGE_NATIVE_DEBUG_CTRL") && inst->rec && inst->rec->path &&
             strstr(inst->rec->path, "ambience")) {
             static int dbg_seen;
@@ -3434,7 +3442,7 @@ static void inst_mod_update(Obj *inst, double dt) {
                 if (cds[k].key != 0 || cds[k].param_idx < 0) continue;
                 float fv = 0;
                 param_get(inst, cds[k].param_idx, NULL, &fv);
-                cg *= db2lin(ctrl_contrib_db(&cds[k], curv_eval_f(cds[k].curv, fv)));
+                cg *= db2lin(ctrl_contrib_db(&cds[k], curv_eval_f(cds[k].curv, fv), 0));
             }
             {
                 ClipCtrlDef *bcds2 = (ClipCtrlDef *)cl->busctrls;
@@ -3442,7 +3450,7 @@ static void inst_mod_update(Obj *inst, double dt) {
                     if (bcds2[k].param_idx < 0) continue;
                     float fv = 0;
                     param_get(inst, bcds2[k].param_idx, NULL, &fv);
-                    cg *= db2lin(ctrl_contrib_db(&bcds2[k], curv_eval_f(bcds2[k].curv, fv)));
+                    cg *= db2lin(ctrl_contrib_db(&bcds2[k], curv_eval_f(bcds2[k].curv, fv), 0));
                 }
             }
             inst->clip_gains[ci] = cg;
