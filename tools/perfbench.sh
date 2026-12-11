@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# 1800-frame benchmark scene (SCENE=flood default), writes the fps summary to <game dir>/perfbench.txt.
+# 1800-frame benchmark scene (SCENE=jungle default), writes the fps summary to <game dir>/perfbench.txt.
+# Jungle is CPU-bound (frame time moves with the work), which makes it the resolving scene for A/B
+# benches; flood pins at display pace and only shows vsync-breaking changes. Menu-idle stays the
+# sanity scene. Jungle's per-session noise is wide (~15% cpu), so A/B cells need repeat sessions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . tools/noitaforge_env.sh
@@ -49,7 +52,7 @@ run)
     # -gamemode 0 keeps the saved world (the flood, holes from earlier runs) and the player's position, so every
     # run would start where the last one ended and get slower; drop the run in progress for a fresh world
     rm -rf "$SAVE/save00/world" "$SAVE/save00/player.xml" "$SAVE/save00/world_state.xml"
-    echo "${SCENE:-flood}" >"$GAME/mods/perfbench/scene.txt"
+    echo "${SCENE:-jungle}" >"$GAME/mods/perfbench/scene.txt"
     log=build/perfbench_$2.log
     CFG="$SAVE/save_shared/config.xml"
     
