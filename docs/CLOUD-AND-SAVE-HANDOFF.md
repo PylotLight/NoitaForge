@@ -100,6 +100,11 @@ Offline-verified on this branch (no game, no display, no Steam):
   restore, whole-save restore-all, backups and their safety refusals, CLI
   exit codes).
 - cloudfetch: tools/cloudfetch_test.swift, 228 checks.
+- The bench store parser: tools/bench_test.swift, 37 checks against
+  synthetic record fixtures (parsing incl. the corrupt-record rules,
+  listing order, the baseline file, the diff semantics incl. the strict
+  threshold bar and the n/a cases, the store-dir resolution), plus a
+  cross-check against the C benchrun on the same fixtures (below).
 - The dispatcher wiring: tools/selftest.sh, now 28 checks (the original 12
   plus 14 covering the save and cloudfetch verbs end-to-end through
   tools/noitaforge.sh on a throwaway fixture tree; the cloudfetch checks use
@@ -125,6 +130,45 @@ Pending-live (the owner's machine, the owner's time):
   validate` is read-only and safe; `snapshot`, `backup` and the restores
   touch the real save, so the first run is the owner's call. Nothing on
   this branch ran against the real save during development.
+
+## The Bench view card (cross-branch, read-only)
+
+The setup app also carries a Bench Runs card (after the Save Manager card).
+It reads the bench store that benchrun writes (runtime/bench_store.c,
+poc/system-improve branch; docs/BENCH-RUNNER.md): one text record per
+perfbench run in ~/Library/Application Support/noitaforge/bench-runs/
+($NOITAFORGE_BENCH_DIR overrides). The card lists the stored runs (scene,
+UTC date, version, machine id, status), marks the baseline run, lets you
+pick any two and shows the documented diff: per-metric percent delta,
+direction-aware (fps up is good, every millisecond metric wants to go
+down), verdicts at the 2.0% default threshold, with the CLI's honest
+warnings when the runs cross scenes or machines. Empty states cover the
+no-store-dir, no-runs and unreadable-store cases, each with the
+record-a-run hint.
+
+The card parses the store directly in Swift (tools/bench_core.swift), so
+it works today on any checkout that has a store; the benchrun binary only
+exists once poc/system-improve is merged. The parser mirrors bench_run_read
+and bench_diff and was cross-checked against the C tool on synthetic
+fixtures: list order and fields, both diff directions, the mismatch
+warnings, the corrupt-file skip and the baseline file all matched (the C
+reader and its own unit tests were built from the system-improve sources
+into a temp dir for the comparison; that worktree was not modified).
+Drift risk, noted in the file header: bench_store.c is the format's
+authority; a future header version bump reads as corrupt in both readers.
+
+Cross-branch dependencies, stated plainly:
+
+- Recording runs (benchrun record) and the CLI live on poc/system-improve;
+  this branch reads what they write. Until the merge, the store is likely
+  empty and the card shows its empty states.
+- The post-merge wiring is small and noted for whoever lands it: a
+  noitaforge.sh bench verb execs build/benchrun with the build-if-missing
+  pattern (the mod verb's shape). The card needs no change; the store
+  format is stable by design.
+- The card is compile-verified only; the visual check is the owner's, same
+  standard as the Save Manager card (dev builds only, never repackage or
+  install).
 
 ## Consistency (verified across the tools)
 

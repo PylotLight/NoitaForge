@@ -37,7 +37,10 @@ docs/SAVE-SYSTEM.md. Both native CLIs (noitaforge-save, noitaforge-cloudfetch)
 are reachable through the noitaforge.sh entry point (the save/cloudfetch
 verbs, build-if-missing like mod), and the snapshot verb routes the retired
 save-snapshot.sh's four verbs onto the manager; the cloud-and-save handoff is
-docs/CLOUD-AND-SAVE-HANDOFF.md.
+docs/CLOUD-AND-SAVE-HANDOFF.md. The setup app's Bench view card shares
+tools/bench_core.swift (a read-only parser of the bench store that benchrun
+writes on poc/system-improve; cross-checked against the C reader, offline
+harness tools/bench_test.swift); the CLI wiring lands with that merge.
 | build_innoextract.sh (33) | Compile vendored innoextract into build/native/innoextract (static boost) | package_app.sh, wizard.swift | Low: one-shot build |
 | check.sh (210) | Full verification gate against a licensed install (tools/check.sh [seed]) | noitaforge.sh (test verb), docs (TESTING, APP-MAP, DEVELOPMENT, PLAN*, QUEUE), runtime/README | High: largest gate, most-referenced harness; migrate last of the harnesses |
 | selftest.sh (291) | Game-independent half of the suite: save-side round-trips plus the save/cloudfetch entry-point verbs plus the save-snapshot.sh retirement checks, all offline, on a throwaway fixture tree | check.sh, .github/workflows/lint.yml, docs (APP-MAP, DEVELOPMENT) | Medium: it is the parity oracle for the mod/snapshot migrations; 28 checks |
