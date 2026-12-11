@@ -803,6 +803,94 @@ final class SaveManagerModel: ObservableObject {
     }
 }
 
+func benchVerdictColor(_ verdict: String) -> Color {
+    verdict == "REGRESSION" ? .red : (verdict == "improvement" ? .green : .secondary)
+}
+
+// Bench view card state: the read-only bench store layer (tools/bench_core.swift,
+// compiled into this app too, the cloudfetch_core/save_core precedent). The
+// store is written by benchrun (runtime/bench_store.c, poc/system-improve
+// branch; docs/BENCH-RUNNER.md): one text record per perfbench run. This card
+// only reads it: list the stored runs, pick any two, and show the documented
+// diff (per-metric % delta, direction-aware: fps up good, every ms metric down
+// good, verdicts at the 2.0% default threshold), highlighting the baseline run.
+// All filesystem work here is small read-only text parsing, so refresh runs
+// on the main thread like the other models' refresh; there are no writes.
+@MainActor
+final class BenchModel: ObservableObject {
+    @Published var statusText = "checking..."
+    @Published var storeDir = ""
+    @Published var runs: [BenchRunRecord] = []
+    @Published var corruptCount = 0
+    @Published var baselineID: String?
+    @Published var baselineMissing = false
+    @Published var chosenA = "" // the base of the comparison (older)
+    @Published var chosenB = "" // the compared run (newer)
+    @Published var diff: BenchDiff?
+    @Published var diffLabels = ""
+    @Published var result = ""
+
+    init() { refresh() }
+
+    func refresh() {
+        guard let dir = benchStoreDir() else {
+            storeDir = ""
+            statusText = "bench store unresolvable (set NOITAFORGE_BENCH_DIR or HOME)"
+            runs = []; corruptCount = 0; baselineID = nil; baselineMissing = false
+            diff = nil; diffLabels = ""; result = ""
+            return
+        }
+        storeDir = dir
+        let listing = benchListStore(dir: dir)
+        runs = listing.runs
+        corruptCount = listing.corruptFiles.count
+        baselineID = listing.baselineID
+        baselineMissing = listing.baselineMissing
+        statusText = statusText(for: listing)
+        // Keep the pickers valid: the base defaults to the baseline run (or the
+        // oldest), the compared run to the newest.
+        if !runs.contains(where: { $0.id == chosenA }) {
+            chosenA = listing.baselineID.flatMap { id in runs.first { $0.id == id }?.id } ?? runs.last?.id ?? ""
+        }
+        if !runs.contains(where: { $0.id == chosenB }) {
+            chosenB = runs.first?.id ?? ""
+        }
+        diff = nil
+        diffLabels = ""
+        result = ""
+    }
+
+    private func statusText(for l: BenchStoreListing) -> String {
+        if !l.dirExists {
+            return "no bench store yet (\(l.storeDir)); record a run with: benchrun record <perfbench.txt>"
+        }
+        if l.runs.isEmpty {
+            return l.corruptFiles.isEmpty
+                ? "the store holds no runs yet; record one with: benchrun record <perfbench.txt>"
+                : "no readable runs (\(l.corruptFiles.count) corrupt file(s) skipped)"
+        }
+        var s = "\(l.runs.count) run(s)"
+        if let b = l.baselineID { s += l.baselineMissing ? ", baseline \(b) is missing from the store" : ", baseline \(b)" }
+        if !l.corruptFiles.isEmpty { s += ", \(l.corruptFiles.count) corrupt file(s) skipped" }
+        return s
+    }
+
+    func compare() {
+        guard !chosenA.isEmpty, !chosenB.isEmpty else { result = "pick two runs first"; return }
+        guard let a = runs.first(where: { $0.id == chosenA }),
+              let b = runs.first(where: { $0.id == chosenB }) else {
+            result = "one of the picked runs is gone; refresh"
+            diff = nil
+            return
+        }
+        let d = benchDiff(a: a, b: b)
+        diff = d
+        diffLabels = "A \(a.id) (\(a.date), \(a.scene), \(a.version)) vs B \(b.id) (\(b.date), \(b.scene), \(b.version))"
+        result = benchFormatDiffSummary(d)
+        Setup.append("[\(Setup.stamp())] bench: compared \(chosenA) vs \(chosenB): \(result)\n")
+    }
+}
+
 struct SteamLoginSheet: View {
     @ObservedObject var scm: SteamCloudModel
     var body: some View {
@@ -883,6 +971,7 @@ struct ContentView: View {
     @StateObject var bm = BackendsModel()
     @StateObject var scm = SteamCloudModel()
     @StateObject var svm = SaveManagerModel()
+    @StateObject var bvm = BenchModel()
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             card
@@ -1094,6 +1183,83 @@ struct ContentView: View {
                     GlassButton(title: "Restore", system: "arrow.up.doc", action: { svm.restoreChosen() })
                 }
                 Text("The local save layer: validate the save tree, snapshot the whole save, back a slot up (sha256-manifested) and restore it. Restore is snapshot-first: the whole save is snapshotted before anything is written. The CLI (noitaforge-save) has the full verb set; the live Steam sync stays steam-sync/cloudfetch.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.top, 6)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Bench Runs").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: bvm.runs.isEmpty ? "circle" : "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(bvm.runs.isEmpty ? Color.secondary : Color.green)
+                    Text(bvm.statusText)
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(bvm.runs.prefix(5).enumerated()), id: \.offset) { _, r in
+                    Text("\(r.scene)  \(r.date)  \(r.version)  \(r.machineID)  \(r.status)\(bvm.baselineID == r.id ? "  [baseline]" : "")")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if bvm.runs.count > 5 {
+                    Text("+\(bvm.runs.count - 5) more")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                if !bvm.runs.isEmpty {
+                    Picker("base", selection: $bvm.chosenA) {
+                        ForEach(bvm.runs.map { $0.id }, id: \.self) { id in
+                            Text(bvm.baselineID == id ? "\(id) (baseline)" : id).tag(id)
+                        }
+                    }
+                    Picker("compare", selection: $bvm.chosenB) {
+                        ForEach(bvm.runs.map { $0.id }, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                if let d = bvm.diff {
+                    if !bvm.diffLabels.isEmpty {
+                        Text(bvm.diffLabels)
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if d.sceneMismatch {
+                        Text("warning: the runs cross scenes; the deltas are not like-for-like")
+                            .font(.system(size: 10)).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if d.machineMismatch {
+                        Text("warning: different machines; treat the deltas with care")
+                            .font(.system(size: 10)).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(Array(d.rows.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: 6) {
+                            Text(row.metric)
+                                .font(.system(size: 10)).foregroundStyle(.secondary)
+                            Text("\(benchFormatMetric(row.a)) -> \(benchFormatMetric(row.b))")
+                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                            Text(benchFormatPct(row.pct))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(benchVerdictColor(row.verdict))
+                            Text(row.verdict)
+                                .font(.system(size: 10))
+                                .foregroundStyle(benchVerdictColor(row.verdict))
+                        }
+                    }
+                    if !bvm.result.isEmpty {
+                        Text(bvm.result)
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                }
+                HStack(spacing: 6) {
+                    GlassButton(title: "Compare", system: "chart.bar.xaxis", action: { bvm.compare() })
+                    GlassButton(title: "Refresh", system: "arrow.clockwise", action: { bvm.refresh() })
+                }
+                Text("Stored perf runs, read-only. benchrun (poc/system-improve) records them; this card lists them, diffs any two, and highlights the baseline. Diff semantics: per-metric percent delta, direction-aware (fps up is good, every millisecond metric wants to go down), verdicts at the 2.0% threshold; a single run is noisy, prefer medians over repeats. Recording and the CLI wiring arrive with the system-improve merge.")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

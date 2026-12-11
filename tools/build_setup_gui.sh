@@ -24,7 +24,8 @@ compile_if_changed() {  # compile_if_changed <src> <out> [extra swiftc flags...]
 # combined hash of all sources, so editing any one of them rebuilds. The setup
 # app and the cloudfetch CLI both share tools/cloudfetch_core.swift (the
 # wakmodel.swift multi-file precedent); the app and the save CLI share
-# tools/save_core.swift the same way.
+# tools/save_core.swift the same way; the app's Bench view card reads the bench
+# store through tools/bench_core.swift.
 compile_pair_changed() {  # compile_pair_changed <out> <src1> <src2>... [extra swiftc flags...]
     local out=$1; shift
     local srcs=()
@@ -39,7 +40,7 @@ compile_pair_changed() {  # compile_pair_changed <out> <src1> <src2>... [extra s
         xcrun swiftc "$@" "${srcs[@]}" -o "$out" && codesign -s - -f "$out" && echo "$now" >"$out.sha256"
     fi
 }
-compile_pair_changed build/gui/Setup tools/setup_gui/SetupApp.swift tools/cloudfetch_core.swift tools/save_core.swift -parse-as-library
+compile_pair_changed build/gui/Setup tools/setup_gui/SetupApp.swift tools/cloudfetch_core.swift tools/save_core.swift tools/bench_core.swift -parse-as-library
 compile_if_changed tools/wizard.swift build/native/wizard
 compile_if_changed tools/launcher.swift build/native/Launcher
 compile_if_changed tools/mod.swift build/native/noitaforge-mod
