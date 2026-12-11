@@ -529,6 +529,38 @@ def main(argv):
             cur = parent
         return out
 
+    def chain_pair_db(ig, mbus_guid):
+        # Pass 20: summed GBUS pair_a (dB) over the same chain walk
+        # as chain_ctrls (INST nested -> GBUS parents until MBUS;
+        # the MBUS pair rides the EVENT busgain, excluded here).
+        ent = r.inst_by_guid.get(ig)
+        if not ent or not mbus_guid:
+            return 0.0
+        cur = ent[1].get('nested_guid')
+        total = 0.0
+        seen = set()
+        for _ in range(8):
+            if not cur or cur in seen:
+                break
+            seen.add(cur)
+            gb = r.gbus_by_guid.get(cur)
+            if gb:
+                total += gb[1].get('pair_a', 0.0)
+                parent = gb[0]
+                if parent == mbus_guid:
+                    break
+                cur = parent
+                continue
+            # Intermediate MBUS (nested-event routing): its pair is
+            # a gain on this clip's path; the event MBUS pair rides
+            # EVENT busgain instead. The C walk continues via SbRec
+            # parents; both stop at the event MBUS.
+            mb = r.mbus_by_guid.get(cur)
+            if mb is not None and cur != mbus_guid:
+                total += mb.get('pair_a', 0.0)
+            break
+        return total
+
     def emit_clips(top_path, info, lines, stats, offset=0, seeded=None,
                    outer_conds=(), seen=frozenset(), depth=0,
                    sheet_layer=0, sheet_loop=0, sheet_box=None,
@@ -558,6 +590,7 @@ def main(argv):
                     _ch = chain_ctrls(wig2, mbus_guid)
                     if _ch:
                         lines.append('CLIPBUS\t%s' % ','.join(g.hex() for g in _ch))
+                    lines.append('CLIPPAIR\t%r' % (chain_pair_db(wig2, mbus_guid),))
                     stats['clips'] += 1
                     stats['sheet_clips'] += 1
                 continue
@@ -644,6 +677,7 @@ def main(argv):
                 _ch = chain_ctrls(ig, mbus_guid)
                 if _ch:
                     lines.append('CLIPBUS\t%s' % ','.join(g.hex() for g in _ch))
+                lines.append('CLIPPAIR\t%r' % (chain_pair_db(ig, mbus_guid),))
                 stats['clips'] += 1
                 if sheet_layer:
                     stats['sheet_clips'] += 1
@@ -750,20 +784,19 @@ def main(argv):
                     _ch = chain_ctrls(ig, mbus_guid)
                     if _ch:
                         lines.append('CLIPBUS\t%s' % ','.join(g.hex() for g in _ch))
+                    lines.append('CLIPPAIR\t%r' % (chain_pair_db(ig, mbus_guid),))
                     stats['clips'] += 1
                     stats['sheet_clips'] += 1
                     if conds:
                         stats['clips_cond'] += 1
 
-    # Pass 14: MBUS pair_a is NOT emitted as gain. Live-FMOD oracle
-    # (2026-12-12): menu/main MBUS pair_a=-11 yet FMOD-live menu RMS
-    # 0.012 equals pair-less native pass-12 (0.009-0.027); native
-    # with pair applied measured 0.002 live - the owner-silence
-    # regression. Pair semantics stay unresolved (ledger); the
-    # field is kept at 0.0 for format stability. Clip f80 stays
-    # (spray/loop oracle: -24 dB exact).
+    # Pass 20: MBUS pair_a IS emitted as gain (pass 14's revert was
+    # confounded by the pass-17 release/busctrl bugs; bench-grouped
+    # ratios scale with pair_a exactly as a gain predicts - see
+    # GBUSPAIR note in collect_raw).
     def bus_gain_db(info):
-        return 0.0
+        _b = r.mbus_by_guid.get(info['evtb']['guids'][4])
+        return _b['pair_a'] if _b else 0.0
 
     lines = []
     stats = collections.Counter()

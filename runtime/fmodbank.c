@@ -2032,17 +2032,55 @@ static int clip_chain_ctrls(NfBankDb *db, const Guid ig, const Guid mbus, Guid *
     return n;
 }
 
+/* Pass 20: summed GBUS pair_a (dB) over the same chain walk as
+ * clip_chain_ctrls (MBUS pair rides EVENT busgain, excluded). */
+static float clip_chain_pair_db(NfBankDb *db, const Guid ig, const Guid mbus) {
+    InstRec *ir = find_inst(db, ig);
+    if (!ir) return 0.0f;
+    int mzero = 1;
+    for (int k = 0; k < 16; k++) mzero &= !mbus[k];
+    if (mzero) return 0.0f;
+    Guid cur;
+    memcpy(cur, ir->nested, 16);
+    Guid seen[8];
+    int nseen = 0;
+    float total = 0.0f;
+    for (int depth = 0; depth < 8; depth++) {
+        int zero = 1, dup = 0;
+        for (int k = 0; k < 16; k++) zero &= !cur[k];
+        if (zero) break;
+        for (int k = 0; k < nseen; k++)
+            if (!memcmp(seen[k], cur, 16)) dup = 1;
+        if (dup) break;
+        memcpy(seen[nseen++], cur, 16);
+        SbRec *sb = find_sb(db, cur);
+        if (!sb) break;
+        for (int j = 0; j < db->nbus; j++)
+            if (!memcmp(db->bus[j].own, cur, 16)) { total += db->bus[j].pair_a; break; }
+        if (!memcmp(sb->nested, mbus, 16)) break;
+        memcpy(cur, sb->nested, 16);
+    }
+    return total;
+}
+
 static void emit_clipbus(EmitCtx *ec, const Guid ig) {
     Guid out[16];
     int n = clip_chain_ctrls(ec->db, ig, ec->mbus, out, 16);
-    if (!n) return;
-    fputs("CLIPBUS\t", ec->out);
-    for (int i = 0; i < n; i++) {
-        char h[33];
-        guid_hex(out[i], h);
-        fprintf(ec->out, "%s%s", i ? "," : "", h);
+    if (n) {
+        fputs("CLIPBUS\t", ec->out);
+        for (int i = 0; i < n; i++) {
+            char h[33];
+            guid_hex(out[i], h);
+            fprintf(ec->out, "%s%s", i ? "," : "", h);
+        }
+        fputc('\n', ec->out);
     }
-    fputc('\n', ec->out);
+    {
+        char vb[40];
+        float pdb = clip_chain_pair_db(ec->db, ig, ec->mbus);
+        fmt_f(vb, sizeof vb, pdb);
+        fprintf(ec->out, "CLIPPAIR\t%s\n", vb);
+    }
 }
 
 static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long offset,
@@ -2621,11 +2659,12 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
     (void)hex2;
 }
 
-/* Pass 14: MBUS pair_a is NOT a runtime gain (live-FMOD oracle:
- * menu/main pair -11 with FMOD-live level equal to pair-less
- * native; see gen_native_table.py bus_gain_db). Field kept 0.0. */
+/* Pass 20: MBUS pair_a IS a runtime gain in dB (pass 14 revert
+ * was confounded; bench-grouped native/FMOD ratios scale with
+ * pair_a exactly as a gain predicts). See gen_native_table.py. */
 static float bus_gain_db(NfBankDb *db, Evtb *e) {
-    (void)db, (void)e;
+    for (int i = 0; i < db->nbus; i++)
+        if (!memcmp(db->bus[i].own, e->guids[4], 16)) return db->bus[i].pair_a;
     return 0.0f;
 }
 

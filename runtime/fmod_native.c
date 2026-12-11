@@ -102,6 +102,7 @@ typedef struct Clip {
     int layer;     /* pass 11: 0 = timeline clip, >0 = sheet layer id */
     int sheet_loop; /* pass 11: retrigger on natural end while cond holds */
     float clip_gain_lin; /* pass 13: INST f80 dB, linear */
+    float busgain_lin;   /* pass 20: GBUS pair_a chain sum, linear */
     unsigned char iguid[16]; /* instrument GUID (pass 7 PROP owner key) */
     void *ctrls;             /* ClipCtrlDef list (pass 7, opaque here) */
     int nctrls;
@@ -684,6 +685,7 @@ static void table_parse_stream(FILE *f) {
             if (nf >= 11) c->weight = strtof(fld[9], NULL), c->group = atoi(fld[10]);
             /* Pass 11: sheet layer id + retrigger flag (absent = 0). */
             c->clip_gain_lin = 1.0f;
+            c->busgain_lin = 1.0f; /* pass 20: GBUS pair sum resolved later */
             if (nf >= 13) c->layer = atoi(fld[12]);
             if (nf >= 14) c->sheet_loop = atoi(fld[13]);
             if (nf >= 15) c->clip_gain_lin = db2lin(strtof(fld[14], NULL));
@@ -712,6 +714,11 @@ static void table_parse_stream(FILE *f) {
                 parse_guid_hex(tmp, c->chain[c->nchain++]);
                 p = comma ? comma + 1 : NULL;
             }
+        } else if (!strcmp(fld[0], "CLIPPAIR") && nf >= 2 && last_rec && last_rec->nclips > 0) {
+            /* Pass 20: per-clip GBUS pair_a chain sum (dB), attached
+             * to the immediately preceding CLIP like CLIPBUS. */
+            Clip *c = &last_rec->clips[last_rec->nclips - 1];
+            c->busgain_lin = db2lin(strtof(fld[1], NULL));
         } else if (!strcmp(fld[0], "BUS") && nf >= 3) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -3099,6 +3106,8 @@ int fmod_native_render(float *out, int frames) {
             gain *= inst->clip_gains[v->clip_idx];
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->rec->clips[v->clip_idx].clip_gain_lin;
+        if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
+            gain *= inst->rec->clips[v->clip_idx].busgain_lin; /* pass 20: GBUS pair chain */
         /* Pass 19: 3D distance attenuation (EVTB min/max, linear -
          * the steal-estimate curve). Bench/live-at-origin unaffected;
          * distant beds/sources now attenuate as in stock instead of
