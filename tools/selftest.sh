@@ -32,7 +32,9 @@ EOF
 printf '<SaveSettings sandbox="0" />\n' >"$NOITAFORGE_SAVE/save_shared/config.xml"
 MC="$ROOT/build/native/noitaforge-mod"
 [ -x "$MC" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
-SS="$ROOT/tools/save-snapshot.sh"
+NF="$ROOT/tools/noitaforge.sh"
+SNAPROOT="$HOME/Library/Application Support/noitaforge/snapshots"
+BACKROOT="$HOME/Library/Application Support/noitaforge/backups"
 
 # --- noitaforge-mod --------------------------------------------------------------------------------------------
 if "$MC" install "$FIX/src/AlphaMod" Alpha >/dev/null 2>&1 &&
@@ -99,44 +101,40 @@ else
     ok "noitaforge-mod rejects invalid mod names"
 fi
 
-# --- save-snapshot ---------------------------------------------------------------------------------------
+# --- snapshot (the native save manager through the dispatcher's legacy verb mapping) ------------------------
 echo original >"$NOITAFORGE_SAVE/save00/marker.txt"
-if "$SS" save s1 >/dev/null 2>&1 &&
-   [ -f "$HOME/Library/Application Support/noitaforge/snapshots/s1/save00/marker.txt" ]; then
-    ok "save-snapshot save captures the whole save dir"
+if "$NF" snapshot save s1 >/dev/null 2>&1 &&
+   [ -f "$SNAPROOT/s1/save00/marker.txt" ]; then
+    ok "noitaforge.sh snapshot save captures the whole save dir"
 else
-    bad "save-snapshot save"
+    bad "noitaforge.sh snapshot save"
 fi
 
 echo changed >"$NOITAFORGE_SAVE/save00/marker.txt"
-# restore confirms on stdin before replacing; feed it the yes
-if printf 'y\n' | "$SS" restore s1 >/dev/null 2>&1 &&
+if "$NF" snapshot restore s1 >/dev/null 2>&1 &&
    cmp -s "$NOITAFORGE_SAVE/save00/marker.txt" <(echo original); then
-    ok "save-snapshot restore brings the save back (and backs up first)"
+    ok "noitaforge.sh snapshot restore brings the whole save back"
 else
-    bad "save-snapshot restore"
+    bad "noitaforge.sh snapshot restore"
 fi
-if [ -d "$HOME/Library/Application Support/noitaforge/snapshots/"s1.pre-restore.* ]; then
-    ok "restore leaves a pre-restore backup of the replaced state"
+if [ -d "$SNAPROOT/"pre-restore-all-* ]; then
+    ok "the whole-save restore is snapshot-first (pre-restore-all backup kept)"
 else
-    bad "no pre-restore backup"
+    bad "no pre-restore-all backup"
 fi
 
-sllist=$("$SS" list 2>/dev/null)
+sllist=$("$NF" snapshot list 2>/dev/null)
 case "$sllist" in
 *s1*) ssdel=1 ;; *) ssdel="" ;;
 esac
-if [ -n "$ssdel" ] && "$SS" delete s1 >/dev/null 2>&1 &&
-   [ ! -d "$HOME/Library/Application Support/noitaforge/snapshots/s1" ]; then
-    ok "save-snapshot list and delete round-trip"
+if [ -n "$ssdel" ] && "$NF" snapshot delete s1 >/dev/null 2>&1 &&
+   [ ! -d "$SNAPROOT/s1" ]; then
+    ok "noitaforge.sh snapshot list and delete round-trip"
 else
-    bad "save-snapshot list/delete"
+    bad "noitaforge.sh snapshot list/delete"
 fi
 
 # --- noitaforge.sh save (the dispatcher's save verb, offline) ------------------------------------------------
-NF="$ROOT/tools/noitaforge.sh"
-SNAPROOT="$HOME/Library/Application Support/noitaforge/snapshots"
-BACKROOT="$HOME/Library/Application Support/noitaforge/backups"
 # save00 gets the structure the validator requires; the mod checks above only read mod_config.xml.
 mkdir -p "$NOITAFORGE_SAVE/save00/world" "$NOITAFORGE_SAVE/save00/persistent/flags"
 printf 'WORLDATA\n' >"$NOITAFORGE_SAVE/save00/world/area_-1.bin"
@@ -274,6 +272,20 @@ if [ "$rc" = 1 ] && [ -n "$nd" ]; then
     ok "noitaforge.sh cloudfetch import refuses a missing fetched tree"
 else
     bad "noitaforge.sh cloudfetch import missing-tree (rc=$rc)"
+fi
+
+# --- the retirement (the whole-save script is gone; the native manager replaced it) ---------------------------
+if [ ! -e "$ROOT/tools/save-snapshot.sh" ]; then
+    ok "save-snapshot.sh is retired (the native save manager replaced it)"
+else
+    bad "save-snapshot.sh still exists"
+fi
+# selftest.sh itself names the retired script (in this very check), so it is excluded.
+refs=$(grep -l "save-snapshot" "$ROOT"/tools/*.sh 2>/dev/null | grep -v "selftest\.sh$")
+if [ -z "$refs" ]; then
+    ok "no tool script references save-snapshot.sh anymore"
+else
+    bad "dangling save-snapshot.sh references: $refs"
 fi
 
 echo "selftest: $PASS passed, $FAIL failed"

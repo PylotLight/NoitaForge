@@ -30,7 +30,10 @@ BENCH
 MODS
   mod <command>           build/native/noitaforge-mod (install|remove|enable|disable|list|save-preset|load-preset)
 STATE
-  snapshot <command>      tools/save-snapshot.sh (save|restore|list|delete)
+  snapshot <command>      the whole-save verbs over build/native/noitaforge-save:
+                         save|restore|list|delete (the legacy whole-save contract,
+                         mapped onto the manager: save=snapshot, restore=restore-all,
+                         delete=delete-snapshot; the manager's other verbs pass through)
   cloud <command>         tools/steam-sync.sh (test|sync|pull|list|probe|prune): sync the save
                          dir through Steam RemoteStorage (app-managed; game must be closed)
   save <command>          build/native/noitaforge-save (list|validate|snapshot|restore|
@@ -101,7 +104,22 @@ mod)
     exec "$ROOT/build/native/noitaforge-mod" "$@"
     ;;
 snapshot)
-    "$TOOLS/save-snapshot.sh" "$@"
+    # The legacy whole-save verbs over the native save manager (the retired
+    # whole-save script's contract, queue item 7): save=snapshot, delete=
+    # delete-snapshot, restore=restore-all (whole-save, snapshot-first),
+    # list=list. Anything else passes through to the manager.
+    [ -x "$ROOT/build/native/noitaforge-save" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
+    sub=${1:-}
+    [ $# -gt 0 ] && shift
+    case $sub in
+        save) exec "$ROOT/build/native/noitaforge-save" snapshot "$@" ;;
+        delete) exec "$ROOT/build/native/noitaforge-save" delete-snapshot "$@" ;;
+        restore)
+            [ $# -ge 1 ] || die "snapshot restore: a snapshot name is required"
+            exec "$ROOT/build/native/noitaforge-save" restore-all --from "$1" "${@:2}"
+            ;;
+        *) exec "$ROOT/build/native/noitaforge-save" ${sub:+"$sub"} "$@" ;;
+    esac
     ;;
 cloud)
     "$TOOLS/steam-sync.sh" "$@"
