@@ -82,6 +82,11 @@ Audit the remaining HLE surface in runtime/ (kernel32, user32, ws2_32, wininet a
 native replacement candidates, plus the parked ideas (host-memory offload, symbolicated crash
 diagnostics). Rank by value and risk; report with a recommendation per item; implement only what
 the survey justifies.
+Status 2026-12-11: survey done (build/hle-survey.md, untracked). Nothing structural to implement:
+every import the measured sessions call is answered by a real implementation, and symbolicated
+crash diagnostics already merged. The one implement-now item landed (the six stale libm entries
+dropped from the envtest gap ledger). The 62 zero-call unregistered imports stay deferred until
+the crash reporter names one; host-memory offload and the kernel32 watchdog cluster stay parked.
 
 ### 7. Native tooling migration: retire the sh scripts
 The standing directive (no new sh scripts) applies to everything above; this item retires what
