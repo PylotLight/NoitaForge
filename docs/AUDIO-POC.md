@@ -2402,3 +2402,55 @@ semantics for GBUS remain unresolved and documented as such).
 Zero LOOP chunks in all 2164 game samples: FMOD loops whole
 files for this content, exactly what pass-12 loop-fill does.
 Loop-region fidelity is not a divergence source here.
+
+## Pass 14 (2026-12-12, poc/audio3): owner-silence root cause
+
+Owner re-listened to the pass-13 binary (owner-exact config:
+GAME_DIR + OUT=1 + normal save, menu): "still silent, no
+change". Branch discrimination by live measurement (scratch
+save copies; owner-exact env vs measured env):
+
+- Device branch REFUTED. AUHAL pull counters (ed524bd,
+  NOITAFORGE_NATIVE_AUDIO_DEBUG) show callbacks at full pull
+  rate serving ~98% nonzero frames in every live run; device
+  format negotiated 48 kHz stereo = the default output
+  (MacBook Pro Speakers). The owner heard wind through this
+  same AUHAL path in pass 12, so the handoff works when the
+  mix has audible content.
+- Mix branch CONFIRMED. Owner-exact live run (no BANKS /
+  FMOD_DLL env - both fallbacks proven working: bank dir from
+  the LoadBankFile path, voices PLAYED): menu secs 0-6 RMS
+  0.0013-0.0043. FMOD-live oracle (same harness, real FMOD
+  backend, bridge WAVWRITER tap): menu RMS 0.011-0.014.
+  Pass-12 native menu (menuN2): 0.009-0.027 continuous.
+  Native pass-13 menu was ~6x (-15 dB) too quiet - inaudible
+  on laptop speakers, hence "silent".
+- Root cause: pass-13 applied MBUS pair_a as a dB bus gain
+  (34e3525). menu/main pair_a=-11 (130 events carry pair!=0;
+  top value -11 x35). menu/main has no named bus, so nothing
+  compensated. The FMOD-live oracle disproves pair-as-gain
+  for this event directly (FMOD level equals pair-less
+  native level). Pair semantics remain unresolved; GBUS
+  pairs already proven non-gains in pass 13.
+- Fix (4fe0767): both emitters emit EVENT busgain 0.0 (field
+  kept for format stability); INST f80 clip gain retained
+  (spray/loop oracle -24 dB exact). Gates: emitter parity
+  exact (24,309 records); nativetest gated 39/39; bench
+  menu/main native RMS 0.0036 -> 0.0096-0.0108 (FMOD-live
+  0.012); spray/loop unchanged; live owner-exact rerun
+  (owner2) menu secs 0-5 RMS 0.0088-0.0192.
+- Guest menu fade-out (ei_setVolume steps + stop at ~3-9 s)
+  reproduces identically under FMOD and native in this
+  harness (synthetic/host mouse transition) - not a native
+  divergence. Harness note: real host mouse input passes
+  through the diagnostic windows; keep hands off during runs.
+- NaN fix holds LIVE with OUT=1: diag-worldD 75 s WAV finite
+  throughout (world peaks clip ~1.5 - gain staging still in
+  the envelope class, not NaN). worldD again exited 14 right
+  after liquid_flow STOPPED (open; replay-clean offline).
+- AUHAL counters stay behind NOITAFORGE_NATIVE_AUDIO_DEBUG
+  as permanent device-path instrumentation.
+
+Residual: full bench matrix rerun + catalogue recompute
+(130 pair-carrying events restaged to pass-12 levels + f80);
+pair_a/pair_b semantics; live crash; envelope/band classes.
