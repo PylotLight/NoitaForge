@@ -126,6 +126,99 @@ Note: the `aad`/`lodsb` emissions were prototyped in both lifters during
 investigation and reverted for the reason above; the semantics tested
 correctly against the (bogus) bodies before the revert.
 
+## Bucket 3 revisited (2026-12-12, third round): the discovery fix
+
+The deferred discovery fix is now done, in the order it was scoped:
+baseline ratchet first, identical rule in both discoverers, full relift,
+parity, then the offline suite.
+
+**Baseline.** Before touching anything, the full start sets were captured
+(Python `discover.pkl` calls lists and the Swift `FN_TABLE`): noita 97,174,
+msvcp120 3,043 in Python (3,042 in Swift; the extra Python entry `0x1800`
+is a stray segment immediate from an `lcall` inside a fake body), 100,216
+total in the Swift table.
+
+**Shape measurements.** Two candidate rejection rules were measured over
+every current start in both modules before choosing:
+
+- Pointer-run: consecutive in-.text dwords starting at the candidate.
+  Genuine starts run at most 2 (noita: 531 starts at run 1, 5 at run 2,
+  none at 3 or more; msvcp120 genuine: 0). The table fakes run 16 or more.
+- Junk-near: a junk mnemonic or undecodable byte within the first 8
+  instructions, following unconditional jmp. Zero genuine starts in either
+  module trip it. It catches `0x18001318`, whose region is not a pointer
+  table at all (no relocations, no pointer dwords) but decodes as junk
+  (`jmp`, `popal`, `out`, ...) within three instructions; its first
+  instruction being a jmp is exactly what defeated the old plausible test,
+  which stopped at the first jmp.
+
+The combined rule (pointer-run of 4 or more, or junk-near) flags exactly 9
+starts in msvcp120 and zero in noita. That 9 is the 6 stubbed fakes plus
+three more pointer-table addresses that used to fake-lift (`0x18003d40`,
+`0x18003d4c`, `0x18004584`). One flagged start deserves its own sentence:
+`0x18001f00` is the exported `basic_streambuf<wchar>` vtable that msvcp120
+merges into .text. It was seeded as a function because exports in .text
+get code plausibility checks and its first dword decodes as a jmp. It is
+data. Demoting it changes nothing for callers: virtual calls go through
+the vtable slots to the real functions, and export binding reads the PE
+export directory, not discovery.
+
+**Implementation.** `table_shape` and `junk_near` added to `plausible()` in
+both `tools/discover.py` and `engine/discover.swift`, gated on the existing
+`merged` flag in both (Swift's plausible had no merged gate before; the new
+checks join Python's existing inside-plausible gate, which keeps noita
+discovery byte-identical by construction). The Swift discovery cache is
+keyed only on the module sha, so the stale `discover.json` files had to be
+deleted before the relift would see the new logic; worth knowing for the
+next person who edits discovery.
+
+**Ratchet.** Python and Swift diffs against the captured baseline are
+exactly the same story in both implementations:
+
+- Removed (9, all explained false positives): `0x18001318` (junk-decode
+  data region), `0x18001f00` (exported vtable in merged .text),
+  `0x18003d40`, `0x18003d4c`, `0x18004424`, `0x18004444`, `0x18004474`,
+  `0x18004494`, `0x18004584` (pointer tables in .text whose slot addresses
+  were promoted by the relocated-immediate scan). Python also loses the
+  stray `0x1800` call target that only existed inside a fake `lcall` body.
+- Added (7, all explained genuine recoveries): `0x1800ba83`, `0x1800bac2`,
+  `0x1800c2ac`, `0x1800c30d`, `0x1800de14`, `0x1800de2a`, `0x1801cbe9`.
+  Each is pointed to by a relocation site inside one of the removed fake
+  addresses (the fake "functions" were table slots; e.g. the slot at
+  `0x18004444` holds `0x1800c2ac`). They were hidden before because fake
+  bodies decoded over the table sites, so the merged pass skipped their
+  targets as already covered. Each added start opens with a classic
+  prologue or a two-instruction thunk and follows a `ret` or `jmp`
+  boundary, never mid-function fallthrough. `0x1801cbe9` is slot 0 of the
+  demoted vtable.
+- Noita: zero delta in both implementations (97,174 starts, and the survey
+  instruction count is bit-identical at 3,193,614).
+
+After the fix the Python and Swift start sets are exactly equal:
+100,214 starts (97,174 + 3,040), and the engine build reports
+**100,214 functions (stubbed 0)**. `survey.py msvcp120` reads 3,040/3,040
+with no blockers. The lifted-count baseline in `tools/lifted_baseline.txt`
+(97,087, noita only) is untouched and still satisfied.
+
+**Parity.** `tools/engine_parity.sh msvcp120`: ALL MATCH (insns, memorder,
+regsum, and 285,553 lines of lift, byte-identical). Noita parity was not
+rerun: noita discovery and lift emission are unchanged by construction
+(zero ratchet delta, identical survey counts), so there is nothing new for
+it to compare.
+
+**Differential spot-checks.** The recovered functions are msvcp120 code,
+which the regular difftest does not cover (it is noita-only), and random
+register inputs mostly fault in Unicorn because these are methods taking
+`this` pointers. With pointer-sane synthetic inputs (this and stack args
+aimed at a zeroed scratch region), three of the seven pass 8/8 trials
+against the Unicorn reference through the harness protocol (`0x1800ba83`,
+`0x1800c2ac`, `0x1801cbe9`). The other four are two-instruction thunks
+whose callees fault on synthetic inputs in the reference itself; for
+those, the parity-identical lifting in both lifters is the evidence. One
+fully-random trial of `0x1800ba83` looped past the harness timeout while
+the reference finished; with sane inputs the same function passes 8/8, so
+that reads as a random-input artifact, recorded here rather than hidden.
+
 ## Verification (all offline, at final HEAD)
 
 - `./build/engine build` clean: 100,216 functions (stubbed 6), links

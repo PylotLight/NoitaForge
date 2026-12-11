@@ -37,9 +37,11 @@ Landed on the branch, awaiting owner review: bounded crash-report rotation
 of exit(6), the four shared bench-verified CPU optimizations from poc/metal
 that main never received (import-thunk fast path, heap thread caches +
 O(1) class lookup with a new heaptest, __RTDynamicCast cache, buffered
-fgetc), and Python-lifter cbw/lock-bts parity (the 6 remaining stubs are
-pointer tables in .text misdiscovered as functions; discovery fix scoped
-and deferred). Files claims no fps wins: the jungle bench is still owed.
+fgetc), and Python-lifter cbw/lock-bts parity. Update 2026-12-12: the
+discovery false-start fix has since landed too (pointer-table and junk-decode
+candidates rejected in both discoverers; ratcheted start set, parity clean,
+100,214 functions, stubbed 0; seven genuine functions recovered). Files
+claims no fps wins: the jungle bench is still owed.
 Full findings: build/system-improve.md.
 
 ## Queued, in order
