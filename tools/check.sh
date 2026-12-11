@@ -103,6 +103,15 @@ else
     echo "crashtest: FAIL, see $LOG/crashtest.log"; status=1
 fi
 
+# heaptest exercises the guest heap (runtime/heap.c) single- and multi-threaded; no game involved.
+if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -pthread -I runtime \
+        runtime/heap_test.c runtime/rt.c runtime/heap.c runtime/proc.c \
+        -o build/heaptest >"$LOG/heaptest.log" 2>&1 && build/heaptest >>"$LOG/heaptest.log" 2>&1; then
+    echo "heaptest: ok $(grep -c ' ok ' "$LOG/heaptest.log") checks"
+else
+    echo "heaptest: FAIL, see $LOG/heaptest.log"; status=1
+fi
+
 # envtest needs build/noita/image.bin, which difftest writes, and build/gen_all/gl_gen.c (engine gen-gl via engine build).
 # The launcher's runtime files (engine runtime-list, engine/build.swift's LAUNCHER) minus main.c.
 HLE=$(./build/engine runtime-list | grep -v '^main.c$' | sed 's|^|runtime/|')

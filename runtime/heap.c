@@ -40,19 +40,21 @@ static void heap_fatal(const char *what, uint32_t p) {
     exit(6);
 }
 
+static uint8_t CLASS_OF[SMALL_MAX + 1];  // bytes -> smallest class holding them
+
 __attribute__((constructor)) static void init_classes(void) {
     for (uint32_t s = 32; s <= 128; s += 16) CLASS_SIZE[NCLASSES++] = s;
     for (uint32_t base = 128; base < SMALL_MAX; base *= 2)
         for (uint32_t k = 1; k <= 4; k++) CLASS_SIZE[NCLASSES++] = base + base / 4 * k;
+    uint32_t lo = 0;  // fill each class's byte range from the class list itself
+    for (uint32_t cls = 0; cls < NCLASSES; cls++) {
+        for (uint32_t s = lo; s <= CLASS_SIZE[cls]; s++) CLASS_OF[s] = (uint8_t)cls;
+        lo = CLASS_SIZE[cls] + 1;
+    }
 }
 
 static uint32_t class_of(uint32_t bytes) {  // smallest class holding `bytes` (<= SMALL_MAX)
-    uint32_t lo = 0, hi = NCLASSES - 1;
-    while (lo < hi) {
-        uint32_t mid = (lo + hi) / 2;
-        if (CLASS_SIZE[mid] < bytes) lo = mid + 1; else hi = mid;
-    }
-    return lo;
+    return CLASS_OF[bytes];
 }
 
 static void release(uint32_t lo, uint32_t len) {
