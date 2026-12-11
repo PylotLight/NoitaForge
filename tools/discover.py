@@ -61,10 +61,47 @@ def main():
     merged = any(t_lo <= img.base + d.VirtualAddress < t_hi
                  for d in img.pe.OPTIONAL_HEADER.DATA_DIRECTORY[:11] if d.Size)
 
+    def table_shape(addr):
+        """Four consecutive in-.text dwords: a pointer table embedded in .text, not code.
+
+        Immediate operands in real code routinely hold addresses of data (vtables merged into
+        .text, handler tables), and decoding table bytes passes the straight-line plausibility
+        test below. Genuine function starts essentially never begin with four pointer-valued
+        dwords: measured over both modules, genuine starts run at most 2, table fakes at 16+."""
+        return addr + 16 <= t_hi and all(t_lo <= img.u32(addr + 4 * k) < t_hi for k in range(4))
+
+    def junk_near(addr, limit=8):
+        """A junk mnemonic (or an undecodable byte) within the first few instructions,
+        following unconditional jmp, which is how thunks and table bytes alike start.
+
+        Catches data regions that are not pointer tables (no reloc-looking dwords) but decode
+        as junk almost immediately; genuine starts in both modules measure clean here."""
+        seen = set()
+        for _ in range(limit):
+            if not (t_lo <= addr < t_hi) or addr in seen:
+                return False
+            seen.add(addr)
+            off = addr - t_lo
+            i = next(md.disasm(text[off:off + 16], addr, 1), None)
+            if i is None or i.mnemonic in JUNK or i.bytes[:2] == b"\0\0" or \
+                    i.mnemonic in ("push", "pop") and i.op_str in ("cs", "ds", "es", "ss"):
+                return True
+            if i.mnemonic == "jmp":
+                if i.operands and i.operands[0].type == x86.X86_OP_IMM:
+                    addr = i.operands[0].imm & 0xFFFFFFFF
+                    continue
+                return False
+            if i.mnemonic in ("ret", "retf"):
+                return False
+            addr += i.size
+        return False
+
     def plausible(addr, limit=64):
         """Straight-line decode from addr reaches ret/jmp without junk that compilers never emit."""
         if not merged:
             return True
+        if table_shape(addr) or junk_near(addr):
+            return False
         for _ in range(limit):
             if not t_lo <= addr < t_hi:
                 return False

@@ -83,7 +83,55 @@ func discover(_ mod: String, _ dis: Dis) -> (Disc, Image, (UInt32, UInt32)) {
     var disc = Disc()
     let dbg = ProcessInfo.processInfo.environment["ENGINE_DBG"] != nil
 
+    // Four consecutive in-.text dwords: a pointer table embedded in .text, not code.
+    // Immediate operands in real code routinely hold addresses of data (vtables merged into
+    // .text, handler tables), and decoding table bytes passes the straight-line test below.
+    // Genuine starts essentially never begin with four pointer-valued dwords: measured over
+    // both modules, genuine starts run at most 2, table fakes at 16+. Mirrors tools/discover.py.
+    func tableShape(_ a: UInt32) -> Bool {
+        guard a + 16 <= tHi else { return false }
+        for k in 0..<4 {
+            let v = img.u32(a + 4 * UInt32(k))
+            if !(v >= tLo && v < tHi) { return false }
+        }
+        return true
+    }
+
+    // A junk mnemonic (or an undecodable byte) within the first few instructions, following
+    // unconditional jmp, which is how thunks and table bytes alike start. Catches data regions
+    // that are not pointer tables but decode as junk almost immediately; genuine starts in
+    // both modules measure clean here. Mirrors tools/discover.py.
+    func junkNear(_ a0: UInt32) -> Bool {
+        var addr = a0
+        var seen = Set<UInt32>()
+        for _ in 0..<8 {
+            guard addr >= tLo && addr < tHi && !seen.contains(addr) else { return false }
+            seen.insert(addr)
+            guard let ip = dis.one(img, addr) else { return true }
+            let mn = fixedStr(ip.pointee.mnemonic, 32)
+            let op = fixedStr(ip.pointee.op_str, 160)
+            let firstTwo = Array(firstBytes(ip.pointee.bytes, min(2, Int(ip.pointee.size))))
+            let bad = junkMn.contains(mn) || firstTwo == [0, 0] ||
+                ((mn == "push" || mn == "pop") && (op == "cs" || op == "ds" || op == "es" || op == "ss"))
+            if bad { cs_free(ip, 1); return true }
+            let sz = UInt32(ip.pointee.size)
+            if mn == "jmp" {
+                let detail = ip.pointee.detail!.pointee.x86
+                let isImm = Int(detail.op_count) > 0 && xop(detail, 0).type == X86_OP_IMM
+                let tgt = isImm ? UInt32(truncatingIfNeeded: xop(detail, 0).imm) : 0
+                cs_free(ip, 1)
+                if isImm { addr = tgt; continue }
+                return false
+            }
+            cs_free(ip, 1)
+            if mn == "ret" || mn == "retf" { return false }
+            addr += sz
+        }
+        return false
+    }
+
     func plausible(_ addr0: UInt32) -> Bool {
+        if merged && (tableShape(addr0) || junkNear(addr0)) { return false }
         var addr = addr0
         for _ in 0..<64 {
             guard addr >= tLo, addr < tHi else { return false }
