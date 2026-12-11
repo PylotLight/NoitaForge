@@ -4,11 +4,15 @@ import CryptoKit
 import Darwin
 
 // cloudfetch.swift — native Steam Cloud fetch tool for NoitaForge
-// (docs/STEAM-CLOUD-FETCH.md): lists and fetches Steam Cloud files through
-// Steam's web remote-storage pages, because the macOS Steam client refuses to
-// sync the legacy Windows-era AutoCloud uploads ("Skipping download ... to our
-// platform"; see docs/DEVELOPMENT.md, Steam integration). Single-file top-level
-// script like wak.swift / mod.swift; built with no -O by build_setup_gui.sh.
+// (docs/STEAM-CLOUD-FETCH.md): lists, fetches, logs in, and imports Steam
+// Cloud files, because the macOS Steam client refuses to sync the legacy
+// Windows-era AutoCloud uploads ("Skipping download ... to our platform"; see
+// docs/DEVELOPMENT.md, Steam integration). The login machinery and the Keychain
+// live in the shared tools/cloudfetch_core.swift (the wakmodel.swift
+// multi-file precedent), which is compiled into both this CLI and the setup
+// app's Steam Cloud card; this file keeps the verbs, the listing/VDF parsers,
+// and the import verb. Built with no -O by build_setup_gui.sh
+// (compile_pair_changed, which rebuilds when either source changes).
 //
 // The tool never stores a Steam password. `login` prompts for one (hidden at
 // a TTY), uses it in memory only to encrypt it for Steam's RSA login endpoint,
@@ -16,6 +20,11 @@ import Darwin
 // (service noitaforge-cloudfetch, account steamLoginSecure). `session set`
 // takes a pasted cookie as the fallback. Neither path writes a password or
 // cookie to disk or logs; session status never prints the value.
+//
+// `import` closes the fetch -> play loop: it restores a fetched tree into the
+// save root snapshot-first (save-snapshot's rule), sha256-verifies every file
+// against cloudfetch-manifest.txt, refuses to overwrite an existing slot
+// without --force, and never writes into the game dir or the repo tree.
 //
 // The listing pages are not XHTML (unquoted attributes, <br>, class= "x" with
 // a space after the equals), so parsing is a tolerant regex scanner (precedent:
@@ -33,9 +42,9 @@ import Darwin
 // surface the legacy names at all (probed live 2026-12-12), so the VDF is a
 // name record, not a retrieval path.
 //
-// Built for the offline harness too: with CLOUDFETCH_TEST defined the entry
-// point below calls into tools/cloudfetch_test.swift instead of running the
-// CLI (see that file's header for the two-step build).
+// Built for the offline harness too: with CLOUDFETCH_TEST defined the @main
+// entry point below calls into tools/cloudfetch_test.swift instead of running
+// the CLI (see that file's header for the build command).
 
 // MARK: - output, errors, small helpers
 
@@ -43,23 +52,6 @@ let fm = FileManager.default
 
 func eprint(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 
-struct UsageFault: Error { // exit 2
-    let message: String
-    init(_ m: String) { message = m }
-}
-struct RuntimeFault: Error { // exit 1
-    let message: String
-    init(_ m: String) { message = m }
-}
-struct SessionExpiredFault: Error { // exit 1, never retried
-    let message: String
-    init(_ m: String) { message = m }
-}
-
-func nonEmpty(_ s: String?) -> String? {
-    guard let s = s, !s.isEmpty else { return nil }
-    return s
-}
 
 // HOME first (the wak.swift precedent, so a test can point it somewhere else),
 // then the directory-services home.
@@ -146,6 +138,17 @@ let USAGE_LINES: [String] = [
     "                                                date, sha256 per line) beside them.",
     "                                                --dry-run prints the plan without",
     "                                                downloading bytes.",
+    "  import [--appid <id>] [--from <dir>]       restore a fetched tree into the save",
+    "         [--force] [--dry-run]               root ($NOITAFORGE_SAVE, else",
+    "                                                ~/Library/Application Support/noitaforge/",
+    "                                                AppData/LocalLow/Nolla_Games_Noita).",
+    "                                                --from defaults to the cloud-import",
+    "                                                dir for --appid. Snapshots the current",
+    "                                                save first, verifies every file's",
+    "                                                sha256 against cloudfetch-manifest.txt,",
+    "                                                and refuses to overwrite an existing",
+    "                                                slot without --force. Never writes",
+    "                                                into the game dir or the repo tree.",
     "",
     "--appid defaults to 881100 (Noita); --filter is a case-insensitive substring of the",
     "remote name. list also takes --vdf <path> for machines with several Steam accounts.",
@@ -168,64 +171,9 @@ func validateAppid(_ appid: String) throws {
     }
 }
 
-// MARK: - Keychain (Security framework generic password)
 
-func keychainService() -> String {
-    // Testable: the offline harness points this at a throwaway service so the
-    // owner's stored cookie is never touched.
-    nonEmpty(ProcessInfo.processInfo.environment["NOITAFORGE_CLOUDFETCH_SERVICE"]) ?? "noitaforge-cloudfetch"
-}
-
-let KEYCHAIN_ACCOUNT = "steamLoginSecure"
-
-func keychainQueryBase() -> [String: Any] {
-    [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: keychainService(),
-        kSecAttrAccount as String: KEYCHAIN_ACCOUNT,
-    ]
-}
-
-struct KeychainEntry {
-    let value: String
-    let modified: Date?
-}
-
-func keychainCopy() throws -> KeychainEntry? {
-    var q = keychainQueryBase()
-    q[kSecReturnData as String] = true
-    q[kSecReturnAttributes as String] = true
-    q[kSecMatchLimit as String] = kSecMatchLimitOne
-    var item: CFTypeRef?
-    let status = SecItemCopyMatching(q as CFDictionary, &item)
-    switch status {
-    case errSecSuccess:
-        guard let dict = item as? [String: Any],
-              let data = dict[kSecValueData as String] as? Data,
-              let value = String(data: data, encoding: .utf8) else {
-            throw RuntimeFault("the Keychain entry is unreadable (OSStatus \(status))")
-        }
-        return KeychainEntry(value: value, modified: dict[kSecAttrModificationDate as String] as? Date)
-    case errSecItemNotFound:
-        return nil
-    default:
-        throw RuntimeFault("Keychain read failed with OSStatus \(status); is the login keychain unlocked?")
-    }
-}
-
-func keychainSave(_ value: String) throws {
-    var q = keychainQueryBase()
-    SecItemDelete(q as CFDictionary) // clear any previous value first; result ignored
-    q[kSecValueData as String] = Data(value.utf8)
-    let status = SecItemAdd(q as CFDictionary, nil)
-    guard status == errSecSuccess else {
-        throw RuntimeFault("Keychain write failed with OSStatus \(status); is the login keychain unlocked?")
-    }
-}
-
-func keychainDelete() -> OSStatus {
-    SecItemDelete(keychainQueryBase() as CFDictionary)
-}
+// (The Keychain machinery and the session status report live in
+// tools/cloudfetch_core.swift, shared with the setup app.)
 
 // MARK: - session verbs
 
@@ -240,39 +188,6 @@ func normalizeCookie(_ raw: String) -> String {
 // (The hidden-prompt reader is readSecretLine, defined in the login section;
 // session set and the login password share it.)
 
-func ageString(_ then: Date, now: Date = Date()) -> String {
-    let secs = now.timeIntervalSince(then)
-    if secs < 0 { return "in the future (clock skew?)" }
-    if secs < 90 { return "just now" }
-    if secs < 90 * 60 { return "\(Int(secs / 60)) minutes ago" }
-    if secs < 36 * 3600 { return "\(Int(secs / 3600)) hours ago" }
-    return "\(Int(secs / 86400)) days ago"
-}
-
-// Returns the report text; the dispatcher prints it. Pure apart from the
-// Keychain read, so the offline harness can assert on it directly.
-func sessionStatusText() -> String {
-    let svc = keychainService()
-    do {
-        guard let entry = try keychainCopy() else {
-            return "no session (service \"\(svc)\", account \"\(KEYCHAIN_ACCOUNT)\"); run: noitaforge-cloudfetch session set"
-        }
-        var lines = ["session present (service \"\(svc)\", account \"\(KEYCHAIN_ACCOUNT)\")"]
-        if let mod = entry.modified {
-            let df = DateFormatter()
-            df.locale = Locale(identifier: "en_US_POSIX")
-            df.dateFormat = "yyyy-MM-dd HH:mm"
-            lines.append("  updated: \(df.string(from: mod)) (\(ageString(mod)))")
-        } else {
-            lines.append("  updated: unknown")
-        }
-        return lines.joined(separator: "\n")
-    } catch let e as RuntimeFault {
-        return "session unknown: \(e.message)"
-    } catch {
-        return "session unknown: \(error)"
-    }
-}
 
 func sessionSet(_ args: [String]) throws {
     var cookieArg: String? = nil
@@ -337,456 +252,9 @@ func runSession(_ args: [String]) throws {
     }
 }
 
-// MARK: - login (the interactive Steam web login flow)
-//
-// The flow pinned from the reference stack scsd relies on (bukson/steampy 1.2.0
-// LoginExecutor plus scsd's 2025-02-14 auth.py overrides), read-only:
-//
-//   1. GET https://steamcommunity.com/                       (seed cookies)
-//   2. GET api IAuthenticationService/GetPasswordRSAPublicKey/v1?account_name=X
-//      -> response.{publickey_mod, publickey_exp, timestamp}; Steam may answer
-//      200 with an empty response, so this retries up to 5 times (scsd hotfix)
-//   3. RSA PKCS#1 v1.5 encrypt the password with that key, base64 it
-//   4. POST api IAuthenticationService/BeginAuthSessionViaCredentials/v1
-//      {persistence, encrypted_password, account_name, encryption_timestamp}
-//      -> response.{client_id, steamid, request_id}; captcha_needed /
-//      requires_twofactor flags sit alongside
-//   5. Steam Guard: POST .../UpdateAuthSessionWithSteamGuardCode/v1
-//      {client_id, steamid, code_type: 3 (mobile authenticator), code}
-//   6. POST .../PollAuthSessionStatus/v1 {client_id, request_id}
-//      -> response.refresh_token (the library polls once; this tool polls a
-//      bounded loop so an app-side confirmation can land)
-//   7. POST https://login.steampowered.com/jwt/finalizelogin (multipart, per
-//      the scsd hotfix) {nonce: refresh_token, sessionid, redir}
-//      -> sets steamLoginSecure; the JSON carries transfer_info + steamID
-//   8. POST each transfer_info entry (params + steamID, per the scsd hotfix)
-//   9. take steamLoginSecure out of the run's cookie jar
-//
-// Password stance: the password exists only in this process's memory, between
-// the hidden prompt and the RSA step. It is never written anywhere, never
-// logged, and never interpolated into an error message; the only thing that
-// leaves the process is the resulting steamLoginSecure cookie into the
-// Keychain. The Steam Guard code is prompted visibly (single-use, 30-second
-// rotation, typo feedback matters) and is likewise never logged.
-//
-// Valve changes this flow over the years (the reference tool itself carries
-// two 2025 hotfixes). Every step here checks the response shape it expects;
-// anything else raises the drift error below, which always points at the
-// cookie-paste fallback so login can never brick the tool.
 
-let LOGIN_DRIFT = "login flow drifted; use 'session set' with a pasted cookie"
-
-// MARK: RSA (PKCS#1 v1.5, matching python-rsa's encrypt used by steampy)
-
-func errDesc(_ e: Unmanaged<CFError>?) -> String {
-    if let e = e {
-        let err: CFError = e.takeRetainedValue()
-        return "\(err)"
-    }
-    return "unknown error"
-}
-
-// Steam serves the modulus and exponent as hex strings.
-func hexToBytes(_ hex: String) -> Data? {
-    var s = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-    if s.isEmpty { return nil }
-    if s.count % 2 == 1 { s = "0" + s }
-    var data = Data()
-    var i = s.startIndex
-    while i < s.endIndex {
-        let j = s.index(i, offsetBy: 2)
-        guard let b = UInt8(s[i..<j], radix: 16) else { return nil }
-        data.append(b)
-        i = j
-    }
-    return data.isEmpty ? nil : data
-}
-
-func derLength(_ n: Int) -> Data {
-    if n < 0x80 { return Data([UInt8(n)]) }
-    var bytes: [UInt8] = []
-    var v = n
-    while v > 0 { bytes.insert(UInt8(v & 0xFF), at: 0); v >>= 8 }
-    var out = Data([UInt8(0x80 | bytes.count)])
-    out.append(contentsOf: bytes)
-    return out
-}
-
-func derInteger(_ bytes: Data) -> Data {
-    var b = bytes
-    while b.count > 1, b.first == 0 { b = b.dropFirst() } // strip redundant zeros
-    var content = Data()
-    if let first = b.first, first & 0x80 != 0 { content.append(0x00) } // positive INTEGER
-    content.append(contentsOf: b)
-    var out = Data([0x02])
-    out.append(derLength(content.count))
-    out.append(content)
-    return out
-}
-
-// DER SubjectPublicKeyInfo for an RSA public key (validated byte-for-byte
-// against Apple's own key export in the development probes).
-func rsaPublicKeySPKIData(modulus: Data, exponent: Data) -> Data {
-    let algo = Data([0x30, 0x0D, 0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01, 0x05, 0x00])
-    let modInt = derInteger(modulus)
-    let expInt = derInteger(exponent)
-    var rsaKeyContent = Data()
-    rsaKeyContent.append(modInt)
-    rsaKeyContent.append(expInt)
-    var rsaKey = Data([0x30])
-    rsaKey.append(derLength(rsaKeyContent.count))
-    rsaKey.append(rsaKeyContent)
-    var bitString = Data([0x00]) // zero unused bits
-    bitString.append(rsaKey)
-    let bitLen = derLength(bitString.count)
-    var spki = Data([0x30])
-    spki.append(derLength(algo.count + 1 + bitLen.count + bitString.count))
-    spki.append(algo)
-    spki.append(Data([0x03]))
-    spki.append(bitLen)
-    spki.append(bitString)
-    return spki
-}
-
-func rsaEncryptPKCS1(spkData: Data, sizeBits: Int, message: Data) throws -> Data {
-    var err: Unmanaged<CFError>?
-    let attrs = [
-        kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
-        kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
-        kSecAttrKeySizeInBits as String: sizeBits,
-    ] as CFDictionary
-    guard let key = SecKeyCreateWithData(spkData as CFData, attrs, &err) else {
-        throw RuntimeFault("could not import Steam's RSA key (\(errDesc(err))); \(LOGIN_DRIFT)")
-    }
-    guard let cipher = SecKeyCreateEncryptedData(key, SecKeyAlgorithm.rsaEncryptionPKCS1, message as CFData, &err) else {
-        throw RuntimeFault("could not encrypt the password with Steam's RSA key (\(errDesc(err))); \(LOGIN_DRIFT)")
-    }
-    return cipher as Data
-}
-
-// MARK: JSON helpers (Steam mixes bools, ints and strings in its flags)
-
-func parseJSON(_ text: String) -> [String: Any]? {
-    guard let data = text.data(using: .utf8) else { return nil }
-    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-}
-
-func jsonTruthy(_ v: Any?) -> Bool {
-    if let b = v as? Bool { return b }
-    if let n = v as? NSNumber { return n.intValue != 0 }
-    if let s = v as? String {
-        let t = s.lowercased()
-        return !s.isEmpty && t != "0" && t != "false"
-    }
-    return false
-}
-
-func jsonString(_ v: Any?) -> String? {
-    if let s = v as? String { return s }
-    if let n = v as? NSNumber { return n.stringValue }
-    return nil
-}
-
-// Steam error messages go into our errors; keep them one line and bounded.
-// They can never contain the password (it was never sent in the clear), but
-// sanitising is cheap and the stance is "nothing sensitive ever leaves".
-func sanitizeSteamMessage(_ s: String) -> String {
-    let spaced = s.replacingOccurrences(of: "\n", with: " ")
-        .replacingOccurrences(of: "\r", with: " ")
-        .replacingOccurrences(of: "\t", with: " ")
-    let collapsed = spaced.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    return String(collapsed.prefix(200))
-}
-
-// MARK: login transport (injectable so the offline harness can mock it)
-
-struct LoginReply {
-    let status: Int
-    let body: String
-}
-
-enum LoginBodyEncoding { case urlEncoded, multipart }
-
-struct LoginHTTP {
-    let perform: (_ method: String, _ url: String, _ form: [String: String]?, _ encoding: LoginBodyEncoding) throws -> LoginReply
-    let cookie: (_ name: String) -> String?
-}
-
-func formURLEncoded(_ form: [String: String]) -> String {
-    form.keys.sorted().map { k in
-        let v = form[k] ?? ""
-        let ek = k.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? k
-        let ev = v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-        return "\(ek)=\(ev)"
-    }.joined(separator: "&")
-}
-
-// requests renders (None, value) file fields like this; the scsd hotfix posts
-// finalizelogin and the transfer redirects this way.
-func multipartBody(_ form: [String: String]) -> (String, String) {
-    let boundary = "--------------------------cloudfetch\(UInt32.random(in: 0...UInt32.max))"
-    var body = ""
-    for k in form.keys.sorted() {
-        body += "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(k)\"\r\n\r\n\(form[k] ?? "")\r\n"
-    }
-    body += "--\(boundary)--\r\n"
-    return ("multipart/form-data; boundary=\(boundary)", body)
-}
-
-// One URLSession for the whole login run, with a dedicated in-memory cookie
-// storage that is never persisted. Referer/Origin are set on every request the
-// way the reference library does for its API calls.
-final class LoginTransport {
-    let storage = HTTPCookieStorage()
-    let session: URLSession
-
-    init() {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.httpCookieStorage = storage
-        cfg.timeoutIntervalForRequest = 60
-        cfg.timeoutIntervalForResource = 120
-        session = URLSession(configuration: cfg)
-    }
-
-    deinit { session.finishTasksAndInvalidate() }
-
-    func perform(_ method: String, _ urlStr: String, _ form: [String: String]?, _ encoding: LoginBodyEncoding) throws -> LoginReply {
-        guard let url = URL(string: urlStr) else { throw RuntimeFault("bad URL: \(urlStr)") }
-        var req = URLRequest(url: url)
-        req.httpMethod = method
-        req.setValue("noitaforge-cloudfetch/1.0", forHTTPHeaderField: "User-Agent")
-        req.setValue("https://steamcommunity.com/", forHTTPHeaderField: "Referer")
-        req.setValue("https://steamcommunity.com", forHTTPHeaderField: "Origin")
-        if let form = form, !form.isEmpty {
-            switch encoding {
-            case .urlEncoded:
-                req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-                req.httpBody = Data(formURLEncoded(form).utf8)
-            case .multipart:
-                let (contentType, body) = multipartBody(form)
-                req.setValue(contentType, forHTTPHeaderField: "Content-Type")
-                req.httpBody = Data(body.utf8)
-            }
-        }
-        let sem = DispatchSemaphore(value: 0)
-        var result: Result<(Int, Data), Error>? = nil
-        let task = session.dataTask(with: req) { data, resp, err in
-            if let err = err {
-                result = .failure(RuntimeFault("the login request to \(urlStr) failed: \(err.localizedDescription)"))
-            } else if let http = resp as? HTTPURLResponse, let data = data {
-                result = .success((http.statusCode, data))
-            } else {
-                result = .failure(RuntimeFault("the login request to \(urlStr) produced no response"))
-            }
-            sem.signal()
-        }
-        task.resume()
-        guard sem.wait(timeout: .now() + .seconds(180)) == .success else {
-            throw RuntimeFault("the login request to \(urlStr) timed out")
-        }
-        guard let result = result else { throw RuntimeFault("the login request to \(urlStr) produced no result") }
-        let (status, data) = try result.get()
-        return LoginReply(status: status, body: String(decoding: data, as: UTF8.self))
-    }
-
-    func cookie(_ name: String) -> String? {
-        let cookies = storage.cookies ?? []
-        if let c = cookies.first(where: { $0.name == name && $0.domain.contains("steampowered.com") }) { return c.value }
-        return cookies.first(where: { $0.name == name })?.value
-    }
-}
-
-func realLoginHTTP() -> LoginHTTP {
-    let t = LoginTransport()
-    return LoginHTTP(
-        perform: { method, url, form, encoding in try t.perform(method, url, form, encoding) },
-        cookie: { name in t.cookie(name) }
-    )
-}
-
-// MARK: the flow itself
-
-struct LoginDeps {
-    var http: LoginHTTP
-    var readUsername: () throws -> String
-    var readPassword: () throws -> String
-    var readGuardCode: () throws -> String
-    var say: (String) -> Void
-    var sleep: (Double) -> Void
-    var pollInterval: Double = 2.0
-    var pollTries: Int = 30
-}
-
-struct LoginOutcome {
-    let username: String
-    let cookie: String
-}
-
-let STEAM_API = "https://api.steampowered.com/IAuthenticationService"
-
-func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome {
-    // 1. username: argv if given, else a visible prompt (not a secret)
-    var username = (usernameArg ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if username.isEmpty {
-        username = try deps.readUsername().trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    guard !username.isEmpty else { throw UsageFault("login: empty username") }
-
-    // 2. password: hidden prompt at a TTY, piped read otherwise. In-memory only.
-    let password = try deps.readPassword()
-    guard !password.isEmpty else { throw UsageFault("login: empty password") }
-
-    // 3. seed the community cookies
-    _ = try deps.http.perform("GET", "https://steamcommunity.com/", nil, .urlEncoded)
-
-    // 4. RSA public key (scsd hotfix: Steam may answer 200 with an empty
-    // response, so retry up to 5 times)
-    var rsaMod: String? = nil
-    var rsaExp: String? = nil
-    var rsaStamp: String? = nil
-    for _ in 0..<5 {
-        let acct = username.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? username
-        let reply = try deps.http.perform("GET", "\(STEAM_API)/GetPasswordRSAPublicKey/v1?account_name=\(acct)", nil, .urlEncoded)
-        if reply.status == 200,
-           let json = parseJSON(reply.body),
-           let resp = json["response"] as? [String: Any],
-           let mod = jsonString(resp["publickey_mod"]),
-           let exp = jsonString(resp["publickey_exp"]),
-           let stamp = jsonString(resp["timestamp"]),
-           !mod.isEmpty, !exp.isEmpty {
-            rsaMod = mod; rsaExp = exp; rsaStamp = stamp
-            break
-        }
-    }
-    guard let rsaMod = rsaMod, let rsaExp = rsaExp, let rsaStamp = rsaStamp else {
-        throw RuntimeFault("could not obtain the RSA key from Steam after 5 tries; \(LOGIN_DRIFT)")
-    }
-
-    // 5. encrypt the password (PKCS#1 v1.5, like python-rsa's encrypt)
-    guard let modBytes = hexToBytes(rsaMod), let expBytes = hexToBytes(rsaExp) else {
-        throw RuntimeFault("Steam returned an unusable RSA key; \(LOGIN_DRIFT)")
-    }
-    let sizeBits = (modBytes.count - 1) * 8 + (8 - modBytes.first!.leadingZeroBitCount)
-    let spki = rsaPublicKeySPKIData(modulus: modBytes, exponent: expBytes)
-    let encryptedPassword = try rsaEncryptPKCS1(spkData: spki, sizeBits: sizeBits, message: Data(password.utf8)).base64EncodedString()
-    // From here on the password is gone; only its ciphertext travels.
-
-    // 6. BeginAuthSessionViaCredentials
-    let beginReply = try deps.http.perform("POST", "\(STEAM_API)/BeginAuthSessionViaCredentials/v1", [
-        "persistence": "1",
-        "encrypted_password": encryptedPassword,
-        "account_name": username,
-        "encryption_timestamp": rsaStamp,
-    ], .urlEncoded)
-    let beginJSON = parseJSON(beginReply.body)
-    if beginReply.status == 401 || beginReply.status == 403 {
-        let msg = (beginJSON?["message"] as? String).map(sanitizeSteamMessage)
-        throw RuntimeFault("login failed: \(msg ?? "Steam rejected the credentials") (HTTP \(beginReply.status))")
-    }
-    guard let beginJSON = beginJSON else {
-        throw RuntimeFault("HTTP \(beginReply.status) from BeginAuthSessionViaCredentials was not JSON; \(LOGIN_DRIFT)")
-    }
-    if jsonTruthy(beginJSON["captcha_needed"]) {
-        throw RuntimeFault("Steam asked for a captcha during login; this tool cannot solve captchas; use 'session set' with a pasted cookie")
-    }
-    if let success = beginJSON["success"], !jsonTruthy(success) {
-        let msg = (beginJSON["message"] as? String).map(sanitizeSteamMessage)
-        throw RuntimeFault("login failed: \(msg ?? "Steam rejected the credentials")")
-    }
-    guard let resp = beginJSON["response"] as? [String: Any], !resp.isEmpty,
-          let clientID = resp["client_id"] as? String,
-          let steamID = resp["steamid"] as? String,
-          let requestID = resp["request_id"] as? String else {
-        throw RuntimeFault("BeginAuthSessionViaCredentials returned no session; \(LOGIN_DRIFT)")
-    }
-
-    // 7. Steam Guard: the mobile authenticator code (code_type 3). The flag is
-    // absent on some responses; the reference tool guards unconditionally, so
-    // an absent flag means "prompt for the code".
-    var requiresGuard = true
-    if let v = beginJSON["requires_twofactor"] { requiresGuard = jsonTruthy(v) }
-    if requiresGuard {
-        deps.say("Steam Guard: open the Steam mobile app and read the 5-character code under Steam Guard")
-        let code = try deps.readGuardCode().trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        guard !code.isEmpty else { throw UsageFault("login: empty Steam Guard code") }
-        let guardReply = try deps.http.perform("POST", "\(STEAM_API)/UpdateAuthSessionWithSteamGuardCode/v1", [
-            "client_id": clientID,
-            "steamid": steamID,
-            "code_type": "3",
-            "code": code,
-        ], .urlEncoded)
-        guard guardReply.status == 200, let gJSON = parseJSON(guardReply.body) else {
-            if guardReply.status >= 400 && guardReply.status < 500 {
-                throw RuntimeFault("Steam Guard code rejected (HTTP \(guardReply.status)); re-run login with a fresh code")
-            }
-            throw RuntimeFault("HTTP \(guardReply.status) from UpdateAuthSessionWithSteamGuardCode; \(LOGIN_DRIFT)")
-        }
-        if let success = gJSON["success"], !jsonTruthy(success) {
-            let msg = (gJSON["message"] as? String).map(sanitizeSteamMessage)
-            throw RuntimeFault("Steam Guard code rejected (\(msg ?? "Steam turned the code down")); re-run login with a fresh code")
-        }
-        deps.say("if your Steam app is asking you to confirm a login, approve it now; waiting for Steam to finalize")
-    } else {
-        deps.say("no Steam Guard challenge this time; waiting for Steam to finalize")
-    }
-
-    // 8. Poll for the refresh token. The library polls once; this tool polls a
-    // bounded loop so an app-side confirmation can land.
-    var refreshToken: String? = nil
-    for _ in 0..<max(1, deps.pollTries) {
-        let pollReply = try deps.http.perform("POST", "\(STEAM_API)/PollAuthSessionStatus/v1", [
-            "client_id": clientID,
-            "request_id": requestID,
-        ], .urlEncoded)
-        if pollReply.status == 200,
-           let pJSON = parseJSON(pollReply.body),
-           let pResp = pJSON["response"] as? [String: Any],
-           let token = pResp["refresh_token"] as? String, !token.isEmpty {
-            refreshToken = token
-            break
-        }
-        if pollReply.status == 401 || pollReply.status == 403 {
-            throw RuntimeFault("the login poll was rejected (HTTP \(pollReply.status)); \(LOGIN_DRIFT)")
-        }
-        deps.sleep(deps.pollInterval)
-    }
-    guard let refreshToken = refreshToken else {
-        throw RuntimeFault("timed out waiting for Steam to confirm the login; re-run login")
-    }
-
-    // 9. Finalize (multipart, per the scsd hotfix)
-    guard let sessionID = deps.http.cookie("sessionid"), !sessionID.isEmpty else {
-        throw RuntimeFault("no sessionid cookie came back from steamcommunity.com; \(LOGIN_DRIFT)")
-    }
-    let redir = "https://steamcommunity.com/login/home/?goto="
-    let finalReply = try deps.http.perform("POST", "https://login.steampowered.com/jwt/finalizelogin", [
-        "nonce": refreshToken,
-        "sessionid": sessionID,
-        "redir": redir,
-    ], .multipart)
-    guard finalReply.status == 200, let finalJSON = parseJSON(finalReply.body) else {
-        throw RuntimeFault("HTTP \(finalReply.status) from jwt/finalizelogin; \(LOGIN_DRIFT)")
-    }
-    guard let transferInfo = finalJSON["transfer_info"] as? [[String: Any]],
-          let finalSteamID = finalJSON["steamID"] as? String else {
-        throw RuntimeFault("finalizelogin returned no transfer_info; \(LOGIN_DRIFT)")
-    }
-
-    // 10. The transfer redirects (best effort; the library never checks them)
-    for entry in transferInfo {
-        guard let url = entry["url"] as? String, let params = entry["params"] as? [String: Any] else { continue }
-        var fields: [String: String] = [:]
-        for (k, v) in params { fields[k] = jsonString(v) ?? "\(v)" }
-        fields["steamID"] = finalSteamID // the scsd hotfix adds this
-        _ = try? deps.http.perform("POST", url, fields, .multipart)
-    }
-
-    // 11. Capture the cookie
-    guard let cookie = deps.http.cookie("steamLoginSecure"), !cookie.isEmpty else {
-        throw RuntimeFault("the login completed but no steamLoginSecure cookie came back; \(LOGIN_DRIFT)")
-    }
-    return LoginOutcome(username: username, cookie: cookie)
-}
+// (The login flow itself lives in tools/cloudfetch_core.swift, shared with
+// the setup app; this file keeps the terminal prompts and the verb.)
 
 // MARK: login prompts and the verb
 
@@ -1614,6 +1082,341 @@ func runFetch(_ opts: FetchOpts) throws {
     }
 }
 
+// MARK: - import (restore a fetched cloud tree into the save root)
+//
+// Closes the fetch -> play loop: takes the tree fetch downloaded (the
+// cloud-import dir with Nolla_Games_Noita/... plus cloudfetch-manifest.txt)
+// and restores it into the save root, the house-precedent rules:
+//
+// - snapshot first (save-snapshot's rule): the whole current save is copied
+//   into ~/Library/Application Support/noitaforge/snapshots before anything
+//   is written, and a failed snapshot refuses the import
+// - verify before copying: every fetched file is sha256-checked against its
+//   cloudfetch-manifest.txt line; any failure refuses the whole import
+// - refuse to overwrite an existing slot without --force
+// - path safety per the wak precedent: component checks, no symlinks in the
+//   fetched tree, every destination re-checked to be under the save root
+// - never write into the game dir or the repo tree (absolute refusals)
+//
+// The save root resolves like the house tools: $NOITAFORGE_SAVE, else the
+// default under ~/Library/Application Support/noitaforge/AppData/LocalLow.
+
+func saveRootDir() -> String {
+    let v = nonEmpty(ProcessInfo.processInfo.environment["NOITAFORGE_SAVE"])
+        ?? homeDir() + "/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita"
+    return rebaseIfRelative(v)
+}
+
+// The wak.swift precedent: standardised, symlink-resolved, rebased.
+func resolvedPath(_ p: String) -> String {
+    let abs = rebaseIfRelative(p)
+    let std = (abs as NSString).standardizingPath
+    return (std as NSString).resolvingSymlinksInPath
+}
+
+func isUnder(_ path: String, _ root: String) -> Bool {
+    path == root || path.hasPrefix(root + "/")
+}
+
+// The game dir resolves like noitaforge_env.sh / mod.swift / wak.swift:
+// $NOITAFORGE_GAME_DIR (or the deprecated $NOITA_DIR), else the wizard's
+// recorded file, else the default install.
+func gameDirValue() -> String {
+    if let g = nonEmpty(ProcessInfo.processInfo.environment["NOITAFORGE_GAME_DIR"])
+        ?? nonEmpty(ProcessInfo.processInfo.environment["NOITA_DIR"]) {
+        return rebaseIfRelative(g)
+    }
+    let recorded = homeDir() + "/Library/Application Support/noitaforge/noita"
+    if let s = try? String(contentsOfFile: recorded, encoding: .utf8) {
+        var t = ""
+        for sc in s.unicodeScalars where sc != "\r" && sc != "\n" { t.unicodeScalars.append(sc) }
+        if !t.isEmpty { return rebaseIfRelative(t) }
+    }
+    return homeDir() + "/Library/Application Support/noitaforge/game"
+}
+
+func repoRoot(upFrom path: String) -> String? {
+    var cur = resolvedPath(path)
+    while true {
+        if fm.fileExists(atPath: cur + "/.git") { return cur }
+        let parent = (cur as NSString).deletingLastPathComponent
+        if parent == cur { return nil }
+        cur = parent
+    }
+}
+
+struct ImportOpts {
+    var appid = DEFAULT_APPID
+    var from: String?
+    var force = false
+    var dryRun = false
+}
+
+func parseImportArgs(_ args: [String]) throws -> ImportOpts {
+    var opts = ImportOpts()
+    var i = 0
+    while i < args.count {
+        switch args[i] {
+        case "--appid":
+            guard i + 1 < args.count else { throw UsageFault("import: --appid needs a value") }
+            opts.appid = args[i + 1]; i += 2
+        case "--from":
+            guard i + 1 < args.count else { throw UsageFault("import: --from needs a value") }
+            opts.from = args[i + 1]; i += 2
+        case "--force":
+            opts.force = true; i += 1
+        case "--dry-run":
+            opts.dryRun = true; i += 1
+        default:
+            throw UsageFault("import: unknown option \"\(args[i])\" (try noitaforge-cloudfetch with no arguments for usage)")
+        }
+    }
+    try validateAppid(opts.appid)
+    return opts
+}
+
+struct ImportFile {
+    let rel: String   // "Nolla_Games_Noita/save00/player.xml", verbatim
+    let path: String  // absolute path inside the fetched tree
+    let size: Int
+}
+
+// Walk the fetched tree. Symlinks are refused outright (a fetched tree from
+// this tool has none; anything else is an escape attempt). The top level must
+// be the Nolla_Games_Noita directory plus the manifest.
+func walkFetchedTree(fromDir: String) throws -> [ImportFile] {
+    var isDir: ObjCBool = false
+    guard fm.fileExists(atPath: fromDir, isDirectory: &isDir), isDir.boolValue else {
+        throw RuntimeFault("--from is not a directory: \(fromDir)")
+    }
+    let root = resolvedPath(fromDir)
+    guard let top = try? fm.contentsOfDirectory(atPath: fromDir) else {
+        throw RuntimeFault("cannot read the fetched tree at \(fromDir)")
+    }
+    var files: [ImportFile] = []
+    func walk(_ dir: String, _ relPrefix: String) throws {
+        let entries = (try? fm.contentsOfDirectory(atPath: dir)) ?? []
+        for e in entries.sorted() {
+            let full = dir + "/" + e
+            let rel = relPrefix + e
+            var isD: ObjCBool = false
+            guard fm.fileExists(atPath: full, isDirectory: &isD) else { continue }
+            // Symlinks anywhere in the tree are refused.
+            if (try? fm.destinationOfSymbolicLink(atPath: full)) != nil {
+                throw RuntimeFault("refusing a symlink in the fetched tree: \(rel)")
+            }
+            if isD.boolValue {
+                guard isUnder(resolvedPath(full), root) else {
+                    throw RuntimeFault("refusing a directory that escapes the fetched tree: \(rel)")
+                }
+                try walk(full, rel + "/")
+            } else {
+                guard let attrs = try? fm.attributesOfItem(atPath: full), let size = attrs[.size] as? Int else { continue }
+                // Component safety per the wak precedent.
+                for comp in rel.split(separator: "/", omittingEmptySubsequences: false) {
+                    guard !comp.isEmpty, comp != ".", comp != "..", !comp.contains("\\") else {
+                        throw RuntimeFault("refusing an unsafe path in the fetched tree: \(rel)")
+                    }
+                }
+                files.append(ImportFile(rel: rel, path: resolvedPath(full), size: size))
+            }
+        }
+    }
+    for e in top.sorted() {
+        let full = fromDir + "/" + e
+        var isD: ObjCBool = false
+        guard fm.fileExists(atPath: full, isDirectory: &isD) else { continue }
+        if e == "cloudfetch-manifest.txt" { continue } // the manifest is not save data
+        guard e == "Nolla_Games_Noita", isD.boolValue else {
+            throw RuntimeFault("unexpected top-level entry \"\(e)\" in \(fromDir); expected Nolla_Games_Noita/ (and cloudfetch-manifest.txt)")
+        }
+        try walk(full, e + "/")
+    }
+    return files
+}
+
+struct ManifestEntry { let name: String; let bytes: Int; let date: String; let sha: String }
+
+func readImportManifest(fromDir: String) throws -> [String: ManifestEntry] {
+    let path = fromDir + "/cloudfetch-manifest.txt"
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+        throw RuntimeFault("no cloudfetch-manifest.txt under \(fromDir); the fetched bytes cannot be verified, refusing to import (fetch with this tool first)")
+    }
+    var map: [String: ManifestEntry] = [:]
+    for line in text.split(separator: "\n") {
+        let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        guard f.count >= 4 else { continue }
+        map[f[0]] = ManifestEntry(name: f[0], bytes: Int(f[1]) ?? -1, date: f[2], sha: f[3])
+    }
+    guard !map.isEmpty else {
+        throw RuntimeFault("cloudfetch-manifest.txt under \(fromDir) is empty; refusing to import")
+    }
+    return map
+}
+
+// "Nolla_Games_Noita/save00/player.xml" -> slot "save00"; a file directly
+// under Nolla_Games_Noita/ has no slot (nil).
+func slotOf(rel: String) -> String? {
+    guard let rest = rel.range(of: "Nolla_Games_Noita/") else { return nil }
+    let comps = rel[rest.upperBound...].split(separator: "/", omittingEmptySubsequences: false)
+    guard comps.count >= 2 else { return nil }
+    let first = String(comps[0])
+    guard first.hasPrefix("save"), first.dropFirst(4).allSatisfy({ $0.isNumber }), !first.dropFirst(4).isEmpty else { return nil }
+    return first
+}
+
+struct ImportItem {
+    let file: ImportFile
+    let dest: String
+    let slot: String?
+}
+
+func createImportSnapshot(saveRoot: String) throws -> String? {
+    var isDir: ObjCBool = false
+    guard fm.fileExists(atPath: saveRoot, isDirectory: &isDir), isDir.boolValue else {
+        return nil // no existing save: nothing to protect
+    }
+    let snapRoot = homeDir() + "/Library/Application Support/noitaforge/snapshots"
+    let df = DateFormatter()
+    df.locale = Locale(identifier: "en_US_POSIX")
+    df.dateFormat = "yyyyLLdd-HHmmss"
+    var name = "pre-import-" + df.string(from: Date())
+    var dest = snapRoot + "/" + name
+    var n = 2
+    while fm.fileExists(atPath: dest) {
+        name = "pre-import-" + df.string(from: Date()) + "-\(n)"
+        dest = snapRoot + "/" + name
+        n += 1
+    }
+    do {
+        try fm.createDirectory(atPath: snapRoot, withIntermediateDirectories: true)
+        try fm.copyItem(atPath: saveRoot, toPath: dest)
+    } catch {
+        throw RuntimeFault("the save snapshot failed (\(error)); refusing to import (save-snapshot's rule: snapshot first, or nothing)")
+    }
+    return dest
+}
+
+func runImport(_ opts: ImportOpts) throws {
+    let fromDir = resolvedPath(opts.from ?? homeDir() + "/Library/Application Support/noitaforge/cloud-import/\(opts.appid)")
+    let saveRoot = resolvedPath(saveRootDir())
+
+    // Absolute refusals: the game dir and the repo tree (the wak precedent).
+    let gameDir = resolvedPath(gameDirValue())
+    if isUnder(saveRoot, gameDir) {
+        throw RuntimeFault("refusing to import into the game directory \(gameDir) (save root: \(saveRoot))")
+    }
+    if let repo = repoRoot(upFrom: cwdPath), isUnder(saveRoot, repo) {
+        throw RuntimeFault("refusing to import into the repo tree \(repo) (save root: \(saveRoot))")
+    }
+    if let repo = repoRoot(upFrom: saveRoot), isUnder(saveRoot, repo) {
+        throw RuntimeFault("refusing to import into the repo tree \(repo) (save root: \(saveRoot))")
+    }
+    if saveRoot == fromDir {
+        throw RuntimeFault("the save root and the fetched tree are the same path: \(saveRoot)")
+    }
+
+    let files = try walkFetchedTree(fromDir: fromDir)
+    guard !files.isEmpty else {
+        throw RuntimeFault("the fetched tree at \(fromDir) holds no files")
+    }
+    let manifest = try readImportManifest(fromDir: fromDir)
+
+    // Map to destinations and group by slot.
+    var items: [ImportItem] = []
+    var unverified: [String] = []
+    for f in files {
+        guard let relTail = f.rel.range(of: "Nolla_Games_Noita/") else {
+            throw RuntimeFault("internal: unexpected remote name shape: \(f.rel)")
+        }
+        let rel = String(f.rel[relTail.upperBound...]) // save00/player.xml
+        let dest = saveRoot + "/" + rel
+        guard isUnder(dest, saveRoot) else {
+            throw RuntimeFault("refusing a destination outside the save root: \(dest)")
+        }
+        items.append(ImportItem(file: f, dest: dest, slot: slotOf(rel: f.rel)))
+        // Verify the fetched bytes against the manifest before anything else.
+        guard let entry = manifest[f.rel] else {
+            unverified.append("\(f.rel): no manifest entry")
+            continue
+        }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: f.path)) else {
+            unverified.append("\(f.rel): cannot be read")
+            continue
+        }
+        let sha = sha256Hex(data)
+        if sha != entry.sha {
+            unverified.append("\(f.rel): sha256 mismatch (manifest \(entry.sha), fetched \(sha))")
+        }
+    }
+    if !unverified.isEmpty {
+        throw RuntimeFault("verification failed, refusing to import:\n  " + unverified.joined(separator: "\n  "))
+    }
+
+    // Which target slots (or root files) already exist in the save?
+    var existingSlots: [String] = []
+    var existingFiles: [String] = []
+    for it in items {
+        if let slot = it.slot {
+            let slotDir = saveRoot + "/" + slot
+            var isD: ObjCBool = false
+            if fm.fileExists(atPath: slotDir, isDirectory: &isD), isD.boolValue, !existingSlots.contains(slot) {
+                existingSlots.append(slot)
+            }
+        } else if fm.fileExists(atPath: it.dest) {
+            existingFiles.append(it.file.rel)
+        }
+    }
+
+    if opts.dryRun {
+        eprint("cloudfetch: dry run: \(items.count) file(s) from \(fromDir) into \(saveRoot)")
+        if fm.fileExists(atPath: saveRoot) {
+            eprint("cloudfetch: dry run: a snapshot of the current save would be taken first (snapshots/pre-import-<timestamp>)")
+        } else {
+            eprint("cloudfetch: dry run: no existing save at \(saveRoot), no snapshot needed")
+        }
+        for it in items {
+            let note = it.slot != nil && existingSlots.contains(it.slot!) ? " [slot \(it.slot!) exists: would be overwritten]" : ""
+            print("[import] \(it.file.rel) (\(it.file.size) bytes) -> \(it.dest)\(note)")
+        }
+        if !existingSlots.isEmpty || !existingFiles.isEmpty {
+            eprint("cloudfetch: dry run: existing save content found; --force would be required")
+        }
+        return
+    }
+
+    // Overwrite decisions: an existing slot (or an existing root file) needs
+    // --force; without it the whole import is refused (nothing is written).
+    if !existingSlots.isEmpty || !existingFiles.isEmpty {
+        guard opts.force else {
+            var reasons: [String] = []
+            if !existingSlots.isEmpty { reasons.append("slot(s) " + existingSlots.joined(separator: ", ") + " already exist in the save") }
+            if !existingFiles.isEmpty { reasons.append("file(s) " + existingFiles.joined(separator: ", ") + " already exist in the save") }
+            throw RuntimeFault("refusing to overwrite: \(reasons.joined(separator: " and ")); re-run with --force (a snapshot of the current save is taken first)")
+        }
+    }
+
+    // Snapshot first (save-snapshot's rule), then copy.
+    let snapshot = try createImportSnapshot(saveRoot: saveRoot)
+    var imported = 0
+    for it in items {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: it.file.path)) else {
+            throw RuntimeFault("cannot re-read \(it.file.rel) after verification")
+        }
+        let parent = (it.dest as NSString).deletingLastPathComponent
+        try fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
+        try data.write(to: URL(fileURLWithPath: it.dest))
+        imported += 1
+        print("import \(it.file.rel) -> \(it.dest)")
+    }
+    eprint("cloudfetch: imported \(imported) file(s) into \(saveRoot)")
+    if let snapshot = snapshot {
+        eprint("cloudfetch: snapshot of the previous save: \(snapshot)")
+    } else {
+        eprint("cloudfetch: no previous save existed; no snapshot taken")
+    }
+}
+
 // MARK: - dispatch
 
 func runCLI(_ argv: [String]) -> Int32 {
@@ -1629,6 +1432,7 @@ func runCLI(_ argv: [String]) -> Int32 {
         case "login": try cmdLogin(rest)
         case "list": try runList(parseListArgs(rest))
         case "fetch": try runFetch(parseFetchArgs(rest))
+        case "import": try runImport(parseImportArgs(rest))
         default:
             throw UsageFault("unknown command \"\(verb)\"; run noitaforge-cloudfetch with no arguments for usage")
         }
@@ -1648,8 +1452,13 @@ func runCLI(_ argv: [String]) -> Int32 {
     }
 }
 
+@main
+struct CloudFetchMain {
+    static func main() {
 #if CLOUDFETCH_TEST
-runCloudFetchTestHarness(CommandLine.arguments)
+        runCloudFetchTestHarness(CommandLine.arguments)
 #else
-exit(runCLI(CommandLine.arguments))
+        exit(runCLI(CommandLine.arguments))
 #endif
+    }
+}

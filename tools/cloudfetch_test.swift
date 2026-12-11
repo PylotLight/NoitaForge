@@ -8,10 +8,9 @@ import Foundation
 // here reaches Steam, and the Keychain service override keeps the test clear
 // of the real "noitaforge-cloudfetch" service.
 //
-// Build (two steps; the tool's source must be compiled as main.swift so the
-// harness entry point can live in this file as plain declarations):
-//   mkdir -p build/scratch/cfmain && cp tools/cloudfetch.swift build/scratch/cfmain/main.swift
-//   xcrun swiftc -DCLOUDFETCH_TEST build/scratch/cfmain/main.swift tools/cloudfetch_test.swift -o build/native/cloudfetch_test
+// Build (all three files are library files now; the CLI's @main struct is the
+// entry point, and -DCLOUDFETCH_TEST switches it to the harness):
+//   xcrun swiftc -parse-as-library -DCLOUDFETCH_TEST tools/cloudfetch_core.swift tools/cloudfetch.swift tools/cloudfetch_test.swift -o build/native/cloudfetch_test
 // (the -D flag must be glued to the name: "-D CLOUDFETCH_TEST" is not picked up)
 // Run:   build/native/cloudfetch_test [<repo-root>]   (from the repo root)
 //
@@ -865,6 +864,169 @@ func testRSAHelpers() {
     }
 }
 
+// MARK: - import verb tests (offline: fake save root in the approved temp dir,
+// fake fetched tree under build/scratch; the import guards refuse repo trees,
+// so the fake save root cannot live under build/)
+
+func importError(_ opts: ImportOpts) -> String? {
+    do {
+        try runImport(opts)
+        return nil
+    } catch let e as RuntimeFault {
+        return e.message
+    } catch let e as UsageFault {
+        return e.message
+    } catch {
+        return "\(error)"
+    }
+}
+
+func testImport(_ scratch: String) {
+    check("usage: import rejects unknown flags", runCLI(["noitaforge-cloudfetch", "import", "--bogus"]) == 2 ? [] : ["exit != 2"])
+
+    let tempBase = NSTemporaryDirectory() + "noitaforge-cloudfetch-test-\(ProcessInfo.processInfo.processIdentifier)"
+    let saveRootBase = tempBase + "/saves"
+    let snapshotsDir = tempBase + "/Library/Application Support/noitaforge/snapshots"
+    try? fm.removeItem(atPath: tempBase)
+
+    // Save and restore the env the import resolves through.
+    let savedHome = ProcessInfo.processInfo.environment["HOME"]
+    let savedSave = ProcessInfo.processInfo.environment["NOITAFORGE_SAVE"]
+    let savedGame = ProcessInfo.processInfo.environment["NOITAFORGE_GAME_DIR"]
+    setenv("HOME", tempBase, 1)
+    setenv("NOITAFORGE_SAVE", saveRootBase + "/default", 1)
+    unsetenv("NOITAFORGE_GAME_DIR")
+
+    func contents(_ p: String) -> String? {
+        try? String(contentsOfFile: p, encoding: .utf8)
+    }
+    func write(_ p: String, _ s: String) {
+        let u = URL(fileURLWithPath: p)
+        try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(s.utf8).write(to: u)
+    }
+    // A fetched tree with the given files plus a matching manifest.
+    func makeTree(_ dir: String, files: [String: String], shaOverride: [String: String] = [:], skipManifest: Bool = false) {
+        for (rel, body) in files {
+            write(dir + "/" + rel, body)
+        }
+        guard !skipManifest else { return }
+        var manifest = ""
+        for (rel, body) in files {
+            let sha = shaOverride[rel] ?? sha256Hex(Data(body.utf8))
+            manifest += "\(rel)\t\(body.utf8.count)\t2020-08-06 23:49\t\(sha)\n"
+        }
+        write(dir + "/cloudfetch-manifest.txt", manifest)
+    }
+
+    // A. Happy path: a new slot, no existing save.
+    let treeA = scratch + "/import-a/fetched"
+    let saveA = tempBase + "/save-a"
+    makeTree(treeA, files: ["Nolla_Games_Noita/save03/stats.xml": "STATS-V3"])
+    setenv("NOITAFORGE_SAVE", saveA, 1)
+    let errA = importError(ImportOpts(from: treeA))
+    check("import: happy path writes the fetched tree into the save root",
+          errA == nil && contents(saveA + "/save03/stats.xml") == "STATS-V3" ? [] : ["err: \(errA ?? "nil")"])
+    check("import: no snapshot when there is no existing save",
+          !FileManager.default.fileExists(atPath: snapshotsDir) ? [] : ["a snapshot dir appeared"])
+
+    // B. An existing slot is refused without --force, and nothing is written.
+    let treeB = scratch + "/import-b/fetched"
+    let saveB = tempBase + "/save-b"
+    makeTree(treeB, files: ["Nolla_Games_Noita/save00/player.xml": "CLOUD-PLAYER", "Nolla_Games_Noita/save03/stats.xml": "STATS-V3"])
+    write(saveB + "/save00/player.xml", "CURRENT-LOCAL")
+    setenv("NOITAFORGE_SAVE", saveB, 1)
+    let errB = importError(ImportOpts(from: treeB))
+    check("import: an existing slot is refused without --force",
+          errB?.contains("save00") == true && errB?.contains("--force") == true ? [] : ["got: \(errB ?? "nil")"])
+    check("import: a refusal writes nothing and snapshots nothing",
+          contents(saveB + "/save00/player.xml") == "CURRENT-LOCAL" && !FileManager.default.fileExists(atPath: saveB + "/save03")
+              && !FileManager.default.fileExists(atPath: snapshotsDir) ? [] : ["state changed"])
+
+    // C. --force overwrites, but only after a snapshot of the old save.
+    let saveC = tempBase + "/save-c"
+    write(saveC + "/save00/player.xml", "CURRENT-LOCAL-C")
+    setenv("NOITAFORGE_SAVE", saveC, 1)
+    let errC = importError(ImportOpts(from: treeB, force: true))
+    let snapEntries = (try? FileManager.default.contentsOfDirectory(atPath: snapshotsDir)) ?? []
+    let snapHoldsOld = snapEntries.contains { contents(snapshotsDir + "/" + $0 + "/save00/player.xml") == "CURRENT-LOCAL-C" }
+    check("import: --force overwrites the existing slot",
+          errC == nil && contents(saveC + "/save00/player.xml") == "CLOUD-PLAYER" && contents(saveC + "/save03/stats.xml") == "STATS-V3"
+              ? [] : ["err: \(errC ?? "nil")"])
+    check("import: --force snapshots the old save first (save-snapshot's rule)",
+          snapEntries.count == 1 && snapEntries[0].hasPrefix("pre-import-") && snapHoldsOld ? [] : ["snapshots: \(snapEntries)"])
+
+    // D. A sha256 mismatch refuses the import.
+    let treeD = scratch + "/import-d/fetched"
+    let saveD = tempBase + "/save-d"
+    makeTree(treeD, files: ["Nolla_Games_Noita/save03/stats.xml": "STATS-V3"], shaOverride: ["Nolla_Games_Noita/save03/stats.xml": String(repeating: "0", count: 64)])
+    setenv("NOITAFORGE_SAVE", saveD, 1)
+    let errD = importError(ImportOpts(from: treeD))
+    check("import: a sha256 mismatch refuses the import",
+          errD?.contains("sha256 mismatch") == true && !FileManager.default.fileExists(atPath: saveD) ? [] : ["err: \(errD ?? "nil")"])
+
+    // E. A file with no manifest entry refuses the import.
+    let treeE = scratch + "/import-e/fetched"
+    let saveE = tempBase + "/save-e"
+    makeTree(treeE, files: ["Nolla_Games_Noita/save03/stats.xml": "STATS-V3"])
+    write(treeE + "/Nolla_Games_Noita/save03/extra.xml", "NOT-IN-MANIFEST")
+    setenv("NOITAFORGE_SAVE", saveE, 1)
+    let errE = importError(ImportOpts(from: treeE))
+    check("import: a file with no manifest entry refuses the import",
+          errE?.contains("no manifest entry") == true && !FileManager.default.fileExists(atPath: saveE) ? [] : ["err: \(errE ?? "nil")"])
+
+    // F. A missing manifest refuses the import.
+    let treeF = scratch + "/import-f/fetched"
+    let saveF = tempBase + "/save-f"
+    makeTree(treeF, files: ["Nolla_Games_Noita/save03/stats.xml": "STATS-V3"], skipManifest: true)
+    setenv("NOITAFORGE_SAVE", saveF, 1)
+    let errF = importError(ImportOpts(from: treeF))
+    check("import: a missing manifest refuses the import",
+          errF?.contains("no cloudfetch-manifest.txt") == true && !FileManager.default.fileExists(atPath: saveF) ? [] : ["err: \(errF ?? "nil")"])
+
+    // G. A symlink in the fetched tree is refused (path safety).
+    let treeG = scratch + "/import-g/fetched"
+    let saveG = tempBase + "/save-g"
+    makeTree(treeG, files: ["Nolla_Games_Noita/save03/stats.xml": "STATS-V3"])
+    try? FileManager.default.createSymbolicLink(atPath: treeG + "/Nolla_Games_Noita/save03/escape.xml", withDestinationPath: "/etc/passwd")
+    setenv("NOITAFORGE_SAVE", saveG, 1)
+    let errG = importError(ImportOpts(from: treeG))
+    check("import: a symlink in the fetched tree is refused",
+          errG?.contains("refusing a symlink") == true && !FileManager.default.fileExists(atPath: saveG) ? [] : ["err: \(errG ?? "nil")"])
+
+    // H. --dry-run prints the plan and writes nothing.
+    let treeH = scratch + "/import-h/fetched"
+    let saveH = tempBase + "/save-h"
+    makeTree(treeH, files: ["Nolla_Games_Noita/save00/player.xml": "CLOUD-PLAYER", "Nolla_Games_Noita/save03/stats.xml": "STATS-V3"])
+    write(saveH + "/save00/player.xml", "CURRENT-LOCAL-H")
+    setenv("NOITAFORGE_SAVE", saveH, 1)
+    let snapsBeforeH = (try? FileManager.default.contentsOfDirectory(atPath: snapshotsDir))?.count ?? 0
+    let errH = importError(ImportOpts(from: treeH, dryRun: true))
+    let snapsAfterH = (try? FileManager.default.contentsOfDirectory(atPath: snapshotsDir))?.count ?? 0
+    check("import: --dry-run writes nothing",
+          errH == nil && contents(saveH + "/save00/player.xml") == "CURRENT-LOCAL-H" && !FileManager.default.fileExists(atPath: saveH + "/save03")
+              && snapsAfterH == snapsBeforeH ? [] : ["err: \(errH ?? "nil")"])
+
+    // I. The save root may never be the repo tree (absolute refusal).
+    setenv("NOITAFORGE_SAVE", scratch + "/import-repo-save", 1)
+    let errI = importError(ImportOpts(from: treeA))
+    check("import: a save root inside the repo tree is refused",
+          errI?.contains("repo tree") == true && !FileManager.default.fileExists(atPath: scratch + "/import-repo-save") ? [] : ["err: \(errI ?? "nil")"])
+
+    // J. The save root may never be inside the game dir (absolute refusal).
+    setenv("NOITAFORGE_GAME_DIR", tempBase + "/game", 1)
+    setenv("NOITAFORGE_SAVE", tempBase + "/game/saves", 1)
+    let errJ = importError(ImportOpts(from: treeA))
+    check("import: a save root inside the game dir is refused",
+          errJ?.contains("game directory") == true ? [] : ["err: \(errJ ?? "nil")"])
+
+    // Restore the env and clean the temp area.
+    if let h = savedHome { setenv("HOME", h, 1) } else { unsetenv("HOME") }
+    if let v = savedSave { setenv("NOITAFORGE_SAVE", v, 1) } else { unsetenv("NOITAFORGE_SAVE") }
+    if let v = savedGame { setenv("NOITAFORGE_GAME_DIR", v, 1) } else { unsetenv("NOITAFORGE_GAME_DIR") }
+    try? fm.removeItem(atPath: tempBase)
+}
+
 // MARK: - entry point (called from cloudfetch.swift's CLOUDFETCH_TEST branch)
 
 func runCloudFetchTestHarness(_ argv: [String]) {
@@ -903,6 +1065,7 @@ func runCloudFetchTestHarness(_ argv: [String]) {
     testLoginPasswordNeverLeaked()
     testLoginUsageErrors()
     testLoginKeychainWiring(scratch)
+    testImport(scratch)
     testFixtures(repo)
 
     print("")
