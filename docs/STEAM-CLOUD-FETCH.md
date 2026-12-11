@@ -81,7 +81,13 @@ serve those names.
 `login [<username>]` reproduces the reference tool's ease bar (`scsd -a
 <username>` then a prompt) without its Python stack:
 
-1. Username from argv, or a visible prompt (it is not a secret).
+1. Username from argv, or a visible prompt prefilled from the Steam client's
+   local `loginusers.vdf` (the MostRecent user; Enter accepts the default,
+   anything typed overrides it). Only the username is prefilled: password and
+   Steam Guard code stay manual, deliberately, and no Steam install or missing
+   user just leaves the prompt empty. It is never failed over, and the
+   username is never written anywhere persistent beyond what login already
+   does.
 2. Password at a hidden prompt (terminal echo off; a piped stdin read when not
    at a terminal). There is deliberately no `--password` flag: the password is
    never an option, so it can never land in shell history or `ps` output.
@@ -167,9 +173,10 @@ untouched; importing over an existing slot is the deliberate, forced choice.
 The setup app (tools/setup_gui, build/gui/Setup) carries a Steam Cloud card
 next to Backends: a session status line (present/age/none, read from the
 Keychain, never the value), a **Log in to Steam** button opening a sheet with
-username, a SecureField password and a Steam Guard code field, and an inline
-"session expired - log in again" affordance that appears when an action of ours
-fails auth. The card runs the exact same login flow as the CLI: the login
+username (prefilled with the detected Steam account), a SecureField password
+and a Steam Guard code field, and an inline "session expired - log in again"
+affordance that appears when an action of ours fails auth. The card runs the
+exact same login flow as the CLI: the login
 machinery lives in `tools/cloudfetch_core.swift`, a shared source file compiled
 into both the CLI and the app (the wakmodel.swift multi-file precedent). The
 password is typed into a SecureField, encrypted in memory for Steam's login

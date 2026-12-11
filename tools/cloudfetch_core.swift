@@ -584,3 +584,165 @@ func runLoginFlow(usernameArg: String?, deps: LoginDeps) throws -> LoginOutcome 
     }
     return LoginOutcome(username: username, cookie: cookie)
 }
+
+// MARK: username prefill (the Steam client's local loginusers.vdf)
+//
+// The web-session login cannot be replaced by anything client-side (the
+// legacy saves are web-endpoint-only and the client API cannot issue the
+// cookie), but the USERNAME can be prefilled from the running/installed
+// Steam client's local state: ~/Library/Application Support/Steam/config/
+// loginusers.vdf. Nothing else is prefilled (password and Steam Guard code
+// stay manual, deliberately) and the username is never written anywhere
+// persistent beyond what login already does. Steam missing or no user found
+// leaves the prefill empty; this must never fail a login.
+
+struct VDFBlock {
+    let path: [String] // the quoted keys that opened this block, outermost first
+    var pairs: [(key: String, value: String)] // direct scalar children
+}
+
+// Tolerant Valve KeyValues scan (house precedent: the lenient scanners, not a
+// strict parser). Blocks are tracked by the quoted keys that open them; scalar
+// pairs land on the innermost open block. Unparseable bits are skipped.
+func vdfBlocks(_ text: String) -> [VDFBlock] {
+    let chars = Array(text)
+    let n = chars.count
+    var i = 0
+    var open: [VDFBlock] = []
+    var finished: [VDFBlock] = []
+    var lastKey: String? = nil
+
+    func isSpace(_ c: Character) -> Bool { c == " " || c == "\t" || c == "\r" || c == "\n" }
+    func readQuoted() -> String {
+        // chars[i] is the opening quote on entry; returns the unescaped content.
+        i += 1
+        var s = ""
+        while i < n {
+            let d = chars[i]
+            if d == "\\" {
+                if i + 1 < n {
+                    switch chars[i + 1] {
+                    case "\"": s.append("\"")
+                    case "\\": s.append("\\")
+                    case "n": s.append("\n")
+                    case "t": s.append("\t")
+                    default: s.append(chars[i + 1])
+                    }
+                    i += 2
+                } else {
+                    i += 1
+                }
+            } else if d == "\"" {
+                i += 1
+                break
+            } else {
+                s.append(d)
+                i += 1
+            }
+        }
+        return s
+    }
+
+    while i < n {
+        let c = chars[i]
+        if isSpace(c) { i += 1; continue }
+        if c == "{" {
+            var path = open.last?.path ?? []
+            if let k = lastKey { path.append(k); lastKey = nil }
+            open.append(VDFBlock(path: path, pairs: []))
+            i += 1
+            continue
+        }
+        if c == "}" {
+            if !open.isEmpty { finished.append(open.removeLast()) }
+            lastKey = nil
+            i += 1
+            continue
+        }
+        if c == "\"" {
+            let s = readQuoted()
+            var j = i
+            while j < n, isSpace(chars[j]) { j += 1 }
+            if j < n, chars[j] == "{" {
+                lastKey = s // a block key; the brace opens it
+                i = j
+                continue
+            }
+            if j < n, chars[j] == "\"" {
+                // "key" "value": record the pair on the innermost open block.
+                i = j // advance to the value's opening quote
+                let value = readQuoted()
+                if !open.isEmpty { open[open.count - 1].pairs.append((s, value)) }
+                lastKey = nil
+                continue
+            }
+            // A quoted string followed by a bare token: tolerate it as key+value.
+            if j < n, chars[j] != "}" {
+                var bare = ""
+                while j < n, !isSpace(chars[j]), chars[j] != "}", chars[j] != "{" {
+                    bare.append(chars[j])
+                    j += 1
+                }
+                if !bare.isEmpty {
+                    if !open.isEmpty { open[open.count - 1].pairs.append((s, bare)) }
+                    i = j
+                    lastKey = nil
+                    continue
+                }
+            }
+            lastKey = s // a key whose value is elsewhere (or absent); tolerate
+            continue
+        }
+        // Bare token at a value position: skip it.
+        while i < n, !isSpace(chars[i]), chars[i] != "{", chars[i] != "}" { i += 1 }
+    }
+    return finished + open
+}
+
+// The account name to prefill: an explicit MostRecent "1" wins; failing that,
+// the largest timestamp is the best guess of the most recent user (the
+// owner's own file has a single user and no MostRecent key at all).
+func steamAccountFromLoginUsers(_ text: String) -> String? {
+    let blocks = vdfBlocks(text)
+    func value(of block: VDFBlock, _ key: String) -> String? {
+        block.pairs.first { $0.key.caseInsensitiveCompare(key) == .orderedSame }?.value
+    }
+    let users = blocks.filter { value(of: $0, "AccountName") != nil }
+    guard !users.isEmpty else { return nil }
+    if let m = users.first(where: { value(of: $0, "MostRecent")?.trimmingCharacters(in: .whitespaces) == "1" }),
+       let name = value(of: m, "AccountName"), !name.isEmpty {
+        return name
+    }
+    func ts(of b: VDFBlock) -> Int {
+        guard let t = value(of: b, "timestamp")?.trimmingCharacters(in: .whitespaces), let n = Int(t) else { return Int.min }
+        return n
+    }
+    let ranked = users.compactMap { b -> (Int, String)? in
+        guard let name = value(of: b, "AccountName"), !name.isEmpty else { return nil }
+        return (ts(of: b), name)
+    }
+    return ranked.max { $0.0 < $1.0 }?.1
+}
+
+func loginusersMostRecentAccount(homeDir: String) -> String? {
+    let path = homeDir + "/Library/Application Support/Steam/config/loginusers.vdf"
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+    return steamAccountFromLoginUsers(text)
+}
+
+// The prompt/resolve pair both surfaces share: Enter on an empty line keeps
+// the prefill; anything typed overrides it.
+func resolveUsernameInput(_ typed: String, prefill: String?) -> String {
+    let t = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    return t.isEmpty ? (prefill ?? "") : t
+}
+
+// read(prompt) is the surface's line reader (the CLI's visible prompt; the
+// harness scripts it). nil from the reader is EOF.
+func promptSteamUsername(prefill: String?, read: (String) -> String?) throws -> String {
+    let promptText = prefill.map { "Steam username [\($0)]" } ?? "Steam username"
+    guard let line = read(promptText) else {
+        throw UsageFault("login: no username read from stdin")
+    }
+    return resolveUsernameInput(line, prefill: prefill)
+}

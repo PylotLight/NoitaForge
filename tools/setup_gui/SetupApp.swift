@@ -442,12 +442,22 @@ final class SteamCloudModel: ObservableObject {
     @Published var username = ""
     @Published var password = ""
     @Published var guardCode = ""
+    // The account name detected from the Steam client's local loginusers.vdf
+    // (MostRecent user); it prefills the username field and is shown under
+    // the status line. Never anything else is prefilled, and a missing Steam
+    // install just leaves it empty.
+    @Published var detectedAccount = ""
     // The inline "session expired - log in again" affordance: any action of
     // ours that fails auth (401/403) calls noteCloudAuthFailure(); the card
     // then offers re-login until the next successful one.
     @Published var cloudAuthFailed = false
 
-    init() { refreshStatus() }
+    init() {
+        let pre = loginusersMostRecentAccount(homeDir: NSHomeDirectory()) ?? ""
+        detectedAccount = pre
+        username = pre // prefilled, still editable
+        refreshStatus()
+    }
 
     func refreshStatus() {
         do {
@@ -722,6 +732,11 @@ struct ContentView: View {
                         .foregroundStyle(scm.hasSession ? Color.green : Color.secondary)
                     Text(scm.statusText)
                         .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !scm.detectedAccount.isEmpty {
+                    Text("detected Steam account: \(scm.detectedAccount)")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if scm.cloudAuthFailed {

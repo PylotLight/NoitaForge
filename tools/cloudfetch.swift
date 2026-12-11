@@ -285,10 +285,10 @@ func realLoginDeps() -> LoginDeps {
     LoginDeps(
         http: realLoginHTTP(),
         readUsername: {
-            guard let line = readVisibleLine(prompt: "Steam username") else {
-                throw UsageFault("login: no username read from stdin")
-            }
-            return line
+            // Prefill from the Steam client's local loginusers.vdf (MostRecent
+            // user); Enter accepts the default, anything typed overrides it.
+            let prefill = loginusersMostRecentAccount(homeDir: homeDir())
+            return try promptSteamUsername(prefill: prefill, read: { readVisibleLine(prompt: $0) })
         },
         readPassword: {
             guard let line = readSecretLine(prompt: "Steam password") else {

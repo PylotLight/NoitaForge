@@ -1027,6 +1027,122 @@ func testImport(_ scratch: String) {
     try? fm.removeItem(atPath: tempBase)
 }
 
+// MARK: - username prefill tests (offline: synthetic and fake-home loginusers.vdf)
+
+func testUsernamePrefill(_ scratch: String) {
+    // Two users, the second flagged MostRecent.
+    let twoUsers = """
+    "users"
+    {
+        "76561198000000001"
+        {
+            "AccountName"       "older-account"
+            "PersonaName"       "Older"
+            "MostRecent"        "0"
+            "timestamp"         "100"
+        }
+        "76561198000000002"
+        {
+            "AccountName"       "newer-account"
+            "PersonaName"       "Newer"
+            "MostRecent"        "1"
+            "timestamp"         "200"
+        }
+    }
+    """
+    check("prefill: the MostRecent user wins",
+          steamAccountFromLoginUsers(twoUsers) == "newer-account" ? [] : ["got \(steamAccountFromLoginUsers(twoUsers) ?? "nil")"])
+
+    // The shape on the owner's machine: one user, no MostRecent key at all.
+    let singleUser = """
+    "users"
+    {
+        "76561198052202675"
+        {
+            "AccountName"       "solo-account"
+            "PersonaName"       "Solo"
+            "RememberPassword"  "1"
+            "AutoLogin"         "1"
+            "timestamp"         "1796994195"
+        }
+    }
+    """
+    check("prefill: a single user with no MostRecent key is that user",
+          steamAccountFromLoginUsers(singleUser) == "solo-account" ? [] : ["got \(steamAccountFromLoginUsers(singleUser) ?? "nil")"])
+
+    // No MostRecent anywhere: the largest timestamp is the most recent guess.
+    let noFlag = """
+    "users"
+    {
+        "76561198000000001"
+        {
+            "AccountName"   "stale-account"
+            "timestamp"     "100"
+        }
+        "76561198000000002"
+        {
+            "AccountName"   "fresh-account"
+            "timestamp"     "300"
+        }
+    }
+    """
+    check("prefill: without a MostRecent flag the largest timestamp wins",
+          steamAccountFromLoginUsers(noFlag) == "fresh-account" ? [] : ["got \(steamAccountFromLoginUsers(noFlag) ?? "nil")"])
+
+    check("prefill: garbage yields no account",
+          steamAccountFromLoginUsers("not a vdf at all") == nil ? [] : ["got \(steamAccountFromLoginUsers("not a vdf at all") ?? "nil")"])
+    check("prefill: empty text yields no account",
+          steamAccountFromLoginUsers("") == nil ? [] : ["got \(steamAccountFromLoginUsers("") ?? "nil")"])
+
+    // Missing file is graceful: no Steam install means an empty prefill, never a failure.
+    let emptyHome = scratch + "/prefill-empty-home"
+    try? fm.createDirectory(atPath: emptyHome, withIntermediateDirectories: true)
+    check("prefill: a missing loginusers.vdf is graceful",
+          loginusersMostRecentAccount(homeDir: emptyHome) == nil ? [] : ["got \(loginusersMostRecentAccount(homeDir: emptyHome) ?? "nil")"])
+
+    // Found through the standard Steam config location under a fake HOME.
+    let fakeHome = scratch + "/prefill-fake-home"
+    let configDir = fakeHome + "/Library/Application Support/Steam/config"
+    do {
+        try fm.createDirectory(atPath: configDir, withIntermediateDirectories: true)
+        try singleUser.write(toFile: configDir + "/loginusers.vdf", atomically: true, encoding: .utf8)
+        check("prefill: loginusers.vdf is read from the Steam config location",
+              loginusersMostRecentAccount(homeDir: fakeHome) == "solo-account" ? [] : ["got \(loginusersMostRecentAccount(homeDir: fakeHome) ?? "nil")"])
+    } catch {
+        check("prefill: loginusers.vdf is read from the Steam config location", ["unexpected error: \(error)"])
+    }
+
+    // The prompt/resolve logic both surfaces share.
+    check("prefill: Enter on an empty line keeps the prefill",
+          resolveUsernameInput("   ", prefill: "someone") == "someone" ? [] : ["got \(resolveUsernameInput("   ", prefill: "someone"))"])
+    check("prefill: a typed username overrides the prefill",
+          resolveUsernameInput("typed", prefill: "someone") == "typed" ? [] : ["got \(resolveUsernameInput("typed", prefill: "someone"))"])
+    check("prefill: no prefill and empty input stays empty (the usage fault fires downstream)",
+          resolveUsernameInput("", prefill: nil) == "" ? [] : ["got \(resolveUsernameInput("", prefill: nil))"])
+
+    var lastPrompt = ""
+    do {
+        let accepted = try promptSteamUsername(prefill: "someone", read: { p in lastPrompt = p; return "" })
+        check("prefill: the CLI prompt shows the default and Enter accepts it",
+              accepted == "someone" && lastPrompt == "Steam username [someone]" ? [] : ["got \(accepted), prompt was \"\(lastPrompt)\""])
+        let overridden = try promptSteamUsername(prefill: "someone", read: { _ in "other" })
+        check("prefill: a typed username overrides at the prompt", overridden == "other" ? [] : ["got \(overridden)"])
+        let plain = try promptSteamUsername(prefill: nil, read: { p in lastPrompt = p; return "x" })
+        check("prefill: no detected account means a plain prompt",
+              plain == "x" && lastPrompt == "Steam username" ? [] : ["got \(plain), prompt was \"\(lastPrompt)\""])
+    } catch {
+        check("prefill: the prompt logic runs", ["unexpected error: \(error)"])
+    }
+    do {
+        _ = try promptSteamUsername(prefill: "someone", read: { _ in nil })
+        check("prefill: EOF at the username prompt is a usage fault", ["no fault thrown"])
+    } catch is UsageFault {
+        check("prefill: EOF at the username prompt is a usage fault", [])
+    } catch {
+        check("prefill: EOF at the username prompt is a usage fault", ["wrong fault: \(error)"])
+    }
+}
+
 // MARK: - entry point (called from cloudfetch.swift's CLOUDFETCH_TEST branch)
 
 func runCloudFetchTestHarness(_ argv: [String]) {
@@ -1066,6 +1182,7 @@ func runCloudFetchTestHarness(_ argv: [String]) {
     testLoginUsageErrors()
     testLoginKeychainWiring(scratch)
     testImport(scratch)
+    testUsernamePrefill(scratch)
     testFixtures(repo)
 
     print("")
