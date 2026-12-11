@@ -122,7 +122,7 @@ typedef struct NestedClip {
 } NestedClip;
 
 typedef struct Seg { int upper, lower; long pos; double tempo; } Seg;
-typedef struct Marker { long pos; char *name; } Marker;
+typedef struct Marker { long pos; char *name; long aux; } Marker;
 typedef struct UserProp { char *name; int type; float f; char *s; } UserProp;
 
 /* Pass 11 SPIB scatterer (SCATDEF): spawns a weighted-random child
@@ -153,6 +153,7 @@ typedef struct {
 typedef struct EventRec {
     char *bank, *path;
     int length_ms, snapshot;
+    long loop_begin, loop_len; /* pass 19: timeline loop region (0 = none) */
     float min_dist, max_dist;
     SheetSnapDef *sheet_snaps; /* pass 11 */
     int nsheet_snaps, capsheet_snaps;
@@ -662,6 +663,7 @@ static void table_parse_stream(FILE *f) {
             Marker *m = &r->markers[r->nmarkers++];
             m->pos = atol(fld[2]);
             m->name = xstrdup(fld[3]);
+            m->aux = nf >= 5 ? atol(fld[4]) : 0;
         } else if (!strcmp(fld[0], "CLIP") && nf >= 9) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -1108,6 +1110,13 @@ static void mod_resolve(void) {
             /* layer<0: scatterer candidates, counted separately */
         r->ntimeline = tl;
         r->nsheet_total = sh;
+        /* Pass 19: timeline loop region = empty-name marker with aux>0. */
+        for (int mi = 0; mi < r->nmarkers; mi++)
+            if (!r->markers[mi].name[0] && r->markers[mi].aux > 0) {
+                r->loop_begin = r->markers[mi].pos;
+                r->loop_len = r->markers[mi].aux;
+                break;
+            }
     }
     /* Pass 11: resolve each scatterer's key22 spawn-rate controller
      * (SPIB PROP key 22 -> CTRL -> CURV -> CTRO parameter). The
@@ -2358,6 +2367,37 @@ static int voices_start(Obj *inst) {
     return voiced;
 }
 
+/* Pass 19: respawn timeline (layer-0) clips at a loop-region wrap.
+ * Previous iteration's layer-0 voices are killed by the caller;
+ * sheet/scatter voices are untouched. mix0 aligns windows to the
+ * wrapped playhead. */
+static void spawn_timeline_clips(Obj *inst, EventRec *r) {
+    char *chosen = calloc(r->nclips, 1);
+    for (int i = 0; i < r->nclips; i++)
+        if (r->clips[i].group <= 0) chosen[i] = 1;
+    playlist_pick(r, chosen);
+    pthread_mutex_lock(&VOICE_LOCK);
+    long m0 = MIX_FRAMES - (long)inst->pos;
+    pthread_mutex_unlock(&VOICE_LOCK);
+    for (int i = 0; i < r->nclips; i++) {
+        if (r->clips[i].layer != 0 || chosen[i] != 1) continue;
+        Clip *c = &r->clips[i];
+        int pass = 1;
+        for (int k = 0; k < 2 && pass; k++) {
+            if (!c->cond[k].present) continue;
+            FMOD_STUDIO_PARAMETER_ID id = {c->cond[k].id1, c->cond[k].id2};
+            int idx = param_index_by_id(r, id);
+            if (idx >= 0 && inst->values) {
+                float val = inst->values[idx];
+                if (val < c->cond[k].lo || val > c->cond[k].hi) pass = 0;
+            }
+        }
+        if (!pass) continue;
+        voice_spawn_clip(inst, i, c->pos, m0);
+    }
+    free(chosen);
+}
+
 /* Pass 11: PMLB parameter-sheet layers. Stock evaluates each sheet
  * instrument's INST-tail condition continuously on the owner's
  * parameter finalvalues: entering the range spawns the layer's
@@ -3510,6 +3550,18 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
         }
         if (!inst->playing || inst->paused) continue;
         if (!inst->releasing) inst->pos += dt * 48000.0;
+        /* Pass 19: timeline loop region wrap (stock FMOD loops the
+         * region; beats/markers refire, timeline clips respawn). */
+        if (!inst->releasing && inst->rec && inst->rec->loop_len > 0 &&
+            inst->pos >= (double)(inst->rec->loop_begin + inst->rec->loop_len)) {
+            EventRec *lr = inst->rec;
+            inst->pos -= (double)lr->loop_len;
+            inst->next_ev = 0;
+            while (inst->next_ev < inst->nevents && inst->events[inst->next_ev].pos < (double)lr->loop_begin) inst->next_ev++;
+            for (int ci = 0; ci < lr->nclips; ci++)
+                if (lr->clips[ci].layer == 0) voice_kill_clip(inst, ci);
+            spawn_timeline_clips(inst, lr);
+        }
         while (inst->next_ev < inst->nevents && inst->events[inst->next_ev].pos <= inst->pos) {
             TlEv *e = &inst->events[inst->next_ev++];
             if (e->is_beat == 1) {

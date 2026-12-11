@@ -794,10 +794,11 @@ def main(argv):
                     path, upper, lower, pos, tempo))
                 stats['segs'] += 1
             for (_g, pos, name, _u) in tl['markers']:
-                if name:
-                    lines.append('MARKER\t%s\t%d\t%s' % (
-                        path, pos, name.decode('utf-8', 'replace')))
-                    stats['markers'] += 1
+                # Pass 19: emit empty-name markers too: (pos, aux) with
+                # aux > 0 is a timeline loop region.
+                lines.append('MARKER\t%s\t%d\t%s\t%d' % (
+                    path, pos, name.decode('utf-8', 'replace'), _u))
+                stats['markers'] += 1
         scat_counter[0] = 0
         sheet_box = [0]
         emit_clips(path, info, lines, stats, sheet_box=sheet_box,

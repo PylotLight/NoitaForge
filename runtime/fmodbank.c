@@ -278,7 +278,7 @@ typedef struct {
     char *bank;
 } Evtb;
 typedef struct { Guid guid; uint32_t pos, len; } TlClip;
-typedef struct { uint32_t pos; char *name; unsigned nlen; } TlMarker;
+typedef struct { uint32_t pos; char *name; unsigned nlen; uint32_t aux; } TlMarker;
 typedef struct { uint32_t upper, lower, pos; float tempo; } TlBeat;
 typedef struct {
     Guid own;
@@ -670,11 +670,12 @@ static int parse_tlnb(Cur *c, Tl *t) {
             Guid g; cur_guid(c, g);
             uint32_t pos = cur_u32(c);
             unsigned nl; char *nm = cur_str(c, &nl);
-            (void)cur_u32(c);
+            uint32_t aux = cur_u32(c); /* pass 19: loop-region length */
             GROW(t->markers, t->nmarkers, t->capmarkers);
             t->markers[t->nmarkers].pos = pos;
             t->markers[t->nmarkers].name = nm;
             t->markers[t->nmarkers].nlen = nl;
+            t->markers[t->nmarkers].aux = aux;
             t->nmarkers++;
             arr_elem_end(&a);
         }
@@ -2704,10 +2705,10 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
                 stats->segs++;
             }
             for (int i = 0; i < tl->nmarkers; i++) {
-                if (!tl->markers[i].nlen) continue;
+                /* Pass 19: emit empty-name markers too (loop regions). */
                 fprintf(out, "MARKER\t%s\t%u\t", path, tl->markers[i].pos);
                 fwrite(tl->markers[i].name, 1, tl->markers[i].nlen, out);
-                fputc('\n', out);
+                fprintf(out, "\t%u\n", tl->markers[i].aux);
                 stats->markers++;
             }
             Guid seen[1] = {{0}};
