@@ -278,8 +278,8 @@ public struct RectAnimation {
         let rawW = max(0, frameWidth - (shrinkByOnePixel ? 1 : 0))
         let rawX = posX + index * frameWidth
         let rawY = posY
-        let x0 = max(rawX, 0), x1 = min(rawX + rawW, sheetWidth)
-        let y0 = max(rawY, 0), y1 = min(rawY + frameHeight, sheetHeight)
+        let x0 = min(max(rawX, 0), sheetWidth), x1 = min(rawX + rawW, sheetWidth)
+        let y0 = min(max(rawY, 0), sheetHeight), y1 = min(rawY + frameHeight, sheetHeight)
         let clamped = x0 != rawX || x1 != rawX + rawW || y0 != rawY || y1 != rawY + frameHeight
         return FrameRect(x: x0, y: y0, width: max(0, x1 - x0), height: max(0, y1 - y0), clamped: clamped)
     }
@@ -390,13 +390,98 @@ public struct SpriteDef {
         let collector = Collector()
         let parser = XMLParser(data: data)
         parser.delegate = collector
-        guard parser.parse(), let attrs = collector.spriteAttrs else { return nil }
+        // The game tolerates XML that libxml2 rejects (5 of 1,225 shipped defs);
+        // fall back to a tolerant tag scanner (the census's own method) so a
+        // malformed def still previews instead of vanishing from the list.
+        guard parser.parse(), let attrs = collector.spriteAttrs else {
+            return regexParse(entryName: entryName, data: data)
+        }
         func dbl(_ k: String) -> Double { Double(attrs[k] ?? "") ?? 0 }
         return SpriteDef(entryName: entryName,
                          filename: attrs["filename"] ?? "",
                          offsetX: dbl("offset_x"), offsetY: dbl("offset_y"),
                          defaultAnimation: attrs["default_animation"],
                          animations: collector.anims,
+                         rawAttributes: attrs)
+    }
+
+    // Tolerant fallback scanner for defs XMLParser rejects: walks
+    // Sprite/RectAnimation/Event tags in document order with the shipped
+    // attribute vocabulary. nil when there is no <Sprite> tag at all.
+    static func regexParse(entryName: String, data: Data) -> SpriteDef? {
+        guard let text = String(data: data, encoding: .utf8) else { return nil }
+        func attrs(of tag: String) -> [String: String] {
+            var out: [String: String] = [:]
+            let re = try! NSRegularExpression(pattern: #"([\w][\w-]*)\s*=\s*"([^"]*)""#)
+            for m in re.matches(in: tag, range: NSRange(tag.startIndex..., in: tag)) {
+                out[(tag as NSString).substring(with: m.range(at: 1))] = (tag as NSString).substring(with: m.range(at: 2))
+            }
+            return out
+        }
+        let tagRe = try! NSRegularExpression(pattern: #"<(/?)(Sprite|RectAnimation|Event)\b[^>]*>"#)
+        var spriteAttrs: [String: String]? = nil
+        var anims: [RectAnimation] = []
+        var currentEvents: [SpriteEvent] = []
+        var inAnim = false
+        let ns = text as NSString
+        for m in tagRe.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let closing = ns.substring(with: m.range(at: 1)) == "/"
+            let tag = ns.substring(with: m.range(at: 2))
+            let whole = ns.substring(with: m.range)
+            let selfClosing = whole.hasSuffix("/>")
+            if closing {
+                if tag == "RectAnimation", inAnim {
+                    inAnim = false
+                    let a = anims[anims.count - 1]
+                    anims[anims.count - 1] = RectAnimation(
+                        name: a.name, posX: a.posX, posY: a.posY, frameCount: a.frameCount,
+                        frameWidth: a.frameWidth, frameHeight: a.frameHeight,
+                        framesPerRow: a.framesPerRow, secondsPerFrame: a.secondsPerFrame,
+                        loop: a.loop, nextAnimation: a.nextAnimation,
+                        shrinkByOnePixel: a.shrinkByOnePixel, events: currentEvents)
+                    currentEvents = []
+                }
+                continue
+            }
+            let at = attrs(of: whole)
+            switch tag {
+            case "Sprite" where spriteAttrs == nil:
+                spriteAttrs = at
+            case "RectAnimation" where spriteAttrs != nil && !inAnim:
+                func intAttr(_ k: String) -> Int {
+                    guard let v = at[k] else { return 0 }
+                    return Int(v) ?? Int(Double(v) ?? 0)
+                }
+                anims.append(RectAnimation(
+                    name: at["name"] ?? "",
+                    posX: intAttr("pos_x"), posY: intAttr("pos_y"),
+                    frameCount: intAttr("frame_count"),
+                    frameWidth: intAttr("frame_width"), frameHeight: intAttr("frame_height"),
+                    framesPerRow: intAttr("frames_per_row"),
+                    secondsPerFrame: Double(at["frame_wait"] ?? "") ?? 0,
+                    loop: at["loop"] == nil ? true : at["loop"] == "1",
+                    nextAnimation: at["next_animation"],
+                    shrinkByOnePixel: at["shrink_by_one_pixel"] == "1",
+                    events: []))
+                inAnim = !selfClosing
+                currentEvents = []
+            case "Event" where inAnim:
+                currentEvents.append(SpriteEvent(
+                    frame: Int(at["frame"] ?? "") ?? 0,
+                    name: at["name"] ?? "",
+                    probability: Double(at["probability"] ?? ""),
+                    onFinished: at["on_finished"]))
+            default:
+                break
+            }
+        }
+        guard let attrs = spriteAttrs else { return nil }
+        func dbl(_ k: String) -> Double { Double(attrs[k] ?? "") ?? 0 }
+        return SpriteDef(entryName: entryName,
+                         filename: attrs["filename"] ?? "",
+                         offsetX: dbl("offset_x"), offsetY: dbl("offset_y"),
+                         defaultAnimation: attrs["default_animation"],
+                         animations: anims,
                          rawAttributes: attrs)
     }
 }
