@@ -3,12 +3,17 @@
  *
  *     nativetest banks BANKDIR FMODDLL
  *     nativetest table TABLETSV FMODDLL   (BANKDIR from $NF_BANKDIR)
+ *     nativetest gated BANKDIR FMODDLL
  *
  * Drives FMOD_NATIVE_SKELETON through the FmodApi table the way the
  * bridge does, with the resolver table loaded either from the TSV
  * cache or by parsing the banks natively (pass 6: banks mode is the
  * point - the TSV must agree). Checks event metadata, parameter
  * descriptions/sets, and rendered audio against a direct fsb5 decode.
+ * The gated mode loads a synthetic table (written to a temp file) with
+ * one clip whose INST-tail condition fails at the parameter default and
+ * one that passes, proving the START_FAILED trigger (pass 9a: the bank
+ * tables carry no clip conditions, so the real data cannot exercise it).
  * Definition of pass/fail counts is printed at the end; exit status
  * is nonzero on any failure.
  *
@@ -46,7 +51,7 @@ static FMOD_STUDIO_SYSTEM *SYS;
 /* Pass 8 callback counters (filtered to CB_INST). */
 static FMOD_STUDIO_EVENTINSTANCE *CB_INST;
 static int CB_CREATED_F, CB_STARTING_F, CB_STARTED_F, CB_STOPPED_F, CB_DESTROYED_F;
-static int CB_PLAYED_F, CB_SOUNDSTOPPED_F;
+static int CB_PLAYED_F, CB_SOUNDSTOPPED_F, CB_STARTFAILED_F;
 static char CB_SOUND_NAME[96];
 static unsigned int CB_SOUND_MODE;
 static int CB_SOUND_SUB;
@@ -61,6 +66,7 @@ static FMOD_RESULT test_cb(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVE
     case FM_EVENT_CALLBACK_STARTED: CB_STARTED_F++; break;
     case FM_EVENT_CALLBACK_STOPPED: CB_STOPPED_F++; break;
     case FM_EVENT_CALLBACK_DESTROYED: CB_DESTROYED_F++; break;
+    case FM_EVENT_CALLBACK_START_FAILED: CB_STARTFAILED_F++; break;
     case FM_EVENT_CALLBACK_SOUND_PLAYED:
     case FM_EVENT_CALLBACK_SOUND_STOPPED: {
         const FMOD_STUDIO_SOUND_INFO *s = params;
@@ -96,7 +102,7 @@ static FMOD_RESULT test_cb(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVE
 static void cb_reset(FMOD_STUDIO_EVENTINSTANCE *inst) {
     CB_INST = inst;
     CB_CREATED_F = CB_STARTING_F = CB_STARTED_F = CB_STOPPED_F = CB_DESTROYED_F = 0;
-    CB_PLAYED_F = CB_SOUNDSTOPPED_F = 0;
+    CB_PLAYED_F = CB_SOUNDSTOPPED_F = CB_STARTFAILED_F = 0;
     CB_SOUND_NAME[0] = 0;
     CB_SOUND_MODE = 0;
     CB_SOUND_SUB = -1;
@@ -166,9 +172,89 @@ static double render_event_rms(FMOD_STUDIO_EVENTDESCRIPTION *d, long frames, flo
     return frames ? sqrt(acc / (double)(frames * 2)) : 0;
 }
 
+/* Pass 9a START_FAILED trigger: a synthetic table (the real banks carry
+ * no clip conditions, so the trigger is unreachable from them). Two
+ * events, one gated clip each, both pointing at ui.bank sample 19:
+ * gated_fail's condition [0.6, 1.0] excludes the parameter default 0.5,
+ * so Start voices nothing and must fire START_FAILED in place of
+ * STARTING/STARTED (stock's exclusive semantics, live-trace verified:
+ * CREATED, START_FAILED, DESTROYED); gated_ok's condition passes, so it
+ * voices one clip and fires the normal STARTING/STARTED with no
+ * START_FAILED. Stock never fires START_FAILED for clip-less events or
+ * snapshots (oracle probes), which the main suite checks instead. */
+static int gated_mode(const char *bankdir, const char *dll) {
+    static const char *table =
+        "EVENT\tnf.bank\tevent:/nf/gated_fail\t594\t0\t0\t0\n"
+        "PARAM\tevent:/nf/gated_fail\tgsize\tparameter:/nf/gsize\t11111111\t22222222\t0\t1\t0.5\t0\t0\n"
+        "CLIP\tevent:/nf/gated_fail\t0\t28540\tui.bank\t0\t19\t11111111,22222222,0.6,1.0\t-\t1\t0\t"
+        "00000000000000000000000000000000\n"
+        "EVENT\tnf.bank\tevent:/nf/gated_ok\t594\t0\t0\t0\n"
+        "PARAM\tevent:/nf/gated_ok\tgsize\tparameter:/nf/gsize\t33333333\t44444444\t0\t1\t0.5\t0\t0\n"
+        "CLIP\tevent:/nf/gated_ok\t0\t28540\tui.bank\t0\t19\t33333333,44444444,0.0,1.0\t-\t1\t0\t"
+        "00000000000000000000000000000000\n";
+    char tmpl[] = "/tmp/nativetest-gated-XXXXXX";
+    int fd = mkstemp(tmpl);
+    CHECK(fd >= 0, "gated: mkstemp %s", tmpl);
+    if (fd < 0) return 1;
+    ssize_t w = write(fd, table, strlen(table));
+    close(fd);
+    CHECK(w == (ssize_t)strlen(table), "gated: table write %zd", w);
+    unsetenv("NOITAFORGE_NATIVE_AUDIO_OUT");
+    setenv("NOITAFORGE_NATIVE_TABLE", tmpl, 1);
+    setenv("NOITAFORGE_NATIVE_BANKS", bankdir, 1);
+    setenv("NOITAFORGE_NATIVE_FMOD_DLL", dll, 1);
+    setenv("NOITAFORGE_NATIVE_PLAYLIST_SEED", "12345", 1);
+
+    FMOD_RESULT rc = API->Studio_System_Create(&SYS, 0x00020105);
+    CHECK(rc == FM_OK, "gated: create rc=%d", rc);
+    rc = API->Studio_System_Initialize(SYS, 512, 0, 0, NULL);
+    CHECK(rc == FM_OK, "gated: init rc=%d", rc);
+
+    FMOD_STUDIO_EVENTDESCRIPTION *d = NULL;
+    rc = API->Studio_System_GetEvent(SYS, "event:/nf/gated_fail", &d);
+    CHECK(rc == FM_OK && d, "gated: get gated_fail rc=%d", rc);
+    if (d) {
+        FMOD_STUDIO_EVENTINSTANCE *fi = NULL;
+        API->Studio_EventDescription_CreateInstance(d, &fi);
+        cb_reset(fi);
+        API->Studio_EventInstance_SetCallback(fi, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(fi);
+        API->Studio_System_Update(SYS);
+        CHECK(CB_STARTFAILED_F == 1 && CB_STARTING_F == 0 && CB_STARTED_F == 0 && CB_PLAYED_F == 0,
+              "gated_fail start-failed failed=%d starting=%d started=%d played=%d (want 1/0/0/0)",
+              CB_STARTFAILED_F, CB_STARTING_F, CB_STARTED_F, CB_PLAYED_F);
+        CHECK(fmod_native_active_voices() == 0, "gated_fail voices=%d (want 0)", fmod_native_active_voices());
+        API->Studio_EventInstance_Release(fi);
+        CHECK(CB_DESTROYED_F == 1 && fmod_native_active_voices() == 0,
+              "gated_fail release destroyed=%d voices=%d", CB_DESTROYED_F, fmod_native_active_voices());
+    }
+
+    rc = API->Studio_System_GetEvent(SYS, "event:/nf/gated_ok", &d);
+    CHECK(rc == FM_OK && d, "gated: get gated_ok rc=%d", rc);
+    if (d) {
+        FMOD_STUDIO_EVENTINSTANCE *oi = NULL;
+        API->Studio_EventDescription_CreateInstance(d, &oi);
+        cb_reset(oi);
+        API->Studio_EventInstance_SetCallback(oi, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(oi);
+        CHECK(CB_STARTFAILED_F == 0 && CB_STARTED_F == 1 && CB_PLAYED_F == 1,
+              "gated_ok no-start-failed failed=%d started=%d played=%d (want 0/1/1)",
+              CB_STARTFAILED_F, CB_STARTED_F, CB_PLAYED_F);
+        CHECK(fmod_native_active_voices() == 1, "gated_ok voices=%d (want 1)", fmod_native_active_voices());
+        API->Studio_EventInstance_Release(oi);
+        CHECK(CB_SOUNDSTOPPED_F == 1 && fmod_native_active_voices() == 0,
+              "gated_ok release stopped=%d voices=%d (want 1/0)", CB_SOUNDSTOPPED_F, fmod_native_active_voices());
+    }
+
+    unlink(tmpl);
+    printf("nativetest[gated]: %d passed, %d failed\n", NPASS, NFAIL);
+    return NFAIL ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 4 && !strcmp(argv[1], "gated")) return gated_mode(argv[2], argv[3]);
     if (argc < 4) {
-        fprintf(stderr, "usage: nativetest banks BANKDIR FMODDLL | nativetest table TSV FMODDLL\n");
+        fprintf(stderr, "usage: nativetest banks BANKDIR FMODDLL | nativetest table TSV FMODDLL | nativetest gated BANKDIR FMODDLL\n");
         return 2;
     }
     const char *mode = argv[1], *src = argv[2], *dll = argv[3];
@@ -467,7 +553,16 @@ int main(int argc, char **argv) {
         double base_rms = click ? render_event_rms(click, 28540, NULL) : 0;
         FMOD_STUDIO_EVENTINSTANCE *si2 = NULL;
         if (snapd) API->Studio_EventDescription_CreateInstance(snapd, &si2);
-        if (si2) API->Studio_EventInstance_Start(si2);
+        if (si2) {
+            /* Snapshot starts carry no clips: stock FMOD fires plain
+             * STARTED, no START_FAILED (oracle probe, pass 9a). */
+            cb_reset(si2);
+            API->Studio_EventInstance_SetCallback(si2, test_cb, 0xffffffffu);
+            API->Studio_EventInstance_Start(si2);
+            API->Studio_System_Update(SYS);
+            CHECK(CB_STARTFAILED_F == 0 && CB_STARTED_F == 1,
+                  "snapshot no-start-failed failed=%d started=%d", CB_STARTFAILED_F, CB_STARTED_F);
+        }
         double snap_rms = click ? render_event_rms(click, 28540, NULL) : 0;
         printf("snapshot send rms base=%g snap=%g\n", base_rms, snap_rms);
         CHECK(base_rms > 0.01 && snap_rms < base_rms * 0.01,
@@ -600,6 +695,26 @@ int main(int argc, char **argv) {
         CHECK(CB_CREATED_F == 1 && CB_STARTING_F == 0 && CB_PLAYED_F == 0,
               "mask-created-only created=%d starting=%d played=%d", CB_CREATED_F, CB_STARTING_F, CB_PLAYED_F);
         API->Studio_EventInstance_Release(ki3);
+    }
+
+    /* START_FAILED parity (pass 9a): stock FMOD never fires it for
+     * clip-less events - the oracle probe shows event:/explosion starting
+     * with SOUND_PLAYED/STARTED through its EVIS layers, and snapshots
+     * with plain STARTED - so native matches by not firing it there
+     * either (the positive trigger, clips present but all gated out, is
+     * the gated mode's synthetic table; the bank tables carry no clip
+     * conditions). STARTING/STARTED still fire for the clip-less start. */
+    if (boom) {
+        FMOD_STUDIO_EVENTINSTANCE *sfi = NULL;
+        API->Studio_EventDescription_CreateInstance(boom, &sfi);
+        cb_reset(sfi);
+        API->Studio_EventInstance_SetCallback(sfi, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(sfi);
+        API->Studio_System_Update(SYS);
+        CHECK(CB_STARTFAILED_F == 0 && CB_STARTING_F == 1 && CB_STARTED_F == 1,
+              "no-clip no-start-failed failed=%d starting=%d started=%d",
+              CB_STARTFAILED_F, CB_STARTING_F, CB_STARTED_F);
+        API->Studio_EventInstance_Release(sfi);
     }
 
     /* Pass 8: marker-named parameter at max before Start sets the initial

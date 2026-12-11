@@ -3117,13 +3117,38 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     }
     snap_register(o);
     out_ensure();
-    voices_start(o);
+    int nclips = r ? r->nclips : 0;
+    int voiced = voices_start(o);
     if (o->pos > 0) {
         /* Marker start: shift voice windows so the render clock lines up
          * with the initial timeline position (pass 8). */
         pthread_mutex_lock(&VOICE_LOCK);
         for (Voice *v = (Voice *)o->voices; v; v = v->inext) v->mix0 -= (long)o->pos;
         pthread_mutex_unlock(&VOICE_LOCK);
+    }
+    /* START_FAILED (pass 9a): stock FMOD fires it when a Start has
+     * instruments to voice but none could sound - all conditions failing
+     * at the current parameter values - and it REPLACES STARTING/
+     * STARTED (live-trace arithmetic: 966 created = 562 STARTING + 404
+     * START_FAILED, and a failed instance's full sequence is CREATED,
+     * START_FAILED, DESTROYED; the pass-8 cast trace splits the same
+     * way, 236 = 233 + 3). Oracle probes against 2.01.05 show it does
+     * NOT fire for clip-less events (event:/explosion starts with
+     * SOUND_PLAYED/STARTED through its EVIS layers) or snapshots (plain
+     * STARTED), and a scan of all 956 named events at default parameters
+     * fired it nowhere - so the trigger is condition failure, not clip
+     * absence, and clip-less starts keep the normal path. The bank
+     * tables carry zero clip conditions today (clips_cond=0 in both
+     * emitters; the runtime gating stock applies comes from data the
+     * native tables do not carry), so this stays dormant on real data
+     * until conditions land. Deviation from the brief: the brief's
+     * "(or no clips)" half and "after the create/started checks"
+     * ordering are contradicted by the probes above; the stock-verified
+     * exclusive semantics are implemented instead. */
+    if (nclips > 0 && voiced == 0) {
+        o->playing = 0;
+        fire(o, FM_EVENT_CALLBACK_START_FAILED, NULL);
+        return FM_OK;
     }
     fire(o, FM_EVENT_CALLBACK_STARTING, NULL);
     fire_sound_played_crossed(o); /* pos-0 clips; oracle order (pass 8) */
