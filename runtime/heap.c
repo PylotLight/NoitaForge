@@ -236,7 +236,12 @@ static void heap_free_cached(uint32_t p) {
         os_unfair_lock_unlock(&LOCK);
         return;
     }
-    wr32(h + 12, DEAD);
+    // Claim the block with a CAS on the LIVE word: header() checked it unlocked, and two
+    // threads freeing the same pointer concurrently must not both link it into their caches
+    // (the pre-cache code serialized this under LOCK and fatalled on the second free).
+    uint32_t live = LIVE;
+    if (!__atomic_compare_exchange_n((uint32_t *)P(h + 12), &live, DEAD, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        heap_fatal("bad pointer", p);
     wr32(p, tc->head[cls]);
     tc->head[cls] = h, tc->n[cls]++;
     if (tc->n[cls] >= 128) {
