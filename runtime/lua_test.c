@@ -1,7 +1,9 @@
+#include <dirent.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -32,7 +34,7 @@ static uint32_t gstr(const char *s) {  // a guest copy of s (kept for the whole 
 static uint32_t dlo(double d) { uint64_t v; memcpy(&v, &d, 8); return (uint32_t)v; }
 static uint32_t dhi(double d) { uint64_t v; memcpy(&v, &d, 8); return v >> 32; }
 
-enum { G_COUNTER = 0x300000, G_NEST = 0x300010, G_WHERE = 0x300020, G_TID = 0x300030, G_ADD = 0x300040 };
+enum { G_COUNTER = 0x300000, G_NEST = 0x300010, G_WHERE = 0x300020, G_TID = 0x300030, G_ADD = 0x300040, G_BOOM = 0x300050 };
 
 static void F_counter(CPU *c) {
     uint32_t L = rd32(c->esp + 4);
@@ -71,6 +73,16 @@ static void F_nest(CPU *c) {
     c->esp += 4;
 }
 
+static void F_boom(CPU *c) {  // F_nest's dirtying shape, then errors: the bridge poll must restore all of it
+    uint32_t L = rd32(c->esp + 4), frame = c->esp - 8;
+    c->esp -= 16;  // locals, holding the SEH record (the error never returns here)
+    wr32(frame, rd32(c->fs_base));
+    wr32(c->fs_base, frame);
+    c->ebx = 0xdead0000;
+    LUA(c, "lua_pushstring", L, gstr("guest-boom"));
+    LUA(c, "lua_error", L);
+}
+
 static void F_where(CPU *c) {
     uint32_t L = rd32(c->esp + 4), ar = heap_calloc(1, 100);
     uint32_t ok = LUA(c, "lua_getstack", L, 1, ar) && LUA(c, "lua_getinfo", L, gstr("Sl"), ar);
@@ -100,8 +112,8 @@ static void F_add(CPU *c) {
     c->esp += 4;
 }
 
-const FnEntry FN_TABLE[] = {{G_COUNTER, F_counter}, {G_NEST, F_nest}, {G_WHERE, F_where}, {G_TID, F_tid}, {G_ADD, F_add}};
-const int FN_COUNT = 5;
+const FnEntry FN_TABLE[] = {{G_COUNTER, F_counter}, {G_NEST, F_nest}, {G_WHERE, F_where}, {G_TID, F_tid}, {G_ADD, F_add}, {G_BOOM, F_boom}};
+const int FN_COUNT = 6;
 
 static int fails;
 #define CHECK(name, got, want)                                                                        \
@@ -161,6 +173,65 @@ static int sandboxed(CPU *c, const char *thunk, const char *code, int patch_befo
     int status;
     waitpid(pid, &status, 0);
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+// --- live Lua bridge (env-gated: NOITAFORGE_LUA_BRIDGE=1 runs the cases, off checks only that the globals stay absent) ---
+
+static int bridge_on(void) {
+    const char *v = getenv("NOITAFORGE_LUA_BRIDGE");
+    return v && *v && *v != '0';
+}
+
+static char BRIDGE_DIR[512];
+static void bc_mkdir_p(const char *path) {
+    char tmp[640];
+    snprintf(tmp, sizeof tmp, "%s", path);
+    for (char *p = tmp + 1; *p; p++)
+        if (*p == '/') { *p = 0; mkdir(tmp, 0700); *p = '/'; }
+    mkdir(tmp, 0700);
+}
+static void bwrite(const char *rel, const char *content) {
+    char path[768], parent[768];
+    snprintf(path, sizeof path, "%s/%s", BRIDGE_DIR, rel);
+    snprintf(parent, sizeof parent, "%s", path);
+    char *slash = strrchr(parent, '/');
+    if (slash) *slash = 0;
+    bc_mkdir_p(parent);
+    FILE *f = fopen(path, "w");
+    if (!f) { printf("bridge: cannot write %s\n", path); fails++; return; }
+    fputs(content, f);
+    fclose(f);
+}
+static const char *bread(const char *rel) {
+    static char buf[8192];
+    char path[768];
+    snprintf(path, sizeof path, "%s/%s", BRIDGE_DIR, rel);
+    buf[0] = 0;
+    FILE *f = fopen(path, "r");
+    if (!f) return buf;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    return buf;
+}
+static int bexists(const char *rel) {
+    char path[768];
+    snprintf(path, sizeof path, "%s/%s", BRIDGE_DIR, rel);
+    return access(path, F_OK) == 0;
+}
+static int count_results(void) {
+    char path[768];
+    snprintf(path, sizeof path, "%s/results", BRIDGE_DIR);
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        const char *dot = strstr(e->d_name, ".txt");
+        if (dot && !dot[4]) n++;
+    }
+    closedir(d);
+    return n;
 }
 
 int main(void) {
@@ -288,6 +359,89 @@ int main(void) {
     pthread_create(&th, NULL, second_thread, out);
     pthread_join(th, NULL);
     CHECK("thread: guest code on its own CPU", out[0] == out[1] && out[0] != rd32(c.fs_base + TEB_TID), 1);
+
+    if (!bridge_on()) {
+        CHECK_STR("bridge off: poll global absent", run(&c, L, "return type(noitaforge_poll)"), "nil");
+        CHECK_STR("bridge off: log global absent", run(&c, L, "return type(noitaforge_log)"), "nil");
+        printf("%-36s %s\n", "bridge cases", "skipped (NOITAFORGE_LUA_BRIDGE off)");
+    } else {
+        const char *qenv = getenv("NOITAFORGE_LUA_QUEUE");
+        if (qenv && *qenv) {
+            snprintf(BRIDGE_DIR, sizeof BRIDGE_DIR, "%s", qenv);
+        } else {
+            char tmpl[512];
+            snprintf(tmpl, sizeof tmpl, "%s/noitaforge-bridge.XXXXXX", getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");
+            char *made = mkdtemp(tmpl);
+            CHECK("bridge: temp queue dir", made != NULL, 1);
+            snprintf(BRIDGE_DIR, sizeof BRIDGE_DIR, "%s", made ? made : "/tmp/noitaforge-bridge-unused");
+            if (made) setenv("NOITAFORGE_LUA_QUEUE", BRIDGE_DIR, 1);
+        }
+        char sub[768];
+        snprintf(sub, sizeof sub, "%s/queue", BRIDGE_DIR);
+        bc_mkdir_p(sub);
+        snprintf(sub, sizeof sub, "%s/results", BRIDGE_DIR);
+        bc_mkdir_p(sub);
+
+        CHECK_STR("bridge on: poll global", run(&c, L, "return type(noitaforge_poll)"), "function");
+        CHECK_STR("bridge on: log global", run(&c, L, "return type(noitaforge_log)"), "function");
+        setglobal_fn(&c, L, "boomfn", G_BOOM);
+
+        CHECK_STR("bridge: log sink", run(&c, L, "noitaforge_log('hello-bridge') return 'ok'"), "ok");
+        CHECK("bridge: log file line", strstr(bread("bridge.log"), "hello-bridge") != NULL, 1);
+
+        bwrite("queue/e1.lua", "return 40 + 2, 'x'\n");
+        CHECK_STR("bridge: poll executes oldest", run(&c, L, "return tostring(noitaforge_poll())"), "true");
+        CHECK_STR("bridge: ok result format", bread("results/e1.txt"), "status: ok\n42\tx\n");
+        CHECK("bridge: queue file consumed", bexists("queue/e1.lua"), 0);
+        CHECK("bridge: stack balanced", LUA(&c, "lua_gettop", L), 0);
+
+        uint32_t esp0 = c.esp, seh0 = rd32(c.fs_base);
+        c.ebx = 0x1234;
+        bwrite("queue/a1.lua", "return boomfn()\n");
+        CHECK_STR("bridge: poll contains guest error", run(&c, L, "return tostring(noitaforge_poll())"), "true");
+        CHECK("bridge: error result status", strstr(bread("results/a1.txt"), "status: error") != NULL, 1);
+        CHECK("bridge: error result message", strstr(bread("results/a1.txt"), "guest-boom") != NULL, 1);
+        CHECK("bridge: ebx/esp/SEH restored", c.ebx == 0x1234 && c.esp == esp0 && rd32(c.fs_base) == seh0, 1);
+        CHECK("bridge: stack balanced after error", LUA(&c, "lua_gettop", L), 0);
+        c.ebx = 0x1234;
+
+        bwrite("queue/b1.lua", "coroutine.yield('bridge-yield')\n");
+        CHECK_STR("bridge: poll survives a yield", run(&c, L, "return tostring(noitaforge_poll())"), "true");
+        CHECK("bridge: yield is an error result", strstr(bread("results/b1.txt"), "status: error") != NULL, 1);
+        bwrite("queue/b2.lua", "return 42\n");
+        CHECK_STR("bridge: state usable after yield", run(&c, L, "return tostring(noitaforge_poll())"), "true");
+        CHECK_STR("bridge: post-yield result", bread("results/b2.txt"), "status: ok\n42\n");
+
+        bwrite("queue/d1.lua", "while true do end\n");
+        CHECK_STR("bridge: poll survives infinite loop", run(&c, L, "return tostring(noitaforge_poll())"), "true");
+        CHECK("bridge: timeout result status", strstr(bread("results/d1.txt"), "status: error") != NULL, 1);
+        CHECK("bridge: timeout result message", strstr(bread("results/d1.txt"), "timeout") != NULL, 1);
+        CHECK_STR("bridge: hook disarmed after timeout", run(&c, L, "local s = 0 for i = 1, 2000000 do s = s + i end return s"),
+                  "2000001000000");
+
+        int nres = count_results();
+        CHECK_STR("bridge: empty poll returns false", run(&c, L, "return tostring(noitaforge_poll())"), "false");
+        CHECK("bridge: empty poll writes nothing", count_results(), nres);
+
+        char guesthex[16];
+        snprintf(guesthex, sizeof guesthex, "%08x", L);
+        CHECK("bridge: states snapshot lists this state", strstr(bread("states.txt"), guesthex) != NULL, 1);
+        CHECK("bridge: states snapshot has sandbox", strstr(bread("states.txt"), "sandbox") != NULL, 1);
+
+        fflush(stdout);
+        pid_t pid = fork();
+        if (!pid) {
+            uint32_t L3 = LUA(&c, "luaL_newstate");
+            LUA(&c, "luaL_openlibs", L3);
+            memcpy(P(rt_thunk("lua51.dll", "luaopen_os")), PATCH, 10);
+            bwrite("queue/c1.lua", "return 1\n");
+            run(&c, L3, "return tostring(noitaforge_poll())");
+            _exit(0);
+        }
+        int status;
+        waitpid(pid, &status, 0);
+        CHECK("bridge: sandbox-patched poll refused", WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status), 10);
+    }
 
     CHECK("sandbox: unpatched os.time", sandboxed(&c, "luaL_openlibs", "os.time() return 'ok'", 0), 0);
     CHECK("sandbox: os.time while patched", sandboxed(&c, "luaopen_os", "os.time() return 'ok'", 0), 10);
