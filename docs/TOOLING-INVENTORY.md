@@ -13,7 +13,7 @@ Counts: **26 scripts**: 6 user-facing entry points, 16 build+dev harness,
 
 | Script | Purpose | Callers / references | Risk notes |
 | --- | --- | --- | --- |
-| noitaforge.sh (130) | Single entry point over the toolchain; 17 verbs (below); fmod/steam already exec the native wizard | README, docs (APP-MAP, APP-VISION, DEVELOPMENT, ROADMAP, TESTING, QUEUE, TRACK3-4), .github/workflows/lint.yml; dispatches to 13 scripts | Verb contract must stay identical; the usage text is the spec |
+| noitaforge.sh (147) | Single entry point over the toolchain; 19 verbs (below); fmod/steam exec the native wizard, mod/save/cloudfetch exec their native binaries | README, docs (APP-MAP, APP-VISION, DEVELOPMENT, ROADMAP, TESTING, QUEUE, TRACK3-4), .github/workflows/lint.yml; dispatches to 13 scripts | Verb contract must stay identical; the usage text is the spec |
 | doctor.sh (63) | Read-only install diagnostics: deps, game install + pinned sha, saves, packaged app, build freshness | noitaforge.sh (doctor verb), docs/APP-VISION | Low: changes no state |
 | mod.swift (466) → build/native/noitaforge-mod | Mod management (native; the retired mod-cli.sh): copy mod dirs into the game, flip per-slot mod_config.xml enabled flags (attribute order preserved), named presets | noitaforge.sh (mod verb execs the binary), selftest.sh, docs (APP-VISION, ROADMAP, QUEUE, TRACK3-4) | Medium: XML fidelity; parity was proven 63/63 byte-for-byte vs the retired sh (tools/mod_parity.swift) before deletion |
 | save-snapshot.sh (129) | Snapshot/restore the whole save dir under ~/Library/Application Support/noitaforge/snapshots/ | noitaforge.sh (snapshot verb), selftest.sh, steam-sync.sh (pull snapshots first), docs | Medium: filesystem-heavy; selftest covers round-trips. The native save manager (build/native/noitaforge-save, tools/save_core.swift + save.swift) uses the same snapshots dir and snapshot-first rule and adds validate/backup/restore; it complements, it does not replace the sh verb yet |
@@ -31,10 +31,13 @@ Beyond the sh inventory: the native save manager (build/native/noitaforge-save,
 sources tools/save_core.swift + tools/save.swift, offline harness
 tools/save_test.swift) is built by build_setup_gui.sh via compile_pair_changed
 and shares tools/save_core.swift with the setup app's Save Manager card; see
-docs/SAVE-SYSTEM.md.
+docs/SAVE-SYSTEM.md. Both native CLIs (noitaforge-save, noitaforge-cloudfetch)
+are reachable through the noitaforge.sh entry point (the save/cloudfetch
+verbs, build-if-missing like mod); the cloud-and-save handoff is
+docs/CLOUD-AND-SAVE-HANDOFF.md.
 | build_innoextract.sh (33) | Compile vendored innoextract into build/native/innoextract (static boost) | package_app.sh, wizard.swift | Low: one-shot build |
 | check.sh (210) | Full verification gate against a licensed install (tools/check.sh [seed]) | noitaforge.sh (test verb), docs (TESTING, APP-MAP, DEVELOPMENT, PLAN*, QUEUE), runtime/README | High: largest gate, most-referenced harness; migrate last of the harnesses |
-| selftest.sh (135) | Game-independent half of the suite: save-side round-trips on a throwaway fixture tree | check.sh, .github/workflows/lint.yml, docs (APP-MAP, DEVELOPMENT) | Medium: it is the parity oracle for the mod/snapshot migrations |
+| selftest.sh (279) | Game-independent half of the suite: save-side round-trips plus the save/cloudfetch entry-point verbs, all offline, on a throwaway fixture tree | check.sh, .github/workflows/lint.yml, docs (APP-MAP, DEVELOPMENT) | Medium: it is the parity oracle for the mod/snapshot migrations; 26 checks |
 | perfbench.sh (166) | 1800-frame benchmark scene; install/undo the bench mod; fps summary in <game dir>/perfbench.txt | noitaforge.sh (bench verb), ab_vsync, perfab, perfprof, pgo, determinism, mod-cli, package_app, screenshot, many docs | High: drives the live game; queue item 5 rebuilds this natively on runtime/bench.c |
 | perfab.sh (45) | Interleaved A/B benchmark of two binaries over perfbench runs | noitaforge.sh (ab verb), ab_vsync.sh, docs (PROFILE, VSYNC-AB, PLAN3/5) | Medium |
 | ab_vsync.sh (64) | A/B of NOITAFORGE_VSYNC modes (late vs sdl) on top of perfab, with load gates | docs (VSYNC-AB, APP-VISION), perfab.sh | Medium: env-var pinning wrappers |
@@ -59,10 +62,12 @@ docs/SAVE-SYSTEM.md.
 ## noitaforge.sh verbs
 
 From its dispatch logic (tools/noitaforge.sh): build, run, test, doctor, bench,
-ab, prof, play, mod, snapshot, cloud, shot, determinism, app, fmod, steam, env
-(17 total). fmod and steam already exec build/native/wizard; the rest dispatch
-to the scripts inventoried above. run launches build/noitaforge, or
-~/Applications/Noita.app when it exists (NOITAFORGE_RAW=1 forces the raw bin).
+ab, prof, play, mod, snapshot, cloud, save, cloudfetch, shot, determinism, app,
+fmod, steam, env (19 total). fmod and steam exec build/native/wizard; mod, save
+and cloudfetch exec their native binaries (built on demand via
+build_setup_gui.sh); the rest dispatch to the scripts inventoried above. run
+launches build/noitaforge, or ~/Applications/Noita.app when it exists
+(NOITAFORGE_RAW=1 forces the raw bin).
 
 ## Native precedent
 

@@ -9,7 +9,11 @@ The native binary is `build/native/noitaforge-save` (sources
 `tools/save_core.swift` + `tools/save.swift`, built by
 `tools/build_setup_gui.sh` with compile_pair_changed, the same wiring as the
 cloudfetch CLI). The setup app carries a Save Manager card that runs the
-same core (see below). Offline harness: `tools/save_test.swift`.
+same core (see below). Offline harness: `tools/save_test.swift`. The verbs
+are reachable through the single entry point, `tools/noitaforge.sh save
+<command>`; the legacy cloud fetch is `tools/noitaforge.sh cloudfetch
+<command>`. The full handoff (both cloud tools plus the save manager) is
+docs/CLOUD-AND-SAVE-HANDOFF.md.
 
 ## How it fits the neighbours
 
@@ -59,6 +63,9 @@ noitaforge-save restore-backup --slot <name> --from <dir> [--dry-run]
 
 Exit codes are house style: 0 ok, 1 runtime error (and 1 for an INVALID
 validation), 2 usage error. Errors are prefixed "noitaforge-save:".
+
+Every verb is equally reachable as `tools/noitaforge.sh save <command>`
+(the dispatcher builds the binary on demand, the mod verb's pattern).
 
 ## Validation rules (what `validate` checks)
 
@@ -161,17 +168,20 @@ Pending-live / owner:
 
 ## Owner commands to try it
 
+Through the single entry point (the binary at build/native/noitaforge-save
+also works directly):
+
 ```
 bash tools/build_setup_gui.sh
-build/native/noitaforge-save list                  # slots, snapshots, backups
-build/native/noitaforge-save validate              # integrity of the whole save root
-build/native/noitaforge-save snapshot before-fiddling
-build/native/noitaforge-save backup --slot save00  # sha256-manifested export
+tools/noitaforge.sh save list                  # slots, snapshots, backups
+tools/noitaforge.sh save validate              # integrity of the whole save root
+tools/noitaforge.sh save snapshot before-fiddling
+tools/noitaforge.sh save backup --slot save00  # sha256-manifested export
 ```
 
 Restore only if you mean it (it is snapshot-first, so it is recoverable):
 
 ```
-build/native/noitaforge-save restore --slot save00 --from before-fiddling --dry-run
-build/native/noitaforge-save restore --slot save00 --from before-fiddling
+tools/noitaforge.sh save restore --slot save00 --from before-fiddling --dry-run
+tools/noitaforge.sh save restore --slot save00 --from before-fiddling
 ```
