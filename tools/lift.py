@@ -536,6 +536,8 @@ class FnLifter:
             self.emit("edx = (uint32_t)((int32_t)eax >> 31);")
         elif m == "cwde":
             self.emit("eax = (uint32_t)(int32_t)(int16_t)eax;")
+        elif m == "cbw":
+            self.emit("eax = (eax & 0xffff0000u) | (uint16_t)(int16_t)(int8_t)eax;")
         elif m == "xchg":
             sz = ops[0].size
             self.emit(f"{{ {UT[sz]} a_ = {self.rd(ops[0])}, b_ = {self.rd(ops[1])};")
@@ -647,6 +649,13 @@ class FnLifter:
             if m in ("inc", "dec"):
                 self.emit("cf = scf_;")
             self.emit("}")
+        elif m in ("bts", "btr"):
+            bit = next((o for o in ops if o.type != x86.X86_OP_MEM), None)
+            if bit is None:
+                raise Unsupported(f"lock {m}")
+            self.emit(f"{{ unsigned idx_ = ({self.rd(bit)}) & {n - 1}; {UT[sz]} old_, new_;")
+            self.emit(f"do {{ old_ = rd{n}({a}); new_ = old_ {'|' if m == 'bts' else '& ~'}(1u << idx_); }} while (lk_cas{n}({a}, old_, new_) != old_);")
+            self.emit("cf = (old_ >> idx_) & 1; }")
         else:
             raise Unsupported(f"lock {m}")
 
