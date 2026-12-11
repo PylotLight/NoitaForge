@@ -1,6 +1,7 @@
 #include "heap.h"
 
 #include <os/lock.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -148,12 +149,104 @@ static void free_locked(uint32_t p) {
     }
 }
 
-uint32_t heap_alloc(uint32_t size) {
-    os_unfair_lock_lock(&LOCK);
-    uint32_t p = alloc_locked(size);
-    os_unfair_lock_unlock(&LOCK);
-    return p;
+// Per-thread small-object caches: blocks are taken from the global lists in
+// batches of 32 under LOCK and returned the same way, so the common
+// alloc/free path never touches the global lock that every guest thread
+// contends on. Large (span) allocations always take the global path.
+// Cross-thread free is fine (the block lands in the freeing thread's cache);
+// a pthread-key destructor flushes a dying thread's cache to the global
+// lists. Live blocks are never in any cache, so heap_size/heap_resize see
+// exactly the headers alloc wrote.
+typedef struct { uint32_t head[MAX_CLASSES], n[MAX_CLASSES]; } TCache;
+static __thread TCache *TC;
+static pthread_key_t TC_KEY;
+static pthread_once_t TC_ONCE = PTHREAD_ONCE_INIT;
+
+static void tc_flush_locked(TCache *tc) {  // LOCK held; splice each list onto the global one
+    for (uint32_t cls = 0; cls < NCLASSES; cls++) {
+        if (!tc->head[cls]) continue;
+        uint32_t b = tc->head[cls];
+        while (rd32(b + HDR)) b = rd32(b + HDR);
+        wr32(b + HDR, FREE_LIST[cls]);
+        FREE_LIST[cls] = tc->head[cls];
+        tc->head[cls] = 0, tc->n[cls] = 0;
+    }
 }
+
+static void tc_destructor(void *p) {
+    os_unfair_lock_lock(&LOCK);
+    tc_flush_locked(p);
+    os_unfair_lock_unlock(&LOCK);
+    free(p);
+}
+
+static void tc_make_key(void) { pthread_key_create(&TC_KEY, tc_destructor); }
+
+static TCache *tcache(void) {
+    if (TC) return TC;
+    pthread_once(&TC_ONCE, tc_make_key);
+    TC = calloc(1, sizeof *TC);
+    if (TC) pthread_setspecific(TC_KEY, TC);
+    return TC;
+}
+
+static uint32_t heap_alloc_cached(uint32_t size) {
+    if (size > HEAP_HI - HEAP_LO || size + HDR > SMALL_MAX) {
+        os_unfair_lock_lock(&LOCK);
+        uint32_t p = alloc_locked(size);
+        os_unfair_lock_unlock(&LOCK);
+        return p;
+    }
+    TCache *tc = tcache();
+    if (!tc) {
+        os_unfair_lock_lock(&LOCK);
+        uint32_t p = alloc_locked(size);
+        os_unfair_lock_unlock(&LOCK);
+        return p;
+    }
+    uint32_t cls = class_of(size + HDR);
+    if (!tc->head[cls]) {
+        os_unfair_lock_lock(&LOCK);
+        for (int k = 0; k < 32; k++) {
+            uint32_t p = alloc_locked(CLASS_SIZE[cls] - HDR);
+            if (!p) break;
+            uint32_t h = p - HDR;
+            wr32(h + 12, DEAD);
+            wr32(p, tc->head[cls]);
+            tc->head[cls] = h, tc->n[cls]++;
+        }
+        os_unfair_lock_unlock(&LOCK);
+        if (!tc->head[cls]) return 0;
+    }
+    uint32_t h = tc->head[cls];
+    tc->head[cls] = rd32(h + HDR), tc->n[cls]--;
+    wr32(h, size);
+    wr32(h + 4, cls);
+    wr32(h + 8, CLASS_SIZE[cls]);
+    wr32(h + 12, LIVE);
+    return h + HDR;
+}
+
+static void heap_free_cached(uint32_t p) {
+    uint32_t h = header(p), cls = rd32(h + 4);
+    TCache *tc = cls == LARGE ? NULL : tcache();
+    if (!tc) {
+        os_unfair_lock_lock(&LOCK);
+        free_locked(p);
+        os_unfair_lock_unlock(&LOCK);
+        return;
+    }
+    wr32(h + 12, DEAD);
+    wr32(p, tc->head[cls]);
+    tc->head[cls] = h, tc->n[cls]++;
+    if (tc->n[cls] >= 128) {
+        os_unfair_lock_lock(&LOCK);
+        tc_flush_locked(tc);
+        os_unfair_lock_unlock(&LOCK);
+    }
+}
+
+uint32_t heap_alloc(uint32_t size) { return heap_alloc_cached(size); }
 
 uint32_t heap_calloc(uint32_t n, uint32_t size) {
     uint32_t total;
@@ -165,9 +258,7 @@ uint32_t heap_calloc(uint32_t n, uint32_t size) {
 
 void heap_free(uint32_t p) {
     if (!p) return;
-    os_unfair_lock_lock(&LOCK);
-    free_locked(p);
-    os_unfair_lock_unlock(&LOCK);
+    heap_free_cached(p);
 }
 
 uint32_t heap_size(uint32_t p) {
