@@ -55,8 +55,9 @@
  * unchanged-value early-out; no callback or re-evaluation on a no-change
  * call. The game polls bus setters every frame (~550 calls/s).
  *
- * Selected with NOITAFORGE_AUDIO=native in runtime/fmod.c. The default
- * and fmod modes are unaffected.
+ * The default backend since pass 10 (runtime/fmod.c selects it when
+ * NOITAFORGE_AUDIO is unset); NOITAFORGE_AUDIO=native forces it and
+ * NOITAFORGE_AUDIO=fmod opts back into the real FMOD Engine.
  */
 #include <dlfcn.h>
 #include <math.h>

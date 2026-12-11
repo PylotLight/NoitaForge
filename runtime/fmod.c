@@ -155,6 +155,14 @@ static void select_backend(void) {
                 getenv("NOITAFORGE_NATIVE_TABLE") ? "" : " absent: permissive");
         return;
     }
+    if (!mode) {
+        /* Default backend (pass 10): the native skeleton replaces
+         * FMOD out of the box; NOITAFORGE_AUDIO=fmod stays opt-in. */
+        F = &FMOD_NATIVE_SKELETON;
+        fprintf(stderr, "[noitaforge] audio: native backend active (default; NOITAFORGE_AUDIO=fmod for FMOD)%s\n",
+                getenv("NOITAFORGE_NATIVE_TABLE") ? "" : " (resolver table absent: permissive unless banks load)");
+        return;
+    }
     const char *err = load_native();
     if (!err) {
         F = &NATIVE;
