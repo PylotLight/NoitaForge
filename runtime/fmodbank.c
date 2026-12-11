@@ -2537,11 +2537,12 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
     (void)hex2;
 }
 
-/* Pass 13: per-event bus gain in dB = MBUS pair_a only (see
- * gen_native_table.py bus_gain_db for the evidence). */
+/* Pass 14: MBUS pair_a is NOT a runtime gain (live-FMOD oracle:
+ * menu/main pair -11 with FMOD-live level equal to pair-less
+ * native; see gen_native_table.py bus_gain_db). Field kept 0.0. */
 static float bus_gain_db(NfBankDb *db, Evtb *e) {
-    BusRec *mb = find_bus(db, e->guids[4]);
-    return mb ? mb->pair_a : 0.0f;
+    (void)db, (void)e;
+    return 0.0f;
 }
 
 int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {

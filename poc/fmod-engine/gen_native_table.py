@@ -696,15 +696,15 @@ def main(argv):
                     if conds:
                         stats['clips_cond'] += 1
 
-    # Pass 13: per-event bus gain in dB = the event MBUS's BUS float
-    # pair_a (the Studio editor bus-volume slider, 0.5 dB steps).
-    # GBUS descendant pairs are NOT summed: oracle renders prove
-    # spray/loop attenuates by its clip f80 (-24 dB) alone, not
-    # f80+GBUS (-35.5), and button_click's GBUS -24 is not applied
-    # by FMOD at all. GBUS pair semantics stay unresolved (ledger).
+    # Pass 14: MBUS pair_a is NOT emitted as gain. Live-FMOD oracle
+    # (2026-12-12): menu/main MBUS pair_a=-11 yet FMOD-live menu RMS
+    # 0.012 equals pair-less native pass-12 (0.009-0.027); native
+    # with pair applied measured 0.002 live - the owner-silence
+    # regression. Pair semantics stay unresolved (ledger); the
+    # field is kept at 0.0 for format stability. Clip f80 stays
+    # (spray/loop oracle: -24 dB exact).
     def bus_gain_db(info):
-        mbus = r.mbus_by_guid.get(info['evtb']['guids'][4])
-        return mbus['pair_a'] if mbus else 0.0
+        return 0.0
 
     lines = []
     stats = collections.Counter()
