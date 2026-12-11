@@ -1923,3 +1923,165 @@ modelled (pass 7); its slot-7 clocked advance was not re-read.
    key-6 geometric path is ever to be exercised against stock.
 4. Voice-start trigger fidelity: stock draws per clip spawn;
    native draws per instance Start (approximation, documented).
+
+## Pass 9c (2026-12-11, poc/audio2)
+
+Worktree `noitaforge-audio2` (branch poc/audio2 off 93c6fba). Implements
+the pass-9a §2 scoped plan (voice-cap stealing + START_FAILED parity),
+harness-first, then the one live cast-scenario rerun of the pair.
+Sibling lanes (poc/audio, poc/metal, main) untouched throughout.
+Commits: adf4564 (stealing), 29d0818 (START_FAILED), this docs commit.
+
+### 1. Voice-cap stealing (pass-9a plan item 2)
+
+`voices_start` no longer skips gated-in clips at
+NOITAFORGE_NATIVE_MAX_VOICES: at the cap the clip steals the oldest
+live non-looping voice (the VOICES list is newest-first, so the last
+match scanning from the head is the oldest). The victim is unlinked
+from both lists and marked under VOICE_LOCK; its instance gets
+SOUND_STOPPED (marked before firing, reentrancy-safe; only when
+SOUND_PLAYED had fired - the file-wide convention), the producer is
+joined and the voice freed outside the lock, and the new voice takes
+the slot. Only looping voices are never stolen; if every live voice
+loops the clip is skipped as before. The steal happens only after the
+new voice's decoder is open, so a sample that fails to load never
+steals. Cap, reap and weighted-playlist behavior unchanged; the reap
+free path now shares the new `voice_destroy` helper. `voices_start`
+returns the voiced count (the START_FAILED trigger below).
+
+Not probed against stock: the steal is global, so a multi-clip event
+that overflows the cap alone can steal its own earlier voices (ambience
+voices up to 30 clips per Start; never at the default cap of 64 unless
+35+ other voices are live).
+
+### 2. START_FAILED (pass-9a plan item 3)
+
+`FM_EVENT_CALLBACK_START_FAILED = 0x40` joins runtime/fmod.h (SDK value
+verified against build/fmod_api/inc/fmod_studio_common.h). The native
+backend fires it when a Start has clips but voices none - and it
+REPLACES STARTING/STARTED. The brief's "(or no clips)" half and
+"after the create/started checks" ordering are contradicted by the
+evidence below, so the stock-verified exclusive semantics are
+implemented instead (flagged per the brief):
+
+- Live pair (section 4): FMOD CREATED 966 = STARTING 562 +
+  START_FAILED 404 exactly; a failed instance's full stock sequence is
+  CREATED, START_FAILED, release, DESTROYED - no STARTING/STARTED.
+  The pass-8 trace splits the same way (236 = 233 + 3).
+- Oracle probes against 2.01.05 (scratch probe_sf/scan_sf, NOSOUND_NRT,
+  full mask): a scan of all 956 named events at default parameters
+  fired START_FAILED nowhere; event:/explosion (no timeline clips)
+  starts with SOUND_PLAYED/STARTED through its EVIS layers; snapshots
+  start with plain STARTED. So stock fires on runtime condition
+  failure, never for clip absence - the pass-8 cast trace's three
+  START_FAILEDs and this pair's 404 were gated instruments (land 264,
+  zombie/jump 74, generic/jump 64, liquid_droplet 2), not clip-less
+  events.
+
+The bank tables carry zero clip conditions today (clips_cond=0 in both
+emitters; the runtime gating stock applies comes from data the native
+tables do not carry), so the trigger stays dormant on real data until
+conditions land. The bridge passes the type through generically (no
+params); no bridge change needed.
+
+### 3. Harness (verified before the live rerun)
+
+nativetest grows three things: the cap=2 stealing case (three one-clip
+button_click starts: oldest instance SOUND_STOPPED once, middle
+untouched, newest plays, counts exact, releases do not double-fire);
+the stock-parity negatives in the main suite (no START_FAILED for
+clip-less event:/explosion or snapshot:/concentration starts, with
+STARTING/STARTED still firing); and a new `gated` mode loading a
+synthetic table (temp file) with one clip whose INST-tail condition
+fails at the parameter default (START_FAILED alone, no voice) and one
+that passes (normal path, voice, no START_FAILED) - the real banks
+cannot exercise the trigger.
+
+Results (NOITAFORGE_NATIVE_MAX_VOICES=2 as briefed): banks and table
+modes 68 passed, 1 failed each - the failure is the pass-9b modb1
+correlation check (corr_ok 0/12), failing identically at HEAD (59/1
+baseline verified by building HEAD's sources); ASan/UBSan runs of both
+modes and of gated report zero sanitizer diagnostics; gated 12/12.
+fmodtest 50/50 in FMOD_REAL_HEADERS mode (build/fmod_api symlink
+present from the main tree).
+
+### 4. Live cast-scenario rerun (native vs fmod)
+
+One pair, this worktree, rebuilt launcher (engine build, 100,216
+functions). Script: canonical menu-escape clicks 20/27, cast clicks
+every 6 s at 33-105, quit at 110, timeout 150, caffeinate -i, fresh
+copy of the started-once save per run, pgrep -x gate clean before
+each, frontmost once at window birth. Both exited 0: fmod 438,408
+trace lines, native 289,249.
+
+Counts (fmod / native): CREATED 966/750, STARTING 562/750, STARTED
+562/750, instance STOPPED 540/640, DESTROYED 944/640, SOUND_PLAYED
+2247/702, SOUND_STOPPED 2203/287, START_FAILED 404/0.
+
+The pass-8 gap (353/214 vs 1789/1742) did NOT close to tracking: the
+shortfall is no longer mainly the voice cap, and the composition is
+now measured:
+
+1. Cap pressure was ~zero: the whole native run shows exactly 2
+   steal-stops (fingerprint: SOUND_STOPPED fired inside another
+   instance's Start). Concurrency stayed under 64 in this trajectory,
+   so stealing was dormant - pass 8's "most concurrent voices never
+   spawn" attribution does not reproduce here.
+2. FMOD's PLAYED is dominated by ONE air_whoosh instance: 1 start,
+   1326 SOUND_PLAYED / 1316 SOUND_STOPPED over 83 s (~16/s sustained
+   re-trigger churn; the game held lowpass=0 constant on it, no
+   REAL_TO_VIRTUAL/VIRTUAL_TO_REAL/RESTARTED callbacks fired; the
+   mechanism is unidentified - candidate: the TLNB a1 window-recreate
+   path). That is 59% of FMOD's PLAYED and 60% of its STOPPED.
+   Native voices each gated clip once per Start (25 PLAYEDs from 5
+   starts). Not a voice-cap issue: a re-trigger model native lacks.
+3. Native plays 441 sounds stock gates out at runtime (land 255,
+   zombie/jump 93, generic/jump 93 PLAYEDs vs stock's 404
+   START_FAILEDs on the same events): the native tables carry no
+   runtime condition data, so every clip passes its gate.
+4. Native's SOUND_STOPPED shortfall (287 vs 702 PLAYEDs): natural-end
+   stops are lost when the mix-clock reap frees a voice before the
+   pos clock crosses the clip window end. Demonstrated on a same-batch
+   land pair: 0x1000c87 kept its SOUND_STOPPED at +429 ms (window
+   414 ms, on time); 0x1000c37 lost it - voice reaped early, its
+   instance STOPPED landed 100 ms late at +514 ms with the voice
+   already gone. The reap is the only free-without-callback path.
+   No >0.5 s stalls exist in the window (max frame gap 190 ms), so
+   the dt-clamp explanation is out; the per-instance pos-rate skew
+   (one instance ~19% slow, its neighbor on time) is unresolved.
+   Pre-existing (pass 8's "pos-vs-render clock drift"); the harness
+   cannot catch it because the mix clock is frozen without render
+   calls. Pass-10 item.
+
+Verdict on the brief's confirmation item: NOT confirmed - the counts
+do not track FMOD's closely yet, and the honest finding is that the
+remaining gap is dominated by (2) the unidentified single-instance
+re-trigger churn, (3) the missing runtime condition data, and (4) the
+clock-skew STOPPED losses, with the cap/steal policy no longer the
+binding shortfall in this trajectory. The runs also diverge
+stochastically as always (different seeds: 966 vs 750 created).
+
+### Ranked next steps for pass 10 (updated)
+
+1. Reproduce the natural-end STOPPED loss offline (section 4.4): a
+   harness case that advances the mix clock (render calls) alongside
+   the pos clock (Updates) until a voice is reaped before the pos
+   crossing, then pin the skew source (per-instance pos-rate anomaly
+   with no stall) and fix the reap/stopped-callback race.
+2. Identify the air_whoosh single-instance re-trigger churn (section
+   4.2) in fmod_playback_timeline (the a1 window-recreate path at
+   0x100cb680 is the candidate) and model it natively; until then
+   native cannot match stock's SOUND_PLAYED volume on sustained
+   parameter-driven events.
+3. Runtime condition data: the stock START_FAILED class (404 in this
+   pair) is gated instruments whose conditions native tables do not
+   carry (clips_cond=0). Trace where stock's gating reads from (INST
+   tails are empty on these events' clips; TRNB gated tracks or
+   parameter-sheet instruments are the suspects) and carry it, so
+   native stops playing gated-out sounds and START_FAILED stops
+   being dormant.
+4. Paired scenario runs beyond the cast pair (wander/combat/water/
+   music) per the pass-9b ranking; water dive still needs the
+   keyboard script.
+5. MODB type-1 fit and the PAN keys 5/6/7 per the pass-9b ranking
+   (unchanged).
