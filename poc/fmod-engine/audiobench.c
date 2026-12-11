@@ -415,6 +415,19 @@ int main(int argc, char **argv) {
             (void)B_LoadSample(desc);
 #ifndef BENCH_NATIVE
             for (int u = 0; u < 3; u++) { (void)B_Update(SYS); total_updates++; usleep(8000); }
+            /* Pass 20: wait for sample data to actually load before
+             * Start. The PLAYING-state poll alone exits instantly
+             * (state flips before async sample load completes), so
+             * large-sample events (menu/main, ambience beds) were
+             * captured silent in the FMOD oracle - load-latency
+             * false verdicts, not gain differences. */
+            for (int lw = 0; lw < 4000; lw++) {
+                FMOD_STUDIO_LOADING_STATE lst = FMOD_STUDIO_LOADING_STATE_LOADED;
+                if (FMOD_Studio_EventDescription_GetSampleLoadingState(desc, &lst) != FMOD_OK ||
+                    lst == FMOD_STUDIO_LOADING_STATE_LOADED || lst == FMOD_STUDIO_LOADING_STATE_ERROR) break;
+                (void)B_Update(SYS); total_updates++;
+                usleep(5000);
+            }
 #endif
             FMOD_STUDIO_EVENTINSTANCE *inst = NULL;
             (void)B_CreateInst(desc, &inst);
