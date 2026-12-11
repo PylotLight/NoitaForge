@@ -23,7 +23,8 @@ compile_if_changed() {  # compile_if_changed <src> <out> [extra swiftc flags...]
 # Like compile_if_changed for binaries built from several sources: the key is the
 # combined hash of all sources, so editing any one of them rebuilds. The setup
 # app and the cloudfetch CLI both share tools/cloudfetch_core.swift (the
-# wakmodel.swift multi-file precedent).
+# wakmodel.swift multi-file precedent); the app and the save CLI share
+# tools/save_core.swift the same way.
 compile_pair_changed() {  # compile_pair_changed <out> <src1> <src2>... [extra swiftc flags...]
     local out=$1; shift
     local srcs=()
@@ -38,9 +39,10 @@ compile_pair_changed() {  # compile_pair_changed <out> <src1> <src2>... [extra s
         xcrun swiftc "$@" "${srcs[@]}" -o "$out" && codesign -s - -f "$out" && echo "$now" >"$out.sha256"
     fi
 }
-compile_pair_changed build/gui/Setup tools/setup_gui/SetupApp.swift tools/cloudfetch_core.swift -parse-as-library
+compile_pair_changed build/gui/Setup tools/setup_gui/SetupApp.swift tools/cloudfetch_core.swift tools/save_core.swift -parse-as-library
 compile_if_changed tools/wizard.swift build/native/wizard
 compile_if_changed tools/launcher.swift build/native/Launcher
 compile_if_changed tools/mod.swift build/native/noitaforge-mod
 compile_pair_changed build/native/noitaforge-cloudfetch tools/cloudfetch_core.swift tools/cloudfetch.swift -parse-as-library
-echo "build/gui/Setup + build/native/wizard + Launcher + noitaforge-mod + noitaforge-cloudfetch ($(du -h build/gui/Setup | cut -f1))"
+compile_pair_changed build/native/noitaforge-save tools/save_core.swift tools/save.swift -parse-as-library
+echo "build/gui/Setup + build/native/wizard + Launcher + noitaforge-mod + noitaforge-cloudfetch + noitaforge-save ($(du -h build/gui/Setup | cut -f1))"
