@@ -9,7 +9,10 @@ refuses to sync: the legacy AutoCloud uploads from the owner's Windows install,
 column of "WinAppDataLocalLow", across slots save00 and save03 and friends.
 Native Swift, single file, no Python, built to be embeddable in the app later.
 The `login` verb gets a session without any devtools ritual: username, hidden
-password prompt, Steam Guard code when asked, cookie into the Keychain.
+password prompt, Steam Guard code when asked, cookie into the Keychain. The
+same login also lives in the setup app as a Steam Cloud card (no terminal at
+all). The `import` verb closes the loop: a fetched tree goes back into the
+save, snapshot-first, so it can be played.
 
 ## Why: the platform gate
 
@@ -125,6 +128,68 @@ asserts all of this against every failure path with a mocked transport.
 Like everything in this tool, `login` has never been run against the live site
 by its builder; the owner's first real run is the validation (see Live test).
 
+## import: fetch to play
+
+`import [--from <dir>] [--force] [--dry-run]` takes the tree `fetch` downloaded
+and restores it into the save root, closing the fetch -> play loop. The save
+root resolves like the house tools: `$NOITAFORGE_SAVE`, else the default under
+`~/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita`
+(the directory holding `save00`). `--from` defaults to the cloud-import dir for
+`--appid` (881100).
+
+The rules follow house precedent:
+
+- **Snapshot first** (save-snapshot's rule): before anything is written, the
+  whole current save is copied into
+  `~/Library/Application Support/noitaforge/snapshots/pre-import-<timestamp>`.
+  A failed snapshot refuses the import. No existing save means no snapshot
+  (nothing to protect).
+- **Verify before copying**: every fetched file is sha256-checked against its
+  `cloudfetch-manifest.txt` line. Any mismatch, or any file without a manifest
+  entry, refuses the whole import (the tree is not trusted until every byte is).
+- **Overwrite refusal**: an existing slot (save00, save03, ...) or an existing
+  root file refuses the import without `--force`. With `--force` the snapshot
+  protects the current save first.
+- **Path safety** (the wak precedent): symlinks in the fetched tree are
+  refused, path components are checked (`..`, backslashes, empties), every
+  destination is re-checked to be under the save root, and the save root may
+  never be the game dir or the repo tree (absolute refusals).
+- **Dry-run** prints the plan (what would be imported, what needs `--force`,
+  whether a snapshot would be taken) without writing anything.
+
+Multi-slot: the fetched tree's slots are restored as they are
+(`Nolla_Games_Noita/save03/...` lands as `<save root>/save03/...`), so fetching
+one slot with `--filter save03/` and importing it leaves the current save
+untouched; importing over an existing slot is the deliberate, forced choice.
+
+## The setup app card (the no-terminal login)
+
+The setup app (tools/setup_gui, build/gui/Setup) carries a Steam Cloud card
+next to Backends: a session status line (present/age/none, read from the
+Keychain, never the value), a **Log in to Steam** button opening a sheet with
+username, a SecureField password and a Steam Guard code field, and an inline
+"session expired - log in again" affordance that appears when an action of ours
+fails auth. The card runs the exact same login flow as the CLI: the login
+machinery lives in `tools/cloudfetch_core.swift`, a shared source file compiled
+into both the CLI and the app (the wakmodel.swift multi-file precedent). The
+password is typed into a SecureField, encrypted in memory for Steam's login
+endpoint, and never stored; only the cookie goes into the Keychain.
+
+Dev builds only: do not repackage or install the app anywhere. To launch the
+dev build from the repo root:
+
+```
+bash tools/build_setup_gui.sh          # builds build/gui/Setup (+ the CLI tools)
+NOITAFORGE_PIPELINE="$PWD" build/gui/Setup
+```
+
+The `NOITAFORGE_PIPELINE` env var points the app's wizard plumbing at the repo
+(the packaged app ships it as Resources/pipeline; the dev build has none). The
+card's job is the no-terminal login and status; the list/fetch/import buttons
+stay in the CLI for now. One-time wrinkle: the first time the app reads a
+session the CLI stored, macOS may ask for Keychain access once (cross-app
+access to a Keychain item); "Always Allow" settles it.
+
 ## Cookie and Keychain security model
 
 - The tool never stores a Steam password. `login` holds one in memory only,
@@ -174,6 +239,9 @@ style: 0 ok, 1 runtime error, 2 usage error. Errors are prefixed "cloudfetch:".
   without downloading bytes; it still crawls the listing, which needs the
   session. Fetch also cross-checks the page listing against the local cache and
   prints one non-fatal stderr line when the two disagree.
+- `import [--appid <id>] [--from <dir>] [--force] [--dry-run]`: restores a
+  fetched tree into the save root (snapshot first, sha256-verified against the
+  manifest, existing slots need `--force`; see the import section above).
 
 ## Rate limiting
 
@@ -249,10 +317,13 @@ Keychain checks run against a throwaway service so the owner's stored cookie is
 never touched):
 
 ```
-mkdir -p build/scratch/cfmain && cp tools/cloudfetch.swift build/scratch/cfmain/main.swift
-xcrun swiftc -DCLOUDFETCH_TEST build/scratch/cfmain/main.swift tools/cloudfetch_test.swift -o build/native/cloudfetch_test
+xcrun swiftc -parse-as-library -DCLOUDFETCH_TEST tools/cloudfetch_core.swift tools/cloudfetch.swift tools/cloudfetch_test.swift -o build/native/cloudfetch_test
 build/native/cloudfetch_test
 ```
+
+(The `-DCLOUDFETCH_TEST` flag switches the CLI's `@main` entry point to the
+harness; the `-D` must be glued to the name. All three files are library files
+now, so no `main.swift` copying is needed.)
 
 It drives the real code in-process: synthetic listing pages (single page, multi
 page following, entity-encoded next anchor, single-quoted hrefs), the date
@@ -272,6 +343,16 @@ once during development, public half only), so the SPKI builder, the SecKey
 import and the PKCS#1 v1.5 encryption are exercised offline. Password-leak
 assertions sweep every failure path: the password appears in no error message,
 prompt output, URL or form value.
+
+The `import` verb is covered offline too, against a fake fetched tree with a
+real manifest under build/scratch and a fake save root in the per-session temp
+area (the import guards refuse repo trees, so the fake save cannot live under
+build/): the happy path into a new slot, the no-snapshot-when-no-existing-save
+rule, the overwrite refusal (and that a refusal writes and snapshots nothing),
+`--force` overwriting only after a snapshot that provably holds the old save,
+sha256 mismatch refusal, missing-manifest-entry and missing-manifest refusal,
+symlink refusal, `--dry-run` writing nothing, and the two absolute refusals
+(save root inside the repo tree, inside the game dir).
 
 Optional real fixtures: the tests/html_data pages from the MIT-licensed
 pyscsd/steamCloudSaveDownloader repo, fetched into build/scratch/fixtures (not
