@@ -191,6 +191,17 @@ static int gated_mode(const char *bankdir, const char *dll) {
         "EVENT\tnf.bank\tevent:/nf/gated_ok\t594\t0\t0\t0\n"
         "PARAM\tevent:/nf/gated_ok\tgsize\tparameter:/nf/gsize\t33333333\t44444444\t0\t1\t0.5\t0\t0\n"
         "CLIP\tevent:/nf/gated_ok\t0\t28540\tui.bank\t0\t19\t33333333,44444444,0.0,1.0\t-\t1\t0\t"
+        "00000000000000000000000000000000\n"
+        /* Pass 10 EVTB start gating: cooldown (f_c), cap fail-new
+         * (u50 x u_b=0) and steal-oldest (u50 x u_b=2). */
+        "EVENT\tnf.bank\tevent:/nf/cooldown\t594\t0\t0\t0\t2147483647\t2\t0.05\n"
+        "CLIP\tevent:/nf/cooldown\t0\t28540\tui.bank\t0\t19\t-\t-\t1\t0\t"
+        "00000000000000000000000000000000\n"
+        "EVENT\tnf.bank\tevent:/nf/capfail\t594\t0\t0\t0\t1\t0\t0\n"
+        "CLIP\tevent:/nf/capfail\t0\t28540\tui.bank\t0\t19\t-\t-\t1\t0\t"
+        "00000000000000000000000000000000\n"
+        "EVENT\tnf.bank\tevent:/nf/stealold\t594\t0\t0\t0\t1\t2\t0\n"
+        "CLIP\tevent:/nf/stealold\t0\t28540\tui.bank\t0\t19\t-\t-\t1\t0\t"
         "00000000000000000000000000000000\n";
     char tmpl[] = "/tmp/nativetest-gated-XXXXXX";
     int fd = mkstemp(tmpl);
@@ -244,6 +255,84 @@ static int gated_mode(const char *bankdir, const char *dll) {
         API->Studio_EventInstance_Release(oi);
         CHECK(CB_SOUNDSTOPPED_F == 1 && fmod_native_active_voices() == 0,
               "gated_ok release stopped=%d voices=%d (want 1/0)", CB_SOUNDSTOPPED_F, fmod_native_active_voices());
+    }
+
+    /* Pass 10: cooldown - second Start inside f_c fails exclusively
+     * and does not reset the timer (oracle: generic/land 0.02 s);
+     * after the DSP clock passes the interval a Start succeeds. */
+    rc = API->Studio_System_GetEvent(SYS, "event:/nf/cooldown", &d);
+    CHECK(rc == FM_OK && d, "cooldown: get rc=%d", rc);
+    if (d) {
+        FMOD_STUDIO_EVENTINSTANCE *a = NULL, *b = NULL, *c2 = NULL;
+        API->Studio_EventDescription_CreateInstance(d, &a);
+        cb_reset(a);
+        API->Studio_EventInstance_SetCallback(a, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(a);
+        CHECK(CB_STARTED_F == 1 && CB_STARTFAILED_F == 0, "cooldown first start started=%d failed=%d (want 1/0)", CB_STARTED_F, CB_STARTFAILED_F);
+        API->Studio_EventDescription_CreateInstance(d, &b);
+        cb_reset(b);
+        API->Studio_EventInstance_SetCallback(b, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(b);
+        CHECK(CB_STARTFAILED_F == 1 && CB_STARTING_F == 0 && CB_STARTED_F == 0,
+              "cooldown second start inside interval failed=%d starting=%d started=%d (want 1/0/0)", CB_STARTFAILED_F, CB_STARTING_F, CB_STARTED_F);
+        API->Studio_EventInstance_Release(b);
+        usleep(90000);
+        API->Studio_System_Update(SYS);
+        API->Studio_EventDescription_CreateInstance(d, &c2);
+        cb_reset(c2);
+        API->Studio_EventInstance_SetCallback(c2, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(c2);
+        CHECK(CB_STARTED_F == 1 && CB_STARTFAILED_F == 0, "cooldown start after interval started=%d failed=%d (want 1/0)", CB_STARTED_F, CB_STARTFAILED_F);
+        API->Studio_EventInstance_Release(c2);
+        API->Studio_EventInstance_Release(a);
+    }
+
+    /* Pass 10: cap fail-new (u50=1, u_b=0) - second concurrent Start
+     * fails; after the holder releases, a Start succeeds again. */
+    rc = API->Studio_System_GetEvent(SYS, "event:/nf/capfail", &d);
+    CHECK(rc == FM_OK && d, "capfail: get rc=%d", rc);
+    if (d) {
+        FMOD_STUDIO_EVENTINSTANCE *a = NULL, *b = NULL, *c2 = NULL;
+        API->Studio_EventDescription_CreateInstance(d, &a);
+        cb_reset(a);
+        API->Studio_EventInstance_SetCallback(a, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(a);
+        CHECK(CB_STARTED_F == 1 && CB_STARTFAILED_F == 0, "capfail first start started=%d failed=%d (want 1/0)", CB_STARTED_F, CB_STARTFAILED_F);
+        API->Studio_EventDescription_CreateInstance(d, &b);
+        cb_reset(b);
+        API->Studio_EventInstance_SetCallback(b, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(b);
+        CHECK(CB_STARTFAILED_F == 1 && CB_STARTED_F == 0, "capfail second start at cap failed=%d started=%d (want 1/0)", CB_STARTFAILED_F, CB_STARTED_F);
+        API->Studio_EventInstance_Release(b);
+        API->Studio_EventInstance_Release(a);
+        API->Studio_EventDescription_CreateInstance(d, &c2);
+        cb_reset(c2);
+        API->Studio_EventInstance_SetCallback(c2, test_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(c2);
+        CHECK(CB_STARTED_F == 1 && CB_STARTFAILED_F == 0, "capfail start after release started=%d failed=%d (want 1/0)", CB_STARTED_F, CB_STARTFAILED_F);
+        API->Studio_EventInstance_Release(c2);
+    }
+
+    /* Pass 10: steal-oldest (u50=1, u_b=2) - the new Start stops the
+     * holder (SOUND_STOPPED + STOPPED on it) and starts normally. */
+    rc = API->Studio_System_GetEvent(SYS, "event:/nf/stealold", &d);
+    CHECK(rc == FM_OK && d, "stealold: get rc=%d", rc);
+    if (d) {
+        FMOD_STUDIO_EVENTINSTANCE *a = NULL, *b = NULL;
+        sw_reset();
+        API->Studio_EventDescription_CreateInstance(d, &a);
+        SW_INST[0] = a;
+        API->Studio_EventInstance_SetCallback(a, steal_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(a);
+        API->Studio_EventDescription_CreateInstance(d, &b);
+        SW_INST[1] = b;
+        API->Studio_EventInstance_SetCallback(b, steal_cb, 0xffffffffu);
+        API->Studio_EventInstance_Start(b);
+        CHECK(SW_STOPPED_EV[0] == 1 && SW_STOPPED[0] == 1 && SW_STARTED[1] == 1,
+              "stealold holder stopped_ev=%d sound_stopped=%d new_started=%d (want 1/1/1)", SW_STOPPED_EV[0], SW_STOPPED[0], SW_STARTED[1]);
+        CHECK(fmod_native_active_voices() == 1, "stealold voices=%d (want 1)", fmod_native_active_voices());
+        API->Studio_EventInstance_Release(b);
+        API->Studio_EventInstance_Release(a);
     }
 
     unlink(tmpl);

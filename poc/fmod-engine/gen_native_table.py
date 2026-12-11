@@ -8,7 +8,13 @@ the native backend skeleton (runtime/fmod_native.c) from Noita's banks.
 TABLE_OUT is a TSV file (scratch output, never committed: it is derived
 from game banks). One line per record, tab-separated fields:
 
-  EVENT\tbank\tpath\tlen_ms\tmin\tmax\tsnap
+  EVENT\tbank\tpath\tlen_ms\tmin\tmax\tsnap\tmax_instances\tsteal_mode\tcooldown
+      (max_instances = EVTB u50 concurrent-instance cap, INT_MAX when
+      unlimited; steal_mode = EVTB u_b, 0 fail-new / 1 unlimited /
+      2 steal oldest / 3 steal quietest; cooldown = EVTB f_c minimum
+      seconds between successful Starts of the description. Oracle-pinned
+      in docs/AUDIO-POC.md pass 10; trailing fields may be absent in old
+      tables, where the native parser defaults to unlimited.)
   PARAM\teventpath\tname\tfullpath\tid1hex\tid2hex\tmin\tmax\tdef\ttype\tdescflags\tseek_up\tseek_down
   SEG\teventpath\tupper\tlower\tpos_samples\ttempo
   MARKER\teventpath\tpos_samples\tname        (named markers only)
@@ -528,9 +534,10 @@ def main(argv):
         if info is None:
             continue
         bn = bank_of.get(guid, '?')
-        lines.append('EVENT\t%s\t%s\t%d\t%r\t%r\t%d' % (
+        lines.append('EVENT\t%s\t%s\t%d\t%r\t%r\t%d\t%d\t%d\t%r' % (
             bn, path, info['length_ms'], info['min_dist'], info['max_dist'],
-            1 if info['snapshot'] else 0))
+            1 if info['snapshot'] else 0, info['evtb']['u50'],
+            info['evtb']['u_b'], info['evtb']['f_c']))
         stats['events'] += 1
         for p in info['params']:
             full = r.path_by_guid.get(p['param_guid'], '')

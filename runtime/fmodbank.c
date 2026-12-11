@@ -267,6 +267,9 @@ typedef struct { char *name; unsigned nlen; float v; } PropF;
 typedef struct { char *name; unsigned nlen; char *val; unsigned vlen; } PropS;
 typedef struct {
     Guid guids[5];
+    uint32_t max_instances;   /* EVTB u50: concurrent-instance cap (oracle) */
+    uint32_t steal_mode;      /* EVTB u_b: 0 fail-new, 1 unlimited, 2 oldest, 3 quietest */
+    float cooldown;           /* EVTB f_c: min seconds between successful Starts */
     Guid *sheets; int nsheets, capsheets;
     PropF *upf; int nupf, capupf;
     PropS *ups; int nups, capups;
@@ -575,7 +578,7 @@ static int read_u32_array(Cur *c, uint32_t **out, int *n, int *cap) {
 static int parse_evtb(Cur *c, Evtb *e) {
     memset(e, 0, sizeof *e);
     for (int i = 0; i < 5; i++) cur_guid(c, e->guids[i]);
-    (void)cur_u32(c); (void)cur_u32(c); (void)cur_u8(c); (void)cur_u32(c);
+    e->max_instances = cur_u32(c); (void)cur_u32(c); (void)cur_u8(c); (void)cur_u32(c);
     if (read_guid_array(c, &e->sheets, &e->nsheets, &e->capsheets)) return -1;
     {   /* {string,f32} */
         Arr a; arr_begin(&a, c);
@@ -600,7 +603,7 @@ static int parse_evtb(Cur *c, Evtb *e) {
         }
         if (a.err) return -1;
     }
-    (void)cur_f32(c); (void)cur_u32(c); (void)cur_f32(c); (void)cur_u32(c);
+    (void)cur_f32(c); e->steal_mode = cur_u32(c); e->cooldown = cur_f32(c); (void)cur_u32(c);
     if (read_guid_array(c, &e->bus_guids, &e->nbus, &e->capbus)) return -1;
     {   /* {u32,u32} param hash pairs */
         Arr a; arr_begin(&a, c);
@@ -2397,7 +2400,10 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
         int snapshot = !strncmp(path, "snapshot:/", 10);
         fmt_f(b1, sizeof b1, mind);
         fmt_f(b2, sizeof b2, maxd);
-        fprintf(out, "EVENT\t%s\t%s\t%ld\t%s\t%s\t%d\n", e->bank, path, len_ms, b1, b2, snapshot);
+        fmt_f(b3, sizeof b3, e->cooldown);
+        fprintf(out, "EVENT\t%s\t%s\t%ld\t%s\t%s\t%d\t%u\t%u\t%s\n",
+                e->bank, path, len_ms, b1, b2, snapshot,
+                e->max_instances, e->steal_mode, b3);
         stats->events++;
         for (int i = 0; i < e->nsheets; i++) {
             Pmlb *pm = find_pmlb(db, e->sheets[i]);

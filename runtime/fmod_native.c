@@ -121,6 +121,17 @@ typedef struct EventRec {
     char *bank, *path;
     int length_ms, snapshot;
     float min_dist, max_dist;
+    /* EVTB start gating (oracle-pinned, pass 10): max_instances (u50)
+     * caps concurrent playing instances of this description;
+     * steal_mode (u_b) picks fail-new (0), unlimited (1), steal oldest
+     * (2) or steal quietest (3) at the cap; cooldown (f_c) is the
+     * minimum DSP-clock seconds between successful Starts. A blocked
+     * Start fires START_FAILED exclusively (stock semantics). */
+    int max_instances;
+    int steal_mode;
+    float cooldown;
+    double last_start_dsp; /* DSP_SEC of the last accepted Start */
+    int has_last_start;
     Param *params;
     int nparams, capparams;
     Seg *segs;
@@ -400,6 +411,7 @@ typedef struct Obj {
     float *modb1_out;         /* per-instance drawn MODB type-1 outputs,
                                  flattened over clips (pass 9b) */
     int releasing;            /* stop-with-fadeout in progress */
+    long start_seq;           /* Start order stamp (steal-oldest victim) */
     struct Obj *sys_next; /* instance registry link */
     char name[];
 } Obj;
@@ -410,6 +422,8 @@ static EventRec *RECS;
 static int NRECS;
 static int TABLE_STATE; /* 0 unloaded, 1 loaded (strict), -1 permissive (no env) */
 static long long LAST_NS;
+static double DSP_SEC;      /* accumulated Update dt; the Start-cooldown clock */
+static long START_SEQ;      /* monotonic Start stamp for steal-oldest */
 
 static long long now_ns(void) {
     struct timespec ts;
@@ -545,6 +559,16 @@ static void table_parse_stream(FILE *f) {
             r->min_dist = strtof(fld[4], NULL);
             r->max_dist = strtof(fld[5], NULL);
             r->snapshot = atoi(fld[6]);
+            /* Pass 10 trailing fields; absent in pre-pass-10 tables. */
+            r->max_instances = 2147483647;
+            r->steal_mode = 2;
+            r->cooldown = 0.0f;
+            if (nf >= 10) {
+                r->max_instances = (int)strtol(fld[7], NULL, 0);
+                r->steal_mode = atoi(fld[8]);
+                r->cooldown = strtof(fld[9], NULL);
+                if (r->max_instances <= 0) r->max_instances = 2147483647;
+            }
             NRECS = n; /* publish now: PARAM/SEG lines below attach by path */
         } else if (!strcmp(fld[0], "PARAM") && nf >= 11) {
             EventRec *r = rec_find(fld[1]);
@@ -2575,6 +2599,7 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
     if (dt < 0) dt = 0;
     if (dt > 0.5) dt = 0.5;
     LAST_NS = now;
+    DSP_SEC += dt;
     for (Obj *inst = INSTANCES; inst; inst = inst->sys_next) {
         /* Seek smoothing + automatic parameters (oracle-measured). */
         if (inst->rec && inst->values && inst->finals) {
@@ -3039,6 +3064,79 @@ static FMOD_RESULT ei_setvolume(FMOD_STUDIO_EVENTINSTANCE *i, float v) {
     o->volume = v;
     return FM_OK;
 }
+/* Pass 10: EVTB start gating. Stock FMOD enforces, per event
+ * description, a cooldown (EVTB f_c: minimum seconds between
+ * successful Starts, DSP clock) and a concurrent-instance cap
+ * (EVTB u50) with a stealing mode (EVTB u_b: 0 = new Start fails,
+ * 1 = unlimited, 2 = steal oldest, 3 = steal quietest). Oracle
+ * probes (docs/AUDIO-POC.md pass 10) pinned every mode: burst
+ * starts of generic/land succeed once (f_c=0.02), spaced starts
+ * alternate exactly at the 20 ms boundary, zombie/jump (f_c=1.4)
+ * needs 200 spaced Updates between starts, and cap victims follow
+ * start order (mode 2) or effective gain volume x distance
+ * attenuation (mode 3, oldest on ties). A blocked Start fires
+ * START_FAILED exclusively and does not touch the cooldown timer
+ * or steal. Restarting an already-playing instance skips the gate
+ * (stock RESTARTED path; unprobed, kept from the pass-8 model). */
+static void stop_instance_immediate(Obj *o) {
+    voices_fire_stopped_pending(o);
+    voices_kill_instance(o, 0);
+    snap_unregister(o);
+    if (o->playing) o->playing = 0;
+    o->releasing = 0;
+    if (o->started) fire(o, FM_EVENT_CALLBACK_STOPPED, NULL);
+}
+
+static float inst_gain_estimate(Obj *o) {
+    EventRec *r = o->rec;
+    float att = 1.0f;
+    if (r && r->max_dist > 0.0f) {
+        double dx = o->pos3d[0] - LISTENER_POS[0];
+        double dy = o->pos3d[1] - LISTENER_POS[1];
+        double dz = o->pos3d[2] - LISTENER_POS[2];
+        double d = sqrt(dx * dx + dy * dy + dz * dz);
+        if (d >= r->max_dist) att = 0.0f;
+        else if (d > r->min_dist && r->max_dist > r->min_dist)
+            att = (float)(1.0 - (d - r->min_dist) / (r->max_dist - r->min_dist));
+    }
+    return o->volume * att;
+}
+
+/* Returns 1 when the Start is blocked (START_FAILED fired here). */
+static int start_gate(Obj *o, int was_playing) {
+    EventRec *r = o->rec;
+    if (!r || was_playing) return 0;
+    if (r->cooldown > 0.0f && r->has_last_start &&
+        DSP_SEC - r->last_start_dsp < (double)r->cooldown)
+        return 1;
+    if (r->max_instances < 2147483647 && r->steal_mode != 1) {
+        for (;;) {
+            int count = 0;
+            Obj *victim = NULL;
+            float vgain = 0.0f;
+            for (Obj *it = INSTANCES; it; it = it->sys_next) {
+                if (it == o || it->rec != r || !it->playing) continue;
+                count++;
+                if (!victim) { victim = it; vgain = inst_gain_estimate(it); continue; }
+                if (r->steal_mode == 3) {
+                    float g = inst_gain_estimate(it);
+                    if (g < vgain || (g == vgain && it->start_seq < victim->start_seq))
+                        victim = it, vgain = g;
+                } else if (it->start_seq < victim->start_seq) {
+                    victim = it;
+                }
+            }
+            if (count < r->max_instances || !victim) break;
+            if (r->steal_mode == 0) return 1;
+            stop_instance_immediate(victim);
+            if (r->steal_mode != 2 && r->steal_mode != 3) break;
+        }
+    }
+    r->last_start_dsp = DSP_SEC;
+    r->has_last_start = 1;
+    return 0;
+}
+
 static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     Obj *o = O(i);
     build_events(o);
@@ -3065,6 +3163,17 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
             o->next_ev = 0;
             while (o->next_ev < o->nevents && o->events[o->next_ev].pos < o->pos) o->next_ev++;
         }
+    }
+    /* Pass 10 cooldown/cap gate: a blocked Start is START_FAILED
+     * exclusive (no STARTING/STARTED, no voices, no snapshot). */
+    {
+        int was_playing = o->playing;
+        if (start_gate(o, was_playing)) {
+            o->playing = 0;
+            fire(o, FM_EVENT_CALLBACK_START_FAILED, NULL);
+            return FM_OK;
+        }
+        o->start_seq = ++START_SEQ;
     }
     o->playing = 1;
     o->releasing = 0;
@@ -3137,11 +3246,13 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
      * SOUND_PLAYED/STARTED through its EVIS layers) or snapshots (plain
      * STARTED), and a scan of all 956 named events at default parameters
      * fired it nowhere - so the trigger is condition failure, not clip
-     * absence, and clip-less starts keep the normal path. The bank
-     * tables carry zero clip conditions today (clips_cond=0 in both
-     * emitters; the runtime gating stock applies comes from data the
-     * native tables do not carry), so this stays dormant on real data
-     * until conditions land. Deviation from the brief: the brief's
+     * absence, and clip-less starts keep the normal path. (Pass 10:
+     * the live START_FAILED set turned out to be the EVTB cooldown/
+     * cap gate in start_gate above, not clip conditions - timeline
+     * clips carry no INST-tail conditions in Noita's banks at all;
+     * the tail-bearing instruments are PMLB parameter-sheet layers,
+     * a separate unimplemented path. This clip-condition trigger
+     * remains for synthetic/EVIT-nested conditions.) Deviation from the brief: the brief's
      * "(or no clips)" half and "after the create/started checks"
      * ordering are contradicted by the probes above; the stock-verified
      * exclusive semantics are implemented instead. */
