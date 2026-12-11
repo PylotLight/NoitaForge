@@ -144,7 +144,12 @@ scsd hotfix), `BeginAuthSessionViaCredentials/v1` with the encrypted password,
 `PollAuthSessionStatus/v1` for the refresh token, then
 `https://login.steampowered.com/jwt/finalizelogin` (multipart, per the scsd
 hotfix) and the `transfer_info` redirect chain it returns. The cookie is
-captured from the run's in-memory jar.
+captured from the run's in-memory jar. One deliberate deviation: steampy
+sends no `platform_type` with the credentials request, but its proven path
+is TOTP-only, and the owner's approve-in-app session with no platform
+declared produced no cookie through the settoken transfers (live run). The
+begin request now declares `platform_type=2` (WebBrowser), the audience
+node-steam-session's working WebBrowser `getWebCookies` path produces.
 
 **Fragility note.** Valve changes this flow over the years; the reference tool
 itself carries two 2025 hotfixes against it. Every step here checks the response
@@ -217,39 +222,41 @@ credentials flow:
    owner's password login with his approve-in-app guard failed the same way,
    so both paths run the same two attempts.
 
-**The token-to-cookie chain, verdict (updated after the owner's live runs).**
-The live QR attempt proved the hard way what the reference implies: QR
-sessions do not finalize through jwt/finalizelogin (the exchange answered
-structurally fine but never set the cookie). The owner's password login with
-his approve-in-app (DeviceConfirmation) guard then failed the SAME way, which
-settles the general rule: **confirmation-confirmed sessions do not finalize,
-however they were started**: the guard being satisfied in the Steam app (or
-email) is what matters, not the credentials start. The wired chain is now
-node-steam-session's own and is SHARED by both flows (`finishSteamLogin`):
-finalizelogin first, and when it yields no cookie the access-token branch:
-the web cookie is `steamLoginSecure=<steamid>||<accessToken>`
-(percent-encoded), built from the session's access token (from the poll, or
-from `GenerateAccessTokenForApp` when the poll omits it), the steamid decoded
-from the token's JWT sub claim.
+**The token-to-cookie chain, verdict (settled by the owner's live run).**
+The owner's debug capture settled both halves. (1) The access-token `||`
+cookie is rejected by the store listing: the fallback stored a session
+successfully, then `fetch` failed with "no account table in the listing
+response": the remotestorageapp page does not accept the `||` shape. The
+`||` chain stays wired as a last resort only, and it now says so when it is
+used. (2) The real fix is on attempt 1's side: the transfer_info settoken
+POSTs are what should set the web cookie per domain. The capture could not
+show whether they ran (they were not logged; the loop was never dropped: it
+lives in finalizeSteamLogin and the shared tail calls it), and the
+credentials begin request carried no platform_type, so the session was
+untyped. The only production-proven path from a confirmation-guarded login
+to a web cookie is node-steam-session's WebBrowser getWebCookies (finalizelogin
++ the settoken transfers). So the credentials flow now declares
+`platform_type=2` (WebBrowser) at begin, the settoken POSTs are logged (URLs
++ statuses, never the params), and the finalize response is logged as shape
+only (keys + length). The next live run with the debug env settles whether
+settoken now issues the store cookie; the decision tree is in Live test.
 
-**The open risk, re-confirmed.** Whether the store endpoints accept the
-`||` cookie shape could not be verified offline (no network in the build
-constraints), and it now applies to BOTH login paths, since both can end in
-that shape after a confirmation-confirmed session. The live test settles it:
-after any login, run `list`/`fetch`; if they report a session error, the
-`||` shape is what they reject. The fallbacks are the cookie paste
-(`session set`, the classic browser cookie) and the code-guard password path
-(a TOTP-code login may finalize through the ordinary web exchange; that is
-exactly what the debug instrumentation shows on the next live run).
+**The open risk, now settled for the `||` shape.** Whether the store
+endpoints accept the `||` cookie shape was unverifiable offline; the owner's
+live fetch settled it: they do not. The fallbacks for a session stored via
+the `||` chain are the cookie paste (`session set`, the classic browser
+cookie) and any login path whose transfer_info settoken POSTs issue a real
+web cookie.
 
 **Debug instrumentation.** `NOITAFORGE_CLOUDFETCH_DEBUG=1` turns on the login
 tail lines (stderr, `cloudfetch-debug:` prefix): each QR poll's token-field
 presence (refresh_token/access_token/had_remote_interaction/account_name/
-new_client_id/new_challenge_url), the finalizelogin request shape and HTTP
-status, the truncated response body, and the cookie-jar NAMES after the
-exchange. Shapes and presence only, never values: token fields are logged as
-present/absent, form values are never logged, and long token-like runs in
-bodies are redacted. The password flow logs the same finalize tail.
+new_client_id/new_challenge_url), the finalizelogin request shape + HTTP
+status + response body shape (keys and length), the transfer_info settoken
+POSTs (URLs + statuses), and the cookie-jar NAMES after the exchange. Shapes
+and presence only, never values: token fields are logged as present/absent,
+form values and response values are never logged (the transfer params are
+credential-like). The password flow logs the same finalize tail.
 
 **Security note.** The QR is generated by this tool from a real auth session
 started on this Mac. Only approve a QR this tool just displayed; a QR from
@@ -448,7 +455,25 @@ NOITAFORGE_CLOUDFETCH_DEBUG=1 build/native/noitaforge-cloudfetch login --qr
 ```
 
 The `cloudfetch-debug:` lines carry shapes and presence only, never token
-values; send the console as-is. Then:
+values; send the console as-is. For the password path (the owner's blocked
+case), rerun with the same env and read the tail lines as a decision tree:
+
+- `transfer POST .../settoken -> HTTP 200` AND `cookie jar names after the
+  exchange: [steamLoginSecure, ...]` → the web-cookie exchange worked;
+  `list`/`fetch` should now succeed with no fallback announced.
+- `transfer POST .../settoken -> HTTP 200` BUT the jar stays `[]` → the
+  transfers ran and were accepted but the cookie jar did not capture them
+  (a cookie-storage issue in the transport); the next fix is reading the
+  Set-Cookie headers off the transfer responses directly, the way
+  node-steam-session's getWebCookies does.
+- `transfer POST .../settoken -> HTTP 4xx/5xx` → settoken refused the token
+  (the audience/platform bet missed); the `platform_type` and the guard type
+  are the next things to vary.
+- `finalizelogin did not yield a cookie` with no transfer lines at all → the
+  transfers were never reached; the finalize response shape changed.
+
+Whatever the outcome, the cookie paste remains the guaranteed unblock
+(see the fallback below). Then:
 
 ```
 build/native/noitaforge-cloudfetch session status
@@ -548,7 +573,13 @@ live failure shape: finalizelogin answering 200 with transfer_info but no
 cookie in the jar must fall through to the access-token chain
 (`steamid||accessToken`, percent-encoded, steamid from the JWT sub claim);
 a poll without an access token must fetch one via GenerateAccessTokenForApp;
-no access token anywhere must be a clear error. The SAME tail is checked for
+no access token anywhere must be a clear error; and the fallback must warn
+that the store listing rejects the `||` shape. The transfer-capture path is
+pinned offline as well: finalizelogin 200 + transfer_info with no cookie of
+its own, the settoken POSTs run with params + steamID, the cookie they set
+is the one captured, no fallback is announced, every transfer is logged
+(URLs + statuses, never the params), and the credentials begin request
+declares platform_type 2 (WebBrowser). The SAME tail is checked for
 the credentials flow with the owner's exact scenario: password +
 DeviceConfirmation (approve-in-app) guard, mobile-audience token,
 finalizelogin 200-but-no-cookie, access-token chain wins, cookie captured;
