@@ -3171,6 +3171,20 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
     if (dt < 0) dt = 0;
     if (dt > 0.5) dt = 0.5;
     LAST_NS = now;
+    /* Pass 13 bench mode: offline harnesses render far faster than
+     * realtime, so wall dt would freeze DSP-time semantics
+     * (cooldowns, seek smoothing, scatterer timers). With the knob
+     * set, dt follows rendered mix frames instead (the FMOD NRT
+     * model). Live runs never set it (wall == mix rate there). */
+    if (getenv("NOITAFORGE_NATIVE_DSPCLOCK_RENDER")) {
+        pthread_mutex_lock(&VOICE_LOCK);
+        long mf = MIX_FRAMES;
+        pthread_mutex_unlock(&VOICE_LOCK);
+        static long last_mf;
+        double rdt = (double)(mf - last_mf) / 48000.0;
+        last_mf = mf;
+        if (rdt > dt) dt = rdt;
+    }
     DSP_SEC += dt;
     for (Obj *inst = INSTANCES; inst; inst = inst->sys_next) {
         /* Seek smoothing + automatic parameters (oracle-measured). */

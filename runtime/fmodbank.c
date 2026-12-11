@@ -1854,6 +1854,7 @@ typedef struct {
     NfTableStats *stats;
     int next_group;
     int scat_idx; /* pass 11: per-event scatterer counter */
+    int sheet_layer_box; /* pass 13: per-event sheet layer counter */
 } EmitCtx;
 
 static void guid_hex(const Guid g, char hex[33]) {
@@ -1979,6 +1980,10 @@ static int tl_has_track(NfBankDb *db, const Guid tl) {
     return 0;
 }
 
+static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
+                            const Seed *seeded, int nseeded,
+                            const Cond *outer, int nouter,
+                            Guid *seen, int nseen, int *layer_box);
 static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long offset,
                        const Seed *seeded, int nseeded,
                        const Cond *outer, int nouter,
@@ -2091,6 +2096,8 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 for (int i = 0; i < nsn2; i++) memcpy(seen2[i], seen[i], 16);
                 memcpy(seen2[nsn2++], target, 16);
                 if (ttl) emit_clips(ec, top_path, ttl, pos, seed2, ns2, outer2, no2, seen2, nsn2, depth + 1, sheet_layer, sheet_loop);
+                /* Pass 13: nested target may be sheet-only (lantern -> glass). */
+                emit_sheet_walk(ec, top_path, tev, seed2, ns2, outer2, no2, seen2, nsn2, &ec->sheet_layer_box);
                 free(cands);
                 continue;
             }
@@ -2528,7 +2535,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
     memset(stats, 0, sizeof *stats);
     stats->paramid_checked = db->paramid_checked;
     stats->paramid_ok = db->paramid_ok;
-    EmitCtx ec = {db, out, stats, 0, 0};
+    EmitCtx ec = {db, out, stats, 0, 0, 0};
     fprintf(out, "# noitaforge native resolver table (generated, do not commit)\n");
     /* stable order: sort pointers by (path, original index) */
     StrEnt **order = malloc(sizeof *order * (db->nstrings ? db->nstrings : 1));
@@ -2630,12 +2637,12 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
             }
             Guid seen[1] = {{0}};
             ec.scat_idx = 0;
+            ec.sheet_layer_box = 0;
             emit_clips(&ec, path, tl, 0, NULL, 0, NULL, 0, seen, 0, 0, 0, 0);
         }
         {   /* pass 11: PMLB parameter-sheet layers */
             Guid seen[1] = {{0}};
-            int layer_box = 0;
-            emit_sheet_walk(&ec, path, e, NULL, 0, NULL, 0, seen, 0, &layer_box);
+            emit_sheet_walk(&ec, path, e, NULL, 0, NULL, 0, seen, 0, &ec.sheet_layer_box);
         }
         for (int i = 0; i < e->nupf; i++) {
             fmt_f(b1, sizeof b1, e->upf[i].v);

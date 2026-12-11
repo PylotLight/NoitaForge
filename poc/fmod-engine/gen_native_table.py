@@ -476,7 +476,7 @@ def main(argv):
 
     def emit_clips(top_path, info, lines, stats, offset=0, seeded=None,
                    outer_conds=(), seen=frozenset(), depth=0,
-                   sheet_layer=0, sheet_loop=0):
+                   sheet_layer=0, sheet_loop=0, sheet_box=None):
         for clip in info['clips']:
             ig = clip['guid']
             pos = offset + clip['position']
@@ -543,7 +543,15 @@ def main(argv):
                            seeded=seed2,
                            outer_conds=outer_conds + ((cond,) if cond else ()),
                            seen=seen | {tg}, depth=depth + 1,
-                           sheet_layer=sheet_layer, sheet_loop=sheet_loop)
+                           sheet_layer=sheet_layer, sheet_loop=sheet_loop,
+                           sheet_box=sheet_box)
+                # Pass 13: a nested target may itself be sheet-only
+                # (e.g. lantern/_destroy -> collision/glass): walk its
+                # sheet layers too, EVIB-seeded, or it voices nothing.
+                emit_sheet_walk(top_path, tinfo, lines, stats,
+                                outer_conds=outer_conds + ((cond,) if cond else ()),
+                                seeded=seed2, seen=seen | {tg},
+                                layer_box=sheet_box)
                 continue
             _k, candidates, from_playlist = res
             conds = []
@@ -729,8 +737,9 @@ def main(argv):
                         path, pos, name.decode('utf-8', 'replace')))
                     stats['markers'] += 1
         scat_counter[0] = 0
-        emit_clips(path, info, lines, stats)
-        emit_sheet_walk(path, info, lines, stats)
+        sheet_box = [0]
+        emit_clips(path, info, lines, stats, sheet_box=sheet_box)
+        emit_sheet_walk(path, info, lines, stats, layer_box=sheet_box)
         for name, val in info['evtb']['user_props_f']:
             lines.append('USERPROPF\t%s\t%s\t%r' % (
                 path, name.decode('utf-8', 'replace'), val))

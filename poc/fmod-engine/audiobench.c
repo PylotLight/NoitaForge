@@ -265,6 +265,9 @@ int main(int argc, char **argv) {
     setenv("NOITAFORGE_NATIVE_BANKS", bankdir, 1);
     if (dll && strcmp(dll, "-")) setenv("NOITAFORGE_NATIVE_FMOD_DLL", dll, 1);
     setenv("NOITAFORGE_NATIVE_PLAYLIST_SEED", "12345", 1);
+    /* DSP-time bench clock: cooldowns/seeks/scatterers run on the
+     * render clock (FMOD NRT semantics), not wall time. */
+    setenv("NOITAFORGE_NATIVE_DSPCLOCK_RENDER", "1", 1);
 #endif
     FMOD_RESULT rc = B_Create(&SYS);
     if (rc) { fprintf(stderr, "create %d\n", rc); return 1; }
