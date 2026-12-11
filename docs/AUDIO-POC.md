@@ -2729,3 +2729,93 @@ dll-set) already proved world audibility post-release/
 per-clip fixes. Confirmation listen: same env as before
 (GAME_DIR + OUT=1 + WAV/TRACE/DEBUG_GAIN) - no FMOD_DLL
 needed anymore by design.
+
+## Pass 19 (2026-12-12, poc/audio3): master chain, timeline loops, staging splits
+
+Owner pass-18 listen: menu hover/UIs audible, but no music,
+world-start clipping, some sounds inaccurate/missing.
+
+### 1. Static master-bus chain applied (4f959b9)
+
+The bank's bus:/ chain (MBUS a2, in order) was entirely
+unimplemented: LOWPASS_SIMPLE 17 kHz -> FADER +10 dB ->
+COMPRESSOR(-5 dB, 2.1:1, 62/88 ms) -> COMPRESSOR(-14 dB, 2.1:1)
+-> FADER +8 dB -> LIMITER(52 ms, -1.3 dB ceiling) ->
+LOUDNESS_METER. Emitters now write MCHAIN records (chain
+order); the mixer applies them after the snapshot stage.
+Proof it is stock and in this order: FMOD enumeration of the
+bus:/ DSPs after routing matches the a2 list reversed by
+index (loudness, limiter, fader+8, comp-14, comp-5, fader+10,
+lowpass); bypassing those DSPs in FMOD drops mountain/enter
+steady RMS 0.019 -> 0.0022 (bench5 FMOD row: 0.0196), i.e.
+~+18 dB of makeup on quiet material; fire_gas peaks pin at
+0.86099 = the -1.3 dB ceiling in FMOD bench, native probes
+and replay. Consequences: menu music sat ~18 dB under stock
+(the "no music" report; replay menu/main lvl ~0.0037);
+world-start sums peaked 1.24 in replay / 2.017 live with no
+ceiling. Post-fix replay19d: every second caps at 0.860994
+(menu secs RMS 0.027-0.28, world 0.19-0.45).
+Full bench19 vs bench5-FMOD: pass 318 -> 239, envelope
+1400 -> 1242, band 657 -> 511, tail 181 -> 576. The pass drop
+is not a chain regression: 365/403 new-tail rows are
+loop-region events whose FMOD bench segments are truncated
+at loop-wrap silence runs by the slicer (FMOD live loops
+them: torch_stand/loading02 class probes), and sequential
+bench rows share DSP/voice state (fire_gas variants go
+identical in the full run, distinct isolated). Isolated
+probes track FMOD better with the chain (button_select
+subset RMS ratio 0.22 -> 0.55). Banks suite 70 passed /
+8 failed: the 4 new fails are absolute-level expectations
+shifted by the chain (click/seek waveform diffs, AHDSR
+attack levels, paused-bus LP-state residual 3.5e-06).
+Gated suite 39/39; emitter parity 25,489 records exact.
+
+### 2. Timeline loop regions (c16a34a)
+
+Empty-name TLNB markers (pos, aux>0) are loop regions
+(214 events; FMOD class-proven on loading02: region
+[5 s, 29 s] repeats with a 24 s period). Emitters pass aux
+through; the runtime wraps the playhead, refires
+beats/markers, respawns layer-0 clips, and never wraps a
+releasing instance. Native long probes: loading02 secs
+30-33 repeat secs 6-9; torch_stand_loop sustains past 35 s.
+Mountain/enter carries NO such marker: its FMOD sustain
+(steady 0.019 RMS, 0.4 s gated burst/trough cycle) matches
+neither sample10 nor sample11 decodes at any offset/scale,
+and its loop signal remains unidentified (u54 class tests
+inconclusive). Native now plays the sample's true decaying
+content without looping it - documented residual, not a
+guess-implemented loop.
+
+### 3. Mixer window, ctrl drop, distance (960f0c2, 2e1913f, 296c047)
+
+Window skip keys on source position, not the mix clock:
+producer lag froze spos while g0 marched past the window,
+discarding long voices forever (mountain sustain died at
+~2.2 s this way); behind-schedule voices now play late
+audio blockwise. The -80 dB ctrl drop applies only to
+MBUS-owned event busctrls; instrument clip ctrls and
+per-clip GBUS chain ctrls keep the full -80 dB (stock
+ambience at defaults is silent for exactly this reason;
+native previously played those layers at unity). 3D
+distance attenuation (EVTB min/max, linear - the
+steal-estimate curve) now applies in the render gain;
+bench at origin unaffected, replay sec14 peak 1.87 -> 0.45
+pre-chain. Env-gated diagnostics: NOITAFORGE_NATIVE_DEBUG_PROD
+producer EOF logging, FSB5_DUMP_OGG decode dump (207d6a1).
+
+### Residuals
+
+Sheet-layer gating at defaults/variants (native ambience/
+menu over-present where FMOD gates layers off - bench
+envelope class); same-content bench rows median ~2x hot
+pre-chain (clip/bus staging residual); per-bus static
+chains beyond master unimplemented (per-bus PAN/EQ/lowpass
+aside from min/max distance); mountain sustain loop source
+unidentified; live crash after liquid_flow STOPPED still
+open; SPIB u_a unenforced. Confirmation listen: same env
+(GAME_DIR + OUT=1 + WAV/TRACE/DEBUG_GAIN), no FMOD_DLL
+needed. Expect audible menu music, capped peaks, sustained
+loading music. If the mix still runs hot/pumped, the next
+lever is the sheet/clip staging residuals above - the
+master chain itself is FMOD-proven.
