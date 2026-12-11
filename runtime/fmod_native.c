@@ -2671,6 +2671,8 @@ static void mx_master_stage(float *out, int frames) {
     }
 }
 
+static void wav_dump(const float *out, int frames);
+
 /*
  * Mix frames of 48 kHz stereo float32 into out (zeroed first). Offline
  * harnesses call this directly; the AUHAL callback calls it from the
@@ -2783,7 +2785,49 @@ int fmod_native_render(float *out, int frames) {
     mx_master_stage(out, frames);
     MIX_FRAMES += frames;
     pthread_mutex_unlock(&VOICE_LOCK);
+    wav_dump(out, frames);
     return frames;
+}
+
+/* NOITAFORGE_NATIVE_AUDIO_WAV=<path>: dump the mixed output as a
+ * float32 WAV (owner audibility gate, audio3): trace callbacks prove
+ * events started, this proves they SOUNDED. Header sizes are patched
+ * after every block so a killed process still leaves a readable file. */
+static pthread_mutex_t WAV_LOCK = PTHREAD_MUTEX_INITIALIZER;
+static FILE *WAVF;
+static uint64_t WAV_FRAMES;
+static void wav_dump(const float *out, int frames) {
+    const char *path = getenv("NOITAFORGE_NATIVE_AUDIO_WAV");
+    if (!path || !*path) return;
+    pthread_mutex_lock(&WAV_LOCK);
+    if (!WAVF) {
+        WAVF = fopen(path, "wb");
+        if (!WAVF) { pthread_mutex_unlock(&WAV_LOCK); return; }
+        unsigned char hdr[44] = {0};
+        memcpy(hdr, "RIFF", 4);
+        memcpy(hdr + 8, "WAVE", 4);
+        memcpy(hdr + 12, "fmt ", 4);
+        uint32_t v32;
+        uint16_t v16;
+        v32 = 16; memcpy(hdr + 16, &v32, 4);
+        v16 = 3; memcpy(hdr + 20, &v16, 2);   /* IEEE float */
+        v16 = 2; memcpy(hdr + 22, &v16, 2);   /* channels */
+        v32 = 48000; memcpy(hdr + 24, &v32, 4);
+        v32 = 48000 * 2 * 4; memcpy(hdr + 28, &v32, 4);
+        v16 = 2 * 4; memcpy(hdr + 32, &v16, 2);
+        v16 = 32; memcpy(hdr + 34, &v16, 2);
+        memcpy(hdr + 36, "data", 4);
+        fwrite(hdr, 1, 44, WAVF);
+    }
+    fseek(WAVF, 0, SEEK_END);
+    fwrite(out, sizeof(float), (size_t)frames * 2, WAVF);
+    WAV_FRAMES += (uint64_t)frames;
+    uint32_t bytes = (uint32_t)(WAV_FRAMES * 2 * 4);
+    uint32_t riff = bytes + 36;
+    fseek(WAVF, 4, SEEK_SET); fwrite(&riff, 4, 1, WAVF);
+    fseek(WAVF, 40, SEEK_SET); fwrite(&bytes, 4, 1, WAVF);
+    fflush(WAVF);
+    pthread_mutex_unlock(&WAV_LOCK);
 }
 
 long fmod_native_mix_frames(void) {
