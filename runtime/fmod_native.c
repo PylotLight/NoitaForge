@@ -3004,6 +3004,19 @@ int fmod_native_render(float *out, int frames) {
             gain *= inst->clip_gains[v->clip_idx];
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->rec->clips[v->clip_idx].clip_gain_lin;
+        /* Pass 19: 3D distance attenuation (EVTB min/max, linear -
+         * the steal-estimate curve). Bench/live-at-origin unaffected;
+         * distant beds/sources now attenuate as in stock instead of
+         * summing at full level (world-start over-sum/clipping). */
+        if (inst->rec && inst->rec->max_dist > 0.0f) {
+            double dx = inst->pos3d[0] - LISTENER_POS[0];
+            double dy = inst->pos3d[1] - LISTENER_POS[1];
+            double dz = inst->pos3d[2] - LISTENER_POS[2];
+            double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d >= inst->rec->max_dist) gain = 0.0f;
+            else if (d > inst->rec->min_dist && inst->rec->max_dist > inst->rec->min_dist)
+                gain *= (float)(1.0 - (d - inst->rec->min_dist) / (inst->rec->max_dist - inst->rec->min_dist));
+        }
         int gain_ei = -1;
         if (GAIN_DEBUG_ON != 0) {
             if (GAIN_DEBUG_ON < 0) GAIN_DEBUG_ON = getenv("NOITAFORGE_NATIVE_DEBUG_GAIN") ? 1 : 0;
