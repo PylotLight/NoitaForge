@@ -452,8 +452,17 @@ static void fire_action(char *action, int from_keys, Uint32 windowID) {
 static void scripted_input(void) {
     static const char *next_clicks, *next_keys;
     static int clicks_read, keys_read;
+    static int armed;
     static uint32_t t0;
-    if (!t0) t0 = SDL_GetTicks() | 1;
+    if (!armed) {
+        /* An armed flag, not t0 != 0: t0 = SDL_GetTicks() | 1 made t0 one past
+         * an even first tick and the unsigned SDL_GetTicks() - t0 then wrapped
+         * to 2^32-1 on that same call, firing the first scripted action
+         * instantly (poc/audio pass 9a: native boots faster than fmod, so the
+         * first-poll parity shifted). */
+        armed = 1;
+        t0 = SDL_GetTicks();
+    }
     if (!clicks_read && (next_clicks = getenv("NOITAFORGE_CLICKS")) && *next_clicks) {
         clicks_read = 1;
         if (scripted_logged()) fprintf(stderr, "[input] scripted clicks armed: '%s'\n", next_clicks);
