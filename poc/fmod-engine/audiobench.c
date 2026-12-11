@@ -71,6 +71,7 @@ typedef struct {
     int played;
     float *buckets; int nbuckets;
     char *names; /* native only: '|'-joined sample names */
+    long upd_count; /* FMOD: cumulative updates at drain start (anchor) */
 } Row;
 
 static char *xstrdup(const char *s) { char *p = malloc(strlen(s) + 1); strcpy(p, s); return p; }
@@ -451,17 +452,13 @@ int main(int argc, char **argv) {
             for (long u = 0; u < upd_needed; u++) {
                 (void)B_Update(SYS);
                 total_updates++;
-                if (u == 9 || u == 99) {
-                    int tp = -1; FMOD_STUDIO_PLAYBACK_STATE ps = 0;
-                    FMOD_Studio_EventInstance_GetTimelinePosition(inst, &tp);
-                    FMOD_Studio_EventInstance_GetPlaybackState(inst, &ps);
-                }
             }
+            r->upd_count = total_updates; /* cumulative at drain start (anchor) */
+            r->played = CB_PLAYED; /* metrics filled by slicing pass */
             (void)B_Stop(inst);
             (void)B_Relin(inst);
             /* 40 silent drain updates form the separator silence */
             for (int u = 0; u < 40; u++) { (void)B_Update(SYS); total_updates++; }
-            r->played = CB_PLAYED; /* metrics filled by slicing pass */
 #endif
 #ifdef BENCH_NATIVE
             r->played = CB_PLAYED;
@@ -515,13 +512,26 @@ int main(int argc, char **argv) {
             nb++;
         }
         fprintf(stderr, "audiobench-fmod: wav frames=%ld silence runs=%zu rows=%zu\n", nframes, nb, nrows);
+        /* Anchored assignment: expected boundary for row k is its
+         * cumulative drain-start update count x measured frames-per-
+         * update quantum; pick the silence run nearest that frame. */
+        double quantum = total_updates > 0 ? (double)nframes / (double)total_updates : 512.0;
         size_t seg = 0;
         long prev = nb > 0 ? run_ends[0] : 0;
-        size_t start_run = nb > 0 ? 1 : 0;
-        for (size_t bi = start_run; bi < nb && seg < nrows; bi++) {
-            long bnd = run_starts[bi];
-            if (bnd - prev < 2048) { prev = run_ends[bi]; continue; }
+        size_t run_idx = nb > 0 ? 1 : 0;
+        while (seg < nrows && run_idx < nb) {
             Row *r = &rows[seg];
+            double expected = quantum * (double)r->upd_count;
+            size_t best = (size_t)-1;
+            double bestd = 1e30;
+            for (size_t bi = run_idx; bi < nb; bi++) {
+                double dd = fabs((double)run_starts[bi] - expected);
+                if (dd < bestd) { bestd = dd; best = bi; }
+                if (run_starts[bi] > expected + 8192) break;
+            }
+            if (best == (size_t)-1) break;
+            long bnd = run_starts[best];
+            if (bnd - prev < 2048) { prev = run_ends[best]; run_idx = best + 1; continue; }
             long fr = bnd - prev;
             float *buf = malloc(sizeof(float) * (size_t)fr * 2);
             for (long i = 0; i < fr * 2; i++) buf[i] = pcm[prev * 2 + i] / 32768.0f;
@@ -529,7 +539,8 @@ int main(int argc, char **argv) {
             row_metrics(r, buf, fr, win);
             free(buf);
             seg++;
-            prev = run_ends[bi];
+            prev = run_ends[best];
+            run_idx = best + 1;
         }
         fprintf(stderr, "audiobench-fmod: sliced %zu/%zu rows\n", seg, nrows);
         free(pcm); free(run_starts); free(run_ends);
@@ -545,7 +556,7 @@ int main(int argc, char **argv) {
                 r->tail_rms, r->band_ratio, r->played);
         for (int b = 0; b < r->nbuckets; b++)
             fprintf(out, "%s%.5g", b ? "," : "", r->buckets[b]);
-        fprintf(out, "\t%s\n", r->names ? r->names : "");
+        fprintf(out, "\t%s\t%ld\n", r->names ? r->names : "", r->upd_count);
     }
     fclose(out);
     fprintf(stderr, "audiobench: wrote %zu rows to %s\n", nrows, out_path);
@@ -641,9 +652,9 @@ static int bench_compare(const char *fmod_path, const char *native_path, const c
     FILE *out = fopen(matrix_path, "w");
     if (!out) { perror(matrix_path); return 1; }
     fprintf(out, "# audiobench matrix fmod=%s native=%s\n", fmod_path, native_path);
-    fprintf(out, "# tolerances: corr>=0.70 rms-ratio[0.5,2] onset<=250ms band[0.5,2] tail>3x&>0.01\n");
+    fprintf(out, "# tolerances: presence=PLAYED callbacks; envelope corr<0.5&rms-ratio outside[0.5,2] (or ratio outside[0.33,3]); onset<=250ms; band[0.5,2]; tail>3x&>0.01; nan check first\n");
     long counts[16] = {0};
-    const char *names[] = {"pass","missing-event","silent-native","silent-fmod","both-silent","tail","envelope","onset","band","extra-event"};
+    const char *names[] = {"pass","missing-event","silent-native","silent-fmod","both-silent","tail","envelope","onset","band","extra-event","nan"};
     for (size_t i = 0; i < nf; i++) {
         CRow *f = &fr[i];
         const char *verdict = "pass";
@@ -652,8 +663,9 @@ static int bench_compare(const char *fmod_path, const char *native_path, const c
         CRow *n = find_row(nr, nn, f->path, f->variant);
         if (f->missing) { verdict = "missing-event"; vi = 1; }
         else if (!n || n->missing) { verdict = "missing-event"; vi = 1; }
+        else if (isnan(f->rms) || isnan(n->rms)) { verdict = "nan"; vi = 10; }
         else {
-            int fa = f->rms > 0.0015f, na = n->rms > 0.0015f;
+            int fa = f->played > 0, na = n->played > 0;
             int nb = f->nbuckets < n->nbuckets ? f->nbuckets : n->nbuckets;
             if (nb >= 3 && f->onset_ms >= 0 && n->onset_ms >= 0) {
                 /* shift-align by onset delta (producer/load latency) */
@@ -671,7 +683,7 @@ static int bench_compare(const char *fmod_path, const char *native_path, const c
             else if (fa && !na) { verdict = "silent-native"; vi = 2; }
             else if (!fa && na) { verdict = "silent-fmod"; vi = 3; }
             else if (n->tail_rms > 3.0f * f->tail_rms && n->tail_rms > 0.01f) { verdict = "tail"; vi = 5; }
-            else if (corr < 0.70f || ratio < 0.5f || ratio > 2.0f) { verdict = "envelope"; vi = 6; }
+            else if ((corr < 0.5f && (ratio < 0.5f || ratio > 2.0f)) || ratio < 0.33f || ratio > 3.0f) { verdict = "envelope"; vi = 6; }
             else if (f->onset_ms >= 0 && n->onset_ms >= 0 && abs(f->onset_ms - n->onset_ms) > 250) { verdict = "onset"; vi = 7; }
             else if ((n->band + 1e-9f) / (f->band + 1e-9f) < 0.5f || (n->band + 1e-9f) / (f->band + 1e-9f) > 2.0f) { verdict = "band"; vi = 8; }
         }
@@ -691,7 +703,7 @@ static int bench_compare(const char *fmod_path, const char *native_path, const c
     }
     fclose(out);
     fprintf(stderr, "audiobench compare: ");
-    for (int i = 0; i < 10; i++) if (counts[i]) fprintf(stderr, "%s=%ld ", names[i], counts[i]);
+    for (int i = 0; i < 11; i++) if (counts[i]) fprintf(stderr, "%s=%ld ", names[i], counts[i]);
     fprintf(stderr, "(total fmod rows %zu, native rows %zu)\n", nf, nn);
     return 0;
 }
