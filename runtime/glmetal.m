@@ -396,6 +396,7 @@ static long g_ptime_n;
 static int gl_dbg_nouni0;  // A/B switch: NOITAFORGE_NOUNI0 restores full 4 KB uniform-blob zero-init
 static int gl_dbg_nohoist; // A/B switch: NOITAFORGE_NOHOIST restores per-vertex read_attr staging
 static int gl_dbg_stgver;  // probe: NOITAFORGE_STGVERIFY dual-path (hoisted vs legacy) staging memcmp
+static int gl_dbg_stgspec; // NOITAFORGE_MTL_STGSPEC: specialize the staging loop per attribute slot
 static int gl_dbg_sampzero;// probe: NOITAFORGE_SAMPZERO unbound-sampler census on prog paths
 static int gl_dbg_ffmulti; // probe: NOITAFORGE_FFMULTI multi-unit GL_TEXTURE_2D enable census
 static int gl_dbg_h5;      // probe: NOITAFORGE_H5PROBE VBO-offset draw exposure (spec vs draw buffer)
@@ -667,6 +668,77 @@ static void attr_read(const AttrS *s, GLsizei i, float *d4) {
         }
         break;
     }
+}
+
+// MTL_STGSPEC: specialize the hoisted staging loop per attribute slot. attr_read re-dispatches
+// on size/type per vertex per slot; the kind is draw-invariant (attr_setup hoisted it), so one
+// loop per slot runs attr_read's exact expressions: OFF slots pre-fill GL generation (0,0,0,1)
+// at the staging stride, float slots copy bytes (memcpy: the same bytes, any stride/alignment),
+// ubyte slots scale by /255.0f — the division, not a reciprocal multiply, which is not
+// bit-exact. Staged bytes are identical by construction; NOITAFORGE_STGVERIFY byte-compares
+// them against the legacy path on live draws, and NOITAFORGE_NOHOIST still restores the legacy
+// loop wholesale (it wins over STGSPEC). A slot sized outside {2,3,4} (never seen in the
+// census) keeps the generic per-vertex loop for the whole draw.
+enum { STG_OFF, STG_F2, STG_F3, STG_F4, STG_U2, STG_U4 };
+
+static int attr_kind(const AttrS *s) {
+    if (!s->on) return STG_OFF;
+    switch (s->size) {
+    case 2:
+        return s->ubyte ? STG_U2 : STG_F2;
+    case 3:
+        return STG_F3;  // attr_read reads size 3 as float3 whatever the type
+    case 4:
+        return s->ubyte ? STG_U4 : STG_F4;
+    default:
+        return -1;
+    }
+}
+
+static void stg_slot(float *st, GLsizei count, GLint first, int off, int kind, const AttrS *s) {
+    const uint8_t *v = s->base + (size_t)first * s->stride;
+    float *d = st + off;  // the staging slot for this attribute; 16 floats (64 B) per vertex
+    switch (kind) {
+    case STG_OFF:
+        for (GLsizei i = 0; i < count; i++, d += 16) d[0] = 0, d[1] = 0, d[2] = 0, d[3] = 1;
+        break;
+    case STG_F2:
+        for (GLsizei i = 0; i < count; i++, d += 16, v += s->stride) {
+            memcpy(d, v, 2 * sizeof *d);
+            d[2] = 0, d[3] = 1;
+        }
+        break;
+    case STG_F3:
+        for (GLsizei i = 0; i < count; i++, d += 16, v += s->stride) {
+            memcpy(d, v, 3 * sizeof *d);
+            d[3] = 1;
+        }
+        break;
+    case STG_F4:
+        for (GLsizei i = 0; i < count; i++, d += 16, v += s->stride) memcpy(d, v, 4 * sizeof *d);
+        break;
+    case STG_U2:
+        for (GLsizei i = 0; i < count; i++, d += 16, v += s->stride)
+            d[0] = v[0] / 255.0f, d[1] = v[1] / 255.0f, d[2] = 0, d[3] = 1;
+        break;
+    default:  // STG_U4
+        for (GLsizei i = 0; i < count; i++, d += 16, v += s->stride)
+            d[0] = v[0] / 255.0f, d[1] = v[1] / 255.0f, d[2] = v[2] / 255.0f, d[3] = v[3] / 255.0f;
+        break;
+    }
+}
+
+static void stg_stage(GLsizei count, GLint first, float *st, const AttrS *a_pos, const AttrS *a_col,
+                      const AttrS *a_tc0, const AttrS *a_tc1) {
+    const AttrS *a[4] = {a_pos, a_col, a_tc0, a_tc1};
+    int k[4];
+    for (int j = 0; j < 4; j++)
+        if ((k[j] = attr_kind(a[j])) < 0) {  // exotic size: the generic per-vertex loop
+            for (GLsizei i = 0; i < count; i++)
+                for (int j2 = 0; j2 < 4; j2++) attr_read(a[j2], first + i, st + (size_t)i * 16 + 4 * j2);
+            return;
+        }
+    for (int j = 0; j < 4; j++) stg_slot(st, count, first, 4 * j, k[j], a[j]);
 }
 
 // QWEN-PERF2 STGVERIFY: dual-path staging compare. Re-stages the draw through the legacy
@@ -969,8 +1041,9 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
     if (gl_dbg_h5) h5_probe();  // QWEN-PERF2 carryover (c): VBO-offset exposure census
     // QWEN-PERF2 item 3: default path hoists the draw-invariant per-attribute setup out of the
     // per-vertex loop (attr_setup above); NOITAFORGE_NOHOIST restores the legacy per-vertex
-    // read_attr loop for A/B. Identical outputs by construction; STGVERIFY byte-compares the two
-    // paths on live draws. Timing wrap feeds the PTIME stg_ms field (item 4 evidence base).
+    // read_attr loop for A/B, and NOITAFORGE_MTL_STGSPEC further specializes the per-slot loops
+    // (stg_stage). Identical outputs by construction; STGVERIFY byte-compares the paths
+    // on live draws. Timing wrap feeds the PTIME stg_ms field (item 4 evidence base).
     double g_t0 = gl_dbg_ptime ? CACurrentMediaTime() : 0;
     if (gl_dbg_nohoist) {
         for (GLsizei i = 0; i < count; i++) {
@@ -992,12 +1065,16 @@ static void draw_prims(GLenum mode, GLint first, GLsizei count) {
         // when that array is off, attr_read yields GL generation (0,0,0,1) exactly as read_attr did.
         attr_setup(!p ? &ST.tc[ffU] : &ST.tc[0], ST.arr_buf, &a_tc0);
         attr_setup(&ST.tc[1], ST.arr_buf, &a_tc1);
-        for (GLsizei i = 0; i < count; i++) {
-            float *d = st + (size_t)i * 16;
-            attr_read(&a_pos, first + i, d);
-            attr_read(&a_col, first + i, d + 4);
-            attr_read(&a_tc0, first + i, d + 8);
-            attr_read(&a_tc1, first + i, d + 12);
+        if (gl_dbg_stgspec)
+            stg_stage(count, first, st, &a_pos, &a_col, &a_tc0, &a_tc1);
+        else {
+            for (GLsizei i = 0; i < count; i++) {
+                float *d = st + (size_t)i * 16;
+                attr_read(&a_pos, first + i, d);
+                attr_read(&a_col, first + i, d + 4);
+                attr_read(&a_tc0, first + i, d + 8);
+                attr_read(&a_tc1, first + i, d + 12);
+            }
         }
         if (gl_dbg_stgver) stg_verify(count, first, st, ffU, p ? (int)p->id : 0);
     }
@@ -1474,6 +1551,7 @@ int gl_metal_init(void) {
     gl_dbg_nouni0 = getenv("NOITAFORGE_NOUNI0") != NULL;    // QWEN-PERF2 A/B: restore full uniform zero-init
     gl_dbg_nohoist = getenv("NOITAFORGE_NOHOIST") != NULL;  // QWEN-PERF2 A/B: restore per-vertex read_attr loop
     gl_dbg_stgver = getenv("NOITAFORGE_STGVERIFY") != NULL; // QWEN-PERF2 probe: dual-path staging memcmp
+    gl_dbg_stgspec = getenv("NOITAFORGE_MTL_STGSPEC") != NULL; // specialize the staging loop per attribute kind
     gl_dbg_sampzero = getenv("NOITAFORGE_SAMPZERO") != NULL; // QWEN-PERF2 probe: prog unbound-sampler census
     gl_dbg_ffmulti = getenv("NOITAFORGE_FFMULTI") != NULL;   // QWEN-PERF2 probe: multi-unit enable census
     gl_dbg_h5 = getenv("NOITAFORGE_H5PROBE") != NULL;       // QWEN-PERF2 probe: VBO-offset exposure census
