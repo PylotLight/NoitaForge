@@ -24,7 +24,7 @@ struct Explain: Identifiable {
 
 let kSteps: [Step] = [
     Step(id: "game", title: "Get your game files"),
-    Step(id: "sound", title: "Sound (FMOD)"),
+    Step(id: "sound", title: "Sound"),
     Step(id: "steam", title: "Steam features — optional (dylib)"),
     Step(id: "build", title: "Build the runtime"),
     Step(id: "install", title: "Add Noita to Applications"),

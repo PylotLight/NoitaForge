@@ -370,29 +370,35 @@ func installFmod(_ dmg: String) -> Bool {
 
 func stepSound() {
     if fileExists(ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
-        say("sound: FMOD dylibs present"); progress("sound", "done"); return
+        say("sound: FMOD dylibs present; native backend is the default, FMOD the fallback")
+        progress("sound", "done"); return
     }
-    say("sound is required: FMOD's licence blocks bundling, so the Mac installer is a one-time download of yours (fmod.com, free account, FMOD Studio API 2.01.x).")
     if !FMOD_ARG.isEmpty {
         guard fileExists(FMOD_ARG) else { die("no file at \(FMOD_ARG)") }
         guard installFmod(FMOD_ARG) else { die("setup_fmod failed") }
         progress("sound", "done"); return
     }
     if YES || NI {
-        say("sound: skipped (silent stub; pick the FMOD dmg under Advanced later for audio)")
-        progress("sound", "skipped"); return
+        say("sound: native backend active (default); no FMOD install (pick the FMOD dmg under Advanced for the fallback)")
+        progress("sound", "done"); return
     }
     var dmg = ""
     while true {
-        dmg = explain("Set up sound now?",
-                      "Required: Noita's audio runs through FMOD Studio, and its licence blocks us from bundling the Mac libraries. Nothing has been downloaded for this step yet. Three steps: 1) open the download page and sign in (free account); 2) download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg); 3) choose that file here. The game plays silent until you do.",
+        dmg = explain("Add the optional FMOD fallback?",
+                      "The game already plays sound through the native backend, so this step is optional and closing the card continues without FMOD. FMOD is only the fallback library path (NOITAFORGE_AUDIO=fmod); its licence blocks bundling, so it is a one-time download of yours. Three steps: 1) open the download page and sign in (free account); 2) download the Mac installer for FMOD Studio API 2.01.x (fmodstudioapi20123mac-installer.dmg); 3) choose that file here.",
                       "https://www.fmod.com/download", "dmg", true)
-        if dmg == "__closed__" { die("window closed during the sound step") }
-        if dmg.isEmpty { say("sound is required: choose the FMOD installer when the card is ready"); continue }
+        if dmg == "__closed__" {
+            say("sound: FMOD fallback skipped; the native backend is active (default)")
+            progress("sound", "done"); return
+        }
+        if dmg.isEmpty { say("choose the FMOD installer, or close the card to continue without it"); continue }
         if fileExists(dmg) { break }
-        say("no file at \(dmg); choose the FMOD installer")
+        say("no file at \(dmg); choose the FMOD installer, or close the card to continue without it")
     }
-    if installFmod(dmg) { progress("sound", "done") } else { progress("sound", "failed") }
+    if installFmod(dmg) { progress("sound", "done") } else {
+        say("FMOD install failed; the native backend still plays sound")
+        progress("sound", "done")
+    }
 }
 
 func installSteam(_ src: String) -> Bool {
