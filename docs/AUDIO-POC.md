@@ -2533,3 +2533,51 @@ step/jump too loud - param-ctrl resolution on
 duplicate/orphan params is the family), band (resampler
 HF rolloff), tail (reverb scope). Distance/PAN gain still
 bench-invisible (origin) and unimplemented live.
+
+## Pass 16 (2026-12-12, poc/audio3): owner DEBUG_SNAP listen - hypothesis killed, telemetry added
+
+Owner re-listened with the 13c1596 build: identical pattern
+(menu audible, world ~9 s at -140 dB, chime recovery).
+Prefill + snap-blend did not remove it (as suspected, the
+factor is elsewhere).
+
+Snapshot evidence from his stderr: music_reverb registers
+menu phase (env=1, sends=1); snapshot:/cave (x3-4) and
+snapshot:/hills (x1) register in the silent window with
+env=0, sends=0, lps=0, fxs=2. Census of those FX: cave =
+reverb on bus:/reverb (parallel return; wet param -15.5 dB,
+dry param 0.0 dB) + echo on bus:/game_sfx (parallel); hills
+adds a distant_reverb. At env=0 every wet term is 0 and dry
+is untouched (parallel) or unity (serial dry param 0.0 dB).
+The master-stage polarity-cancellation hypothesis is dead
+on the math: registered cave/hills are inert in the current
+skeleton, and sends=0/lps=0 clears the pass-15 suspects for
+this window too. Offline forced-registration probes agree
+(nothing ducks). The 44.1 kHz device negotiation this run
+is ruled out: identical silence at 48/48 in prior runs, and
+the render path is format-independent float32.
+
+[snap] unregister storm explained: instrumentation artifact.
+The pass-15 debug print sat at snap_unregister entry, which
+fires on every instance stop/release (trace: 13-94/s in the
+world section; instances are unnamed Objs). Now gated on an
+actual removal. Side find fixed in 414dc61: ei_start called
+snap_register(o) without dedupe, so a restarted snapshot
+instance stacked duplicate registrations (master FX applied
+N times); registration now removes any prior entry first.
+
+loading05 probe (loadprobe): defaults silent (both backends
+agree; bench var0 loudness is segment bleed), start1=1
+(guest live values) audible-quiet 0.0064, start1=0.5 and
+all-mid collapse to exact 0 - the param-gain evaluation
+family (next fidelity target), NOT the global live factor.
+
+Live mechanism status: not reproduced offline by replay
+(either binary, either DSP clock), bench, or forced probes.
+Remaining: closed-loop guest reaction to a query return, or
+a realtime race on gain state. Next owner listen adds
+NOITAFORGE_NATIVE_DEBUG_GAIN=1 (146a5f3: per-second minima
+of total/busctrl/bus/snap-send/LP factors, verified printing
+in probe): the collapsing factor will name itself in the
+silent window. BlackHole loopback remains unnecessary (his
+WAV itself carries the -140 dB window).
