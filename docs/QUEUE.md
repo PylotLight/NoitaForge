@@ -19,17 +19,13 @@ Measure the game's real GL surface first, then choose: a targeted GL-to-Metal sh
 the surface is small) or ANGLE. Host GL stays as a tested fallback behind an env switch. Verified
 by screenshots against the real game plus the gate.
 
-Status 2026-12-11: measurement done (docs/GL-SURFACE.md); the targeted shim is implemented and in
-active fix passes. H1/H2/H3/scissor/generator-guard fixes and the in-world HUD verification landed
-uncommitted on top of WIP commit 5a4ba27; the blend-on menu renders correctly on the real drawable.
-Current frontier: post-chain white in-world output (HUD correct, world white), localization in
-progress (fix9); a controlled in-world screenshot is still outstanding. Full ledger:
-docs/METAL-POC.md. Branch plan: at the next commit point the work moves to branch poc/metal once
-Ember's active pass lands; main stays frozen at 5a4ba27 meanwhile. Done uncommitted this week
-(Qwen tooling/doc items): commit style guide (docs/COMMIT_STYLE.md), tooling inventory
-(docs/TOOLING-INVENTORY.md), Windows transfer note (docs/DEVELOPMENT.md), gen_gl.py guard parity,
-gate envtest/sdltest compile+link (tools/gl_metal_stubs.c), GL-SURFACE corrections, capture
-hardening (tools/screenshot.sh, build/glmeasure/drive.sh).
+Status 2026-12-11: the targeted shim lives on poc/metal (gate green, pushed); the visual smoke
+test PASSed (menu and world textures, seams, geometry clean on the hardcoded binary).
+Supersampling via internal_size is a recorded dead end; the frame is CPU-bound, not GPU-bound.
+Six bench-verified CPU optimizations are hardcoded (e37ec47), and GLECTX plus MTL_STGSPEC sit
+behind default-off flags with a live A/B in progress. Host GL stays as the tested fallback behind
+NOITAFORGE_GL=gl; backend choice persists in settings and the launcher exports it. Full ledger:
+docs/METAL-POC.md.
 
 ## Queued, in order
 
@@ -40,6 +36,11 @@ corrections are in ROADMAP's hard-audio section. Live game tests as needed: audi
 the real game, not just in nfplay. Multi-session by nature (the POC scoped the full engine at
 3-6+ months); each run reports what it achieved. Inputs: poc/fmod-engine/FINDINGS.md,
 docs/ROADMAP.md.
+Status 2026-12-11: done through pass 11 and merged into main (poc/audio2 fast-forward at 83413c2).
+The native backend is the shipped default (NOITAFORGE_AUDIO unset = native, =fmod opt-in fallback)
+and was live-verified against the FMOD oracle (menu beats 92/92 identical, scatterer children,
+key22-gated ambience, cast pair). Remaining gaps are documented in docs/AUDIO-POC.md: static bus
+chains, per-voice send routing, per-bus summing stage, SPIB u_a/gate39 semantics.
 
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
@@ -61,6 +62,9 @@ and whatever the mod CLI story still needs. Scope against ROADMAP before buildin
 ### 4. GUI app expansion
 Grow the setup/management app around the new tools as they land: cloud sync controls, save
 manager, audio backend switch, later a bench view. Native SwiftUI, matching the existing app.
+Status 2026-12-11: the audio backend switch landed (Backends card in the setup window; the native
+option unlocked with the audio merge, FMOD made an optional setup step). Cloud sync controls,
+save manager and the bench view remain.
 
 ### 5. Perf bench runner with stored evals
 Build on runtime/bench.c: run benchmarks, store every run (version, date, machine), and diff
