@@ -60,7 +60,7 @@ static void *thread_main(void *p) {
     else code = t->exit_code;
     pthread_mutex_lock(&t->m);
     t->exit_code = code;
-    t->done = 1;
+    __atomic_store_n(&t->done, 1, __ATOMIC_RELEASE);  // gev_wait polls done without t->m (under GEV_LOCK)
     pthread_cond_broadcast(&t->cv);
     pthread_mutex_unlock(&t->m);
     return NULL;
@@ -170,8 +170,11 @@ static uint32_t gev_wait(CPU *c, const uint32_t *hs, uint32_t n, int all, uint32
             int s = 0;
             if (handle_get(h, HK_EVENT, &d)) s = ((GuestEvent *)(uintptr_t)d)->signalled;
             else if (handle_get(h, HK_NOTIFY, &d)) s = gev_notify_changed((DirWatch *)(uintptr_t)d);
-            else if (thread_handle(c, h)) s = thread_handle(c, h)->done;
-            else { failed = 1; break; }
+            else {
+                Thread *th = thread_handle(c, h);
+                if (!th) { failed = 1; break; }
+                s = __atomic_load_n(&th->done, __ATOMIC_ACQUIRE);
+            }
             if (s && !all) { hit = (int)i; break; }
             if (!s) complete = 0;
         }
