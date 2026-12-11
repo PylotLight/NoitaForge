@@ -64,6 +64,12 @@ if !fm.isExecutableFile(atPath: BIN) || !fm.fileExists(atPath: D + "/noita.exe")
 if fm.fileExists(atPath: C + "/Frameworks/libfmodstudio.dylib"), env["NOITAFORGE_FMOD"] == nil {
     setenv("NOITAFORGE_FMOD", C + "/Frameworks", 1)
 }
+// the native backend mixes by default but only opens the audio device when asked; the
+// packaged game asks for it whenever the native backend is the effective choice
+if env["NOITAFORGE_NATIVE_AUDIO_OUT"] == nil {
+    let audio = env["NOITAFORGE_AUDIO"] ?? ""
+    if audio.isEmpty || audio == "native" { setenv("NOITAFORGE_NATIVE_AUDIO_OUT", "1", 1) }
+}
 if fm.fileExists(atPath: C + "/Frameworks/libsteam_api.dylib"), env["NOITAFORGE_STEAM"] == nil {
     setenv("NOITAFORGE_STEAM", C + "/Frameworks", 1)
 }
