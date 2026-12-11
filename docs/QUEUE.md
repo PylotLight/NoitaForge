@@ -29,6 +29,19 @@ large-span lock experiment) is queued behind display availability. Host GL stays
 fallback behind NOITAFORGE_GL=gl; backend choice persists in settings and the launcher exports it.
 Full ledger: docs/METAL-POC.md.
 
+### System improvements (offline lane, poc/system-improve)
+Error/crash handling, offline-verifiable perf ports, and a lift-stub audit,
+all verified without launching the game (compile + unit tests + envtest).
+Landed on the branch, awaiting owner review: bounded crash-report rotation
+(count/byte caps, oldest-first; new crashtest), stdio bad-FILE EBADF instead
+of exit(6), the four shared bench-verified CPU optimizations from poc/metal
+that main never received (import-thunk fast path, heap thread caches +
+O(1) class lookup with a new heaptest, __RTDynamicCast cache, buffered
+fgetc), and Python-lifter cbw/lock-bts parity (the 6 remaining stubs are
+pointer tables in .text misdiscovered as functions; discovery fix scoped
+and deferred). Files claims no fps wins: the jungle bench is still owed.
+Full findings: build/system-improve.md.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first
