@@ -243,6 +243,13 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     CHECK("fgetpos", rd64(pos), 11);
     CRT("fseek", f, 2, 0);
     CHECK("fseek + fgetwc (binary: 2 bytes)", CRT("fgetwc", f), 'e' << 8 | 'n');
+    CRT("fgetpos", f, pos);
+    CHECK("fgetpos after buffered reads", rd64(pos), 4);
+    CHECK("ungetc non-matching byte", CRT("ungetc", 'X', f), 'X');
+    CHECK("fgetc returns pushed-back byte", CRT("fgetc", f), 'X');
+    CHECK("fgetc resumes at logical position", CRT("fgetc", f), '1');
+    CRT("fseek", f, 0, 0);
+    CHECK("fseek 0 + fgetc", CRT("fgetc", f), 'l');
     CRT("fclose", f);
     CHECK("fgetc on closed FILE: EOF", CRT("fgetc", f), 0xffffffff);
     CHECK("... errno EBADF", rd32(CRT("_errno")), 9);
@@ -252,6 +259,30 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     f = CRT("fopen", name, gs("rb"));
     CHECK("reopen after bad FILEs", CRT("fgetc", f), 'l');
     CRT("fclose", f);
+    f = CRT("fopen", name, gs("r+b"));
+    (void)CRT("fgetc", f), (void)CRT("fgetc", f);  // 'l', 'i' into the read buffer
+    CHECK("fputc after buffered reads", CRT("fputc", 'Z', f), 'Z');
+    CRT("fseek", f, 0, 0);
+    CHECK("write landed at logical position", CRT("fgetc", f) == 'l' && CRT("fgetc", f) == 'i' &&
+                                                  CRT("fgetc", f) == 'Z',
+          1);
+    CRT("fclose", f);
+    {  // 200,000 bytes through the 64 KiB read buffer (refill boundaries)
+        FILE *hf = fopen("build/tmp/envtest-big.bin", "wb");
+        for (int i = 0; i < 200000; i++) fputc((i * 37 + 11) & 0xff, hf);
+        fclose(hf);
+        uint32_t bf = CRT("fopen", gs("build\\tmp\\envtest-big.bin"), gs("rb"));
+        int bad = 0;
+        for (int i = 0; i < 200000; i++)
+            if (CRT("fgetc", bf) != (uint32_t)((i * 37 + 11) & 0xff)) bad++;
+        CHECK("200k buffered fgetc", bad, 0);
+        CRT("fseek", bf, 150000, 0);
+        uint32_t at = CRT("fgetc", bf);
+        CHECK("seek into refilled region", at, (150000 * 37 + 11) & 0xff);
+        CHECK("ungetc matching byte", CRT("ungetc", (int)at, bf), at);
+        CHECK("fgetc after ungetc", CRT("fgetc", bf), at);
+        CRT("fclose", bf);
+    }
     CHECK("fopen missing: NULL", CRT("fopen", gs("no\\such\\file"), gs("r")), 0);
     CHECK("... errno ENOENT", rd32(CRT("_errno")), 2);
     uint32_t iob = CRT("__iob_func");
