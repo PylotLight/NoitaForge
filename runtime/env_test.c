@@ -519,6 +519,12 @@ static void sdl_main_imports(CPU *cp) {
     CHECK("dynamic_cast NULL", CRT("__RTDynamicCast", 0, 0, tda, tdb, 0), 0);
     CHECK("dynamic_cast MI B2 -> C", CRT("__RTDynamicCast", objc + 8, 0, tdb2, tdc, 0), objc);
     CHECK("dynamic_cast MI A -> B2 (cross)", CRT("__RTDynamicCast", objc, 0, tda, tdb2, 0), objc + 8);
+    CHECK("dynamic_cast cached: cross again", CRT("__RTDynamicCast", objc, 0, tda, tdb2, 0), objc + 8);
+    CHECK("dynamic_cast cached: unrelated again", CRT("__RTDynamicCast", objb, 0, tda, tdx, 0), 0);
+    uint32_t objb2 = obj + 256, objc2 = obj + 272;  // second instances sharing the same COLs
+    wr32(objb2, col + 28), wr32(objc2 + 8, col + 64 + 28);
+    CHECK("dynamic_cast cached: other instance", CRT("__RTDynamicCast", objb2, 0, tda, tdb, 0), objb2);
+    CHECK("dynamic_cast cached: other B2 instance", CRT("__RTDynamicCast", objc2 + 8, 0, tdb2, tdc, 0), objc2);
     CHECK("__RTtypeid via B2 subobject", CRT("__RTtypeid", objc + 8), tdc);
 
     CHECK("Galaxy User() = NULL", (call(&c, "Galaxy.dll", "?User@api@galaxy@@YAPAVIUser@12@XZ", 0, NULL), c.eax), 0);
