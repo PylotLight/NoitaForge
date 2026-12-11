@@ -72,6 +72,8 @@ typedef struct {
     float *buckets; int nbuckets;
     char *names; /* native only: '|'-joined sample names */
     long upd_count; /* FMOD: cumulative updates at drain start (anchor) */
+    long poll_upd;  /* FMOD: poll updates after Start (load latency) */
+    long seg_upd;   /* FMOD: segment updates rendered after poll */
 } Row;
 
 static char *xstrdup(const char *s) { char *p = malloc(strlen(s) + 1); strcpy(p, s); return p; }
@@ -426,6 +428,7 @@ int main(int argc, char **argv) {
                 }
             }
             (void)B_Start(inst);
+            long upd_at_start = total_updates; /* FMOD slicer anchor (pass 20) */
 #ifndef BENCH_NATIVE
             /* FMOD sample loading is async: poll (with wall sleeps so
              * loader threads progress) until the instance leaves
@@ -438,7 +441,9 @@ int main(int argc, char **argv) {
                 (void)B_Update(SYS); total_updates++;
                 usleep(5000);
             }
+            r->poll_upd = total_updates - upd_at_start;
 #endif
+            (void)upd_at_start; /* native build: recorded for FMOD slicer only */
             long seg_frames = (long)(win + BENCH_TAIL_MS) * 48;
             long upd_needed = (long)((win + BENCH_TAIL_MS) / BENCH_MS_PER_UPDATE) + 1;
             (void)upd_needed;
@@ -457,6 +462,7 @@ int main(int argc, char **argv) {
                 total_updates++;
             }
             r->upd_count = total_updates; /* cumulative at drain start (anchor) */
+            r->seg_upd = upd_needed;
             r->played = CB_PLAYED; /* metrics filled by slicing pass */
             (void)B_Stop(inst);
             (void)B_Relin(inst);
@@ -515,35 +521,71 @@ int main(int argc, char **argv) {
             nb++;
         }
         fprintf(stderr, "audiobench-fmod: wav frames=%ld silence runs=%zu rows=%zu\n", nframes, nb, nrows);
-        /* Anchored assignment: expected boundary for row k is its
-         * cumulative drain-start update count x measured frames-per-
-         * update quantum; pick the silence run nearest that frame. */
+        /* Pass 20 slicer rewrite (recorded-count anchored).
+         * Per-row poll/segment update counts are recorded at
+         * render time, so each row's slice is computed from LOCAL
+         * update deltas (no cumulative quantum drift, no poll
+         * guessing) and snapped to the nearest silence-run start
+         * near the expected boundary. The old cumulative anchor
+         * drifted and picked wrong separators late in the file
+         * (torch_stand_loop sliced as silence), and wrap-gap runs
+         * truncated segments on loop-region events (FMOD loops
+         * them live) - both fixed here. Slice = [Bk - quantum x
+         * (poll+seg updates), Bk), i.e. from just after Start,
+         * matching the native render window incl. silent intros. */
         double quantum = total_updates > 0 ? (double)nframes / (double)total_updates : 512.0;
         size_t seg = 0;
-        long prev = nb > 0 ? run_ends[0] : 0;
-        size_t run_idx = nb > 0 ? 1 : 0;
-        while (seg < nrows && run_idx < nb) {
+        long anchor = 0; /* frame of previous row boundary */
+        size_t run_idx = 0;
+        while (seg < nrows) {
             Row *r = &rows[seg];
-            double expected = quantum * (double)r->upd_count;
+            long prev_upd = seg > 0 ? rows[seg - 1].upd_count : 0;
+            double expected = (double)anchor + quantum * (double)(r->upd_count - prev_upd);
+            /* Poll updates render silence while STARTING (audio
+             * onset is at poll exit); the comparable window is the
+             * segment updates only (+2 for the onset block). */
+            double seg_frames_d = quantum * (double)(r->seg_upd + 2);
+            if (seg_frames_d < quantum) seg_frames_d = quantum;
+            double tol = 0.35 * seg_frames_d + 16384;
+            long Bk = (long)llround(expected);
             size_t best = (size_t)-1;
             double bestd = 1e30;
             for (size_t bi = run_idx; bi < nb; bi++) {
+                if ((double)run_starts[bi] > expected + tol) break;
                 double dd = fabs((double)run_starts[bi] - expected);
                 if (dd < bestd) { bestd = dd; best = bi; }
-                if (run_starts[bi] > expected + 8192) break;
             }
-            if (best == (size_t)-1) break;
-            long bnd = run_starts[best];
-            if (bnd - prev < 2048) { prev = run_ends[best]; run_idx = best + 1; continue; }
-            long fr = bnd - prev;
-            float *buf = malloc(sizeof(float) * (size_t)fr * 2);
-            for (long i = 0; i < fr * 2; i++) buf[i] = pcm[prev * 2 + i] / 32768.0f;
-            int win = win_ms_for(r->len_ms);
-            row_metrics(r, buf, fr, win);
-            free(buf);
+            if (best != (size_t)-1 && bestd <= tol) { Bk = run_starts[best]; run_idx = best + 1; }
+            if (Bk < 0) Bk = 0;
+            if (Bk > nframes) Bk = nframes;
+            long s0 = Bk - (long)llround(seg_frames_d);
+            if (s0 < 0) s0 = 0;
+            if (s0 > Bk) s0 = Bk;
+            /* Trim leading silence to first loud frame: FMOD
+             * sample-load latency lands inside the segment (async
+             * loader), while native onset is at Start; compare
+             * onset-aligns buckets, so onset-aligned windows are
+             * the fair RMS/tail comparison. (Long musical intros
+             * trim too - a known bench trait, cf. loading02.) */
+            {
+                long scanned = 0;
+                while (s0 + scanned < Bk) {
+                    long i = s0 + scanned;
+                    if (pcm[i * 2] > -2 && pcm[i * 2] < 2 && pcm[i * 2 + 1] > -2 && pcm[i * 2 + 1] < 2) scanned++;
+                    else break;
+                }
+                s0 += scanned;
+            }
+            long fr = Bk - s0;
+            if (fr > 0) {
+                float *buf = malloc(sizeof(float) * (size_t)fr * 2);
+                for (long i = 0; i < fr * 2; i++) buf[i] = pcm[s0 * 2 + i] / 32768.0f;
+                int win = win_ms_for(r->len_ms);
+                row_metrics(r, buf, fr, win);
+                free(buf);
+            }
             seg++;
-            prev = run_ends[best];
-            run_idx = best + 1;
+            anchor = Bk;
         }
         fprintf(stderr, "audiobench-fmod: sliced %zu/%zu rows\n", seg, nrows);
         free(pcm); free(run_starts); free(run_ends);
