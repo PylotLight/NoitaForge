@@ -56,6 +56,90 @@ static void clear_dir(void) {
     rmdir(sub);
 }
 
+// Adversarial rotation cases (added in the sanitizer round): hostile names,
+// symlinks, unwritable dirs, and byte-cap exactness. Temp dir only.
+static void adversarial(void) {
+    char p1[512], p2[512], p3[512];
+    // Long report names (past any small fixed buffer): two files differing only
+    // after character 70, plus a third newer one. Keep-newest-1 must evict by
+    // the real names, not by truncations of them.
+    char ln1[128], ln2[128], ln3[128];
+    memset(ln1, 'a', sizeof ln1), memset(ln2, 'a', sizeof ln2), memset(ln3, 'a', sizeof ln3);
+    memcpy(ln1, "crash-", 6), memcpy(ln2, "crash-", 6), memcpy(ln3, "crash-", 6);
+    ln1[90] = 0, ln2[90] = 0, ln3[90] = 0;
+    memcpy(ln1 + 86, ".txt", 5), memcpy(ln2 + 86, ".txt", 5), memcpy(ln3 + 86, ".txt", 5);
+    ln1[70] = '1', ln2[70] = '2', ln3[70] = '3';  // differ at 70, beyond a 64-byte buffer
+    mkfile(ln1, 10, 100), mkfile(ln2, 10, 200), mkfile(ln3, 10, 300);
+    crash_rotate_dir(DIR_PATH, 1, 1 << 20);
+    CHECK("long names: newest kept", exists(ln3), 1);
+    CHECK("long names: older evicted", !exists(ln1) && !exists(ln2), 1);
+
+    // Borderline names: only crash-<pid>-<epoch>.txt shapes count as reports.
+    mkfile("crash-.txt", 10, 100);
+    mkfile("crash-1234567.txt", 10, 100);
+    mkfile("acrash-1234567.txt", 10, 100);
+    crash_rotate_dir(DIR_PATH, 0, 0);
+    CHECK("borderline: short/prefixed survive", exists("crash-.txt") && exists("acrash-1234567.txt"), 1);
+    CHECK("borderline: report shape evicted", !exists("crash-1234567.txt"), 1);
+
+    // Unicode (UTF-8 bytes) in names: matched by byte shape, others survive.
+    mkfile("crash-\xc3\xa9\xc3\xa9-123456789.txt", 10, 100);
+    mkfile("caf\xc3\xa9.txt", 10, 100);
+    crash_rotate_dir(DIR_PATH, 0, 0);
+    CHECK("utf8 report evicted", !exists("crash-\xc3\xa9\xc3\xa9-123456789.txt"), 1);
+    CHECK("utf8 non-report survives", exists("caf\xc3\xa9.txt"), 1);
+
+    // Symlink to a victim file: rotation unlinks the link, never the target.
+    snprintf(p1, sizeof p1, "%s/victim.txt", DIR_PATH);
+    snprintf(p2, sizeof p2, "%s/crash-9-111.txt", DIR_PATH);
+    mkfile("victim.txt", 10, 50);
+    if (symlink("victim.txt", p2)) { perror("symlink"); exit(2); }
+    crash_rotate_dir(DIR_PATH, 0, 0);
+    CHECK("symlink to file unlinked, victim intact", !exists("crash-9-111.txt") && exists("victim.txt"), 1);
+
+    // Symlink to a directory with a report-like name: neither link target nor
+    // contents are touched, and rotation must not follow it.
+    snprintf(p3, sizeof p3, "%s/crash-dirlink.txt", DIR_PATH);
+    if (symlink(".", p3)) { perror("symlink"); exit(2); }
+    crash_rotate_dir(DIR_PATH, 0, 0);
+    struct stat st;
+    CHECK("symlink to dir: target survives", stat(p3, &st) == 0, 1);
+    unlink(p3);
+
+    // Byte-cap exactness: total == cap keeps everything; one byte over evicts
+    // exactly the oldest. Clear earlier sections' reports first so the byte
+    // accounting below is exact.
+    crash_rotate_dir(DIR_PATH, 0, 0);
+    mkfile("crash-1-100.txt", 100, 100), mkfile("crash-1-200.txt", 100, 200), mkfile("crash-1-300.txt", 50, 300);
+    crash_rotate_dir(DIR_PATH, 100, 250);
+    CHECK("byte cap exact: all kept", exists("crash-1-100.txt") && exists("crash-1-200.txt") &&
+                                          exists("crash-1-300.txt"),
+          1);
+    mkfile("crash-1-300.txt", 51, 300);
+    crash_rotate_dir(DIR_PATH, 100, 250);
+    CHECK("byte cap +1: oldest evicted only", !exists("crash-1-100.txt") && exists("crash-1-200.txt") &&
+                                                  exists("crash-1-300.txt"),
+          1);
+
+    // Unwritable directory mid-rotation: unlink fails, rotation shrugs and
+    // leaves the guest (and the test) alive with files in place.
+    if (chmod(DIR_PATH, 0500)) { perror("chmod"); exit(2); }
+    crash_rotate_dir(DIR_PATH, 0, 0);
+    CHECK("unwritable dir: files remain, no crash", exists("crash-1-200.txt"), 1);
+    if (chmod(DIR_PATH, 0700)) { perror("chmod"); exit(2); }
+
+    // Clean up names clear_dir does not know (best effort; rmdir reports the rest).
+    static const char *stragglers[] = {"crash-.txt", "acrash-1234567.txt", "caf\xc3\xa9.txt", "victim.txt",
+                                       "crash-1-100.txt", "crash-1-200.txt", "crash-1-300.txt"};
+    for (size_t i = 0; i < sizeof stragglers / sizeof *stragglers; i++) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/%s", DIR_PATH, stragglers[i]);
+        unlink(path);
+    }
+    snprintf(p1, sizeof p1, "%s/%s", DIR_PATH, ln3);
+    unlink(p1);
+}
+
 int main(void) {
     rt_init();
     char tmpl[] = "/tmp/noitaforge-crashtest-XXXXXX";
@@ -102,6 +186,9 @@ int main(void) {
     CHECK("zero caps clear reports", !exists("crash-2-100.txt"), 1);
     crash_rotate_dir("/tmp/noitaforge-crashtest-does-not-exist", 3, 100);
     CHECK("missing dir no-op", 1, 1);
+    clear_dir();
+
+    adversarial();
 
     clear_dir();
     rmdir(DIR_PATH);

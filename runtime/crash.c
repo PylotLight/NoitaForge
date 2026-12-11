@@ -138,7 +138,10 @@ static void report_path(int64_t epoch) {
 
 // -- report rotation (init / honest-exit paths only; see crash.h) --
 
-typedef struct { char name[64]; int64_t mtime, size; } CrashEnt;
+// name must hold any legal filename (NAME_MAX is 255): at 64 bytes a longer
+// report name truncated on copy, and rotation then unlinked a nonexistent
+// path while the real file stayed forever. 256 covers every filename.
+typedef struct { char name[256]; int64_t mtime, size; } CrashEnt;
 
 static int crash_name(const char *s) {  // report_path's shape: crash-<pid>-<epoch>.txt
     size_t n = strlen(s);
