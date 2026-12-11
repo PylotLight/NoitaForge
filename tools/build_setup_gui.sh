@@ -24,4 +24,5 @@ compile_if_changed tools/setup_gui/SetupApp.swift build/gui/Setup -parse-as-libr
 compile_if_changed tools/wizard.swift build/native/wizard
 compile_if_changed tools/launcher.swift build/native/Launcher
 compile_if_changed tools/mod.swift build/native/noitaforge-mod
-echo "build/gui/Setup + build/native/wizard + Launcher + noitaforge-mod ($(du -h build/gui/Setup | cut -f1))"
+compile_if_changed tools/cloudfetch.swift build/native/noitaforge-cloudfetch
+echo "build/gui/Setup + build/native/wizard + Launcher + noitaforge-mod + noitaforge-cloudfetch ($(du -h build/gui/Setup | cut -f1))"
