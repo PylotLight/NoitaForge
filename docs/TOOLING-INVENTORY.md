@@ -16,7 +16,7 @@ Counts: **26 scripts**: 6 user-facing entry points, 16 build+dev harness,
 | noitaforge.sh (130) | Single entry point over the toolchain; 17 verbs (below); fmod/steam already exec the native wizard | README, docs (APP-MAP, APP-VISION, DEVELOPMENT, ROADMAP, TESTING, QUEUE, TRACK3-4), .github/workflows/lint.yml; dispatches to 13 scripts | Verb contract must stay identical; the usage text is the spec |
 | doctor.sh (63) | Read-only install diagnostics: deps, game install + pinned sha, saves, packaged app, build freshness | noitaforge.sh (doctor verb), docs/APP-VISION | Low: changes no state |
 | mod.swift (466) → build/native/noitaforge-mod | Mod management (native; the retired mod-cli.sh): copy mod dirs into the game, flip per-slot mod_config.xml enabled flags (attribute order preserved), named presets | noitaforge.sh (mod verb execs the binary), selftest.sh, docs (APP-VISION, ROADMAP, QUEUE, TRACK3-4) | Medium: XML fidelity; parity was proven 63/63 byte-for-byte vs the retired sh (tools/mod_parity.swift) before deletion |
-| save-snapshot.sh (129) | Snapshot/restore the whole save dir under ~/Library/Application Support/noitaforge/snapshots/ | noitaforge.sh (snapshot verb), selftest.sh, steam-sync.sh (pull snapshots first), docs | Medium: filesystem-heavy; selftest covers round-trips |
+| save-snapshot.sh (129) | Snapshot/restore the whole save dir under ~/Library/Application Support/noitaforge/snapshots/ | noitaforge.sh (snapshot verb), selftest.sh, steam-sync.sh (pull snapshots first), docs | Medium: filesystem-heavy; selftest covers round-trips. The native save manager (build/native/noitaforge-save, tools/save_core.swift + save.swift) uses the same snapshots dir and snapshot-first rule and adds validate/backup/restore; it complements, it does not replace the sh verb yet |
 | screenshot.sh (32) | Run the launcher, wait for its window, screencapture -l; kills the launcher on every exit path | noitaforge.sh (shot verb), glsnap.swift, winlist.c, docs (MOD-API, PLAN, PLAN2, QUEUE) | Low: window-wait + cleanup must be reproduced exactly |
 | steam-sync.sh (116) | Thin wrapper over build/native/steam-sync (tools/steam_sync.c): env/build guards, refuses while the game runs, passes verbs through | noitaforge.sh (cloud verb), docs (DEVELOPMENT, ROADMAP, QUEUE), steam_sync.c | Low: the engine is already native; migrate the wrapper logic into the binary |
 
@@ -26,6 +26,12 @@ Counts: **26 scripts**: 6 user-facing entry points, 16 build+dev harness,
 | --- | --- | --- | --- |
 | build_engine.sh (36) | Compile vendored capstone + engine/ Swift into build/engine, ad-hoc signed | noitaforge.sh (build verb), check.sh, engine_parity.sh, package_app.sh, wizard.swift, README, docs | Low: already builds Swift sources |
 | build_setup_gui.sh (25) | sha-gated incremental compile of SetupApp.swift → build/gui/Setup, wizard.swift → build/native/wizard, launcher.swift → build/native/Launcher; codesign; no -O on purpose | noitaforge.sh (fmod/steam), package_app.sh, steam-sync.sh, wizard.swift, docs | Medium: keep the incremental cache and the no -O lesson |
+
+Beyond the sh inventory: the native save manager (build/native/noitaforge-save,
+sources tools/save_core.swift + tools/save.swift, offline harness
+tools/save_test.swift) is built by build_setup_gui.sh via compile_pair_changed
+and shares tools/save_core.swift with the setup app's Save Manager card; see
+docs/SAVE-SYSTEM.md.
 | build_innoextract.sh (33) | Compile vendored innoextract into build/native/innoextract (static boost) | package_app.sh, wizard.swift | Low: one-shot build |
 | check.sh (210) | Full verification gate against a licensed install (tools/check.sh [seed]) | noitaforge.sh (test verb), docs (TESTING, APP-MAP, DEVELOPMENT, PLAN*, QUEUE), runtime/README | High: largest gate, most-referenced harness; migrate last of the harnesses |
 | selftest.sh (135) | Game-independent half of the suite: save-side round-trips on a throwaway fixture tree | check.sh, .github/workflows/lint.yml, docs (APP-MAP, DEVELOPMENT) | Medium: it is the parity oracle for the mod/snapshot migrations |
@@ -62,10 +68,11 @@ to the scripts inventoried above. run launches build/noitaforge, or
 
 - Swift: tools/launcher.swift, tools/wizard.swift, tools/setup_gui/SetupApp.swift,
   tools/uievent.swift, tools/uiprobe.swift, tools/make_icon_art.swift,
-  tools/glsnap.swift, and engine/*.swift (the engine itself).
+  tools/glsnap.swift, tools/cloudfetch_core.swift + cloudfetch.swift,
+  tools/save_core.swift + save.swift, and engine/*.swift (the engine itself).
 - C: tools/steam_sync.c, the native engine behind steam-sync.sh.
-- Prebuilt binaries: build/native/{Launcher, wizard, steam-sync, innoextract},
-  build/gui/Setup.
+- Prebuilt binaries: build/native/{Launcher, wizard, steam-sync, innoextract,
+  noitaforge-cloudfetch, noitaforge-save}, build/gui/Setup.
 - Pattern already set: the sh layer is often a thin wrapper (steam-sync.sh over
   build/native/steam-sync; noitaforge.sh fmod/steam over build/native/wizard).
 
