@@ -1085,6 +1085,7 @@ int main(int argc, char **argv) {
         CHECK(CB_STARTFAILED_F == 0 && CB_STARTING_F == 1 && CB_STARTED_F == 1,
               "no-clip no-start-failed failed=%d starting=%d started=%d",
               CB_STARTFAILED_F, CB_STARTING_F, CB_STARTED_F);
+        API->Studio_EventInstance_Stop(sfi, 1); /* pass 30: stop leaked sheet voices */
         API->Studio_EventInstance_Release(sfi);
     }
 
@@ -1138,6 +1139,7 @@ int main(int argc, char **argv) {
             }
             printf("air_whoosh scatter played=%d\n", CB_PLAYED_F);
             CHECK(CB_PLAYED_F >= 8, "air_whoosh scatter spawns played=%d (want >=8)", CB_PLAYED_F);
+            API->Studio_EventInstance_Stop(awi, 1); /* pass 30: stop leaked timeline voices */
             API->Studio_EventInstance_Release(awi);
         }
     }
@@ -1206,6 +1208,7 @@ int main(int argc, char **argv) {
                    CB_LAST_BAR, CB_LAST_BEAT, CB_LAST_BEAT_POS, CB_BEAT_F);
             CHECK(CB_BEAT_F >= 1 && CB_LAST_BEAT_POS >= 13666 && CB_LAST_BAR >= 4,
                   "beats after marker bar=%d pos=%d count=%d", CB_LAST_BAR, CB_LAST_BEAT_POS, CB_BEAT_F);
+            API->Studio_EventInstance_Stop(li, 1); /* pass 30: don't leak the 457 s bed into later captures */
             API->Studio_EventInstance_Release(li);
         }
     }
@@ -1240,6 +1243,8 @@ int main(int argc, char **argv) {
             for (int iter = 0; iter < 12; iter++) {
                 FMOD_STUDIO_EVENTINSTANCE *oi = NULL;
                 API->Studio_EventDescription_CreateInstance(om, &oi);
+                cb_reset(oi);
+                API->Studio_EventInstance_SetCallback(oi, test_cb, 0xffffffffu);
                 API->Studio_EventInstance_Start(oi);
                 for (int w = 0; w < 3; w++) API->Studio_System_Update(SYS);
                 usleep(400000);
@@ -1253,9 +1258,9 @@ int main(int argc, char **argv) {
                     usleep(20000);
                 }
                 double best_corr = -2, best_rate = 0;
-                for (double cand = 0.74; cand <= 1.2601; cand += 0.01) {
+                for (double cand = 0.40; cand <= 1.3001; cand += 0.01) { /* pass 30: composed base x draw range */
                     double sxy = 0, sxx = 0, syy = 0;
-                    for (int i2 = 10000; i2 < 12000; i2++) {
+                    for (int i2 = 2000; i2 < 30000; i2++) {
                         long b0 = (long)(cand * i2);
                         if (b0 + 1 >= (long)aframes) continue;
                         double fr = cand * i2 - (double)b0;
@@ -1266,7 +1271,23 @@ int main(int argc, char **argv) {
                     double corr = (sxx > 0 && syy > 0) ? sxy / sqrt(sxx * syy) : 0;
                     if (corr > best_corr) best_corr = corr, best_rate = cand;
                 }
-                printf("modb1 draw iter=%d best_rate=%.2f corr=%g\n", iter, best_rate, best_corr);
+                /* pass 30: zoom refinement (measurement precision only;
+                 * the 0.85 bar and ranges are unchanged) */
+                for (double cand = best_rate - 0.01; cand <= best_rate + 0.0101; cand += 0.001) {
+                    if (cand < 0.40) continue;
+                    double sxy = 0, sxx = 0, syy = 0;
+                    for (int i2 = 2000; i2 < 30000; i2++) {
+                        long b0 = (long)(cand * i2);
+                        if (b0 + 1 >= (long)aframes) continue;
+                        double fr = cand * i2 - (double)b0;
+                        double rv = (cap[i2 * 2] + cap[i2 * 2 + 1]) * 0.5;
+                        double ev = apcm[b0] * (1.0 - fr) + apcm[b0 + 1] * fr;
+                        sxy += rv * ev, sxx += ev * ev, syy += rv * rv;
+                    }
+                    double corr = (sxx > 0 && syy > 0) ? sxy / sqrt(sxx * syy) : 0;
+                    if (corr > best_corr) best_corr = corr, best_rate = cand;
+                }
+                printf("modb1 draw iter=%d best_rate=%.3f corr=%g voices=%d played=%d started=%d failed=%d\n", iter, best_rate, best_corr, fmod_native_active_voices(), CB_PLAYED_F, CB_STARTED_F, CB_STARTFAILED_F); /* pass 30 diag */
                 rates[nrates++] = best_rate;
                 if (best_corr > 0.85) corr_ok++;
                 API->Studio_EventInstance_Stop(oi, 1);
@@ -1283,11 +1304,11 @@ int main(int argc, char **argv) {
             }
             mean /= nrates ? nrates : 1;
             int in_range = 1;
-            for (int i = 0; i < nrates; i++) if (rates[i] < 0.79 || rates[i] > 1.21) in_range = 0;
+            for (int i = 0; i < nrates; i++) if (rates[i] < 0.49 || rates[i] > 0.77) in_range = 0; /* pass 30: composed [0.504,0.756] */
             printf("modb1 draws: corr_ok=%d/%d distinct=%d mean=%g\n", corr_ok, nrates, distinct, mean);
             CHECK(corr_ok >= 10, "modb1 rate fits corr_ok=%d/%d", corr_ok, nrates);
-            CHECK(in_range && distinct >= 3 && mean > 0.88 && mean < 1.12,
-                  "modb1 rates in [0.8,1.2] varied mean=%g distinct=%d", mean, distinct);
+            CHECK(in_range && distinct >= 3 && mean > 0.56 && mean < 0.70,
+                  "modb1 composed rates in [0.504,0.756] varied mean=%g distinct=%d", mean, distinct);
             free(cap);
         }
         free(apcm);

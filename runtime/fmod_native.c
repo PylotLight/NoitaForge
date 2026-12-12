@@ -3496,10 +3496,11 @@ int fmod_native_render(float *out, int frames) {
             }
             float pitch_p = (inst->clip_pitch && v->clip_idx < inst->rec->nclips) ? inst->clip_pitch[v->clip_idx] : 1.0f;
             float rate_p = (inst->clip_rate && v->clip_idx < inst->rec->nclips) ? inst->clip_rate[v->clip_idx] : 1.0f;
-            /* Static MUIT group pitch is separate from the candidate
-             * channel. Randomized group and child draws are still flat. */
-            int static_group = !cl->layer && cl->group && !cl->nmdr1;
-            rate_f = (direct || static_group ? cl->base_rate : 1.0f) * pitch_p * pitch_tl * (rate_p + rate_add_tl);
+            /* Pass 30: WAIT/MUIT base pitch composes multiplicatively
+             * with modulator draws for timeline clips (stock envelope
+             * fits on open_mouth: base -8 st x draw[0.8,1.2] centered
+             * ~0.63, not draw alone). Sheet layers keep their own path. */
+            rate_f = (!cl->layer ? cl->base_rate : 1.0f) * pitch_p * pitch_tl * (rate_p + rate_add_tl);
             if (rate_f < 0.05f) rate_f = 0.05f;
             if (rate_f > 20.0f) rate_f = 20.0f;
         }
