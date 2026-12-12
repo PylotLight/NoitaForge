@@ -38,6 +38,9 @@
  *     silence). Stopping after Start is too late: PLAYED fires
  *     during Start/Update on both sides (checkpoint finding).
  *   NOITAFORGE_DUAL_STEPS=<n> override the poll-step count.
+ *   NOITAFORGE_DUAL_SNAP=<snapshot:/path> also create/start a
+ *     snapshot instance on both sides mid-trace (step 25..100),
+ *     stop it after (Tier C snapshot cells over a bed/source).
  *
  * Exit codes: 0 = MATCH (no sustained PLAYED divergence),
  * 10 = CLASS CALLBACK_COUNT_DIVERGENCE sustained >=10 polls,
@@ -133,6 +136,8 @@ int main(int argc, char **argv) {
     FMOD_SYSTEM *c[2];
     FMOD_STUDIO_EVENTDESCRIPTION *d[2];
     FMOD_STUDIO_EVENTINSTANCE *e[2];
+    FMOD_STUDIO_EVENTINSTANCE *snap_inst[2] = {NULL, NULL};
+    const char *snap_path = getenv("NOITAFORGE_DUAL_SNAP");
     FMOD_CHANNELGROUP *master = NULL;
 
     setenv("NOITAFORGE_NATIVE_BANKS", argv[2], 1);
@@ -199,6 +204,13 @@ int main(int argc, char **argv) {
                 }
             }
         }
+        if (snap_path && *snap_path) {
+            FMOD_STUDIO_EVENTDESCRIPTION *sd = NULL;
+            CHECK(a[i]->Studio_System_GetEvent(s[i], snap_path, &sd));
+            CHECK(a[i]->Studio_EventDescription_LoadSampleData(sd));
+            CHECK(a[i]->Studio_EventDescription_CreateInstance(sd, &snap_inst[i]));
+            CHECK(a[i]->Studio_EventInstance_SetCallback(snap_inst[i], i ? cb1 : cb0, 0x6000));
+        }
         puts("ready");
     }
     CHECK(xname_Studio_System_FlushCommands(s[0]));
@@ -245,6 +257,14 @@ int main(int argc, char **argv) {
             fmod_native_render(buf, 512);
             frames += 512;
             for (int j = 0; j < 1024; j++) power += (double)buf[j] * buf[j];
+        }
+        if (snap_path && *snap_path && step == 25) {
+            for (int i = 0; i < 2; i++) CHECK(a[i]->Studio_EventInstance_Start(snap_inst[i]));
+            printf("snapshot engaged %s\n", snap_path);
+        }
+        if (snap_path && *snap_path && step == 100) {
+            for (int i = 0; i < 2; i++) CHECK(a[i]->Studio_EventInstance_Stop(snap_inst[i], FMOD_STUDIO_STOP_ALLOWFADEOUT));
+            printf("snapshot released\n");
         }
         int pos[2];
         float val[2], fin[2];
@@ -337,6 +357,10 @@ int main(int argc, char **argv) {
                played[0], played[1], stopped[0], stopped[1], max_pos_delta);
     }
     for (int i = 0; i < 2; i++) {
+        if (snap_inst[i]) {
+            CHECK(a[i]->Studio_EventInstance_Stop(snap_inst[i], FMOD_STUDIO_STOP_IMMEDIATE));
+            CHECK(a[i]->Studio_EventInstance_Release(snap_inst[i]));
+        }
         for (int k = 0; k + 1 < burst_n; k++) {
             CHECK(a[i]->Studio_EventInstance_Stop(burst[i][k], FMOD_STUDIO_STOP_IMMEDIATE));
             CHECK(a[i]->Studio_EventInstance_Release(burst[i][k]));
