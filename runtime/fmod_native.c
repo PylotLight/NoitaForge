@@ -165,7 +165,7 @@ typedef struct EventRec {
     ScatterDef *scats; /* pass 11 */
     int nscats, capscats;
     int ntimeline;    /* pass 11: layer==0 clip count (post-parse) */
-    int single_playlist; /* standalone timeline MUIT, no loop or other layers */
+    int playlist_shot; /* coincident timeline MUITs, no loop or other layers */
     int nsheet_total; /* pass 11: layer clips + sheet_snaps */
     /* EVTB start gating (oracle-pinned, pass 10): max_instances (u50)
      * caps concurrent playing instances of this description;
@@ -1227,10 +1227,10 @@ static void mod_resolve(void) {
                 r->loop_len = r->markers[mi].aux;
                 break;
             }
-        r->single_playlist = tl && tl == r->nclips && !sh && !r->loop_len && r->clips[0].group > 0;
-        for (int ci = 0; ci < tl && r->single_playlist; ci++)
-            if (r->clips[ci].pos || r->clips[ci].group != r->clips[0].group)
-                r->single_playlist = 0;
+        r->playlist_shot = tl && tl == r->nclips && !sh && !r->loop_len;
+        for (int ci = 0; ci < tl && r->playlist_shot; ci++)
+            if (r->clips[ci].pos || !r->clips[ci].group)
+                r->playlist_shot = 0;
     }
     /* Pass 11: resolve each scatterer's key22 spawn-rate controller
      * (SPIB PROP key 22 -> CTRL -> CURV -> CTRO parameter). The
@@ -2446,10 +2446,10 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     v->clip_idx = i;
     v->start_pos = start_pos;
     v->len = c->len > 0 ? c->len : (long)info.frames;
-    /* A standalone playlist region triggers the selected sample. Its
-     * right edge is not a cut: vine/joint_break has a 77-frame region
-     * and a live stock channel at PCM position 15360. */
-    if (r->single_playlist && v->len < (long)info.frames) v->len = (long)info.frames;
+    /* A playlist region triggers the selected sample. Parallel MUITs
+     * have independent tails: stock spore_pod/create advances both
+     * channels beyond their 1632 and 1440 frame trigger regions. */
+    if (r->playlist_shot && v->len < (long)info.frames) v->len = (long)info.frames;
     v->mix0 = mix0;
     v->channels = info.channels;
     v->dec = dec;
@@ -2460,7 +2460,9 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     /* Pass 12: clips whose timeline window exceeds the sample loop
      * the sample to fill (991 timeline clips game-wide are loop beds
      * with len >> frames; stock loops them, native idled at EOF). */
-    v->loop_fill = c->len > (long)info.frames;
+    /* The first pass starts at the authored offset. For example,
+     * digger_loop plays the last 4800 frames, then wraps to PCM 0. */
+    v->loop_fill = c->len > (long)info.frames - c->source_frame;
     v->fsb = c->fsb;
     v->sample = c->sample;
     v->dllpath = dll ? xstrdup(dll) : NULL;
@@ -2501,7 +2503,7 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
         return 0;
     }
     v->started = 1;
-    if (r->single_playlist) inst->playlist_end = v->len;
+    if (r->playlist_shot && inst->playlist_end < v->len) inst->playlist_end = v->len;
     pthread_mutex_lock(&VOICE_LOCK);
     v->next = VOICES, VOICES = v;
     v->inext = (Voice *)inst->voices, inst->voices = v;
@@ -4421,6 +4423,7 @@ static FMOD_RESULT ei_settimelineposition(FMOD_STUDIO_EVENTINSTANCE *i, int p) {
             v->src_pos = (double)skip;
             v->src_init = 1;
             v->resync_skip = skip + o->rec->clips[v->clip_idx].source_frame;
+            if (v->loop_fill && v->src_frames > 0) v->resync_skip %= v->src_frames;
             v->resync_pending = 1;
             v->resync_gen++;
             v->ring_write = 0;
