@@ -4962,3 +4962,112 @@ cave/hills + demotion rotation semantics, (3) potion/
 crystal wet-dry staging isolation, (4) snow median
 recheck at 100 trials if pursued, (5) owner blind listen.
 
+## Pass 41 (2026-12-13, poc/integration): PAN laws, seek-smoothed automatics, scatterer staging, distributions
+
+Units 1-4 of the continuation sprint. Commits: ec4f704 is
+Pass 40; this sprint: 9ca347f (seek-smoothed automatic finals).
+Scratch (pass27 dir): pan33.py distance grids, drawprobe
+distributions, expgain walks, collrerun outputs.
+
+### Unit 1: PAN/extent measurement - no universal stage (eliminated)
+
+Stock distance curves per rolloff type (dualprobe identical-call
+grids, stock gain normalized at dist0 vs native law):
+type3 inverse-tapered (rock): resid 0.95-1.02 at all points;
+type0 linear-squared (shotgun_cock): resid 0.98-1.00;
+type2 inverse (throw): resid 0.993-0.999. Native Pass 28 laws
+are exact for three of four families. Type1 (explosion)
+resid 0.676 beyond mind is its Distance GBUS curve
+((0,-42)(120,-4) knots, already in native chain), not a master
+extent stage - the same master PAN DSP is present in the
+type0/2/3 walks with no shaping. Verdict: no PAN/extent stage
+to implement; explosion distance divergence is the GBUS
+Distance curve evaluation timing (Unit 1b below) plus the
+separate dist0 mono residual. No code change for PAN itself.
+
+### Unit 1b (landed inside 9ca347f): seek-smoothed automatic finals
+
+Explosion at dist375 was native-silent (-28.9 dB): layer4
+(Distance cond [0,340]) never spawned because native evaluated
+the automatic Distance param at its instant value (375) from
+Start, while stock seeks it from default 0 at seekup=110/s -
+layer4 spawns early in stock and sounds through. Automatic
+params (4 registered ids, all Distance-flavoured) now carry
+per-instance seek-smoothed finals (registry defaults + seek
+rates from PARAM records, stepped in inst_mod_update), used by
+cond evaluation and by -2 busctrl fallback (which previously
+used instant distance / global default). Dist375: -28.9 ->
++3.72 dB, dist512: -28.9 -> +3.73 (residual = GBUS Distance
+curve + PAN-free law difference, both small). Catalogue
+1918->1917 (variance), banks/gated green. A registry bug
+(seek rates read before parse) was caught by the witness
+itself and fixed in the same commit.
+
+### Unit 2: scatterer staging landed; demotion v2 measured and reverted
+
+Key22 parent-push landed in Pass 40 (ec4f704). This sprint:
+cave neutral (+7.36, unchanged), hills improved (+15.40).
+Demotion v2 (demote-oldest-bed with keep-state producer
+restart) implemented and replay-measured: ambience burst32
+level worsened -13.1 -> -15.5 dB (stock 0.19-0.26 run variance;
+native 0.0438 vs 0.0548 pre-demotion) - demoted beds go silent
+while stock's rotation keeps newest beds summing coherently
+(phase-aligned restarts). Reverted unlanded per the
+replay-first gate; live validation not attempted on a
+replay-worse candidate. Gold witness unaffected throughout.
+
+### Unit 3: potion/crystal loci isolated to emitter gain terms
+
+potion_drink (+13.6/+14.0 dB genuine): stock walk shows
+Group Bus vol 0.354813 = emitter CLIPPAIR exactly, channels
+vol=1 - the +10 dB timeline-clip instrument f80 that native
+applies (gainlin 3.162) is absent from stock's gain staging.
+Suspect term: clip_gain_db_of's ig-f80 component for direct
+timeline instruments (MUIT candidate wig f80 is separately
+measured applied, Pass 21). Needs stock-walk verification
+across MUIT vs direct-timeline cases before any emitter
+change (catalogue-wide blast radius); scoped next.
+crystal/damage/explosion: cg=1, gainlin=1, busgain=0.211
+(-13.5 dB CLIPPAIR) with no busctrls attached - native quiet
+-9.68 dB at lowpass=0 implies emitter pair sum overcounts
+attenuation vs stock (stock effective ~0.64); sign flip at
+lowpass=1 (+2.59) tracks the wet send taking over. Locus =
+chain pair_db automated-node handling for this event's GBUS
+chain; scoped with potion as one emitter-gain audit unit.
+
+### Unit 4: snow 100-trial distribution verdict
+
+100 sequential starts (drawprobe): stock median 0.02202
+(range 0.0163-0.0238, 4 distinct draws), native median
+0.03152 (range 0.0070-0.0316, 4 distinct). Median delta
++3.11 dB - unchanged from the 20-trial estimate (the draw
+sequences are periodic with period ~4-5 starts per engine,
+so 20 and 100 trials sample the same support). Stock-vs-stock
+split-half median delta 0.00 dB (null width zero on medians).
+Verdict: snow median exceeds the 3 dB random-cell bar
+marginally (+3.11) with full range overlap - named genuine
+borderline, locus = playlist candidate gain distribution
+(native draws skew to the loud candidate more often; weights
+w=20 uniform both sides, so the skew is in candidate gains,
+not pick probabilities). No tuning applied.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1918 -> 1917 (seek smoothing; >=1900 PASS).
+Banks 78/78 PASS held, gated 39/39, banktest err=0, parity
+30,246 (no emitter field changes this sprint beyond Pass 40).
+Replay genuine: collision subset distribution-expected
+(snow borderline named); remaining genuine classes are
+potion/crystal emitter-gain loci, ambience cave/hills
+scatterer residuals, mono -4.4 dB residual, explosion
+distance GBUS-curve residual +3.7 dB. Extremes: 41
+repeatable (40 hot + 1 quiet; 25 music bench-artifact
+evidenced, genuine subset named in Pass 40). Live: none
+(demotion reverted pre-live). Blind A/B: outstanding 0/4.
+Preview label stays. Remaining: (1) emitter clip-gain audit
+(ig-f80 vs wig-f80 + pair_db automated-node handling;
+potion/crystal witnesses), (2) demotion rotation semantics
+v3 (phase-coherent re-promotion) with live validation,
+(3) mono dist0 residual (PAN eliminated; decode/staging
+audit), (4) owner blind listen.
+
