@@ -1470,6 +1470,11 @@ static void mod_resolve(void) {
                 d->map = gp ? map_by_guid(gp->map) : NULL;
                 d->curv = cv;
                 d->param_idx = ctrl_param_index(r, cv);
+                /* A parameter belonging to a different event is not
+                 * a timeline. Its static fallback is in CLIPPAIR. */
+                if (d->param_idx < 0)
+                    for (int k = 0; k < NCTROS; k++)
+                        if (!memcmp(CTROS[k].guid, cv->guid, 16)) { d->param_idx = -2; break; }
             }
             free(seen2);
         }
@@ -3380,6 +3385,14 @@ int fmod_native_render(float *out, int frames) {
             int direct = !cl->layer && !cl->group && !cl->nmdr1;
             float pitch_tl = 1.0f, rate_add_tl = 0.0f;
             long tpos = v->start_pos + need_from;
+            BusCtrlDef *bus = cl->busctrls;
+            for (int k = 0; k < cl->nbusctrls; k++) {
+                if (bus[k].param_idx != -1) continue;
+                float level = ctrl_contrib_db(&bus[k], curv_eval_t(bus[k].curv, tpos), 0);
+                float factor = level <= -80 ? 0 : db2lin(level);
+                gain *= factor;
+                send *= factor;
+            }
             for (int ci2 = 0; ci2 < cl->nctrls; ci2++) {
                 if (cds[ci2].param_idx >= 0) continue;
                 float cvv = curv_eval_t(cds[ci2].curv, tpos);

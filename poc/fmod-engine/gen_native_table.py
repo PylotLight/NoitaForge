@@ -831,12 +831,15 @@ def main(argv):
         if line.startswith('CTRO\t'):
             _, sheet, _, ctrl = line.split('\t')
             by_sheet[bytes.fromhex(sheet)].add(bytes.fromhex(ctrl))
+    timeline_ctrls = {ctrl for controls in prop_key0.values() for ctrl in controls}
+    for controls in by_sheet.values():
+        timeline_ctrls.difference_update(controls)
     for guid, path in sorted(r.path_by_guid.items(), key=lambda kv: kv[1]):
         info = r.event_info(path)
         if info is None:
             continue
         bn = bank_of.get(guid, '?')
-        bound_ctrls = set().union(*(by_sheet[s] for s in info['evtb']['param_sheets']))
+        bound_ctrls = timeline_ctrls.union(*(by_sheet[s] for s in info['evtb']['param_sheets']))
         lines.append('EVENT\t%s\t%s\t%d\t%r\t%r\t%d\t%d\t%d\t%r\t%r' % (
             bn, path, info['length_ms'], info['min_dist'], info['max_dist'],
             1 if info['snapshot'] else 0, info['evtb']['u50'],

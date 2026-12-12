@@ -2064,10 +2064,18 @@ static int automated_volume(NfBankDb *db, const Guid owner, const Evtb *top) {
     for (int i = 0; i < db->nprop; i++) {
         PropRec *p = &db->prop[i];
         if (p->key || !p->nctrl || memcmp(p->owner, owner, 16)) continue;
-        /* MBUS also evaluates timeline curves. The flattened clip path
-         * only evaluates GBUS inputs on the top event's sheets. Keep
-         * the static fallback for unbound or timeline-only controls. */
+        /* A controller without any parameter-sheet input runs on the
+         * timeline. Only unbound parameter inputs need static fallback. */
         if (!top) return 1;
+        for (int ci = 0; ci < p->nctrl; ci++) {
+            int on_sheet = 0;
+            for (int j = 0; j < db->npmlb && !on_sheet; j++) {
+                Pmlb *pm = &db->pmlb[j];
+                for (int k = 0; k < pm->nctro; k++)
+                    if (!memcmp(pm->ctro[k], p->ctrl[ci], 16)) { on_sheet = 1; break; }
+            }
+            if (!on_sheet) return 1;
+        }
         for (int j = 0; j < top->nsheets; j++) {
             Pmlb *pm = find_pmlb(db, top->sheets[j]);
             if (!pm) continue;
