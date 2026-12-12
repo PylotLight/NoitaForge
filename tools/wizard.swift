@@ -305,6 +305,8 @@ func installFmod(_ dmg: String) -> Bool {
         return false
     }
     let DST = ROOT + "/build/fmod_api"
+    let STAGE = DST + ".tmp." + UUID().uuidString
+    defer { try? FileManager.default.removeItem(atPath: STAGE) }
     if DST.hasPrefix(ROOT + "/") {
         // The ignore check only means something in a dev checkout, where FMOD's proprietary
         // dylibs must stay uncommittable; an installed app has no repo to ignore them in.
@@ -331,10 +333,10 @@ func installFmod(_ dmg: String) -> Bool {
         say("\(dmg) has no 'FMOD Programmers API/api'")
         return false
     }
-    try? FileManager.default.createDirectory(atPath: DST + "/lib", withIntermediateDirectories: true)
-    try? FileManager.default.createDirectory(atPath: DST + "/inc", withIntermediateDirectories: true)
-    for (src, dst) in [(api + "/core/lib/libfmod.dylib", DST + "/lib/libfmod.dylib"),
-                       (api + "/studio/lib/libfmodstudio.dylib", DST + "/lib/libfmodstudio.dylib")] {
+    try? FileManager.default.createDirectory(atPath: STAGE + "/lib", withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(atPath: STAGE + "/inc", withIntermediateDirectories: true)
+    for (src, dst) in [(api + "/core/lib/libfmod.dylib", STAGE + "/lib/libfmod.dylib"),
+                       (api + "/studio/lib/libfmodstudio.dylib", STAGE + "/lib/libfmodstudio.dylib")] {
         try? FileManager.default.removeItem(atPath: dst)
         guard (try? FileManager.default.copyItem(atPath: src, toPath: dst)) != nil else {
             say("copy failed: \(src)")
@@ -344,11 +346,11 @@ func installFmod(_ dmg: String) -> Bool {
     for inc in [api + "/core/inc", api + "/studio/inc"] {
         guard let files = try? FileManager.default.contentsOfDirectory(atPath: inc) else { continue }
         for f in files where f.hasSuffix(".h") {
-            try? FileManager.default.removeItem(atPath: DST + "/inc/" + f)
-            try? FileManager.default.copyItem(atPath: inc + "/" + f, toPath: DST + "/inc/" + f)
+            try? FileManager.default.removeItem(atPath: STAGE + "/inc/" + f)
+            try? FileManager.default.copyItem(atPath: inc + "/" + f, toPath: STAGE + "/inc/" + f)
         }
     }
-    let hdr = (try? String(contentsOfFile: DST + "/inc/fmod_common.h", encoding: .utf8)) ?? ""
+    let hdr = (try? String(contentsOfFile: STAGE + "/inc/fmod_common.h", encoding: .utf8)) ?? ""
     var version = ""
     // the header pads the value with spaces and trails a comment; take the hex token, not a fixed prefix
     for line in hdr.split(separator: "\n") where line.hasPrefix("#define FMOD_VERSION") {
@@ -361,17 +363,31 @@ func installFmod(_ dmg: String) -> Bool {
         return false
     }
     for lib in ["libfmod.dylib", "libfmodstudio.dylib"] {
-        let arch = run(["/usr/bin/lipo", "-archs", DST + "/lib/" + lib]).out
+        let arch = run(["/usr/bin/lipo", "-archs", STAGE + "/lib/" + lib]).out
         guard arch.split(whereSeparator: { $0.isWhitespace }).contains("arm64") else { say("\(lib) has no arm64 slice"); return false }
     }
-    say("FMOD 0x\(version): \(dmg) -> \(DST)")
+    // pass 32: validate the staged pair (dlopen smoke) before replacing a working pair
+    let pv = FMODProbe.validate(dir: STAGE + "/lib", helperPath: exeDir + "/fmodprobe")
+    guard pv.ok else { say("FMOD validation failed: \(pv.reason)"); return false }
+    try? FileManager.default.createDirectory(atPath: DST, withIntermediateDirectories: true)
+    for sub in ["lib", "inc"] {
+        try? FileManager.default.removeItem(atPath: DST + "/" + sub)
+        do { try FileManager.default.moveItem(atPath: STAGE + "/" + sub, toPath: DST + "/" + sub) }
+        catch { say("install swap failed for \(sub): \(error.localizedDescription)"); return false }
+    }
+    say("FMOD 0x\(version): \(dmg) -> \(DST) (validated)")
     return true
 }
 
 func stepSound() {
-    if fileExists(ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
-        say("sound: FMOD dylibs present; native backend is the default, FMOD the fallback")
+    // pass 32: presence is not validity - probe the pair (files, arch, dlopen smoke)
+    let probe = FMODProbe.validate(dir: ROOT + "/build/fmod_api/lib", helperPath: exeDir + "/fmodprobe")
+    if probe.ok {
+        say("sound: FMOD \(probe.reason); native backend is the default, FMOD the fallback")
         progress("sound", "done"); return
+    }
+    if fileExists(ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
+        say("sound: existing FMOD pair invalid (\(probe.reason)); reinstalling if you provide the dmg")
     }
     if !FMOD_ARG.isEmpty {
         guard fileExists(FMOD_ARG) else { die("no file at \(FMOD_ARG)") }
