@@ -5472,3 +5472,146 @@ states; channel-level DSP dumps at matched gain states),
 (2) demotion v3 only against the measured fair-share
 rotation rule + live validation, (3) owner blind listen.
 
+## Pass 46 (2026-12-13, poc/integration): demotion v3 landed, f80 matrix closed negative
+
+Two units. Unit A (demotion v3) landed as `6e959c4`.
+Unit B (multi-param comp-bypassed f80 matrix) executed in
+full; no emitter change landed (gate test failed, see
+below). Scratch: `mixprobe.c` + `mix_native.c` +
+`mix_fmodbank.c` (probe-only env hooks, tree sources
+untouched), `matrix46.tsv` + `mx_*.log`, `matrix46.py`
+runner, in the pass27 dir.
+
+### Unit A: demotion v3 - replay gate pass, live within drift, LANDED
+
+Mechanism (`6e959c4`, runtime/fmod_native.c only): at bed
+admission over the real cap (64), demote the quietest real
+bed voice by gain product (clip_gain x busgain x
+clip_gains): stop+join its producer, keep position.
+Demoted voices advance silently in the mixer
+(`src_pos += out_n x rate`, group gain 0). A reap-time
+promotion pass reopens the decoder and resync-seeks to
+the advanced position (loop wrap) when a real slot frees;
+promote failure retries next reap. Producer EOF reads
+`MIX_FRAMES` lock-free. Two bring-up bugs found and fixed
+before the gate: (1) the mixer virtual-advance `continue`
+sat inside the per-voice lock, permanently locking
+demoted voices (reap hang, diagnosed via trylock probe);
+(2) first victim rule (fair-share by per-instance count)
+demoted the newest beds, which are the loud coherent
+temple set: ambience burst32 -52 dB. Quietest-gain victim
+(demote off-biome gain~0 beds first) converged.
+
+Replay gate (must beat -13.1 dB baseline): ambience
+burst32 +1.57 dB, repeat +0.33 dB (stock 0.19-0.26 strata;
+played counts 463/420 held). Gold burst32 witness
+-0.53 dB (bar was -0.52 dB class). Gates: engine build
+clean, nativetest gated 39/39, banks 78/78, banktest
+err=0, catalogue render (pass45 tag, identical patch
+verified byte-for-byte after bisect excursions) 1917
+pass. No emitter change (parity baseline untouched).
+
+Live validation vs Pass 36 floor (`scenediff.py`,
+reproduces the floor diffs exactly from the Pass 36
+pairs): hall 127 rows vs floor 99; stock-vs-stock drift
+94 rows, native-vs-native 91. Busy 3100 rows vs floor
+2628; stock-vs-stock drift 1949 rows. Bed paths (the
+demotion targets) are stable: ambience 1->1 row,
+materials loops 1->1, liquid_droplet 37->34 (drift 39);
+all increases sit inside stock-vs-stock drift magnitudes
+(collision/gold +118 with drift 131; jetpack +199 with
+drift 185). Verdict: no beyond-drift regression; LANDED
+`6e959c4`, pushed.
+
+Operational notes (scratch environment only): (a) live
+runs block at frame 2 when the display sleeps (GL swap
+waits on vsync; 0% CPU): wrap live runs in `caffeinate`
+- this cost several bogus bisect cycles against Pass
+36/37/38 code before isolation (stub backend hangs
+identically, which is how audio was exonerated).
+(b) At 08:34 a banktest re-verification passed the clone
+game's `fmod.dll` path as its output-table argument,
+overwriting it with table text; this postdated the
+completed hall/busy captures (no live impact, NO_REQUEST
+counts did not spike) and the clone dll was restored
+from the owner copy (md5-verified). Clone banks were
+md5-identical throughout.
+
+### Unit B: f80 matrix at bench-max - ig hypothesis falsified, no landing
+
+Harness: `mixprobe` (dualprobe copy, scratch) enumerates
+event params (type-0 only, bench parity) and sets all to
+max (bench var1), whole-render LEVEL both engines.
+Cells: A stock/native comps live, ig applied; B stock
+comp bypassed (post-routing master-tree walk, 3 DSPs)
++ native comp off (scratch hook), ig applied; C = B +
+ig excluded full; Cs = B + ig excluded sign-scoped
+(positive terms dropped); D/Ds = comps live + mutants.
+Native mutants are scratch-copy hooks in
+`clip_gain_db_of` only (sheet-master f80 path untouched).
+Results (delta_db native vs stock, 60 steps):
+
+| Event | ig dB | A live | B comp-off | C full-excl | Cs sign-excl |
+|---|---:|---:|---:|---:|---:|
+| potion_drink | +10 | +16.26 | +16.26 | +24.82 | +12.87 |
+| jump_gravel | -8.5 | +6.52 | +6.59 | +15.02 | +6.59 |
+| land_gravel | -16.5 | -0.87 | -0.87 | +15.63 | -0.87 |
+| step_gravel | -28.5 | +3.46 | +3.46 | +30.97 | +3.46 |
+| mimic_limb_attach | +4.5 | +0.88 | +0.88 | -0.40 | -0.40 |
+| gazer/death | -13.5 | -2.54 | +4.74 | +6.30 | +4.74 |
+| crystal lp0/0.5/1 (A) | 0 | -7.40/-6.44/+4.88 | -3.65/-3.53/+4.88 | n/a (ig 0) | n/a |
+
+Findings: (1) Stock comp bypass changed stock levels by
+<0.05 dB on every witness at bench-max (comp transparent
+on these contents; bypass efficacy itself is proven by
+the Pass 39 explosion control, -9.4 dB). The comp
+confound is eliminated at the bench state. (2) Negative
+gravel stays closed with ig applied (land -0.87) and
+explodes without it (+15.6/+31.0): at bench-max, stock
+renders negative ig as applied, whatever the default-
+state walks' group staging suggested. (3) Potion: no ig
+variant closes (best sign-excl +12.87, still hot).
+Emitted clip sums for potion groups are +10/-13/-9.5/
+-28 dB (bank table), which explains the mutant deltas
+exactly (full-excl +8.9 dB aggregate, sign-excl -3.0 dB
+aggregate via the gid548 group only). Held-outs:
+mimic (+4.5) passes applied (+0.88) and sign-excluded
+(-0.40); gazer (-13.5) is closest applied under live
+comps (-2.54) and its native-comp engagement matches
+stock's (B removes ~7.3 dB of native GR+makeup, landing
++4.74 comp-free). (4) Crystal comp-free residuals
+persist (lp0 -3.65 dB with both comps off): not comp;
+wet takeover above lp~0.7 stands.
+
+Per the gate (witnesses close + held-outs pass +
+gravel survives), the ig-term exclusion is NOT landed
+in any variant, and the sign-discriminator hypothesis
+is falsified at bench-max: mimic shows positive ig
+applied-and-passing, gravel shows negative ig
+applied-and-passing, potion is hot under every ig
+treatment. Potion's locus is therefore re-scoped away
+from ig f80 to the sheet/event staging named since
+Pass 41 (dry-path sheet staging; no local params);
+crystal's wet/dry staging locus stands with comp now
+quantitatively excluded. The Pass 42/44/45 walk tables
+remain valid as default-state staging records; their
+bench-state interpretation is superseded by this
+matrix (`matrix46.tsv` is the evidence base).
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1917 (>=1900 PASS). Banks 78/78, gated
+39/39, banktest err=0, emitter parity 30,246 unchanged
+(no emitter change this pass). Extremes: 41 repeatable
+(unchanged; demotion does not move bench lane). Live:
+hall/busy validated within drift (Unit A). Replay
+genuine current list: potion_drink (sheet/event
+staging locus, ig falsified), crystal (wet staging,
+comp excluded), ambience cave/hills scatterer
+residuals, explosion distance +3.7 dB, snow borderline
+median (+3.11 dB @100 trials). Blind A/B: outstanding
+0/4. Preview label stays. Remaining: (1) potion/crystal
+sheet-staging solo isolation (sheet-window/event-gain
+mutant measurement in the mixprobe lane), (2) owner
+blind listen.
+
