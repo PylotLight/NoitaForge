@@ -5766,3 +5766,115 @@ per-scatterer subgroup set in burst context,
 (3) explosion Distance seek-window curve interaction,
 (4) owner blind listen.
 
+## Pass 48 (2026-12-13, poc/integration): potion curve table, ambience burst subgroups, explosion held-out falsification
+
+Three ordered units. No code landed (all candidates
+held at their gates; scratch probes in pass27 dir:
+sendwalk.c fine timeline reads, burstwalk.c burst
+subgroup walks, mixprobe tracer/mutant hooks,
+sampsolo2 decode levels). Catalogue/banks unchanged
+(1917 / 78-78).
+
+### Unit 1: potion per-group timeline curves - curve table, no landing
+
+Stock send gain over timeline (sendwalk, lowpass=1,
+40 single-update steps): SEND level constant
+0.0891251 at every read; all channel volumes read 1.0
+(fades are not reflected in GetVolume/DSP-param reads);
+channel position rates match native base rates exactly
+(0.87 gid548, 0.648 gid550). Bank key4 fade curves per
+group (knots w0=frames, y, tan, w3=0 exponential):
+gid548: (960,0,-0.2547)->(13632,1) and
+(1440,1,+0.2547)->(24960,0); gid549:
+(14160,0,-0.2547)->(37200,1); gid550:
+(1440,0,-0.2547)->(24960,1); gid0:
+(960,1,+0.2547)->(13632,0). Native applies these as
+amplitude fades over event timeline position (traced
+constant send gain; NOFADE mutant +20.56 dB vs +16.26
+applied proves they engage). Mutants measured
+(whole-render bench-max delta; land_gravel witness
+-0.87 dB in all): clip-local fade timebase +15.74,
+no-pitch-for-playlist-groups +15.52, linear fade shape
++13.78 (shape contributes -2.5 dB; rejected as a
+global law change on catalogue-validated evidence
+elsewhere). None closes potion (distribution median
+would move +12.8 -> ~+10.3 at best, ranges remain
+disjoint); per the gate, NO landing. Definitive
+blocker: stock's effective per-group fade values are
+not observable through FMOD volume/DSP-param APIs
+(all reads static/unity), so the exact evaluation
+(timebase/shape/tap-point) cannot be isolated without
+group-solo stock renders (timeline-seek + subgroup
+DSP isolation in the stock tree), which remain the
+scoped next measurement. Potion stays genuine with
+the curve table above as the evidence base.
+
+### Unit 2: ambience burst-context subgroup set - table + blocker
+
+Burst32 stock subgroup volumes (burstwalk, 32
+instances, per biome param=1): temple dominant
+subgroup 0.141254 (-17.0 dB, 87 channels) + direct
+1.0 channels; cave 0.141254 (82); hills 0.223872
+(-13.0 dB, 79); rain 0.186579 (-14.6 dB, 81; no 1.0
+channels). Real-channel counts pin at 61-64 per stage
+all biomes. Post-v3 burst32 deltas stand (temple
++1.64, cave +4.17, hills +4.46, rain -0.26, gold
+-0.52). Native parent-rec scatter-layer products
+(clin x buslin from bank table) span the same ranges
+(layers -12..-1), but the layer-to-biome mapping and
+native scatter-child (nested rec) subgroup products
+per biome were not measurable this sprint (child
+recs traced only as layer-0 parent voices in the
+dualprobe lane; child events are nested targets by
+guid, not name-addressable in the table without
+SEG-target resolution). No contained rule across
+>=3 biomes with held-out validation is derivable;
+per-biome table stands as measured above + blocker
+naming the missing measurement (burst-context
+native child-rec subgroup products per biome via
+SEG-target resolution). Guards hold: temple +1.64,
+rain -0.26, gold -0.52 exact.
+
+### Unit 3: explosion seek-window model - held-out falsification, documented table
+
+Extra stock attenuation beyond native (stock_att -
+native_att, dB, size-param state) from the Pass 47
+grid: sizes 5/8 saturate at -23.6 dB by dist 300
+(-13.9/-14.1 at 100); size20 reaches -8.69 by 375
+(held-out vs 5/8 fit: miss by 14.9 dB); size45
+measured this unit (dist0 delta -0.37 matches
+history; dist375 extra -4.10 dB; miss by 19.5 dB vs
+the 5/8 saturation fit). The size-independent
+saturation model is falsified on both held-outs.
+Extra attenuation is strongly size-monotonic
+(-23.6 @5/8, -8.7 @20, -4.1 @45 at 375), consistent
+with sheet-window weight dilution of a
+Distance-gated layer set, but parameterizing it
+requires identifying that layer set's windows,
+which was not isolated. Per the brief: documented
+curve table (Pass 47 grid + size45 cells above),
+no-generalized-fit verdict. No code change; native
+linear rolloff remains exact per Pass 28 law.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1917 unchanged (>=1900 PASS; no audio
+code landed this sprint). Banks 78/78, gated 39/39,
+banktest err=0, emitter parity 30,246 unchanged.
+Extremes: 41 repeatable (unchanged). Live: none this
+sprint (no live-affecting change; clone verified
+untouched). Replay genuine current list:
+potion_drink (fade evaluation form unobservable via
+stock APIs; curve table in Unit 1), ambience cave
++4.17 / hills +4.46 (burst subgroup vols measured;
+child-rec mapping blocker), explosion distance
+(curve table complete incl. held-out 45; no
+generalized fit), snow borderline median (+3.11 dB
+@100 trials, unchanged). Crystal closed Pass 47;
+demotion v3 (Pass 46) stands. Blind A/B: outstanding
+0/4. Preview label stays. Remaining: (1) potion
+group-solo stock renders (seek + subgroup isolation),
+(2) ambience child-rec subgroup products per biome,
+(3) explosion gated-layer identification, (4) owner
+blind listen.
+
