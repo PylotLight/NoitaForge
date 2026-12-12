@@ -3585,28 +3585,16 @@ static void out_ensure(void) {
     if (comp_new(comp, &au) || !au) { fprintf(stderr, "[noitaforge-native] AUHAL create failed\n"); return; }
     UInt32 enable = 1;
     set_prop(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enable, sizeof enable);
-    /* Integration crisis: optional explicit output device
-     * (NOITAFORGE_NATIVE_AUDIO_DEVICE=<AudioDeviceID>) for routing
-     * diagnostics (e.g. pin to BlackHole for loopback capture). */
-    const char *dev_env = getenv("NOITAFORGE_NATIVE_AUDIO_DEVICE");
-    int pinned = 0;
-    if (dev_env && *dev_env) {
-        AudioDeviceID did = (AudioDeviceID)strtoul(dev_env, NULL, 10);
+    /* Always the system default output device, never a pinned one: bind
+     * explicitly at creation (HALOutput's implicit bind happens there, but
+     * the explicit set makes the captured default authoritative and immune
+     * to stale unit state). The property listener below keeps following the
+     * default for the session's lifetime. */
+    AudioDeviceID def = auhal_default_output_id();
+    if (def) {
         OSStatus dr = set_prop(au, kAudioOutputUnitProperty_CurrentDevice,
-                               kAudioUnitScope_Global, 0, &did, sizeof did);
-        fprintf(stderr, "[noitaforge-native] AUHAL CurrentDevice=%u rc=%d\n", did, (int)dr);
-        pinned = 1;
-    } else {
-        /* Bind explicitly to the current default output device.
-         * HALOutput's implicit bind happens at creation, but an
-         * explicit set makes the captured default authoritative
-         * and immune to stale unit state. */
-        AudioDeviceID def = auhal_default_output_id();
-        if (def) {
-            OSStatus dr = set_prop(au, kAudioOutputUnitProperty_CurrentDevice,
-                                   kAudioUnitScope_Global, 0, &def, sizeof def);
-            fprintf(stderr, "[noitaforge-native] AUHAL bind default id=%u rc=%d\n", def, (int)dr);
-        }
+                               kAudioUnitScope_Global, 0, &def, sizeof def);
+        fprintf(stderr, "[noitaforge-native] AUHAL bind default id=%u rc=%d\n", def, (int)dr);
     }
     AudioStreamBasicDescription fmt;
     memset(&fmt, 0, sizeof fmt);
@@ -3635,7 +3623,7 @@ static void out_ensure(void) {
     OUT_STATE = 1;
     AUH_UNIT = au;
     AUH_SETPROP = set_prop;
-    if (!pinned && auhal_core()) {
+    if (auhal_core()) {
         AOAddListenerFn add_listener = (AOAddListenerFn)dlsym(AUH_CORE, "AudioObjectAddPropertyListener");
         if (add_listener) {
             AudioObjectPropertyAddress da = {kAudioHardwarePropertyDefaultOutputDevice,
