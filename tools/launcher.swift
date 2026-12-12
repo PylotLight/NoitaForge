@@ -64,12 +64,9 @@ if !fm.isExecutableFile(atPath: BIN) || !fm.fileExists(atPath: D + "/noita.exe")
     exit(1)
 }
 
-if fm.fileExists(atPath: C + "/Frameworks/libfmodstudio.dylib"), env["NOITAFORGE_FMOD"] == nil {
-    setenv("NOITAFORGE_FMOD", C + "/Frameworks", 1)
-} else if fm.fileExists(atPath: C + "/Resources/pipeline/build/fmod_api/libfmodstudio.dylib"),
-          env["NOITAFORGE_FMOD"] == nil {
-    setenv("NOITAFORGE_FMOD", C + "/Resources/pipeline/build/fmod_api", 1)
-}
+// Bundles are native-only: the launcher never selects a bundled FMOD
+// runtime. The stock-FMOD A/B comparison runs via the raw dev binary
+// with NOITAFORGE_FMOD set explicitly by the user (runtime/fmod.c).
 // the native backend mixes by default but only opens the audio device when asked; the
 // packaged game asks for it whenever the native backend is the effective choice
 if env["NOITAFORGE_NATIVE_AUDIO_OUT"] == nil {

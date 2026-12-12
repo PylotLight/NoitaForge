@@ -522,10 +522,19 @@ func stepBuild() {
         }
         for l in sdlLines {
             let b = (l as NSString).lastPathComponent
-            _ = run(["/usr/bin/install_name_tool", "-change", l, "@loader_path/" + b, bin])
+            let ch = run(["/usr/bin/install_name_tool", "-change", l, "@loader_path/" + b, bin])
+            if ch.code != 0 { die("install_name_tool -change \(l) failed") }
             if fileExists(C + "/Frameworks/" + b) {
                 try? FileManager.default.removeItem(atPath: ROOT + "/build/" + b)
                 try? FileManager.default.copyItem(atPath: C + "/Frameworks/" + b, toPath: ROOT + "/build/" + b)
+            }
+        }
+        // verify the rewrite took: no absolute-path libSDL may remain (a
+        // Homebrew reference would break the app on machines without it)
+        for raw in run(["/usr/bin/otool", "-L", bin]).out.split(separator: "\n") {
+            let first = raw.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? ""
+            if first.hasPrefix("/") && first.contains("libSDL") {
+                die("SDL rewrite unverified: \(first) still in \(bin)")
             }
         }
         if fileExists(C + "/Frameworks/libSDL3.dylib") {
