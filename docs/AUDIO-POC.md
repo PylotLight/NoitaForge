@@ -4077,3 +4077,75 @@ to native, bundles stay native-only) is queued behind Astra's Q4
 runtime/settings consultation verdict, to be delivered explicitly
 by the coordinator after this sprint. Not started here.
 
+## Pass 32 (2026-12-13, poc/integration): persistent launch choices
+
+Astra Pass 31 s4 implemented (commits 9d7c0db, 74552ea, 165d1a5,
+f6af500, 653c64a). Shared literal settings resolver
+(`tools/settings_resolver.swift`, compiled into Setup/wizard/launcher):
+`~/Library/Application Support/noitaforge/settings`, allowlisted
+`NOITAFORGE_AUDIO=native|fmod` and `NOITAFORGE_GL=gl|metal` only, last
+valid duplicate wins, invalid lines ignored+logged, atomic replace,
+unrelated lines preserved, Reset removes both keys, write failure
+returns false and the Setup UI reverts. Resolver precedence per key:
+original process env > saved > native/gl defaults; stub stays env-only.
+Backend keys are excluded from the launcher generic settings/baked-env
+loops (the baked-overwrite bug), and resolution re-runs immediately
+before game launch with effective/source/path logged to the game log
+(launcher) or stderr (raw runner).
+
+FMOD probe (`tools/fmodprobe.c` + shared `FMODProbe`): both dylibs
+readable, arm64 in both, disposable helper loads Core-then-Studio
+RTLD_NOW|RTLD_GLOBAL, resolves the runtime API, queries
+FMOD_System_GetVersion on a smoke-created Studio system and requires
+the 2.01xx line, then create/release. Exit codes distinguish dlopen /
+missing-symbol / version / create failures; timeout/crash rejected.
+Wizard `installFmod` was factored onto it: staged copy validated
+before swap replaces a working pair, and `stepSound`'s file-presence
+shortcut is replaced by the probe. Candidate order per s4.2 with
+NOITAFORGE_FMOD pinning exactly one dir; the exact validated dir is
+passed to the child, dirs are never combined. The probe helper ships
+in the packaged pipeline (`build/native/fmodprobe` via
+`tools/build_setup_gui.sh` and `tools/package_app.sh`); distributed
+bundles still contain zero FMOD dylibs (package_app fmod=no; the
+wizard's local-install copy of the owner's own libs is separate).
+
+Runtime race closed in `runtime/fmod.c`: saved FMOD arrives as
+`NOITAFORGE_AUDIO_SOFT=fmod` with NOITAFORGE_AUDIO unset (explicit
+env overrides clear it). The soft path populates a temporary API
+table and publishes only on complete success; failure logs and
+selects FMOD_NATIVE_SKELETON before any exit(2)/stub path, with
+NOITAFORGE_NATIVE_AUDIO_OUT=1 set by launcher/raw for soft requests
+unless overridden. The misleading native "(silent...)" log wording
+is fixed. Tables are never switched after handles escape (dual_init
+uses the same temp-publish helper).
+
+Child env: Setup Play forwards only original override keys via
+NSWorkspace.OpenConfiguration when present (plain open otherwise);
+`tools/noitaforge.sh run` installed path forwards overrides via
+`open --env` and lets the installed launcher read settings fresh;
+the raw path runs the same resolver (shell mirror of the Swift
+logic) with probe, soft-request export and AUHAL-out for native and
+soft requests. Bench binaries stay env-only.
+
+Acceptance (scratch bundle + temp HOME, cloned game, pgrep-gated,
+serialized): absent settings -> native/default + AUHAL (launcher);
+saved fmod+metal with valid libs -> soft FMOD active, metal frame
+(launcher); saved fmod with libs removed -> "FMOD unavailable:
+missing libfmod.dylib. Using Native", audible native, no exit(2),
+rc=0 (launcher); env NOITAFORGE_AUDIO=native over saved fmod ->
+effective=native source=environment (launcher); raw saved fmod via
+pipeline probe -> FMOD active; raw saved fmod without libs -> native
+fallback + AUHAL; raw env override -> native; malformed lines
+(bogus duplicates) ignored+logged with last-valid-wins in raw and in
+the Swift parser; write path preserves unrelated lines, Reset strips
+both keys, read-only settings file -> write returns false (UI revert
+path). Probe negatives: missing half, truncated dylib (dlopen fail),
+wrong-arch pair (rejected), explicit bad dir (exit 2, no
+substitution). Removal-between-probe-and-load is covered by the
+runtime soft-fallback test (bad NOITAFORGE_FMOD dir with SOFT=fmod:
+warns, boots native, rc=0). Gates: engine build 100,214/0 stubs,
+nativetest gated 39/39, banks 76/78 (modb1 block only, unchanged),
+banktest err=0. One unrelated quit-path `_purecall` appeared in the
+launcher FMOD+Metal run output; quit action fired and the run is
+otherwise unaffected - noted, not settings-related.
+
