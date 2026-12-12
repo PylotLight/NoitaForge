@@ -62,6 +62,7 @@
 #include <dlfcn.h>
 #include <math.h>
 #include <os/lock.h>
+#include <stdarg.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1786,6 +1787,26 @@ static FMOD_RESULT studio_release(FMOD_STUDIO_SYSTEM *s) {
  * {bar, beat, position(ms), tempo, signature upper, signature lower}. */
 typedef struct { int bar, beat, position; float tempo; int upper, lower; } BeatProps;
 
+/* Pass 28 paired-capture admission log (env NOITAFORGE_AUDIO_PAIR,
+ * stderr lines prefixed [pair-native]; off = one getenv check, no
+ * output). The bridge JSONL in runtime/fmod.c proves liveness at the
+ * API boundary; these lines explain native-only admission decisions
+ * (gate block, no-child start, voice spawn failure, 3D attenuation). */
+static int pair_native_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("NOITAFORGE_AUDIO_PAIR") != NULL;
+    return on;
+}
+static void pair_nativef(const char *fmt, ...) {
+    if (!pair_native_on()) return;
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("[pair-native] ", stderr);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+static int GATE_REASON; /* 1 cooldown, 2 cap mode 0: last start_gate block */
 static void fire(Obj *inst, unsigned int type, void *params) {
     if (inst->cb && (inst->mask & type)) inst->cb(type, (FMOD_STUDIO_EVENTINSTANCE *)inst, params);
 }
@@ -2434,14 +2455,14 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     Clip *c = &r->clips[i];
     const char *dll = fm_dll_resolved();
     Fsb5Bank *bank = bank_lookup(c->bank);
-    if (!bank) return 0;
+    if (!bank) { pair_nativef("op=voice_fail reason=bank path=%s clip=%d sample=%d bank=%s", r->path ? r->path : "?", i, c->sample, c->bank); return 0; }
     Fsb5SampleInfo info;
-    if (fsb5_sample_info(bank, c->fsb, c->sample, &info)) return 0;
-    if (!info.frames || info.channels < 1 || info.channels > 2) return 0;
-    if (c->source_frame < 0 || c->source_frame >= (long)info.frames) return 0;
+    if (fsb5_sample_info(bank, c->fsb, c->sample, &info)) { pair_nativef("op=voice_fail reason=sample_info path=%s clip=%d sample=%d", r->path ? r->path : "?", i, c->sample); return 0; }
+    if (!info.frames || info.channels < 1 || info.channels > 2) { pair_nativef("op=voice_fail reason=empty_sample path=%s clip=%d sample=%d frames=%u ch=%d", r->path ? r->path : "?", i, c->sample, info.frames, info.channels); return 0; }
+    if (c->source_frame < 0 || c->source_frame >= (long)info.frames) { pair_nativef("op=voice_fail reason=source_range path=%s clip=%d sample=%d src=%ld frames=%u", r->path ? r->path : "?", i, c->sample, c->source_frame, info.frames); return 0; }
     char err[128] = {0};
     Fsb5Decoder *dec = fsb5_decoder_open(bank, c->fsb, c->sample, dll, err, sizeof err);
-    if (!dec) return 0;
+    if (!dec) { pair_nativef("op=voice_fail reason=decode path=%s clip=%d sample=%d err=%s", r->path ? r->path : "?", i, c->sample, err); return 0; }
     /* Cap stealing (pass 9a): only once the new voice is known to be
      * creatable, so a clip whose sample fails to load never steals. */
     {
@@ -2450,6 +2471,7 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
             Voice *victim = voice_oldest_finite_locked();
             if (!victim) {
                 pthread_mutex_unlock(&VOICE_LOCK);
+                pair_nativef("op=voice_fail reason=cap_all_beds path=%s clip=%d sample=%d", r->path ? r->path : "?", i, c->sample);
                 fsb5_decoder_close(dec);
                 return 0; /* every live voice loops: skip, as before */
             }
@@ -4619,8 +4641,10 @@ static int start_gate(Obj *o, int was_playing) {
     EventRec *r = o->rec;
     if (!r || was_playing) return 0;
     if (r->cooldown > 0.0f && r->has_last_start &&
-        DSP_SEC - r->last_start_dsp < (double)r->cooldown)
+        DSP_SEC - r->last_start_dsp < (double)r->cooldown) {
+        GATE_REASON = 1;
         return 1;
+    }
     if (r->max_instances < 2147483647 && r->steal_mode != 1) {
         for (;;) {
             int count = 0;
@@ -4639,7 +4663,7 @@ static int start_gate(Obj *o, int was_playing) {
                 }
             }
             if (count < r->max_instances || !victim) break;
-            if (r->steal_mode == 0) return 1;
+            if (r->steal_mode == 0) { GATE_REASON = 2; return 1; }
             stop_instance_immediate(victim);
             if (r->steal_mode != 2 && r->steal_mode != 3) break;
         }
@@ -4687,7 +4711,9 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
      * exclusive (no STARTING/STARTED, no voices, no snapshot). */
     {
         int was_playing = o->playing;
+        GATE_REASON = 0;
         if (start_gate(o, was_playing)) {
+            pair_nativef("op=start_blocked reason=%s path=%s max_inst=%d steal=%d cooldown=%g", GATE_REASON == 1 ? "cooldown" : GATE_REASON == 2 ? "cap" : "gate", o->rec && o->rec->path ? o->rec->path : "?", o->rec ? o->rec->max_instances : -1, o->rec ? o->rec->steal_mode : -1, o->rec ? (double)o->rec->cooldown : 0.0);
             o->playing = 0;
             o->sf_fired = 1;
             fire(o, FM_EVENT_CALLBACK_START_FAILED, NULL);
@@ -4817,7 +4843,16 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
      * "(or no clips)" half and "after the create/started checks"
      * ordering are contradicted by the probes above; the stock-verified
      * exclusive semantics are implemented instead. */
+    if (pair_native_on() && r && r->max_dist > 0.0f) {
+        double dx = o->pos3d[0] - LISTENER_POS[0], dy = o->pos3d[1] - LISTENER_POS[1], dz = o->pos3d[2] - LISTENER_POS[2];
+        double d = sqrt(dx * dx + dy * dy + dz * dz);
+        float att = d >= r->max_dist ? 0.0f : d <= r->min_dist ? 1.0f : (float)(1.0 - (d - r->min_dist) / (r->max_dist - r->min_dist));
+        pair_nativef("op=start_3d path=%s dist=%g att=%g min=%g max=%g pos=%g,%g,%g listener=%g,%g,%g voiced=%d", r->path ? r->path : "?", d, (double)att, (double)r->min_dist, (double)r->max_dist, (double)o->pos3d[0], (double)o->pos3d[1], (double)o->pos3d[2], (double)LISTENER_POS[0], (double)LISTENER_POS[1], (double)LISTENER_POS[2], voiced);
+    }
     if (nclips > 0 && voiced == 0) {
+        int sheet_pass = 0;
+        if (r) for (int k = 0; k < r->nclips; k++) if (conds_pass_finals(o, r->clips[k].cond)) sheet_pass++;
+        pair_nativef("op=start_no_child path=%s nclips=%d ntimeline=%d sheet_pass=%d", r ? (r->path ? r->path : "?") : "?", r ? r->nclips : 0, nclips, sheet_pass);
         o->playing = 0;
         o->sf_fired = 1;
         fire(o, FM_EVENT_CALLBACK_START_FAILED, NULL);

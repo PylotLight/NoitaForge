@@ -1,5 +1,7 @@
 #include <dlfcn.h>
 #include <limits.h>
+#include <math.h>
+#include <unistd.h>
 #include <stdarg.h>
 #include <time.h>
 #include <mach-o/dyld.h>
@@ -140,9 +142,75 @@ static const char *load_native(void) {
     return NULL;
 }
 static void trace_open(void);
+static void pair_open(void);
+/* Pass 28 (docs/AUDIO-PASS-27.md): structured paired-stream capture at
+ * this backend boundary. NOITAFORGE_AUDIO_PAIR names a JSONL file (or
+ * "-" for stderr); unset means zero records and no behavior change.
+ * The same bridge hooks fire for the native and stock-FMOD backends,
+ * so the two streams are directly joinable by poc/fmod-engine/
+ * scenediff.py. "upd" is the Studio_System_Update call count (the
+ * closest cross-backend frame proxy available here); "seq" is a
+ * monotonic record sequence within one run. */
+static FILE *PAIRF;
+static os_unfair_lock PAIR_LOCK = OS_UNFAIR_LOCK_INIT;
+static uint64_t PAIR_SEQ, UPDATE_SEQ;
+static const char *pair_backend_name(void) {
+    return F == &FMOD_NATIVE_SKELETON ? "native" : F == &FMOD_STUB ? "stub" : F ? "fmod" : "unknown";
+}
+static void pair_open(void) {
+    const char *p = getenv("NOITAFORGE_AUDIO_PAIR");
+    if (!p || PAIRF) return;
+    PAIRF = !strcmp(p, "-") ? stderr : fopen(p, "w");
+    if (!PAIRF) fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO_PAIR=%s: cannot open, paired capture off\n", p);
+}
+static char *pair_jesc(const char *s) {
+    static _Thread_local char bufs[4][512];
+    static _Thread_local int slot;
+    char *buf = bufs[slot++ & 3]; /* rotate: one call may escape several strings */
+    size_t n = 0;
+    if (!s) s = "?";
+    for (const char *p = s; *p && n + 7 < 512; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c == '"' || c == '\\') buf[n++] = '\\', buf[n++] = (char)c;
+        else if (c < 0x20) n += (size_t)snprintf(buf + n, 512 - n, "\\u%04x", c);
+        else buf[n++] = (char)c;
+    }
+    buf[n] = 0;
+    return buf;
+}
+static double pair_num(double v) { return isfinite(v) ? v : 0.0; }
+static void pair_log(const char *op, const char *fmt, ...) {
+    if (!PAIRF) return;
+    static int header_done;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t seq = __atomic_add_fetch(&PAIR_SEQ, 1, __ATOMIC_RELAXED);
+    uint64_t upd = __atomic_load_n(&UPDATE_SEQ, __ATOMIC_RELAXED);
+    os_unfair_lock_lock(&PAIR_LOCK);
+    if (!__atomic_exchange_n(&header_done, 1, __ATOMIC_RELAXED))
+        fprintf(PAIRF,
+                "{\"seq\":0,\"t\":%lld.%03lld,\"upd\":%llu,\"backend\":\"%s\",\"op\":\"header\","
+                "\"pair_version\":1,\"pid\":%d,\"seed_env\":\"%s\"}\n",
+                (long long)ts.tv_sec, (long long)(ts.tv_nsec / 1000000), (unsigned long long)upd,
+                pair_backend_name(), (int)getpid(), pair_jesc(getenv("NOITAFORGE_WORLD_SEED") ?: ""));
+    fprintf(PAIRF, "{\"seq\":%llu,\"t\":%lld.%03lld,\"upd\":%llu,\"backend\":\"%s\",\"op\":\"%s\"",
+            (unsigned long long)seq, (long long)ts.tv_sec, (long long)(ts.tv_nsec / 1000000),
+            (unsigned long long)upd, pair_backend_name(), op);
+    if (fmt && *fmt) {
+        va_list ap;
+        va_start(ap, fmt);
+        fputc(',', PAIRF);
+        vfprintf(PAIRF, fmt, ap);
+        va_end(ap);
+    }
+    fputs("}\n", PAIRF);
+    fflush(PAIRF);
+    os_unfair_lock_unlock(&PAIR_LOCK);
+}
 static void select_backend(void) {
     if (F) return;
     trace_open();
+    pair_open();
     const char *mode = getenv("NOITAFORGE_AUDIO");
     if (mode && strcmp(mode, "stub") && strcmp(mode, "fmod") && strcmp(mode, "native")) {
         fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=%s: expected fmod, stub or native\n", mode);
@@ -239,6 +307,32 @@ static FMOD_RESULT event_callback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STU
     F->Studio_EventInstance_GetUserData(ev, &u);
     uint32_t h = (uint32_t)(uintptr_t)u;
     Entry *e = entry(h, K_INSTANCE);
+    if (PAIRF) {
+        const char *p = e && e->path[0] ? e->path : "?";
+        const char *tn = type == FM_EVENT_CALLBACK_SOUND_PLAYED ? "SOUND_PLAYED"
+            : type == FM_EVENT_CALLBACK_SOUND_STOPPED ? "SOUND_STOPPED"
+            : type == FM_EVENT_CALLBACK_TIMELINE_MARKER ? "TIMELINE_MARKER"
+            : type == FM_EVENT_CALLBACK_TIMELINE_BEAT ? "TIMELINE_BEAT"
+            : type == FM_EVENT_CALLBACK_NESTED_TIMELINE_BEAT ? "NESTED_TIMELINE_BEAT"
+            : type == FM_EVENT_CALLBACK_START_FAILED ? "START_FAILED"
+            : type == FM_EVENT_CALLBACK_STARTED ? "STARTED"
+            : type == FM_EVENT_CALLBACK_STARTING ? "STARTING"
+            : type == FM_EVENT_CALLBACK_STOPPED ? "STOPPED"
+            : type == FM_EVENT_CALLBACK_DESTROYED ? "DESTROYED"
+            : type == FM_EVENT_CALLBACK_CREATED ? "CREATED" : "?";
+        if (params && type == FM_EVENT_CALLBACK_TIMELINE_MARKER) {
+            const FMOD_STUDIO_TIMELINE_MARKER_PROPERTIES *m = params;
+            pair_log("callback", "\"path\":\"%s\",\"handle\":%u,\"cb_type\":%u,\"cb\":\"%s\",\"name\":\"%s\",\"pos\":%d", pair_jesc(p), h, (unsigned)type, tn, pair_jesc(m->name ? m->name : "?"), m->position);
+        } else if (params && F == &FMOD_NATIVE_SKELETON && (type == FM_EVENT_CALLBACK_SOUND_PLAYED || type == FM_EVENT_CALLBACK_SOUND_STOPPED)) {
+            const FMOD_STUDIO_SOUND_INFO *s = params;
+            pair_log("callback", "\"path\":\"%s\",\"handle\":%u,\"cb_type\":%u,\"cb\":\"%s\",\"sound_name\":\"%s\",\"subsound\":%d", pair_jesc(p), h, (unsigned)type, tn, pair_jesc(s->name_or_data ? s->name_or_data : "?"), s->subsoundindex);
+        } else if (params && type == FM_EVENT_CALLBACK_TIMELINE_BEAT) {
+            const int *b = params;
+            pair_log("callback", "\"path\":\"%s\",\"handle\":%u,\"cb_type\":%u,\"cb\":\"%s\",\"pos\":%d", pair_jesc(p), h, (unsigned)type, tn, b[2]);
+        } else {
+            pair_log("callback", "\"path\":\"%s\",\"handle\":%u,\"cb_type\":%u,\"cb\":\"%s\"", pair_jesc(p), h, (unsigned)type, tn);
+        }
+    }
     if (TRACEF) {
         const char *p = e && e->path[0] ? e->path : "?";
         if (params && type == FM_EVENT_CALLBACK_TIMELINE_BEAT) {
@@ -328,7 +422,9 @@ HOST(fmod, getMasterChannelGroup, "?getMasterChannelGroup@System@FMOD@@QAG?AW4FM
 HOST(fmod, getVersion, "?getVersion@System@FMOD@@QAG?AW4FMOD_RESULT@@PAI@Z", 8) { OBJ(FMOD_SYSTEM, K_CORE, 0); RET(F->System_GetVersion(o, GP(1))); }
 HOST(fmod, set3DSettings, "?set3DSettings@System@FMOD@@QAG?AW4FMOD_RESULT@@MMM@Z", 16) {
     OBJ(FMOD_SYSTEM, K_CORE, 0);
-    RET(F->System_Set3DSettings(o, ARG_F32(1), ARG_F32(2), ARG_F32(3)));
+    FMOD_RESULT r = F->System_Set3DSettings(o, ARG_F32(1), ARG_F32(2), ARG_F32(3));
+    pair_log("set3DSettings", "\"a\":%g,\"b\":%g,\"c\":%g,\"ret\":%d", pair_num(ARG_F32(1)), pair_num(ARG_F32(2)), pair_num(ARG_F32(3)), (int)r);
+    RET(r);
 }
 HOST(fmod, setDSPBufferSize, "?setDSPBufferSize@System@FMOD@@QAG?AW4FMOD_RESULT@@IH@Z", 12) {
     OBJ(FMOD_SYSTEM, K_CORE, 0);
@@ -345,6 +441,7 @@ HOST(fmod, setSoftwareChannels, "?setSoftwareChannels@System@FMOD@@QAG?AW4FMOD_R
 HOST(fmod, cc_setVolume, "?setVolume@ChannelControl@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", 8) {  // on the master channel group
     OBJ(FMOD_CHANNELGROUP, K_CHANNELGROUP, 0);
     tracef("master_setVolume val=%g", ARG_F32(1));
+    pair_log("master_setVolume", "\"val\":%g", pair_num(ARG_F32(1)));
     RET(F->ChannelGroup_SetVolume(o, ARG_F32(1)));
 }
 
@@ -363,6 +460,7 @@ HOST(fmodstudio, sys_initialize, "?initialize@System@Studio@FMOD@@QAG?AW4FMOD_RE
         extra = (void *)wav;
     FMOD_RESULT r = F->Studio_System_Initialize(o, (int32_t)ARG(1), ARG(2), ARG(3), extra);
     tracef("sys_initialize channels=%d flags=%#x coreflags=%#x -> %d", (int32_t)ARG(1), ARG(2), ARG(3), r);
+    pair_log("sys_initialize", "\"ret\":%d", (int)r);
     RET(r);
 }
 HOST(fmodstudio, sys_release, "?release@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
@@ -371,7 +469,11 @@ HOST(fmodstudio, sys_release, "?release@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@
     handle_retire(ARG(0), K_SYSTEM);
     RET(r);
 }
-HOST(fmodstudio, sys_update, "?update@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) { OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0); RET(F->Studio_System_Update(o)); }
+HOST(fmodstudio, sys_update, "?update@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
+    OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
+    __atomic_add_fetch(&UPDATE_SEQ, 1, __ATOMIC_RELAXED);
+    RET(F->Studio_System_Update(o));
+}
 HOST(fmodstudio, sys_isValid, "?isValid@System@Studio@FMOD@@QBG_NXZ", 4) {
     void *o = host_of(ARG(0), K_SYSTEM);
     ret_i32(c, o && F->Studio_System_IsValid(o));
@@ -399,6 +501,7 @@ HOST(fmodstudio, getBus, "?getBus@System@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAP
     FMOD_RESULT r = F->Studio_System_GetBus(o, path, &b);
     uint32_t h = wrap(K_BUS, b);
     tracef("getBus %s handle=%#x -> %d", path, h, r);
+    pair_log("getBus", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d", pair_jesc(path), h, (int)r);
     out32(ARG(2), h);
     if (!r && b && path && strlen(path) < sizeof BUSCACHE[0].path) {
         os_unfair_lock_lock(&WRAP_LOCK);
@@ -416,6 +519,7 @@ HOST(fmodstudio, getEvent, "?getEvent@System@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PB
     FMOD_STUDIO_EVENTDESCRIPTION *d = NULL;
     FMOD_RESULT r = F->Studio_System_GetEvent(o, ARG_STR(1), &d);
     tracef("getEvent %s -> %d", ARG_STR(1), r);
+    if (r) pair_log("getEvent", "\"path\":\"%s\",\"ret\":%d", pair_jesc(ARG_STR(1)), (int)r);
     out32(ARG(2), wrap(K_DESC, d)), RET(r);
 }
 HOST(fmodstudio, loadBankFile, "?loadBankFile@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@PBDIPAPAVBank@23@@Z", 16) {
@@ -438,6 +542,10 @@ HOST(fmodstudio, setListenerAttributes, "?setListenerAttributes@System@Studio@FM
     if (TRACEF && GP(2)) {
         const FMOD_3D_ATTRIBUTES *a = GP(2);
         tracef("setListenerAttributes idx=%d pos=%g,%g,%g", (int32_t)ARG(1), a->position.x, a->position.y, a->position.z);
+    }
+    if (PAIRF && GP(2)) {
+        const FMOD_3D_ATTRIBUTES *a = GP(2);
+        pair_log("setListenerAttributes", "\"idx\":%d,\"x\":%g,\"y\":%g,\"z\":%g", (int32_t)ARG(1), pair_num(a->position.x), pair_num(a->position.y), pair_num(a->position.z));
     }
     RET(F->Studio_System_SetListenerAttributes(o, (int32_t)ARG(1), GP(2), GP(3)));
 }
@@ -469,6 +577,7 @@ HOST(fmodstudio, createInstance, "?createInstance@EventDescription@Studio@FMOD@@
             snprintf(e->path, sizeof e->path, "%s", p);
         }
         tracef("createInstance %s handle=%#x -> %d", desc_path(o), h, r);
+        pair_log("createInstance", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d", pair_jesc(desc_path(o)), h, (int)r);
         F->Studio_EventInstance_SetUserData(i, (void *)(uintptr_t)h);
         F->Studio_EventInstance_SetCallback(i, event_callback, FM_EVENT_CALLBACK_DESTROYED);
     }
@@ -569,7 +678,8 @@ HOST(fmodstudio, ei_setParamByID, "?setParameterByID@EventInstance@Studio@FMOD@@
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     FMOD_STUDIO_PARAMETER_ID id = {ARG(1), ARG(2)};
     tracef("setParameterByID %s handle=%#x id=%#x/%#x val=%g", inst_path(ARG(0)), ARG(0), id.data1, id.data2, ARG_F32(3));
-    RET(F->Studio_EventInstance_SetParameterByID(o, id, ARG_F32(3), ARG(4) & 0xff));
+    { FMOD_RESULT r = F->Studio_EventInstance_SetParameterByID(o, id, ARG_F32(3), ARG(4) & 0xff);
+      pair_log("setParameterByID", "\"path\":\"%s\",\"handle\":%u,\"id1\":%u,\"id2\":%u,\"val\":%g,\"seek\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), id.data1, id.data2, pair_num(ARG_F32(3)), ARG(4) & 0xff, (int)r); RET(r); }
 }
 HOST(fmodstudio, ei_getParamByID, "?getParameterByID@EventInstance@Studio@FMOD@@QBG?AW4FMOD_RESULT@@UFMOD_STUDIO_PARAMETER_ID@@PAM1@Z", 20) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
@@ -584,7 +694,8 @@ HOST(fmodstudio, ei_isValid, "?isValid@EventInstance@Studio@FMOD@@QBG_NXZ", 4) {
 HOST(fmodstudio, ei_release, "?release@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("release %s handle=%#x", inst_path(ARG(0)), ARG(0));
-    RET(F->Studio_EventInstance_Release(o));  // the handle stays valid until the DESTROYED callback
+    { FMOD_RESULT r = F->Studio_EventInstance_Release(o);
+      pair_log("release", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int)r); RET(r); }
 }
 HOST(fmodstudio, ei_getUserData, "?getUserData@EventInstance@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAPAX@Z", 8) {
     Entry *e = entry(ARG(0), K_INSTANCE);
@@ -609,6 +720,7 @@ HOST(fmodstudio, setTimelinePosition, "?setTimelinePosition@EventInstance@Studio
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     FMOD_RESULT r = F->Studio_EventInstance_SetTimelinePosition(o, (int32_t)ARG(1));
     tracef("setTimelinePosition %s handle=%#x -> %d pos=%d", inst_path(ARG(0)), ARG(0), r, (int32_t)ARG(1));
+    pair_log("setTimelinePosition", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d,\"pos\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int)r, (int32_t)ARG(1));
     RET(r);
 }
 HOST(fmodstudio, set3DAttributes, "?set3DAttributes@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@PBUFMOD_3D_ATTRIBUTES@@@Z", 8) {
@@ -617,48 +729,59 @@ HOST(fmodstudio, set3DAttributes, "?set3DAttributes@EventInstance@Studio@FMOD@@Q
         const FMOD_3D_ATTRIBUTES *a = GP(1);
         tracef("set3DAttributes %s handle=%#x pos=%g,%g,%g", inst_path(ARG(0)), ARG(0), a->position.x, a->position.y, a->position.z);
     }
-    RET(F->Studio_EventInstance_Set3DAttributes(o, GP(1)));
+    { FMOD_RESULT r = F->Studio_EventInstance_Set3DAttributes(o, GP(1));
+      if (PAIRF && GP(1)) { const FMOD_3D_ATTRIBUTES *a = GP(1);
+        pair_log("set3DAttributes", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d,\"x\":%g,\"y\":%g,\"z\":%g", pair_jesc(inst_path(ARG(0))), ARG(0), (int)r, pair_num(a->position.x), pair_num(a->position.y), pair_num(a->position.z)); }
+      RET(r); }
 }
 HOST(fmodstudio, ei_setCallback, "?setCallback@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@P6G?AW44@IPAUFMOD_STUDIO_EVENTINSTANCE@@PAX@ZI@Z", 12) {
     Entry *e = entry(ARG(0), K_INSTANCE);
     if (!e) { ret_i32(c, FM_ERR_INVALID_HANDLE); return; }
     e->cb = ARG(1), e->mask = ARG(1) ? ARG(2) : 0;
     tracef("ei_setCallback %s handle=%#x cb=%#x mask=%#x", inst_path(ARG(0)), ARG(0), ARG(1), ARG(2));
+    pair_log("setCallback", "\"path\":\"%s\",\"handle\":%u,\"mask\":%u", pair_jesc(inst_path(ARG(0))), ARG(0), ARG(2));
     RET(F->Studio_EventInstance_SetCallback(e->host, event_callback, e->mask | FM_EVENT_CALLBACK_DESTROYED));
 }
 HOST(fmodstudio, setParameterByName, "?setParameterByName@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@PBDM_N@Z", 16) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("setParameterByName %s handle=%#x name=%s val=%g seek=%d", inst_path(ARG(0)), ARG(0), ARG_STR(1), ARG_F32(2), ARG(3) & 0xff);
-    RET(F->Studio_EventInstance_SetParameterByName(o, ARG_STR(1), ARG_F32(2), ARG(3) & 0xff));
+    { FMOD_RESULT r = F->Studio_EventInstance_SetParameterByName(o, ARG_STR(1), ARG_F32(2), ARG(3) & 0xff);
+      pair_log("setParameterByName", "\"path\":\"%s\",\"handle\":%u,\"name\":\"%s\",\"val\":%g,\"seek\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), pair_jesc(ARG_STR(1)), pair_num(ARG_F32(2)), ARG(3) & 0xff, (int)r); RET(r); }
 }
 HOST(fmodstudio, ei_setPaused, "?setPaused@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@_N@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("ei_setPaused %s handle=%#x val=%d", inst_path(ARG(0)), ARG(0), ARG(1) & 0xff);
-    RET(F->Studio_EventInstance_SetPaused(o, ARG(1) & 0xff));
+    { FMOD_RESULT r = F->Studio_EventInstance_SetPaused(o, ARG(1) & 0xff);
+      pair_log("setPaused", "\"path\":\"%s\",\"handle\":%u,\"val\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), ARG(1) & 0xff, (int)r); RET(r); }
 }
 HOST(fmodstudio, ei_setVolume, "?setVolume@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("ei_setVolume %s handle=%#x val=%g", inst_path(ARG(0)), ARG(0), ARG_F32(1));
-    RET(F->Studio_EventInstance_SetVolume(o, ARG_F32(1)));
+    { FMOD_RESULT r = F->Studio_EventInstance_SetVolume(o, ARG_F32(1));
+      pair_log("setVolume", "\"path\":\"%s\",\"handle\":%u,\"val\":%g,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), pair_num(ARG_F32(1)), (int)r); RET(r); }
 }
 HOST(fmodstudio, ei_start, "?start@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("start %s handle=%#x", inst_path(ARG(0)), ARG(0));
-    RET(F->Studio_EventInstance_Start(o));
+    { FMOD_RESULT r = F->Studio_EventInstance_Start(o);
+      pair_log("start", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int)r); RET(r); }
 }
 HOST(fmodstudio, ei_stop, "?stop@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@W4FMOD_STUDIO_STOP_MODE@@@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("stop %s handle=%#x mode=%d", inst_path(ARG(0)), ARG(0), (int32_t)ARG(1));
-    RET(F->Studio_EventInstance_Stop(o, (FMOD_STUDIO_STOP_MODE)ARG(1)));
+    { FMOD_RESULT r = F->Studio_EventInstance_Stop(o, (FMOD_STUDIO_STOP_MODE)ARG(1));
+      pair_log("stop", "\"path\":\"%s\",\"handle\":%u,\"mode\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int32_t)ARG(1), (int)r); RET(r); }
 }
 
 HOST(fmodstudio, bus_setPaused, "?setPaused@Bus@Studio@FMOD@@QAG?AW4FMOD_RESULT@@_N@Z", 8) {
     OBJ(FMOD_STUDIO_BUS, K_BUS, 0);
     tracef("bus_setPaused handle=%#x val=%d", ARG(0), ARG(1) & 0xff);
-    RET(F->Studio_Bus_SetPaused(o, ARG(1) & 0xff));
+    { FMOD_RESULT r = F->Studio_Bus_SetPaused(o, ARG(1) & 0xff);
+      pair_log("bus_setPaused", "\"handle\":%u,\"val\":%d,\"ret\":%d", ARG(0), ARG(1) & 0xff, (int)r); RET(r); }
 }
 HOST(fmodstudio, bus_setVolume, "?setVolume@Bus@Studio@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", 8) {
     OBJ(FMOD_STUDIO_BUS, K_BUS, 0);
     tracef("bus_setVolume handle=%#x val=%g", ARG(0), ARG_F32(1));
-    RET(F->Studio_Bus_SetVolume(o, ARG_F32(1)));
+    { FMOD_RESULT r = F->Studio_Bus_SetVolume(o, ARG_F32(1));
+      pair_log("bus_setVolume", "\"handle\":%u,\"val\":%g,\"ret\":%d", ARG(0), pair_num(ARG_F32(1)), (int)r); RET(r); }
 }
