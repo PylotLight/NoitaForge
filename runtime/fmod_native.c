@@ -2146,6 +2146,7 @@ typedef struct Voice {
     long ring_write, ring_read;
     int eof, stop, dead;
     int virtual;          /* pass 37: admitted over cap, silent until promoted */
+    int demoted;          /* pass 46 v3: was real, demoted (state kept, seeks on re-promotion) */
     pthread_mutex_t lock;
     pthread_cond_t cond;
     /* resync (backward seek, pass 6): the producer reopens the decoder
@@ -2684,6 +2685,45 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
                     fsb5_decoder_close(dec);
                     return 0; /* every live voice loops: skip, as before */
                 }
+                /* Pass 46 v3 rotation (measured stock rule): demote a
+                 * real bed from the instance holding the most real
+                 * voices (fair share; stock distributes 62-64 real
+                 * across all live bed instances age-proportionally).
+                 * The demoted voice keeps decoder/ring/src_pos state
+                 * and advances silently; re-promotion resync-seeks. */
+                {
+                    /* Pass 46 v3 victim rule: quietest real bed first
+                     * (gain product cg x clip_gain x busgain). Off-biome
+                     * beds (gain ~0) demote before audible beds, matching
+                     * stock's spread of real channels across instances. */
+                    Voice *dbest = NULL;
+                    float bgaing = 0.0f;
+                    for (Voice *v2 = VOICES; v2; v2 = v2->next) {
+                        if (v2->dead || v2->virtual) continue;
+                        if (!(v2->loop_fill || v2->loop)) continue;
+                        float g = 1.0f;
+                        Obj *oi = v2->inst;
+                        if (oi && oi->rec && v2->clip_idx >= 0 && v2->clip_idx < oi->rec->nclips) {
+                            Clip *cc = &oi->rec->clips[v2->clip_idx];
+                            g = cc->clip_gain_lin * cc->busgain_lin;
+                            if (oi->clip_gains) g *= oi->clip_gains[v2->clip_idx];
+                        }
+                        if (!dbest || g <= bgaing) { dbest = v2; bgaing = g; }
+                    }
+                    if (dbest) {
+                        dbest->virtual = 1;
+                        dbest->demoted = 1;
+                        pthread_mutex_lock(&dbest->lock);
+                        dbest->stop = 1;
+                        pthread_cond_broadcast(&dbest->cond);
+                        pthread_mutex_unlock(&dbest->lock);
+                        pthread_mutex_unlock(&VOICE_LOCK);
+                        if (dbest->started) pthread_join(dbest->th, NULL);
+                        dbest->started = 0;
+                        dbest->stop = 0;
+                        goto capdone;
+                    }
+                }
                 virt = 1;
                 pthread_mutex_unlock(&VOICE_LOCK);
                 goto capdone;
@@ -3181,6 +3221,46 @@ static void scatter_update(Obj *inst, int initial) {
 /* Pass 37: start a claimed virtual voice's producer (ring + prefill +
  * thread), mirroring the spawn-time first-fill. */
 static void voice_promote(Voice *v) {
+    if (v->demoted) {
+        /* Pass 46 v3: reopen decoder and seek to the silently-advanced
+         * source position (loop beds wrap), reset ring, restart producer.
+         * On failure stay virtual/demoted for the next reap retry. */
+        Obj *inst2 = v->inst;
+        if (!inst2 || !inst2->rec || v->clip_idx < 0 || v->clip_idx >= inst2->rec->nclips) { v->virtual = 1; return; }
+        Clip *c = &inst2->rec->clips[v->clip_idx];
+        if (v->dec) { fsb5_decoder_close(v->dec); v->dec = NULL; }
+        Fsb5Bank *b = v->bankname ? bank_lookup(v->bankname) : NULL;
+        char err2[128] = {0};
+        if (b) v->dec = fsb5_decoder_open(b, v->fsb, v->sample, v->dllpath, err2, sizeof err2);
+        if (!v->dec) { v->virtual = 1; return; }
+        long skip = c->source_frame + (long)(v->src_pos);
+        if (v->loop_fill && v->src_frames > 0) skip = c->source_frame + ((long)v->src_pos % v->src_frames);
+        float prebuf[2048 * 2];
+        int bad = 0;
+        for (long left = skip; left > 0;) {
+            int got = fsb5_decoder_read(v->dec, prebuf, left > 2048 ? 2048 : (int)left);
+            if (got <= 0) { bad = 1; break; }
+            left -= got;
+        }
+        if (bad) { v->virtual = 1; return; }
+        pthread_mutex_lock(&v->lock);
+        v->ring_read = 0;
+        v->ring_write = 0;
+        v->eof = 0;
+        pthread_mutex_unlock(&v->lock);
+        int r0 = fsb5_decoder_read(v->dec, prebuf, 2048);
+        if (r0 > 0) {
+            for (int i2 = 0; i2 < r0 * v->channels; i2++)
+                v->ring[i2] = prebuf[i2];
+            v->ring_write = r0;
+        } else {
+            v->eof = 1;
+        }
+        if (pthread_create(&v->th, NULL, voice_producer, v)) { v->virtual = 1; return; }
+        v->started = 1;
+        v->demoted = 0;
+        return;
+    }
     Obj *inst = v->inst;
     if (!inst || !inst->rec || v->clip_idx < 0 || v->clip_idx >= inst->rec->nclips) return;
     Clip *c = &inst->rec->clips[v->clip_idx];
@@ -3256,6 +3336,7 @@ static void voices_reap(void) {
         cand->virtual = 0; /* claim under lock; producer starts below */
         pthread_mutex_unlock(&VOICE_LOCK);
         voice_promote(cand);
+        if (cand->virtual) break; /* promote failed: retry next reap (no spin) */
     }
 }
 
@@ -3633,7 +3714,7 @@ int fmod_native_render(float *out, int frames) {
     long g0 = MIX_FRAMES;
     for (Voice *v = VOICES; v; v = v->next) {
         Obj *inst = v->inst;
-        if (v->dead || v->virtual || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue; /* pass 37: virtuals are silent until promoted */
+        if (v->dead || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue; /* pass 37: virtuals silent; pass 46: advance below */
         float busf = bus_gain_for(inst->rec);
         const char *path = inst->rec ? inst->rec->bus_path : NULL;
         int ambient = path && !strcmp(path, "bus:/ambient");
@@ -3781,6 +3862,11 @@ int fmod_native_render(float *out, int frames) {
         if (out_n <= 0) out_n = frames; /* behind: play late audio this block */
         if (v->src_pos + (double)out_n > (double)v->len) out_n = (long)((double)v->len - v->src_pos);
         if (out_n < 0) out_n = 0;
+        if (v->virtual) { /* pass 46 v3: silent advance at group gain 0 */
+            v->src_pos = spos + (double)out_n * rate_f;
+            pthread_mutex_unlock(&v->lock);
+            continue;
+        }
         for (long i = 0; i < out_n; i++) {
             long base = (long)floor(spos);
             long idx = base - v->src_base;
