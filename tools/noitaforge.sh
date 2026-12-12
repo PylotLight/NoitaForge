@@ -79,6 +79,13 @@ run)
         echo "noitaforge: launching $app (menu-bar handle \"Noita\"); NOITAFORGE_RAW=1 runs build/noitaforge directly" >&2
         exec open "$app" --args "$@"
     fi
+    # The raw dev run mirrors the packaged launcher's audio default (tools/launcher.swift):
+    # the native backend mixes but only opens the audio device when asked, so ask unless
+    # the user opted out with NOITAFORGE_AUDIO or set the knob themselves.
+    if [ -z "${NOITAFORGE_NATIVE_AUDIO_OUT:-}" ] &&
+       { [ -z "${NOITAFORGE_AUDIO:-}" ] || [ "$NOITAFORGE_AUDIO" = "native" ]; }; then
+        export NOITAFORGE_NATIVE_AUDIO_OUT=1
+    fi
     "$ROOT/build/noitaforge" "$@"
     ;;
 test)
