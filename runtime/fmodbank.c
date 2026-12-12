@@ -2140,11 +2140,39 @@ static float clip_chain_pair_db(EmitCtx *ec, const Guid ig) {
 
 static void emit_clipbus(EmitCtx *ec, const Guid ig) {
     Guid out[16];
+    Guid sg[16];
+    int nsg = 0;
     int n = clip_chain_ctrls(ec->db, ig, ec->mbus, out, 16);
     float pdb = clip_chain_pair_db(ec, ig);
     for (const ParentRoute *r = ec->route; r; r = r->outer) {
         n += clip_chain_ctrls(ec->db, r->instrument, ec->mbus, out + n, 16 - n);
         pdb += clip_chain_pair_db(ec, r->instrument);
+        /* Pass 37: sheet-layer window curves. A sheet instrument that is
+         * a ParentRoute enclosing this clip carries PMLB CTRO curves
+         * (prop==4, target==instrument) that window the nested instance
+         * volume over the sheet parameter in stock (measured: explosion
+         * master volumes follow these curves exactly). Emit them as
+         * SHEETGAIN rows for the native clip-gain product. */
+        {
+            NfBankDb *db = ec->db;
+            for (int pi = 0; pi < db->npmlb; pi++) {
+                Pmlb *pm = &db->pmlb[pi];
+                int owns = 0;
+                for (int ii = 0; ii < pm->ninsts; ii++)
+                    if (!memcmp(pm->insts[ii], r->instrument, 16)) owns = 1;
+                if (!owns) continue;
+                for (int ci = 0; ci < pm->nctro; ci++) {
+                    CtrlRec *c = NULL;
+                    for (int k = 0; k < db->nctrl; k++)
+                        if (!memcmp(db->ctrl[k].guid, pm->ctro[ci], 16)) { c = &db->ctrl[k]; break; }
+                    if (!c || c->prop != 4 || memcmp(c->target, r->instrument, 16)) continue;
+                    int dup = 0;
+                    for (int k = 0; k < nsg; k++)
+                        if (!memcmp(sg[k], c->guid, 16)) dup = 1;
+                    if (!dup && nsg < 16) memcpy(sg[nsg++], c->guid, 16);
+                }
+            }
+        }
         /* Flattening a child preserves its enclosing event instrument's
          * volume as well as the group it feeds. */
         if (automated_volume(ec->db, r->instrument, ec->top)) {
@@ -2172,6 +2200,15 @@ static void emit_clipbus(EmitCtx *ec, const Guid ig) {
         char vb[40];
         fmt_f(vb, sizeof vb, pdb);
         fprintf(ec->out, "CLIPPAIR\t%s\n", vb);
+    }
+    /* Pass 37: canonical sorted order (mirror of gen_native_table.py). */
+    for (int i = 0; i < nsg; i++)
+        for (int j = i + 1; j < nsg; j++)
+            if (memcmp(sg[j], sg[i], 16) < 0) { Guid t; memcpy(t, sg[i], 16); memcpy(sg[i], sg[j], 16); memcpy(sg[j], t, 16); }
+    for (int i = 0; i < nsg; i++) {
+        char h[33];
+        guid_hex(sg[i], h);
+        fprintf(ec->out, "SHEETGAIN\t%s\n", h);
     }
 }
 

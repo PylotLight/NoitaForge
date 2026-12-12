@@ -117,6 +117,10 @@ typedef struct Clip {
     int nchain, capchain;
     void *busctrls;          /* BusCtrlDef[] resolved from chain (pass 17) */
     int nbusctrls;
+    unsigned char (*sheetgain)[16]; /* pass 37: sheet window curve ctrl GUIDs */
+    int nsheetgain, capsheetgain;
+    void *sheetgains;        /* BusCtrlDef[] resolved from sheetgain */
+    int nsheetgains;
 } Clip;
 
 typedef struct NestedClip {
@@ -777,6 +781,11 @@ static void table_parse_stream(FILE *f) {
              * to the immediately preceding CLIP like CLIPBUS. */
             Clip *c = &last_rec->clips[last_rec->nclips - 1];
             c->busgain_lin = db2lin(strtof(fld[1], NULL));
+        } else if (!strcmp(fld[0], "SHEETGAIN") && nf >= 2 && last_rec && last_rec->nclips > 0) {
+            /* Pass 37: sheet-layer window curve ctrl GUID for preceding CLIP. */
+            Clip *c = &last_rec->clips[last_rec->nclips - 1];
+            GROW(c->sheetgain, c->nsheetgain, c->capsheetgain);
+            parse_guid_hex(fld[1], c->sheetgain[c->nsheetgain++]);
         } else if (!strcmp(fld[0], "BUS") && nf >= 3) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -1527,6 +1536,20 @@ static void mod_resolve(void) {
                 if (d->param_idx < 0)
                     for (int k = 0; k < NCTROS; k++)
                         if (!memcmp(CTROS[k].guid, cv->guid, 16)) { d->param_idx = -2; break; }
+            }
+            /* Pass 37: resolve SHEETGAIN window curves (linear multipliers
+             * over the sheet parameter, applied in the cg product below). */
+            for (int gi = 0; gi < cl->nsheetgain; gi++) {
+                CtrlRecR *c = ctrl_by_guid(cl->sheetgain[gi]);
+                if (!c) continue;
+                CurvRecR *cv = curv_by_guid(c->curve);
+                if (!cv) continue;
+                cl->sheetgains = realloc(cl->sheetgains, (cl->nsheetgains + 1) * sizeof(BusCtrlDef));
+                BusCtrlDef *d = &((BusCtrlDef *)cl->sheetgains)[cl->nsheetgains++];
+                memset(d, 0, sizeof *d);
+                d->key = 0;
+                d->curv = cv;
+                d->param_idx = ctrl_param_index(r, cv);
             }
             free(seen2);
         }
@@ -4062,6 +4085,18 @@ static void inst_mod_update(Obj *inst, double dt) {
                     param_get(inst, bcds2[k].param_idx, NULL, &fv);
                     float level = ctrl_contrib_db(&bcds2[k], curv_eval_f(bcds2[k].curv, fv), 0);
                     cg *= level <= -80 ? 0 : db2lin(level);
+                }
+            }
+            /* Pass 37: sheet-layer window curves multiply linearly (stock
+             * master volumes follow these curves exactly; measured). */
+            {
+                BusCtrlDef *sgd = (BusCtrlDef *)cl->sheetgains;
+                for (int k = 0; k < cl->nsheetgains; k++) {
+                    if (sgd[k].param_idx < 0) continue;
+                    float fv = 0;
+                    param_get(inst, sgd[k].param_idx, NULL, &fv);
+                    float w = curv_eval_f(sgd[k].curv, fv);
+                    cg *= w > 0.0f ? w : 0.0f;
                 }
             }
             if (cl->sheet_env && inst->sheet_envs && inst->sheet_on && inst->sheet_on[ci]) {

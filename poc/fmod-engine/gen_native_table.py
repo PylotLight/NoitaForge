@@ -594,6 +594,18 @@ def main(argv):
         if ctrls:
             lines.append('CLIPBUS\t%s' % ','.join(c.hex() for c in ctrls))
         lines.append('CLIPPAIR\t%r' % gain)
+        # Pass 37: sheet-layer window curves (PMLB CTRO prop==4 targeting a
+        # sheet instrument in the route), sorted canonically like the C
+        # emitter (fmodbank.c emit_clipbus).
+        sgs = set()
+        for parent in parents:
+            for own in sheet_owner.get(parent, ()):
+                for cg in by_sheet.get(own, ()):
+                    info = ctrl_map.get(cg)
+                    if info and info[0] == parent and info[1] == 4:
+                        sgs.add(cg)
+        for cg in sorted(sgs):
+            lines.append('SHEETGAIN\t%s' % cg.hex())
 
     def emit_clips(top_path, info, lines, stats, offset=0, seeded=None,
                    outer_conds=(), seen=frozenset(), depth=0,
@@ -849,10 +861,18 @@ def main(argv):
     stats = collections.Counter()
     buses, sends = collect_raw(banks, r, lines, stats)
     by_sheet = collections.defaultdict(set)
+    ctrl_map = {}
     for line in lines:
         if line.startswith('CTRO\t'):
             _, sheet, _, ctrl = line.split('\t')
             by_sheet[bytes.fromhex(sheet)].add(bytes.fromhex(ctrl))
+        elif line.startswith('CTRL\t'):
+            _f = line.split('\t')
+            ctrl_map[bytes.fromhex(_f[1])] = (bytes.fromhex(_f[2]), int(_f[4]))
+    sheet_owner = collections.defaultdict(list)
+    for _own, _pm in r.pmlb_by_own.items():
+        for _inst in _pm.get('instruments', ()):
+            sheet_owner[_inst].append(_own)
     timeline_ctrls = {ctrl for controls in prop_key0.values() for ctrl in controls}
     for controls in by_sheet.values():
         timeline_ctrls.difference_update(controls)
