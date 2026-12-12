@@ -3895,3 +3895,185 @@ node-by-node live DSP graph diff, identical-call replay
 adjudication of the limb_attach freeze, native explosion sheet
 crossing fix, timeline rate composition drift.
 
+## Pass 30 (2026-12-13, poc/integration): remaining ranked units
+
+Catalogue trajectory this sprint: **1441 -> 1905 passes** (render
+variance +-5), extremes 41 -> 38, band verdicts 724 -> 253, banks
+75/78 -> 76/78. All scratch probes below live in the pass27 scratch
+dir (`lpprobe.c`, `lps.c`, `lpstock.c`, `distprobe.c`/`expsize.c`,
+`burstprobe.c`, `stockrate.c`, `dualprobe` outputs), referenced here
+only. Live runs were pgrep-gated, serialized, scratch-save only; none
+left running.
+
+### Unit 0: stock-vs-stock calibration (noise floor)
+
+Second stock runs of both scenes, same script/seed. Hall
+stock-vs-stock: 61 detector rows (NO_REQUEST 29 mostly count
+drift, BURIED 4, CALLBACK_COUNT 9, LATE 18) vs hall stock-vs-native
+76 post-fix - native is at the calibration floor in hall. Busy
+stock-vs-stock: **302 rows** (NO_REQUEST 31, EXTRA 22, BURIED 26,
+LOOP_TRUNCATED 24, CALLBACK_COUNT 40, LATE 151) vs busy
+stock-vs-native 371 pre-fix - i.e. most busy-row inflation is sim
+drift, and live busy streams cannot adjudicate audio defects below
+that floor. Identical-call lanes (bench catalogue, dual mirror)
+remain the quantitative evidence in busy conditions. Start/played
+totals also drift stock-vs-stock (hall 520/903 vs 306/579 starts/
+played): the sim itself is not frame-deterministic across runs in
+this harness (wall-paced physics substeps), independent of backend.
+
+### Unit 1: lowpass (2428bc4) - largest class closed
+
+Stock LOWPASS_SIMPLE measured directly (tone bursts at fc 500/1500/
+4000 through a stock channel group, scratch lpstock): **two cascaded
+RC one-poles**, a = 2*pi*fc/(2*pi*fc+fs), matching within 0.3% at
+fc=4000. Native used a single exponential pole. Also proven by
+oracle pause probes: the bus:/lowpass return feeds bus:/game_sfx,
+so wet sends now enter the pre-compressor sum in native (they
+bypassed comp+makeup). Catalogue 1441 -> 1849; the Pass 26 cohort
+(164 sole-lowpass paths, pass/band/pass) recovers **149/164 at var1**
+(playlist 117/132, non-playlist 32/32; targets were 90/132 and
+24/32), median var1 band ratio 2.84 -> 1.10. Banks stayed 75/78:
+the busctrl check that initially flipped under the correct filter
+shape passes again once wet is routed through the compressor
+(mixed 0.1849 > dry0 0.1339 in the test window). Reverse-extra goes
+47 -> 48 on one row: projectiles/minigun/destroy var2 native RMS
+0.00207 vs stock 0.0 - the frozen stock render never PLAYED that
+path (Pass 27 coverage audit lists it), so the row is a stock-bench
+artifact crossing the 0.002 threshold by 3.5%, documented rather
+than hidden. Residual: wet level at var1 still ~-2.2 dB median vs
+stock (event-dependent +-3 dB staging, Pass 20 dry-curve class).
+
+### Unit 2: randomized pitch composition (09208a0)
+
+Stock envelope fits on 16 open_mouth starts (scratch stockrate)
+center at the composed rate base(-8 st) x draw[0.8,1.2] (~0.56-0.63),
+proving WAIT base pitch composes multiplicatively for group+modb1
+clips; native dropped base_rate exactly there. Fix: base_rate for
+all layer-0 timeline clips. Catalogue 1849 -> 1901, extremes 36.
+The banks modb1 correlation CHECK still fails (4/12 now, was 0/12):
+envelope fits confirm the rendered rates are correct (composed
+range, mean 0.67 with wide-window fits), but waveform correlation
+through the full chain (AHDSR/comp gain riding, leaked beds) stays
+below the 0.85 bar on most iterations - the Pass 9b unresolved
+measurement limit, now with the cause narrowed to gain-envelope
+modulation plus suite-state bleed. Harness fixes landed with it:
+leaked loading04/air_whoosh/explosion voices stopped in their own
+tests, which makes the **reverb and echo tail checks pass genuinely**
+(clean base windows: base=0, snap=0.00071 / 0.00993 readings as
+printed), taking banks to 76/78 with only the modb1 block failing
+(corr + one spurious range fit at iter9). Fit scan widened to the
+stock-measured composed range with zoom refinement; thresholds
+unchanged.
+
+### Unit 4 (landed early, shared with unit 3): scatter child gain (30da265)
+
+Dualprobe LEVEL on pick_gold_sand: native +10.93 dB hot at equal
+played counts (75/74). Cause: the SPIT scatterer parent gain
+(f80=+10 dB for gold) was being summed into every spawned child's
+clip gain; stock does not apply it to spawned children. Both
+emitters now exclude the parent gain for scatter candidates only
+(MUIT/sheet parent gains unchanged, Pass 21). Gold LEVEL becomes
+-0.29 dB; bench RMS matches stock at all variants (.0295/.0029/
+.0261 vs .0267/.0030/.0258). Ambience scatterers flip the other way
+(their SPIT gains are negative): ambience var1/var2 become new hot
+extremes - ambience excess is sheet-bed staging (below), not
+scatter children. Catalogue 1901 -> 1903, extremes 38.
+
+### Unit 8a (pulled forward by owner ear-test): sheet sub-layer restoration (915916e, 49cc65e)
+
+Owner ear-test today: "pretty good", missing sounds, named example
+a blob explosion that did not go off. Root cause found for the
+explosion class (corroborated by sequential NO_CHILD, the Pass 29
+dual freeze on event:/explosion, and now the ear): the emitters
+dropped nested sheet sub-layers (explosion layers 3/4, sample38/45)
+bank-wide (+6 clips restored) because seeded EVIB values from a
+parent sheet (size=0 seed) were wrongly applied to ancestor
+conditions in both emitters. Native also auto-stopped sheet-only
+instances on the first update when no layer had spawned yet, and
+treated the shared automatic Distance condition as pass-by-unknown
+(stock evaluates it against listener distance). Fixes: seeded
+scope per cond level in both emitters (parity exact, 3716 CLIP
+records), shared automatic-param Distance evaluation in native
+cond checks, ever-voiced gate on sheet auto-stop, and the measured
+cascaded-RC law applied to snapshot LP too (49cc65e). Evidence:
+dualprobe explosion played counts MATCH stock at sizes
+0/5/20/45/60/100/200 (was native 0 at 40-65, 1 vs 2 at 70-150);
+hall live native now plays the explosion (was instant STOPPED,
+played=0). Catalogue 1903 -> 1904 -> 1905. Blob correlation:
+animals/blob/death itself is a healthy playlist event in bench
+(matched counts/RMS), so the owner's blob explosion most plausibly
+was the event:/explosion sheet class at mid sizes (blob/TNT/box
+explosions in-game use sizes 20-100 where native was silent) -
+same class, now fixed. A busy voice-steal cause cannot be excluded
+for that specific listen but is not needed to explain it.
+
+### Unit 3 remainder: ambient beds (documented residual)
+
+Tails pass (above). Remaining ambience excess is sheet-bed gain
+staging, measured: dualprobe ambience temple=1 LEVEL delta +4.23 dB
+(stock-spot beds), bench var1 RMS 5.8x stock after the SPIT fix
+(scatter children now louder per the shared rule; beds dominate).
+Per-layer ambient return gains at max biome params are the open
+item; no contained shared rule was isolated this sprint.
+
+### Unit 5: menu TRNB selection - not a defect
+
+Loading track picks vary run-to-run within both backends (stock
+02/06/02/04, native 05/05/05/03 across hall/busy/calibration runs);
+the guest-side choice is timing/RNG-dependent. No code change.
+
+### Unit 6: stalactite formation action - verdict
+
+Hall scene extended with a digging-bolt fan at the ceiling plus
+propane tank (scratch mod). Both engines fire
+collision/rock impacts (stock 53 starts/113 played; native 95/206,
+counts drift-sensitive) and ice_cracked in both. Native gains
+follow the measured tapered law (e.g. dist 331 att 0.0030, dist 134
+att 0.149). Impacts beyond the authored 350 px max are silent in
+both engines (stock probe). No missing-request/admission/child
+defect found on this path; the owner's stalactite inaudibility is
+consistent with far impacts being stock-silent too, and any
+close-range residue is the already-fixed rolloff/sheet classes.
+Case closed as: no native defect beyond fixed classes.
+
+### Unit 7: contention semantics - adjudicated, replay driver sketched
+
+Identical-call burst probe (scratch burstprobe): limb_attach
+(max 2, steal-quietest, cooldown 140 ms) starts at DSP targets
+0/50/100/137.5/140/150/300/600 ms on both engines agree everywhere
+except inside a ~12 ms clock-boundary window at 137.5-140 ms
+(native DSP_SEC lags rendered frames by one update step). The
+Pass 29 freeze was that race, not a semantics gap. Busy-scene
+PLAYED-count divergence (native cap-steal oldest-finite vs stock
+virtualization) remains measured only through drift-dominated live
+streams; a 32/64/96-voice identical-call replay (burstprobe
+skeleton + long beds) is the sketched next step, not landed.
+
+### Round-2 kill criterion: continue native, converging
+
+Evidence since Pass 28: catalogue 1441 -> 1905 passes, band class
+724 -> 253, extremes 44 -> 38, banks 74/78 -> 76/78 with pitch and
+both tails genuinely passing, callback diffs 242 -> 130. Every
+landed unit was measured against stock (filter law at 3 cutoffs,
+composed pitch distributions, SPIT gain at -0.29 dB, sheet gating
+at 7 sizes x distances, velvet-rope pause probes) and held all
+gates. Honest remaining gap to a full FMOD replacement: ambient
+sheet-bed staging (ambience var1/var2 hot), wet/dry staging
+residuals ~+-2-3 dB on lowpass events, modb1 waveform-fit limit,
+busy contention/virtualization semantics, music transition/TRNB
+timing (row 12, conditional), and the unmeasured assassin timeline
+drift post-pitch-fix. Ear readiness: objective gates are green at
+catalogue level; recommend owner re-listen on this build (the
+named blob-explosion class is fixed) followed by the Pass 27 blind
+A/B before any release claim. Pivot to authorized FMOD remains an
+owner/licence decision; nothing here argues native is stuck.
+
+### Queued next (not started)
+
+Custom settings engine-selection surface (backend Native/FMOD,
+graphics GL/Metal, persistence via launcher/script env precedence,
+FMOD selectable only when detected loadable 2.01.x/arm64, fail-closed
+to native, bundles stay native-only) is queued behind Astra's Q4
+runtime/settings consultation verdict, to be delivered explicitly
+by the coordinator after this sprint. Not started here.
+

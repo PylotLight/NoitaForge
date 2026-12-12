@@ -296,3 +296,20 @@ limb_attach freeze; native explosion sheet-child PLAYED loss
 timeline rate drift (~12% fast in the driver harness, ~120 ms at
 1 s) - likely the randomized pitch/rate composition unit; invalid
 window accounting during load-phase lag spikes.
+
+## Open-item closures (Pass 30)
+
+- **Limb_attach freeze adjudicated**: identical-call burst probe
+  (scratch `burstprobe.c`, starts at DSP-frame targets 0/2400/4800/
+  6600/6720/7200/14400/28800) shows both engines implement the same
+  140 ms cooldown; disagreement only inside a ~12 ms clock-boundary
+  window (native DSP_SEC lags rendered frames by one update step).
+  No semantics fix warranted.
+- **Explosion sheet-child PLAYED loss fixed** (915916e): see Pass 30
+  in the ledger. Dualprobe explosion counts now MATCH stock at
+  sizes 0/5/20/45/60/100/200.
+- **Timeline rate drift**: pitch composition landed (09208a0);
+  assassin dualprobe position drift was not re-measured after it -
+  remains an open measurement, likely the same composition family.
+- **Invalid windows**: bounded catch-up (32,768 frames/update) with
+  anchored clocks; load-phase lag spikes counted, not hidden.
