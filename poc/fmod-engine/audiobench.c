@@ -8,6 +8,8 @@
  * Tier 1 (offline, background-safe, no display/device):
  *   audiobench-native OUT.tsv BANKDIR FMODDLL [pattern]
  *   audiobench-fmod   OUT.tsv BANKDIR -       [pattern]
+ * Set NF_BENCH_PACE=1 for real-time stock stream checks. Fast NRT
+ * can repeat a short buffer while the async stream decoder catches up.
  * Enumerates every event from the banks (per-bank GetEventList),
  * triggers each directly (defaults / params-at-max / params-at-mid
  * variants), renders a fixed window + tail, and records per-event
@@ -274,6 +276,8 @@ int main(int argc, char **argv) {
     if (rc) { fprintf(stderr, "create %d\n", rc); return 1; }
 #ifndef BENCH_NATIVE
     FMOD_CHANNELGROUP *master = NULL;
+    const char *pace = getenv("NF_BENCH_PACE");
+    int paced = pace && !strcmp(pace, "1");
     {
         FMOD_SYSTEM *core = NULL;
         B_GetCore(SYS, &core);
@@ -462,6 +466,7 @@ int main(int argc, char **argv) {
                     fprintf(stderr, "offline clock stalled: %s\n", path);
                     return 1;
                 }
+                if (paced) usleep((useconds_t)((now - prev) * 1000000 / 48000));
                 total_updates++;
             }
             r->upd_count = total_updates;
