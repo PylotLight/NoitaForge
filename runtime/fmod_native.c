@@ -228,6 +228,9 @@ typedef struct EventRec {
 
 typedef struct { float x, y; } MapKnotR;
 typedef struct { unsigned char guid[16]; MapKnotR *knots; int nknots, cap; } MapRecR;
+typedef struct { unsigned int id1, id2; float def; } ParamDefaultR;
+static ParamDefaultR *PARAM_DEFAULTS;
+static int NPARAM_DEFAULTS;
 typedef struct { unsigned int w0; float y, tan; unsigned int w3; } CurvKnotR;
 typedef struct { unsigned char guid[16]; CurvKnotR *knots; int nknots, cap; } CurvRecR;
 typedef struct { unsigned char guid[16], target[16], curve[16]; unsigned int prop; } CtrlRecR;
@@ -299,6 +302,7 @@ typedef struct {
     MapRecR *map;
     CurvRecR *curv;
     int param_idx;             /* >=0: parameter finalvalue input; -1: timeline samples */
+    unsigned int gid1, gid2;   /* pass 38: CTRO param id when param_idx == -2 (global fallback) */
 } CtrlDef;
 typedef CtrlDef BusCtrlDef;
 typedef CtrlDef ClipCtrlDef;
@@ -709,6 +713,18 @@ static void table_parse_stream(FILE *f) {
             p->type = atoi(fld[9]);
             p->flags = (unsigned int)strtoul(fld[10], NULL, 0);
             if (p->type == 1) auto_param_note(p->id.data1, p->id.data2); /* pass 30 registry */
+            { /* pass 38: first-wins global default registry (by param id) */
+                int seen_def = 0;
+                for (int di = 0; di < NPARAM_DEFAULTS; di++)
+                    if (PARAM_DEFAULTS[di].id1 == p->id.data1 && PARAM_DEFAULTS[di].id2 == p->id.data2) seen_def = 1;
+                if (!seen_def) {
+                    PARAM_DEFAULTS = realloc(PARAM_DEFAULTS, (NPARAM_DEFAULTS + 1) * sizeof *PARAM_DEFAULTS);
+                    PARAM_DEFAULTS[NPARAM_DEFAULTS].id1 = p->id.data1;
+                    PARAM_DEFAULTS[NPARAM_DEFAULTS].id2 = p->id.data2;
+                    PARAM_DEFAULTS[NPARAM_DEFAULTS].def = p->defaultvalue;
+                    NPARAM_DEFAULTS++;
+                }
+            }
             if (nf >= 13) p->seek_up = strtof(fld[11], NULL), p->seek_down = strtof(fld[12], NULL);
         } else if (!strcmp(fld[0], "SEG") && nf >= 6) {
             EventRec *r = rec_find(fld[1]);
@@ -1489,6 +1505,11 @@ static void mod_resolve(void) {
                     d->map = map_by_guid(p->map);
                     d->curv = cv;
                     d->param_idx = ctrl_param_index(r, cv);
+                    /* Pass 38: global-param curves (CTRO-bound, not local)
+                     * evaluate at the global value in the cg loop. */
+                    if (d->param_idx < 0)
+                        for (int k = 0; k < NCTROS; k++)
+                            if (!memcmp(CTROS[k].guid, cv->guid, 16)) { d->param_idx = -2; nf_guid_to_param_id(CTROS[k].param, &d->gid1, &d->gid2); break; }
                 }
                 /* Pass 8: MODB type-1 rate modulators on this instrument. */
                 if (p->key == 1) {
@@ -1535,7 +1556,7 @@ static void mod_resolve(void) {
                  * a timeline. Its static fallback is in CLIPPAIR. */
                 if (d->param_idx < 0)
                     for (int k = 0; k < NCTROS; k++)
-                        if (!memcmp(CTROS[k].guid, cv->guid, 16)) { d->param_idx = -2; break; }
+                        if (!memcmp(CTROS[k].guid, cv->guid, 16)) { d->param_idx = -2; nf_guid_to_param_id(CTROS[k].param, &d->gid1, &d->gid2); break; }
             }
             /* Pass 37: resolve SHEETGAIN window curves (linear multipliers
              * over the sheet parameter, applied in the cg product below). */
@@ -1799,6 +1820,16 @@ static GlobalParam *global_find(unsigned int id1, unsigned int id2, int create) 
 }
 
 static int is_global(Param *p) { return (p->flags & 0x04) != 0; }
+
+/* Pass 38: value of a global (non-event-local) parameter by id: live
+ * global final if the guest set it, else the bank PRMB default. */
+static float global_param_final(unsigned int id1, unsigned int id2) {
+    GlobalParam *g = global_find(id1, id2, 0);
+    if (g) return g->final;
+    for (int i = 0; i < NPARAM_DEFAULTS; i++)
+        if (PARAM_DEFAULTS[i].id1 == id1 && PARAM_DEFAULTS[i].id2 == id2) return PARAM_DEFAULTS[i].def;
+    return 0.0f;
+}
 static int is_automatic(Param *p) { return p->type == 1; }
 
 static int param_index_by_id(EventRec *r, FMOD_STUDIO_PARAMETER_ID id);
@@ -4152,17 +4183,21 @@ static void inst_mod_update(Obj *inst, double dt) {
             ClipCtrlDef *cds = (ClipCtrlDef *)cl->ctrls;
             float cg = 1.0f;
             for (int k = 0; k < cl->nctrls; k++) {
-                if (cds[k].key != 0 || cds[k].param_idx < 0) continue;
+                if (cds[k].key != 0 || cds[k].param_idx == -1) continue;
                 float fv = 0;
-                param_get(inst, cds[k].param_idx, NULL, &fv);
+                if (cds[k].param_idx >= 0) param_get(inst, cds[k].param_idx, NULL, &fv);
+                else if (cds[k].param_idx == -2) fv = global_param_final(cds[k].gid1, cds[k].gid2);
+                else continue; /* -1: timeline-input, handled in fade path */
                 cg *= db2lin(ctrl_contrib_db(&cds[k], curv_eval_f(cds[k].curv, fv), 0));
             }
             {
                 ClipCtrlDef *bcds2 = (ClipCtrlDef *)cl->busctrls;
                 for (int k = 0; k < cl->nbusctrls; k++) {
-                    if (bcds2[k].param_idx < 0) continue;
+                    if (bcds2[k].param_idx == -1) continue;
                     float fv = 0;
-                    param_get(inst, bcds2[k].param_idx, NULL, &fv);
+                    if (bcds2[k].param_idx >= 0) param_get(inst, bcds2[k].param_idx, NULL, &fv);
+                    else if (bcds2[k].param_idx == -2) fv = global_param_final(bcds2[k].gid1, bcds2[k].gid2);
+                    else continue;
                     float level = ctrl_contrib_db(&bcds2[k], curv_eval_f(bcds2[k].curv, fv), 0);
                     cg *= level <= -80 ? 0 : db2lin(level);
                 }
@@ -4367,8 +4402,19 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
         sheet_update(inst, 1); /* pass 11 sheet transitions + auto-stop */
         scatter_update(inst, 0); /* pass 11 scatterer spawns */
         EventRec *r = inst->rec;
+        /* Pass 38: sheet voices outlive a short event timeline in stock
+         * (glass_potion: 5 ms length, 374 ms sheet clip - native stopped
+         * the instance and silenced the still-sounding voice). Defer the
+         * timeline-end stop while any voice window extends past the
+         * render clock, mirroring the playlist_end exemption. */
+        int voices_live = 0;
         if (r && inst->playing && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0 &&
             inst->pos >= inst->playlist_end) {
+            for (Voice *v = inst->voices; v; v = v->inext)
+                if (!v->dead && inst->pos < (double)(v->start_pos + v->len)) voices_live = 1;
+        }
+        if (r && inst->playing && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0 &&
+            inst->pos >= inst->playlist_end && !voices_live) {
             voices_fire_stopped_pending(inst);
             inst->pos = r->length_ms * 48.0;
             inst->playing = 0;
