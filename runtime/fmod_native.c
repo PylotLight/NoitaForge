@@ -163,6 +163,7 @@ typedef struct EventRec {
     ScatterDef *scats; /* pass 11 */
     int nscats, capscats;
     int ntimeline;    /* pass 11: layer==0 clip count (post-parse) */
+    int single_playlist; /* standalone timeline MUIT, no loop or other layers */
     int nsheet_total; /* pass 11: layer clips + sheet_snaps */
     /* EVTB start gating (oracle-pinned, pass 10): max_instances (u50)
      * caps concurrent playing instances of this description;
@@ -448,6 +449,7 @@ typedef struct Obj {
     TlEv *events;         /* instance: precomputed beat/marker sequence */
     int nevents, next_ev;
     double pos;           /* instance: timeline position in samples */
+    long playlist_end;    /* selected one-shot can outlast GetLength */
     int playing, started;
     int created_pending;  /* CREATED not yet delivered (fires at the first
                              Update after a callback is set; pass 8) */
@@ -1194,6 +1196,10 @@ static void mod_resolve(void) {
                 r->loop_len = r->markers[mi].aux;
                 break;
             }
+        r->single_playlist = tl && tl == r->nclips && !sh && !r->loop_len && r->clips[0].group > 0;
+        for (int ci = 0; ci < tl && r->single_playlist; ci++)
+            if (r->clips[ci].pos || r->clips[ci].group != r->clips[0].group)
+                r->single_playlist = 0;
     }
     /* Pass 11: resolve each scatterer's key22 spawn-rate controller
      * (SPIB PROP key 22 -> CTRL -> CURV -> CTRO parameter). The
@@ -1229,10 +1235,9 @@ static void mod_resolve(void) {
         /* MBUS/GBUS-owned AHDSRs + bus controllers (pass 8: GBUS owners
          * nested under the slot-4 MBUS resolve here too) */
         if (!zero_mb) {
-            /* Roll out the return on loop and parameter-sheet routes.
-             * Finite timeline-only events still use the dry path; see
-             * AUDIO-POC pass 22 for the conflicting one-shot oracle. */
-            if (r->loop_len || r->nsheet_total) resolve_lowpass_send(r);
+            /* Stock also routes standalone playlist tails through the
+             * pre-fader send. Other finite timelines still need dry taps. */
+            if (r->loop_len || r->nsheet_total || r->single_playlist) resolve_lowpass_send(r);
             for (int pi = 0; pi < NPROPS; pi++) {
                 PropRecR *p = &PROPS[pi];
                 if (!owner_is_event_bus(p->owner, r)) continue;
@@ -2403,6 +2408,10 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     v->clip_idx = i;
     v->start_pos = start_pos;
     v->len = c->len > 0 ? c->len : (long)info.frames;
+    /* A standalone playlist region triggers the selected sample. Its
+     * right edge is not a cut: vine/joint_break has a 77-frame region
+     * and a live stock channel at PCM position 15360. */
+    if (r->single_playlist && v->len < (long)info.frames) v->len = (long)info.frames;
     v->mix0 = mix0;
     v->channels = info.channels;
     v->dec = dec;
@@ -2454,6 +2463,7 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
         return 0;
     }
     v->started = 1;
+    if (r->single_playlist) inst->playlist_end = v->len;
     pthread_mutex_lock(&VOICE_LOCK);
     v->next = VOICES, VOICES = v;
     v->inext = (Voice *)inst->voices, inst->voices = v;
@@ -3958,7 +3968,8 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
         sheet_update(inst, 1); /* pass 11 sheet transitions + auto-stop */
         scatter_update(inst, 0); /* pass 11 scatterer spawns */
         EventRec *r = inst->rec;
-        if (r && inst->playing && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0) {
+        if (r && inst->playing && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0 &&
+            inst->pos >= inst->playlist_end) {
             voices_fire_stopped_pending(inst);
             inst->pos = r->length_ms * 48.0;
             inst->playing = 0;
@@ -4496,6 +4507,7 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     Obj *o = O(i);
     build_events(o);
     o->pos = 0;
+    o->playlist_end = 0;
     /* Marker-named parameter at maximum before Start sets the initial
      * timeline position (oracle probe pass 8: start2=1 -> start at the
      * start2 marker, marker fires on the first update; post-start sets
