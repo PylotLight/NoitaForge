@@ -102,6 +102,8 @@ typedef struct Clip {
     int layer;     /* pass 11: 0 = timeline clip, >0 = sheet layer id */
     int sheet_loop; /* pass 11: retrigger on natural end while cond holds */
     float clip_gain_lin; /* pass 13: INST f80 dB, linear */
+    long source_frame;    /* PCM offset within the selected WAIT */
+    float base_rate;      /* static pitch in semitones, converted once */
     float busgain_lin;   /* pass 20: GBUS pair_a chain sum, linear */
     unsigned char iguid[16]; /* instrument GUID (pass 7 PROP owner key) */
     void *ctrls;             /* ClipCtrlDef list (pass 7, opaque here) */
@@ -701,6 +703,8 @@ static void table_parse_stream(FILE *f) {
             if (nf >= 13) c->layer = atoi(fld[12]);
             if (nf >= 14) c->sheet_loop = atoi(fld[13]);
             if (nf >= 15) c->clip_gain_lin = db2lin(strtof(fld[14], NULL));
+            c->source_frame = nf >= 16 ? atol(fld[15]) : 0;
+            c->base_rate = nf >= 17 ? exp2f(strtof(fld[16], NULL) / 12.0f) : 1.0f;
             if (nf >= 12) parse_guid_hex(fld[11], c->iguid);
             last_rec = r;
             for (int k = 0; k < 2; k++) {
@@ -2356,6 +2360,7 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     Fsb5SampleInfo info;
     if (fsb5_sample_info(bank, c->fsb, c->sample, &info)) return 0;
     if (!info.frames || info.channels < 1 || info.channels > 2) return 0;
+    if (c->source_frame < 0 || c->source_frame >= (long)info.frames) return 0;
     char err[128] = {0};
     Fsb5Decoder *dec = fsb5_decoder_open(bank, c->fsb, c->sample, dll, err, sizeof err);
     if (!dec) return 0;
@@ -2424,8 +2429,17 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
      * Decode one producer quantum here, before the thread starts and
      * before the voice is linked; the producer continues from the
      * decoder position this leaves behind. */
-    {
+    if (c->source_frame > 48000) {
+        /* Long music trims must not decode seconds on the game thread. */
+        v->resync_pending = 1;
+        v->resync_skip = c->source_frame;
+    } else {
         float prebuf[2048 * 2];
+        for (long left = c->source_frame; left > 0;) {
+            int got = fsb5_decoder_read(dec, prebuf, left > 2048 ? 2048 : (int)left);
+            if (got <= 0) break;
+            left -= got;
+        }
         int r0 = fsb5_decoder_read(dec, prebuf, 2048);
         if (r0 > 0) {
             for (int i2 = 0; i2 < r0 * v->channels; i2++)
@@ -3260,14 +3274,16 @@ int fmod_native_render(float *out, int frames) {
          * ~2.2 s this way). Late audio plays at block start instead. */
         if (v->src_init && v->src_pos >= (double)v->len) continue;
         if (!v->src_init && need_to <= need_from) continue;
-        /* Pass 7+8: timeline-position clip controllers. Key 0 scales gain;
-         * key 4 (pitch, multiply) and key 1 (rate, add-relative) feed the
-         * resampling factor together with the parameter/modulator factors
-         * computed in inst_mod_update. */
+        /* Direct WAITs without random rate modulation: Studio advances
+         * PCM at constant pitch through the key-4 in/out fades. Evaluate
+         * those fades per frame (pause has a 480-frame attack). */
+        ClipCtrlDef *fades = NULL;
+        int nfade_ctrls = 0;
         float rate_f = 1.0f;
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips) {
             Clip *cl = &inst->rec->clips[v->clip_idx];
             ClipCtrlDef *cds = (ClipCtrlDef *)cl->ctrls;
+            int direct = !cl->layer && !cl->group && !cl->nmdr1;
             float pitch_tl = 1.0f, rate_add_tl = 0.0f;
             long tpos = v->start_pos + need_from;
             for (int ci2 = 0; ci2 < cl->nctrls; ci2++) {
@@ -3278,14 +3294,17 @@ int fmod_native_render(float *out, int frames) {
                     gain *= factor;
                     send *= factor;
                 } else if (cds[ci2].key == 4) {
-                    pitch_tl *= cvv;
+                    if (direct) {
+                        fades = cds;
+                        nfade_ctrls = cl->nctrls;
+                    } else pitch_tl *= cvv;
                 } else if (cds[ci2].key == 1) {
                     rate_add_tl += cvv - (cds[ci2].map ? map_fwd(cds[ci2].map, 0.0f) : 0.0f);
                 }
             }
             float pitch_p = (inst->clip_pitch && v->clip_idx < inst->rec->nclips) ? inst->clip_pitch[v->clip_idx] : 1.0f;
             float rate_p = (inst->clip_rate && v->clip_idx < inst->rec->nclips) ? inst->clip_rate[v->clip_idx] : 1.0f;
-            rate_f = pitch_p * pitch_tl * (rate_p + rate_add_tl);
+            rate_f = (direct ? cl->base_rate : 1.0f) * pitch_p * pitch_tl * (rate_p + rate_add_tl);
             if (rate_f < 0.05f) rate_f = 0.05f;
             if (rate_f > 20.0f) rate_f = 20.0f;
         }
@@ -3318,6 +3337,12 @@ int fmod_native_render(float *out, int frames) {
                 const float *s1p = v->ring + ((idx + 1) * v->channels) % capch;
                 smp0 += (float)((s1p[0] - smp0) * frac);
                 if (v->channels == 2) smp1 += (float)((s1p[1] - smp1) * frac);
+            }
+            for (int k = 0; k < nfade_ctrls; k++) {
+                if (fades[k].key != 4 || fades[k].param_idx >= 0) continue;
+                float fade = curv_eval_t(fades[k].curv, v->start_pos + need_from + i);
+                smp0 *= fade;
+                smp1 *= fade;
             }
             float x0 = smp0 * gain, x1 = smp1 * gain;
             if (send > 0) {
@@ -4287,7 +4312,7 @@ static FMOD_RESULT ei_settimelineposition(FMOD_STUDIO_EVENTINSTANCE *i, int p) {
             v->src_base = skip;
             v->src_pos = (double)skip;
             v->src_init = 1;
-            v->resync_skip = skip;
+            v->resync_skip = skip + o->rec->clips[v->clip_idx].source_frame;
             v->resync_pending = 1;
             v->resync_gen++;
             v->ring_write = 0;

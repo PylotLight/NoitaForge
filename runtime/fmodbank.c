@@ -300,7 +300,13 @@ typedef struct {
     float f[6];
 } Prmb;
 typedef struct { Guid pg; float lo, hi; int has; } InstCond;
-typedef struct { Guid guid, track; InstCond cond; float f80; Guid nested; } InstRec;
+typedef struct {
+    Guid guid, track;
+    InstCond cond;
+    float f80, semitones;
+    uint32_t source_frame;
+    Guid nested;
+} InstRec;
 typedef struct { uint32_t key; Guid pg; float v; } EvibParam;
 typedef struct {
     Guid own, target;
@@ -732,7 +738,7 @@ static int parse_prmb(Cur *c, Prmb *p) {
 static int parse_inst(Cur *c, InstRec *r) {
     memset(r, 0, sizeof *r);
     cur_guid(c, r->track);
-    r->f80 = cur_f32(c); (void)cur_f32(c);
+    r->f80 = cur_f32(c); r->semitones = cur_f32(c);
     (void)cur_u32(c); (void)cur_u32(c);
     (void)cur_f32(c); (void)cur_f32(c); (void)cur_f32(c); (void)cur_f32(c);
     (void)cur_u32(c); (void)cur_u32(c);
@@ -747,7 +753,7 @@ static int parse_inst(Cur *c, InstRec *r) {
         if (start + bound > c->end) { c->err = 1; return -1; }
         c->p = start + bound;
     }
-    (void)cur_u32(c); (void)cur_u32(c); (void)cur_f32(c); (void)cur_f32(c);
+    (void)cur_u32(c); r->source_frame = cur_u32(c); (void)cur_f32(c); (void)cur_f32(c);
     TagEnt tail[16];
     int ntail = 0;
     if (cur_tagged(c, tail, 16, &ntail)) return -1;
@@ -2271,11 +2277,19 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 fmt_f(wb, sizeof wb, from_pl ? cands[ci2].w : 1.0);
                 guid_hex(clip->guid, ighex);
                 { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, clip->guid, cands[ci2].wig));
-                fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t%s\n",
+                fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t%s",
                         top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
                         cands[ci2].sample,
                         nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
                         wb, gid, ighex, sheet_layer, sheet_loop, gb); }
+                /* Direct timeline WAITs. Playlist and sheet instruments
+                 * need separate parent/candidate pitch composition. */
+                if (!from_pl && !sheet_layer) {
+                    InstRec *ir = find_inst(db, clip->guid);
+                    if (ir && (ir->source_frame || ir->semitones))
+                        fprintf(ec->out, "\t%u\t%.9g", ir->source_frame, ir->semitones);
+                }
+                fputc('\n', ec->out);
                 emit_clipbus(ec, clip->guid);
                 ec->stats->clips++;
                 if (sheet_layer) ec->stats->sheet_clips++;
