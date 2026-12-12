@@ -5071,3 +5071,93 @@ v3 (phase-coherent re-promotion) with live validation,
 (3) mono dist0 residual (PAN eliminated; decode/staging
 audit), (4) owner blind listen.
 
+## Pass 42 (2026-12-13, poc/integration): emitter-gain audit, demotion stop, mono elimination table
+
+Units 1-3 of the continuation sprint. No code landed this
+sprint (all candidates measured and held at the gate); scratch
+probes in pass27 dir (expgain walks, tlprobe/chainprobe).
+
+### Unit 1: emitter clip-gain audit - ig-f80 exclusion NOT safe to land
+
+Audit table (stock walk group volumes vs emitter terms):
+
+| Witness | ig f80 | wig f80 | CLIPPAIR | Stock total | Native total | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| potion_drink clips (gid548) | +10 dB | 0 | -9.0 dB (0.355) | 0.355 (FADER 0) | 0.355 x 3.162 | ig term absent in stock |
+| jump_gravel (MUIT) | -8.5 dB | 0 | -25 dB (0.0562) | 0.0562 (FADER 0) | 0.0562 x 0.376 | ig absent from walk too, yet bench native renders HOTTER (x2) - comp/window confound |
+| crystal clips | 0 | 0 | -13.5 dB (0.211) | 0.211349 exact | 0.211 x cg1 | pair exact; divergence elsewhere (wet/dry) |
+| explosion layer6 | 0 | 0 | +5/-8.5 dB | products exact | exact | no ig term involved |
+| explosion sheet masters | f80 via master vol (measured 1.585 = +4 dB) | - | - | applied | applied | sheet-inst f80 IS applied (different path) |
+
+Pass 21's MUIT evidence (step_gravel oracle levels) says ig
+f80 applied; potion/jump walks say group staging excludes it
+yet bench gravel passes WITH the term (comp makeup on quiet
+content confounds the walk-level accounting). Excluding ig
+f80 for direct timeline instruments would close potion
+(+13.6 dB witness) but break gravel bench rows that currently
+pass - no discriminator found in bank data (both are MUIT
+playlist instruments; f80 signs differ). Per the unit's
+blast-radius rule: NOT landed. Scoped blocker: per-instrument
+stock-walk set across MUIT ig-f80 sign/magnitude classes
+(positive vs negative f80 may dispatch differently - potion
++10 excluded, gravel -28.5/-16.5/-8.5 applied per Pass 21
+oracle levels; sign-based rule is the hypothesis to test).
+
+Crystal locus refined: pair sum exact (0.211349 both sides),
+cg=1, gainlin=1 - divergence is downstream (wet send staging
+across lowpass sweep: -9.68 @0 / -8.74 @0.5 / +2.59 @1
+dualprobe; bench var1 +10.14). Wet-path gain measurement per
+lowpass value scoped with the audit unit.
+
+### Unit 2: demotion line stopped at two replay failures (documented)
+
+v1 (demote-oldest-silent) and v2 (keep-state restart) both
+reverted at replay (burst32 -15.5 dB vs -13.1 baseline).
+Stock rotation analysis: 34-36 real of ~200 channels with
+newest beds phase-aligned and summing coherently (burst RMS
+0.19-0.26 = ~32 instances coherent). A v3 (advance virtual
+src_pos silently, resync-seek on promotion) is designed but
+not implemented: two replay failures plus the live-validation
+gate make a blind third attempt unjustified this sprint.
+Design space evidence: admission+promotion (Pass 37, landed)
+fixes counts (420 vs 463); the remaining gap is phase-
+coherent rotation, which needs promotion-seek semantics
+measured from stock walks over time (which subgroups are
+real at t=0.5/2/5s in burst32) - scoped as its own unit.
+
+### Unit 3: mono dist0 residual - elimination table completed
+
+Explosion sizes 5-10 (-4.4 dB) candidates status: GBUS gains
+exact (Pass 35), truncation/pitch/event-AHDSR/comp-bypass/
+FADER-gain all ablated clean (Pass 37/39), PAN/extent
+eliminated as universal stage (Pass 41 type grids resid
+~1.0; dist0 unity both laws), sheet_env absent by data,
+loop/offset eliminated (len=full sample, source_frame=0,
+channel freq 48000 both). Remaining uneliminated: stock
+decode/render of samples 77/55 vs native decode (attack
+spectrum band0-heavy in stock, 0.606 vs dec77 0.433 / native
+0.534 - a lowpass-ish tilt in stock's render of these clips
+that no gain term explains; possible stock DSP chain inside
+Group Bus (FADER measured 0 dB) or decoder window differences
+on Vorbis setups). Scoped: per-sample decode comparison
+(native fsb5 streaming decode vs stock WAV slice of a solo
+layer6 render, spectrum lane) as the next mono unit.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1917 (unchanged this sprint - no audio code
+landed; >=1900 PASS). Banks 78/78 PASS held, gated 39/39,
+banktest err=0, parity 30,246 baseline unchanged. Replay
+genuine current list: potion_drink (ig-f80 audit),
+crystal (wet staging), ambience cave/hills scatterer
+residuals, mono -4.4 dB, explosion distance +3.7 dB,
+snow borderline median. Extremes: 41 repeatable (40 hot +
+1 quiet; 25 music bench-artifact evidenced). Live: none
+(demotion stopped pre-live by replay gate). Blind A/B:
+outstanding 0/4. Preview label stays. Remaining:
+(1) emitter-gain audit continued (f80 sign-class walks:
+positive vs negative MUIT ig f80 discriminator),
+(2) demotion rotation measurement (stock real-set over time)
+then v3 implementation + live validation, (3) mono decode
+comparison per sample, (4) owner blind listen.
+
