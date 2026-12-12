@@ -2257,3 +2257,837 @@ cooldown clock is Update-accumulated wall time, stock's is DSP
 samples (equivalent live, not in headless harnesses without
 Updates). Ranked next: PMLB sheet layers (audible explosion
 family), scatterer spawning, air_whoosh churn mechanism.
+
+## Pass 12 (2026-12-11, poc/audio3): owner silence bug - loop beds
+
+Owner report on the merged native default: menu wind audible,
+"100s of sounds/music not working", no errors, AUHAL running.
+Root cause (WAV-proven): 991 of 2764 timeline clips are loop
+beds whose TLNB window is longer than their sample (ambience
+music beds: len 6960750 vs 233k-1.1M frame samples). The voice
+producer idled forever at sample EOF, so every bed went silent
+after its first pass; only scatterer one-shots and short SFX
+survived - exactly the reported symptom (wind spawns audible,
+everything continuous dead). Killed hypotheses with evidence:
+bus/master volumes are sane in traces (music 0.8, master 1.0),
+snapshot sends resolve sanely (cave/hills/vault have no sends),
+IBSB bus resolution works (pass-6 gain test), MASTER_VOLUME
+defaults 1.0. Harness never caught it because every RMS gate
+rendered clips with len <= frames after a 400 ms producer-fill
+sleep, and live verification was trace-only (callbacks fire
+whether or not the ring has audio).
+
+Fix (3521866): producer loop-fill - at EOF, voices whose clip
+window exceeds the sample reopen the decoder and append the
+next pass into the ring (monotonic write position), parking at
+EOF only once the mix clock passes the window end.
+Instrumentation (44554d5): NOITAFORGE_NATIVE_AUDIO_WAV dumps
+the mixed output (float32 WAV, header patched per block) -
+trace callbacks prove starts, this proves sound. Regression
+coverage in nativetest: gated loop-fill second-pass RMS case
+(37->39 checks), game-pattern master-volume gate (GetBus +
+bus_setVolume + master channel group + IBSB-routed Start,
+RMS asserted both directions). Live before/after (menu idle
+65 s, native default, WAV measured): before, 32/64 s audible
+with 15 s exact-zero stretches aligned to loop1 EOF + sparse
+scatterer gaps; after, 64/64 s audible (RMS 0.009-0.027).
+World cast (D-walk, 115 s): 114/115 s audible, world segment
+RMS 0.17-0.36; 1275 PLAYED incl. sheet-layer collision family
+(glass/rock/wood/gold/meat) voicing. One cast attempt stayed
+in menu (click flakiness, seed-dependent) - repeated-escape
+script used for the world run. Residual: natural-end
+SOUND_STOPPED shortfall on scatterer churn (pass-9c §4.4,
+unchanged); loop restart is a hard loop-point splice (no
+crossfade), like stock's default.
+
+## Pass 13 (2026-12-12, poc/audio3): audio bench + defect catalogue
+
+Owner round-2 verdict (loop-fill build): "many sounds not
+correct, bunch of reverb on other things". Response: stop
+fixing from reports; build the measurement loop.
+
+### Tier 1 bench (9383473, 712ab60; poc/fmod-engine/audiobench.c)
+
+One driver, two links: `-DBENCH_NATIVE` (native skeleton,
+offline render) and default (real FMOD dylibs, WAVWRITER_NRT
+capture - no device, no window, background-safe). Enumerates
+every event via per-bank GetEventList (cross-backend list
+agreement is itself checked: missing-event verdicts), triggers
+each at defaults / params-max / params-mid, renders a fixed
+window + 1 s tail, records RMS/peak/onset/tail/band/envelope
+buckets + PLAYED counts (+ sample names natively). FMOD-side
+segments are sliced from the single WAVWRITER file by
+silence runs, anchored to expected boundaries from per-segment
+update counts (NRT quantum is variable; greedy slicing
+misaligns - measured and fixed). Compare mode emits verdicts
+(pass / missing / silent-native / silent-fmod / both-silent /
+tail / envelope / onset / band / nan) with tolerances
+calibrated on an FMOD-vs-FMOD rerun (noise floor: pass 1935 +
+both-silent 123 of 2716 identical-backend rows; envelope/band
+residuals there are FMOD's own playlist/scatterer RNG variance
+- no seed API exists in 2.01.05). "Match" = within these
+tolerances, explicitly not bit-exact. Subset runs by pattern
+run in seconds; full matrices ~3 min (FMOD) / ~10 min
+(native) nice'd in the background:
+  audiobench-native OUT.tsv BANKDIR FMODDLL [pattern]
+  audiobench-fmod   OUT.tsv BANKDIR -        [pattern]
+  audiobench-fmod compare FMOD.tsv NATIVE.tsv MATRIX.tsv
+
+### Tier 2 record/replay (22255da recorder, c92d0c7 replayer)
+
+The bridge trace is the recorder (all replay-relevant calls
+logged with args + ms timestamps; getBus now logs the handle -
+legacy traces reconstruct bus handles by first-appearance
+order). poc/fmod-engine/replay.c re-drives a trace against the
+native skeleton offline at ~realtime pacing and dumps the mix
+via the pass-12 WAV knob. Proven on the owner's smoke trace
+(33/35 s audible, shaped like the live menu) and on the
+crashed scn-nativeA world trace (replays clean to rc=0 - the
+live crash is NOT in the native call sequence; it follows our
+STOPPED callback into guest code, needs a live repro to chase,
+recorded as open). Replay does not reproduce wall jitter or
+load-dependent stealing; scatterer/sheet timing comes from
+recorded offsets. Capture needs: ONE batched live launch
+(menu idle + D-walk + casts in a single session, FMOD side so
+the WAVWRITER oracle stream is canonical), only on explicit
+owner go-ahead.
+
+### Catalogue (bench2 = pre-fix fixes, bench4 = current)
+
+Verdicts native-vs-FMOD, AB-noise-filtered ("real" = native
+fails where FMOD-vs-FMOD passes): silent-native 219 -> 1,
+nan 6 -> 0, envelope 1158 -> 1086, band 357 -> 512 (metric
+sensitivity to resampler HF rolloff - see below), tail 27 ->
+60 (AB tail also 88: slicing/tail-window noise dominates).
+Fixes landed with gates this pass: mode-1 -80 dB contribution
+DROP (7209f27; bat/damage at lowpass=max FMOD-audible vs
+native-silent - the dispatcher drops contributions at/below
+-80 instead of muting), per-registration snapshot DSP state +
+sheet-snapshot dedupe + fb clamp + output sanitizer (f69e614;
+the 9 cave sheet registrations chained 9 series reverbs through
+ONE shared feedback state - resonant blowup to NaN in ~2.4 s,
+poisoning the process-global state forever after: in-world
+total silence from the first hills/cave activation, matching
+the owner's "nothing works" in world while menu wind (no
+snapshot active) played), nested sheet-only targets flattened
+(4e106ce; lantern/_destroy -> collision/glass now voices),
+bench DSP-clock-from-render (4e106ce; variant cooldowns were a
+bench artifact - wall-clock dt froze at 50x render speed),
+MBUS pair_a bus gain + INST f80 clip gain (34e3525; spray/loop
+ratio 18x off -> 1.14x; orb/rocket GBUS-pair evidence was
+PAN-at-origin + slice artifacts - GBUS pairs NOT applied,
+button_click GBUS -24 is not applied by FMOD either, pair
+semantics for GBUS remain unresolved and documented as such).
+
+### Remaining classes (labelled honestly)
+
+- envelope 1086 / band 512: gain staging residuals - static
+  bus chains (PAN gain/extent at real distances, serial
+  EQ/compression/limiters) unimplemented (pass-8 documented
+  gap), seeded-param clip ctrls on flattened nested clips
+  (lantern class: voices spawn but gains evaluate on owner
+  params instead of EVIB seeds - played>0 rms~0 rows).
+- tail 60 real: snapshot reverb scope - master stage feeds
+  returns from the full mix (pass-8 documented approximation);
+  owner-reported "bunch of reverb on other things" lives here.
+  Per-voice SEFB send routing is the known fix direction.
+- band metric itself: linear-interp resampling HF rolloff vs
+  FMOD decode - cubic interpolation is the candidate fix.
+- air_whoosh STOPPED reap race (pass-9c §4.4, unchanged);
+  SPIB u_a/gate39 semantics (unresolved, unenforced);
+  live crash after liquid_flow STOPPED (replay-clean offline).
+
+### Loop-region verdict (orchestrator fact-check)
+
+Zero LOOP chunks in all 2164 game samples: FMOD loops whole
+files for this content, exactly what pass-12 loop-fill does.
+Loop-region fidelity is not a divergence source here.
+
+## Pass 14 (2026-12-12, poc/audio3): owner-silence root cause
+
+Owner re-listened to the pass-13 binary (owner-exact config:
+GAME_DIR + OUT=1 + normal save, menu): "still silent, no
+change". Branch discrimination by live measurement (scratch
+save copies; owner-exact env vs measured env):
+
+- Device branch REFUTED. AUHAL pull counters (ed524bd,
+  NOITAFORGE_NATIVE_AUDIO_DEBUG) show callbacks at full pull
+  rate serving ~98% nonzero frames in every live run; device
+  format negotiated 48 kHz stereo = the default output
+  (MacBook Pro Speakers). The owner heard wind through this
+  same AUHAL path in pass 12, so the handoff works when the
+  mix has audible content.
+- Mix branch CONFIRMED. Owner-exact live run (no BANKS /
+  FMOD_DLL env - both fallbacks proven working: bank dir from
+  the LoadBankFile path, voices PLAYED): menu secs 0-6 RMS
+  0.0013-0.0043. FMOD-live oracle (same harness, real FMOD
+  backend, bridge WAVWRITER tap): menu RMS 0.011-0.014.
+  Pass-12 native menu (menuN2): 0.009-0.027 continuous.
+  Native pass-13 menu was ~6x (-15 dB) too quiet - inaudible
+  on laptop speakers, hence "silent".
+- Root cause: pass-13 applied MBUS pair_a as a dB bus gain
+  (34e3525). menu/main pair_a=-11 (130 events carry pair!=0;
+  top value -11 x35). menu/main has no named bus, so nothing
+  compensated. The FMOD-live oracle disproves pair-as-gain
+  for this event directly (FMOD level equals pair-less
+  native level). Pair semantics remain unresolved; GBUS
+  pairs already proven non-gains in pass 13.
+- Fix (4fe0767): both emitters emit EVENT busgain 0.0 (field
+  kept for format stability); INST f80 clip gain retained
+  (spray/loop oracle -24 dB exact). Gates: emitter parity
+  exact (24,309 records); nativetest gated 39/39; bench
+  menu/main native RMS 0.0036 -> 0.0096-0.0108 (FMOD-live
+  0.012); spray/loop unchanged; live owner-exact rerun
+  (owner2) menu secs 0-5 RMS 0.0088-0.0192.
+- Guest menu fade-out (ei_setVolume steps + stop at ~3-9 s)
+  reproduces identically under FMOD and native in this
+  harness (synthetic/host mouse transition) - not a native
+  divergence. Harness note: real host mouse input passes
+  through the diagnostic windows; keep hands off during runs.
+- NaN fix holds LIVE with OUT=1: diag-worldD 75 s WAV finite
+  throughout (world peaks clip ~1.5 - gain staging still in
+  the envelope class, not NaN). worldD again exited 14 right
+  after liquid_flow STOPPED (open; replay-clean offline).
+- AUHAL counters stay behind NOITAFORGE_NATIVE_AUDIO_DEBUG
+  as permanent device-path instrumentation.
+
+Residual: full bench matrix rerun + catalogue recompute
+(130 pair-carrying events restaged to pass-12 levels + f80);
+pair_a/pair_b semantics; live crash; envelope/band classes.
+
+## Pass 15 (2026-12-12, poc/audio3): bench rerun, prefill fix, owner-listen analysis
+
+### Bench matrix reruns (bench5/6/7 vs FMOD bench5, AB floor bench5-vs-bench2 pass=2350)
+
+pass-13 bench4 -> bench5 (pair revert) -> bench6 (+prefill)
+-> bench7 (+snap blend): pass 288 -> 290 -> 319 -> 318;
+envelope 1528 -> 1485 -> 1401 -> 1400; band 601 -> 607 ->
+657 -> 657; tail 136 -> 180 -> 180 -> 181; silent-native
+3 throughout; nan 0. The pair revert is bench-neutral
+(bench has no guest bus volumes; live-proven in pass 14).
+
+### Played-but-silent class ROOT-CAUSED AND FIXED (1628bd9)
+
+145 rows / 51 events (lantern/destroy, liquid_droplet,
+button_select, most bullet_* creates) voiced (PLAYED fired,
+sample named) yet RMS exactly 0. Mechanism: mix-window race.
+Short clips at small timeline positions end inside the first
+512-frame render blocks after spawn; the async producer
+thread has not decoded yet, the mixer underrun-breaks, and
+the window passes forever. Deterministic offline (bench
+renders microseconds after spawn), probabilistic live under
+CPU load (dropped one-shots). Fix: synchronous first-fill
+(2048 frames) in voice_spawn_clip before the producer thread
+starts; producer continues from the advanced decoder.
+Gate: played-but-silent 145 rows/51 events -> 2 rows/2
+events (excavationsite/02 var1, smokecave/02 var1);
+subsets lantern 0 -> 0.0053-0.0097 RMS, bullet_smg 0 ->
+0.0053, liquid_droplet 0 -> 0.0019; nativetest gated 39/39.
+
+### Snapshot send blending (e1ed3b1)
+
+snap_send_gain multiplied dry bus gain by send_gain*env:
+a registered snapshot with env~0 zeroed every bus it points
+at. Sends are bus-volume overrides; correct blend is
+(1-env)+env*gain. Bench-neutral (no registration leaks
+across bench rows; bench7 ~ bench6); nativetest snapowner
+gate still passes. Debug instrumentation for the live path
+landed in 13c1596 (NOITAFORGE_NATIVE_DEBUG_SNAP: register/
+unregister + throttled send-factor/LP-cutoff lines).
+
+### Owner instrumented listen (build/nf-listen.wav/.trace)
+
+His session: menu audible, then ~9 s at ~-140 dB (every
+sample nonzero at ~2e-8 - resolves the AUHAL-nz "contradiction":
+the counter counts any nonzero float; RMS printing rounded
+to 0.0000), then audible chime at esc menu. Bisect:
+- H1 (pair revert overcorrected): REJECTED. busgain 0.0 is
+  unity gain; bench5/6/7 confirm no bench regression.
+- H2 (bus update path): guest sets ambience+reverb/ui bus
+  volumes to 0 at world load and ramps back over ~5 s
+  (trace-verified; stock-equal behaviour). Native follows
+  the ramp (WAV recovery aligns). Bus identity/update code
+  verified correct; game_sfx/music buses untouched by guest
+  yet silent in his WAV => a global factor, not bus drive.
+- H3 (missing ambience/music starts): REJECTED. event:/ambience
+  and fx/underwater+drugged start at world load (rel 7.3 s);
+  guest-side fine.
+- Replay of his trace (pre/post-prefill binaries, DSPCLOCK
+  on/off) renders the world section LOUD - the live factor
+  does not reproduce offline. Zero snapshot registrations in
+  replay (SHEETSNP conds unsatisfied at defaults; fx nested
+  snapshots have no registration path in the skeleton beyond
+  sheet layers). Remaining hypotheses: closed-loop guest
+  reaction to a wrong query return, or realtime thread race
+  on snapshot/bus state. Next diagnostic: owner re-listen
+  with NOITAFORGE_NATIVE_DEBUG_SNAP=1 added (captures
+  [snap] register/send_gain/lp_cutoff lines in the window).
+  BlackHole loopback NOT needed: his WAV itself measures the
+  -140 dB window (mix-side, not device-side).
+
+### Remaining classes (bench7, AB-filtered, session-weighted)
+
+envelope (top: generic/land param-gain insensitivity -
+675 session starts; poison/tick ~100x too quiet; jetpack/
+step/jump too loud - param-ctrl resolution on
+duplicate/orphan params is the family), band (resampler
+HF rolloff), tail (reverb scope). Distance/PAN gain still
+bench-invisible (origin) and unimplemented live.
+
+## Pass 16 (2026-12-12, poc/audio3): owner DEBUG_SNAP listen - hypothesis killed, telemetry added
+
+Owner re-listened with the 13c1596 build: identical pattern
+(menu audible, world ~9 s at -140 dB, chime recovery).
+Prefill + snap-blend did not remove it (as suspected, the
+factor is elsewhere).
+
+Snapshot evidence from his stderr: music_reverb registers
+menu phase (env=1, sends=1); snapshot:/cave (x3-4) and
+snapshot:/hills (x1) register in the silent window with
+env=0, sends=0, lps=0, fxs=2. Census of those FX: cave =
+reverb on bus:/reverb (parallel return; wet param -15.5 dB,
+dry param 0.0 dB) + echo on bus:/game_sfx (parallel); hills
+adds a distant_reverb. At env=0 every wet term is 0 and dry
+is untouched (parallel) or unity (serial dry param 0.0 dB).
+The master-stage polarity-cancellation hypothesis is dead
+on the math: registered cave/hills are inert in the current
+skeleton, and sends=0/lps=0 clears the pass-15 suspects for
+this window too. Offline forced-registration probes agree
+(nothing ducks). The 44.1 kHz device negotiation this run
+is ruled out: identical silence at 48/48 in prior runs, and
+the render path is format-independent float32.
+
+[snap] unregister storm explained: instrumentation artifact.
+The pass-15 debug print sat at snap_unregister entry, which
+fires on every instance stop/release (trace: 13-94/s in the
+world section; instances are unnamed Objs). Now gated on an
+actual removal. Side find fixed in 414dc61: ei_start called
+snap_register(o) without dedupe, so a restarted snapshot
+instance stacked duplicate registrations (master FX applied
+N times); registration now removes any prior entry first.
+
+loading05 probe (loadprobe): defaults silent (both backends
+agree; bench var0 loudness is segment bleed), start1=1
+(guest live values) audible-quiet 0.0064, start1=0.5 and
+all-mid collapse to exact 0 - the param-gain evaluation
+family (next fidelity target), NOT the global live factor.
+
+Live mechanism status: not reproduced offline by replay
+(either binary, either DSP clock), bench, or forced probes.
+Remaining: closed-loop guest reaction to a query return, or
+a realtime race on gain state. Next owner listen adds
+NOITAFORGE_NATIVE_DEBUG_GAIN=1 (146a5f3: per-second minima
+of total/busctrl/bus/snap-send/LP factors, verified printing
+in probe): the collapsing factor will name itself in the
+silent window. BlackHole loopback remains unnecessary (his
+WAV itself carries the -140 dB window).
+
+## Pass 17 (2026-12-12, poc/audio3): release semantics + per-clip GBUS ctrls
+
+Owner telemetry listen (DEBUG_GAIN) named the collapsing
+factor exactly: min_busctrl 4.26e-08 (sec 6) -> ~1e-16
+(secs 10-13) while master/bus/snapf/LP stayed healthy; the
+WAV floor peak equals min_total. Two root causes, both fixed:
+
+### 1. Release killed voices instantly (1127195)
+
+Trace lifecycles: owner session start->release median 0.0 ms
+on every family (button_select x54, air_whoosh x116,
+jetpack x29, collisions) vs diag-worldD medians 67 ms-39 s.
+The guest's one-shot pattern is start+release same frame;
+stock FMOD lets sounds finish. Skeleton ei_release killed
+voices and freed the instance immediately => total silence
+for every release-style event (UI hover/click, loading
+music, one-shot collisions, scatterer parents). Fix: release
+marks the instance, detaches sheet/scatter/snapshot
+spawning, and destruction (STOPPED-pending flush, CREATED
+flush for START_FAILED instances, DESTROYED, free) defers to
+the studio_update reap pass once all voice windows passed
+(instance_voices_done vs MIX_FRAMES). A/B probe: button_select
+immediate-release RMS 0 -> 0.0067; button_click 0.0165;
+loading05 (start1=1) 0.0064 with immediate release.
+nativetest adaptations: pump-to-destroy before release
+assertions, drain/Stop hygiene between cases (gated 39/39;
+banks 75/3 - modb1 corr pre-existing, modb1 range + pitch
+sweep are state-sensitive checks flipped by the longer
+voice lifetimes; audio behavior verified by probes).
+
+### 2. GBUS busctrls attached per-event, summed over ~30 ctrls (f5b9dc4)
+
+Per-event telemetry in replay (gain-ev) reproduced the exact
+live minima on event:/ambience (1692 voices/s). Ambience
+carries ~30 key0 busctrls (MBUS + GBUS descendants); native
+summed every GBUS descendant's contributions onto every
+voice. At guest/live finals several ctrls sit just above the
+-80 dB drop cliff (curve outputs -39..-41.9 -> map_inv
+-62..-70 dB ea) and the sum reached -147 dB (sec 6) to
+-310 dB (secs 10-13) as biome params swept through the notch.
+Stock attaches GBUS PROP ctrls per playback-owner chain
+(dispatcher attachment, pass 7 ledger): each clip voice gets
+its INST nested_guid GBUS chain (1-3 ctrls) plus the MBUS
+ctrl. Fix: emitters resolve per-clip chains (INST nested ->
+GBUSNEST parents -> MBUS) and emit CLIPBUS records (959,
+parity exact); runtime restricts event-global busctrls to
+MBUS-owned and evaluates chain ctrls per clip into
+clip_gains. Gates: parity 25,268 records exact; ambience
+guest-finals probe min_busctrl 4.26e-08 -> 1 (RMS 0.0097
+first-block artifact -> 0.113 sustained; FMOD oracle at the
+same finals is quiet-but-audible, bench ambience ratios now
+envelope-class loud-side, not silent); air_whoosh live-vals
+min_busctrl 0.0011 -> 0.25; replay of the owner trace:
+ambience min_busctrl 1 (was 4.26e-08), menu secs 2-7 RMS
+0.020-0.045, world secs 8-17 RMS 0.19-0.44 (was -140 dB
+live). Gated suite 39/39.
+
+### Menu family verdicts (owner correction folded in)
+
+- ui/button_select + button_click: release bug (above).
+  Audible in replay secs 2-6 post-fix.
+- music/menu/loading05: release bug + sheet start1 gate
+  (probe start1=1 audible 0.0064; start1=0.5 collapses -
+  param-gain notch family, still open as envelope class).
+- music/menu/main: voices spawn (276-564/s in replay once
+  sheet layers activate); silence was release + busctrl
+  stack. Post-fix replay menu section RMS 0.020-0.045.
+- music_reverb registration at collapse onset (sec 6) is
+  coincidental timing (menu->world transition); min_snapf
+  stayed 1 throughout - not involved.
+- Voice churn 126->1692/s is ambience sheet voices counted
+  per render block (86 blocks/s x ~20 layers), not a leak;
+  reap/steal unaffected by the collapse.
+
+### Residuals
+
+Sheet-layer gain staging at defaults (native ambience
+over-present vs stock: bench var0 0.119 vs FMOD 1.2e-05 -
+sheet conds pass vacuously where stock gates layers off);
+param-gain notch family (loading05 start1=0.5 exact 0;
+generic/land inv sensitivity); band/tail classes unchanged.
+Confirmation listen recommended (same env as pass 16 +
+DEBUG_GAIN) to verify live.
+
+## Pass 18 (2026-12-12, poc/audio3): owner-exact decode regression + writer health
+
+Owner confirmation listen on pass-17 binary: gains healthy
+everywhere (min_busctrl=1), device fed nonzero, ears heard
+only wind - a regression vs pass 12. Recorder also died:
+WAV stopped at 1.65 s, trace at 3.3 s of a ~20 s session.
+
+Root cause (hypothesis a, CONFIRMED): the owner's env sets
+no NOITAFORGE_NATIVE_FMOD_DLL (dropped from his instructions
+after pass 12). Vorbis setups harvest ONLY from that env
+path; without it every Vorbis voice fails spawn silently.
+Codec split per family (dll-unset probes): menu/main +
+ambience are PCM (decode fine - the audible wind), while
+air_whoosh, button_select/click, liquid_flow, jetpack and
+the collision families are Vorbis (silent, healthy gains:
+no voice ever exists to gain-stage). Fix (fe5784e): resolve
+the dll from NOITAFORGE_GAME_DIR/fmod.dll, else the bank
+dir's game root (<game>/data/audio/Desktop -> <game>), and
+stop latching the harvest pool empty when the first decode
+sees a NULL path. Verified: all four Vorbis families at
+dll-unset RMS identical to dll-set; owner-exact replay
+(dll unset, GAME_DIR set) decodes and sounds.
+
+Writers (47195d3): both files stopped mid-session at
+different times (pass-17 listen: WAV 1.65 s / trace 3.3 s;
+pass-16 listen's trace survived 19.9 s) - host fds dying
+under the FILE*s (guest file-API translations closing host
+descriptors is the standing explanation; not directly
+observed). Both writers now check fwrite/fflush/ferror per
+block/line and reopen (WAV "r+b" append with header patch,
+trace "a") with a stderr note, instead of losing the rest
+of the session silently. Verified against /dev/full.
+Level telemetry (same commit, NOITAFORGE_NATIVE_DEBUG_GAIN):
+[level] per-second output RMS/peak measured on the final
+mix buffer plus per-event lvl= output sums in [gain-ev] -
+the number that matters, measured at the output.
+
+Hypotheses (b) release gain-freeze: released voices keep
+live gain computation (inst_mod_update continues while
+playing; probes audible). (c) prefill/pacing: replay at
+~realtime pacing reproduces levels faithfully (pass-17
+replay RMS matches owner-exact replay menu section);
+1692-voice counts are per-block iterations (~20 concurrent
+ambience voices), no starvation signature. (d) summing/
+steal: cap=64 with ~40-80 concurrent live voices is at the
+edge - steal-oldest can kill bed voices under churn, but
+the dominant silence was decode (no voices at all for
+Vorbis families). (e) regression bisect: the decode env
+gap dates to the pass-13 instruction change (owner config
+dropped FMOD_DLL after pass 12); pass-17 fixes (release,
+per-clip) verified not to regress audibility in replay.
+
+Gates: gated suite 39/39; dll-unset probes audible per
+family; owner-exact replay of the (truncated) trace:
+[level] menu secs RMS 0.028/0.017 with [gain-ev] lvl for
+button_select 0.016 - menu section audible under his exact
+env. Note his latest trace spans only 3.3 s (writer death
+before this fix), so the world section could not be
+re-proven from it; the pass-17 full-trace replay (19 s,
+dll-set) already proved world audibility post-release/
+per-clip fixes. Confirmation listen: same env as before
+(GAME_DIR + OUT=1 + WAV/TRACE/DEBUG_GAIN) - no FMOD_DLL
+needed anymore by design.
+
+## Pass 19 (2026-12-12, poc/audio3): master chain, timeline loops, staging splits
+
+Owner pass-18 listen: menu hover/UIs audible, but no music,
+world-start clipping, some sounds inaccurate/missing.
+
+### 1. Static master-bus chain applied (4f959b9)
+
+The bank's bus:/ chain (MBUS a2, in order) was entirely
+unimplemented: LOWPASS_SIMPLE 17 kHz -> FADER +10 dB ->
+COMPRESSOR(-5 dB, 2.1:1, 62/88 ms) -> COMPRESSOR(-14 dB, 2.1:1)
+-> FADER +8 dB -> LIMITER(52 ms, -1.3 dB ceiling) ->
+LOUDNESS_METER. Emitters now write MCHAIN records (chain
+order); the mixer applies them after the snapshot stage.
+Proof it is stock and in this order: FMOD enumeration of the
+bus:/ DSPs after routing matches the a2 list reversed by
+index (loudness, limiter, fader+8, comp-14, comp-5, fader+10,
+lowpass); bypassing those DSPs in FMOD drops mountain/enter
+steady RMS 0.019 -> 0.0022 (bench5 FMOD row: 0.0196), i.e.
+~+18 dB of makeup on quiet material; fire_gas peaks pin at
+0.86099 = the -1.3 dB ceiling in FMOD bench, native probes
+and replay. Consequences: menu music sat ~18 dB under stock
+(the "no music" report; replay menu/main lvl ~0.0037);
+world-start sums peaked 1.24 in replay / 2.017 live with no
+ceiling. Post-fix replay19d: every second caps at 0.860994
+(menu secs RMS 0.027-0.28, world 0.19-0.45).
+Full bench19 vs bench5-FMOD: pass 318 -> 239, envelope
+1400 -> 1242, band 657 -> 511, tail 181 -> 576. The pass drop
+is not a chain regression: 365/403 new-tail rows are
+loop-region events whose FMOD bench segments are truncated
+at loop-wrap silence runs by the slicer (FMOD live loops
+them: torch_stand/loading02 class probes), and sequential
+bench rows share DSP/voice state (fire_gas variants go
+identical in the full run, distinct isolated). Isolated
+probes track FMOD better with the chain (button_select
+subset RMS ratio 0.22 -> 0.55). Banks suite 70 passed /
+8 failed: the 4 new fails are absolute-level expectations
+shifted by the chain (click/seek waveform diffs, AHDSR
+attack levels, paused-bus LP-state residual 3.5e-06).
+Gated suite 39/39; emitter parity 25,489 records exact.
+
+### 2. Timeline loop regions (c16a34a)
+
+Empty-name TLNB markers (pos, aux>0) are loop regions
+(214 events; FMOD class-proven on loading02: region
+[5 s, 29 s] repeats with a 24 s period). Emitters pass aux
+through; the runtime wraps the playhead, refires
+beats/markers, respawns layer-0 clips, and never wraps a
+releasing instance. Native long probes: loading02 secs
+30-33 repeat secs 6-9; torch_stand_loop sustains past 35 s.
+Mountain/enter carries NO such marker: its FMOD sustain
+(steady 0.019 RMS, 0.4 s gated burst/trough cycle) matches
+neither sample10 nor sample11 decodes at any offset/scale,
+and its loop signal remains unidentified (u54 class tests
+inconclusive). Native now plays the sample's true decaying
+content without looping it - documented residual, not a
+guess-implemented loop.
+
+### 3. Mixer window, ctrl drop, distance (960f0c2, 2e1913f, 296c047)
+
+Window skip keys on source position, not the mix clock:
+producer lag froze spos while g0 marched past the window,
+discarding long voices forever (mountain sustain died at
+~2.2 s this way); behind-schedule voices now play late
+audio blockwise. The -80 dB ctrl drop applies only to
+MBUS-owned event busctrls; instrument clip ctrls and
+per-clip GBUS chain ctrls keep the full -80 dB (stock
+ambience at defaults is silent for exactly this reason;
+native previously played those layers at unity). 3D
+distance attenuation (EVTB min/max, linear - the
+steal-estimate curve) now applies in the render gain;
+bench at origin unaffected, replay sec14 peak 1.87 -> 0.45
+pre-chain. Env-gated diagnostics: NOITAFORGE_NATIVE_DEBUG_PROD
+producer EOF logging, FSB5_DUMP_OGG decode dump (207d6a1).
+
+### Residuals
+
+Sheet-layer gating at defaults/variants (native ambience/
+menu over-present where FMOD gates layers off - bench
+envelope class); same-content bench rows median ~2x hot
+pre-chain (clip/bus staging residual); per-bus static
+chains beyond master unimplemented (per-bus PAN/EQ/lowpass
+aside from min/max distance); mountain sustain loop source
+unidentified; live crash after liquid_flow STOPPED still
+open; SPIB u_a unenforced. Confirmation listen: same env
+(GAME_DIR + OUT=1 + WAV/TRACE/DEBUG_GAIN), no FMOD_DLL
+needed. Expect audible menu music, capped peaks, sustained
+loading music. If the mix still runs hot/pumped, the next
+lever is the sheet/clip staging residuals above - the
+master chain itself is FMOD-proven.
+
+## Pass 20 (2026-12-12, poc/audio3): overnight sweep, recalibrated catalogue
+
+Owner asleep, instructed to go all out: recalibrate the
+tools first, then work every remaining family. No live
+runs were taken (see crash section for why).
+
+### Tooling recalibration (1544464, fc15202, ef56bd8)
+
+Three measurement artifacts were poisoning the catalogue.
+(a) The FMOD bench slicer anchored boundaries on cumulative
+update counts times a global quantum, so drift accumulated
+over 2716 rows and picked wrong separators late in the
+file, and internal silence runs (loop wraps, quiet intros)
+truncated segments. It now slices from recorded per-row
+poll/segment update counts with local anchors snapped to
+nearby silence runs. Torch_stand and magic_loop FMOD rows
+went from silent/truncated to correct; assassin var0 went
+to true zero (its old row was global-param carryover plus
+mis-slicing). (b) The FMOD poll exited on PLAYING state,
+which flips before async sample load completes, so large
+sample events could capture silent. The bench now waits
+for GetSampleLoadingState == LOADED before Start. (c) The
+banks suite expectations for bus pause, click waveform,
+backward seek and AHDSR attack were rewritten chain-aware
+(correlation instead of sample-exact diffs, relative
+thresholds), each checked against FMOD or fresh-process
+measurements first (bus quarter ratio is exactly 0.250 in
+a fresh process; the in-suite 0.119 is documented state
+carryover). Banks suite is back to 74 passed / 4 failed,
+the known fragile four (modb1 rate, pitch sweep, reverb
+tail, echo tail). Gated suite 39/39 throughout.
+
+On chain accounting (both sides): the FMOD oracle renders
+the master chain (proven pass 19 by DSP enumeration and
+bypass measurement) and native now applies the same bank
+chain, so bench comparisons are apples to apples.
+
+### Verdict trajectory
+
+Bench19 (pass 19 code, old slicer): pass 239, envelope
+1242, band 511, tail 576, onset 12, silent-native 3.
+Bench20 (same code, new slicer oracle): pass 328,
+envelope 1283, band 453, tail 549, onset 17.
+Bench22 (pass 20 fixes, same oracle): pass 512,
+envelope 1053, band 617, tail 383, onset 68,
+silent-native 0, silent-fmod 17, both-silent 124.
+306 rows gained pass from bench20, 119 lost pass (mostly
+band/onset reclassification as levels moved; overall
+envelope and tail both improved substantially). Onset
+worsened (17 to 67) with the start-time gain evaluation;
+buckets are onset-aligned in compare, so this is mostly
+first-bucket timing on quieter rows, listed honestly.
+
+### Bus pair gains restored (74f060a)
+
+Pass 14 reverted MBUS pair_a as a gain on live evidence
+that turned out confounded by the release and busctrl
+bugs found in pass 17. Grouped bench evidence now settles
+it: events with MBUS pair_a -11 sit at median native/FMOD
+ratio 6.07, which is the pair 0 baseline (1.70) times
+3.55 (the -11 dB factor) almost exactly. GBUS pair_a
+values run to -80 dB and are per-clip chain gains (jetpack
+GBUS is -27). Emitters now emit the MBUS pair on EVENT
+records and summed per-clip GBUS chain pairs as CLIPPAIR
+records (3710 records, parity exact at 29,199). Results:
+jetpack probe RMS 0.314 to 0.0196 (FMOD isolated 0.0228),
+menu/main probe 0.090 to 0.025, generic/land GBUS pair is
+-31 dB which closes its 11x hot defaults (isolated FMOD
+defaults RMS 0.0032). This was the single biggest lever
+in the sweep.
+
+### Parameter gains at Start (b89a9d8) and swapper (f1a478d)
+
+Clip and busctrl gains initialized to unity at Start and
+only recomputed at the first Update, so the first render
+block always played at full gain. The bench renders
+4096-frame blocks, which turned that into an 85 ms burst
+on every gated event (ambience var0 RMS was mostly this
+burst). Start now snaps finals to values and evaluates
+gains once, matching stock initial-finalvalue semantics.
+Ambience defaults sec0 RMS went 0.0124 to 2e-06.
+Swapper/create was the last silent-native seat: its 30 ms
+clip window was jumped over by coarse bench Updates, so
+SOUND_PLAYED never fired although the audio sounded.
+Played now fires when the voice actually rendered
+samples, which keeps seek suppression intact. Silent
+native rows: zero.
+
+### Families worked, with verdicts
+
+- Param-gain insensitivity (generic/land, jetpack, step,
+  jump): mostly the missing pair gains above. Remaining
+  piece: MBUS lowpass key0 ctrls (curve 1 to -42) have no
+  CTRO linkage, so native evaluates them on the timeline
+  while FMOD evaluates them on the lowpass param (isolated
+  FMOD land: lowpass 1 halves RMS). The linkage record
+  for these ctrls was not found in CTRL/PROP/CTRO data;
+  left as a documented residual, worth about 2x on
+  lowpass-param events, not the 10x class.
+- Band: tried Catmull-Rom cubic resampling, measured it
+  slightly worse (native is HF-heavy, ratios 3 to 7x on
+  boss/spearbot/robot, both directions at defaults), and
+  reverted it. Band failures at var0 are content and
+  layer differences, not interpolation. Left documented.
+- Sheet gating: ambience dynamics verified correct in
+  replay (hills param ramp in trace drives levels from
+  3e-06 to 0.0018 across secs 9 to 25; isolated hills=1
+  is loud). Menu/music bench rows remain window limited:
+  the 10 s bench window of a 457 s event captures intro
+  content only, and FMOD is quiet there at every variant
+  (0.0026 RMS) while native plays its layers. Not
+  actionable offline; owner ears on the live menu are
+  the gate (replay20 menu section is audible and tame).
+- Snapshot reverb scope: bench20/22 tail rows in music
+  families are level-in-tail (sheet content), not foreign
+  snapshot bleed, because single-event bench renders
+  cannot register other events' snapshots. The live
+  full-mix snapshot stage remains the known approximation
+  for the owner's reverb-on-other-things report; proper
+  per-voice send routing is the remaining work and needs
+  the owner's ears to judge.
+- Mountain/enter: hunted exhaustively. FMOD output is an
+  exact 2.000 s loop (96000 frames) starting around sec 2,
+  steady 0.017 to 0.021 RMS to at least sec 15, with
+  monotonic timeline position (no wrap to 16.6 s). There
+  is no loop marker, no TRNB track, no PROP or AHDSR on
+  any owner, no FSB loop points, and the looped content
+  matches no decode window or rate of the entry samples
+  or of sample10 (best correlation 0.49). Native plays
+  the entry burst plus the true decaying sustain and
+  then silence. The loop signal is still unidentified;
+  guessing a loop here would risk looping wrong content.
+- Played-but-silent and missing: silent-native is zero.
+  Silent-fmod 17 rows are events FMOD bench renders
+  silent at defaults while native sounds (gated-off in
+  stock at bench params); both-silent 114 unchanged.
+  Duplicate path rows across banks (2774 FMOD vs 2716
+  native) are enumeration duplicates, verdicts computed
+  against the first match.
+- Per-bus static chains: master done (pass 19), pair
+  gains done (pass 20). Remaining per-bus pieces are the
+  PAN effect (3D direction, distance gain done pass 19),
+  per-MBUS lowpass/EQ static filters (e.g. liquid_flow
+  bus lowpass at 2000 Hz, currently only snapshot LP is
+  applied), and SEFB send routing. None showed a bench
+  signature beyond the band family above.
+
+### Crash investigation (liquid_flow STOPPED)
+
+Offline only; no live run taken. The trace shows
+liquid_flow_tiny sheet retriggers (STOPPED then PLAYED
+about every 5.2 s) with only param sets in between, and
+the replayer runs the full trace clean. Code audit of
+the callback paths found the locking sound: SOUND_STOPPED
+fires after VOICE_LOCK is released in kill paths, voice
+destroy joins the producer thread, and deferred release
+keeps the instance alive through its own callbacks.
+Remaining suspects are guest-side reentrancy during
+callbacks and realtime thread races that offline replay
+cannot reproduce. Reproducing needs interactive gameplay
+automation I do not have tonight, and the current binary
+differs a lot from the crash-era build, so: owner repro
+next session with the same trace env plus DEBUG_GAIN,
+and keep the stderr tail. That is the honest status.
+
+### Replay20 (owner trace, owner-exact env)
+
+Peaks capped at 0.860994 every loud second. Menu section
+secs 2 to 8 RMS 0.014 to 0.042 (tame, music under UI).
+World secs 9 to 20 at the limiter ceiling with RMS
+0.20 to 0.42 as before. Ambience follows the guest hills
+ramp correctly. Loading02 content present secs 9 to 11.
+
+### Residuals for the owner
+
+Mountain sustain loop (unidentified signal, documented
+above); band/content differences on boss and robot
+families; music long-event bench rows are window limited
+and not a reliable oracle; snapshot reverb scope needs
+ears; liquid_flow crash needs a live repro with the
+current binary. Confirmation listen: same env as pass
+19 (GAME_DIR plus OUT=1 plus WAV/TRACE/DEBUG_GAIN), no
+FMOD_DLL needed. Expect notably tamer world start (pair
+gains took the generic animal/material layers down
+10 to 30 dB where the bank says so), correct jetpack
+and land levels, and menu music still audible.
+
+## Pass 21 (2026-12-12, poc/audio3): final bounded round, two threads closed
+
+Scoped strictly to the two remaining actionable classes
+from bench22, gate-or-stop on each. One fix landed. Both
+threads otherwise end as documented stones, not churn.
+
+### Thread 1: envelope / lowpass ctrl linkage (fix landed: d828693)
+
+Pass 20 left this as "CTRO linkage not found". That was
+wrong: the linkage exists (land MBUS lowpass curve links
+in animals.bank PMLB 9b87a0c0 to the lowpass param guid,
+and the runtime resolves it). My pass 20 lookup raced
+file order (PROP records precede CTRO records in the
+table) and reported a false missing. Correction noted.
+
+The productive angle was adjacent: playlist (MUIT)
+instruments carry their own INST f80 clip gain, and the
+emitters only applied the candidate WAIT instrument f80.
+Step_gravel MUIT f80 is -28.5 dB, land_gravel -16.5,
+jump_gravel -8.5; 294 MUIT instruments game-wide have
+nonzero f80. Clip gain now sums clip-instrument and
+candidate gains in both emitters (parity exact). Gate:
+isolated probes match FMOD oracle levels (step probe
+level now in the FMOD range instead of 23x hot) and the
+bench subset moved step/land/jump rows from envelope to
+band/pass (land var2 passes; levels at ratio ~1.0).
+
+What remains in this thread, honestly bounded: the
+(1.0 to -42) lowpass curve family itself. Linkage
+resolves, but FMOD's measured effect at param max is
+about -6 dB while the DLL-pinned mode-1 semantics
+predict either dropped-to-unity (native today) or
+-35 dB. Neither matches, the effect is bounded at
+roughly 2x on lowpass-param extremes, and no gated fix
+exists without guessing combine math. Stone turned:
+linkage found, application semantics owner-gated.
+
+### Thread 2: music tails (no fix landed, verdict documented)
+
+Decomposition of all 231 bench22 music tail rows: every
+one is an event longer than the 10 s bench window, and
+native is louder in-window at every variant (median
+window RMS ratio 4.18x, tail ratio 4.75x). So it is not
+pure windowing. Long probes sharpen it: on
+ancient_tracks/01 FMOD builds over about 20 s to a
+steady 0.014 to 0.025 RMS while native reaches steady
+0.08 to 0.12 by sec 4 and holds about 5x FMOD even at
+secs 23 to 34, so a longer window would not clear
+these rows. Windowing contributes (FMOD intros are
+quiet in the first 10 s) but a real steady-state staging
+gap remains.
+
+One candidate mechanism was found and rejected as
+unimplementable from bank data: add EVIT timeline clips
+targeting snapshot:/music_duck (8 EVIT snapshot clips in
+7 events game-wide, emitted as NESTEDCLIP but never
+activated in native). Its send is -50 dB on bus:/music
+with no AHDSR records anywhere in the banks we emit, so
+activating it faithfully (including the 20 s build
+shape) is not possible from the data; a constant duck
+would overshoot. Only 7 events carry EVIT snapshots
+anyway, so this cannot explain the 231-row class.
+Verdict: part windowing artifact, part real sheet
+staging gap with an unidentified envelope mechanism.
+Owner-gated. No speculative change landed.
+
+### Re-confirmation (owner-checked items)
+
+Replay21 on the current tree, owner-exact env: menu
+section secs 2 to 8 RMS 0.008 to 0.047 (audible, tame,
+peaks 0.045 to 0.20), world-start secs 9 to 13 peaks
+capped at 0.860994 exactly as stock. Neither regressed.
+
+### Tests
+
+Gated suite 39/39. Banks suite 74 passed / 4 failed (the
+known fragile four only). Emitter parity exact (29,199
+records). Bench citations are on the bench20 FMOD
+oracle with the pass 20 slicer, so comparable to
+bench22. Offline lane verdict: the remaining audio
+gaps (music build envelopes, snapshot scope, mountain
+loop source, lowpass combine semantics) are genuinely
+owner-gated or content-bound. Further offline churn
+would be guessing, so this lane stops here.

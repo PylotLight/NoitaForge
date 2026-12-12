@@ -195,10 +195,11 @@ static uint32_t stack_copy(CPU *c, const void *p, uint32_t n) {  // below esp, 1
 // names a file (or "-" for stderr) receiving one line per FMOD call and
 // timeline callback. Off entirely when unset.
 static FILE *TRACEF;
+static const char *TRACE_PATH; /* pass 18: reopen target after fd death */
 static os_unfair_lock TRACE_LOCK = OS_UNFAIR_LOCK_INIT;
 static void trace_open(void) {
     const char *p = getenv("NOITAFORGE_AUDIO_TRACE");
-    if (p && !TRACEF) TRACEF = !strcmp(p, "-") ? stderr : fopen(p, "a");
+    if (p && !TRACEF) TRACE_PATH = p, TRACEF = !strcmp(p, "-") ? stderr : fopen(p, "a");
 }
 static void tracef(const char *fmt, ...) {
     if (!TRACEF) return;
@@ -211,8 +212,15 @@ static void tracef(const char *fmt, ...) {
     vfprintf(TRACEF, fmt, ap);
     va_end(ap);
     fputc('\n', TRACEF);
-    fflush(TRACEF);
+    int bad = fflush(TRACEF) != 0 || ferror(TRACEF);
     os_unfair_lock_unlock(&TRACE_LOCK);
+    if (bad && TRACEF != stderr) {
+        /* Pass 18: fd died under us in a live session (guest file-API
+         * translations closing host descriptors); reopen append. */
+        fclose(TRACEF);
+        TRACEF = TRACE_PATH ? fopen(TRACE_PATH, "a") : NULL;
+        fprintf(stderr, "[noitaforge] audio trace write failed, reopened\n");
+    }
 }
 static const char *desc_path(void *desc) {
     static _Thread_local char buf[256];
@@ -383,14 +391,14 @@ HOST(fmodstudio, getBus, "?getBus@System@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAP
         if (BUSCACHE[i].sys == o && path && !strcmp(BUSCACHE[i].path, path)) hit = BUSCACHE[i].handle;
     os_unfair_lock_unlock(&WRAP_LOCK);
     if (hit) {
-        tracef("getBus %s -> 0 (cached)", path);
+        tracef("getBus %s handle=%#x -> 0 (cached)", path, hit);
         out32(ARG(2), hit), RET(0);
         return;
     }
     FMOD_STUDIO_BUS *b = NULL;
     FMOD_RESULT r = F->Studio_System_GetBus(o, path, &b);
-    tracef("getBus %s -> %d", path, r);
     uint32_t h = wrap(K_BUS, b);
+    tracef("getBus %s handle=%#x -> %d", path, h, r);
     out32(ARG(2), h);
     if (!r && b && path && strlen(path) < sizeof BUSCACHE[0].path) {
         os_unfair_lock_lock(&WRAP_LOCK);

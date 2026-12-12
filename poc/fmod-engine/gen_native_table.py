@@ -113,6 +113,9 @@ import chunks
 import resolver
 
 
+prop_key0 = {}  # pass 17: PROP owner (bytes) -> key0 CTRL guids, filled by the record collector
+
+
 class ClipResolver:
     """Instrument GUID -> (bank, fsb, sample) plus INST-tail conditions,
     and EVIT nesting. Per-bank maps are built with events.py's WAV
@@ -124,6 +127,7 @@ class ClipResolver:
         self.wait_wg = {}    # ig -> (bank, waveform guid)
         self.playlist = {}   # ig -> [(wait ig, weight)]
         self.spib = {}       # scatterer ig -> SPIB fields (pass 11)
+        self.sample_wig = {} # (bank,fsb,sample) -> wait ig (pass 13)
         self.evit = {}       # ig -> (target guid, [(key, param guid, value)])
         self.wav_loc = {}    # waveform guid -> (bank, fsb, sample idx)
         import fsb5lib
@@ -159,6 +163,8 @@ class ClipResolver:
                 ev = chunks.parse_evib(ch[b'EVIB'][0])
                 self.evit.setdefault(ev['own_guid'],
                                      (ev['target_guid'], list(ev['params'])))
+        for wig, loc in self.wav_loc.items():
+            self.sample_wig.setdefault(loc, wig)
 
     def inst_cond(self, ig):
         """(param guid, lo, hi) from the instrument's INST tagged tail
@@ -174,6 +180,16 @@ class ClipResolver:
             elif (tag & 0xff) == 32 and pg is not None:
                 return (pg, val[0], val[1])
         return None
+
+    def clip_gain_db(self, ig, wig):
+        """INST f80 (per-clip volume dB): clip instrument plus
+        candidate instrument gains sum (pass 21: MUIT playlist
+        instruments carry their own f80, e.g. step_gravel -28.5 dB,
+        which candidate-only gain missed entirely)."""
+        def f80(g):
+            ent = self.r.inst_by_guid.get(g) if g else None
+            return ent[1]['f80'] if ent else 0.0
+        return f80(ig) + (f80(wig) if wig != ig else 0.0)
 
     def cond_str(self, cond, seeded):
         """Format a runtime condition, or b'?' sentinel handled by caller:
@@ -218,7 +234,7 @@ class ClipResolver:
         if ig in self.wait_wg:
             bn, wg = self.wait_wg[ig]
             loc = self.wav_loc.get(wg)
-            return ('samples', [(loc[0], loc[1], loc[2], 1.0)], False) if loc else None
+            return ('samples', [(loc[0], loc[1], loc[2], 1.0, ig)], False) if loc else None
         if ig in self.playlist:
             out = []
             for wig, w in self.playlist[ig]:
@@ -231,8 +247,8 @@ class ClipResolver:
                         return None
                     if r[0] == 'nested':
                         return r
-                    return ('samples', [(r[1], r[2], r[3], 1.0)], False)
-                out.extend((b, f, s, w * sw) for b, f, s, sw in sub[1])
+                    return ('samples', [(r[1], r[2], r[3], 1.0, ig)], False)
+                out.extend((b, f, s, w * sw, wig2) for b, f, s, sw, wig2 in sub[1])
             return ('samples', out, True) if out else None
         if ig in self.evit:
             tg, params = self.evit[ig]
@@ -373,6 +389,8 @@ def collect_raw(banks, r, lines, stats):
                             owner.hex(), pr['key'], pr['h1'], pr['h2'],
                             pr['guid'].hex(), a1, a2)
                         add('prop', (owner.hex(), pr['key']), line)
+                        if pr['key'] == 0:
+                            prop_key0.setdefault(owner, []).extend(pr['a1'])
                         stats['props'] += 1
     # Pass 7: bus-string GUIDs and BEFB -> owning named bus (runtime
     # snapshot-send resolution). Dedup first-wins by GUID.
@@ -439,6 +457,22 @@ def collect_raw(banks, r, lines, stats):
             add('befb', (bg.hex(),), 'BEFBUS\t%s\t%d\t%s%s' % (
                 bg.hex(), r.befb_by_guid[bg][0], buspath, vals))
             stats['befbs'] += 1
+    # Pass 19: static master-bus (bus:/) effect chain, in bank order.
+    _mb = r.mbus_by_guid.get(r.guid_by_path.get('bus:/'))
+    stats['mchain'] = 0
+    if _mb:
+        def _num2(v):
+            if isinstance(v, bool):
+                return int(v)
+            return v if isinstance(v, (int, float)) else 0
+        for _arr in ('a1', 'a2', 'a3'):
+            for _bg in _mb.get(_arr, []):
+                _fx = r.befb_by_guid.get(_bg)
+                if not _fx:
+                    continue
+                _vals = ''.join('\t%r' % (_num2(v),) for v in _fx[1])
+                lines.append('MCHAIN\t%d\t%d%s' % (stats['mchain'], _fx[0], _vals))
+                stats['mchain'] += 1
     for own, nested in sorted(gbus_nest.items()):
         add('gbusnest', (own.hex(),), 'GBUSNEST\t%s\t%s' % (own.hex(), nested.hex()))
         stats['gbusnests'] += 1
@@ -474,9 +508,68 @@ def main(argv):
     group_counter = [0]
     scat_counter = [0]  # per-top-event scatterer index (reset in main loop)
 
+    def chain_ctrls(ig, mbus_guid):
+        # Pass 17: GBUS-chain key0 busctrl GUIDs for a clip voice:
+        # INST nested_guid -> GBUS (collect its key0 ctrls) -> parent
+        # GBUS ... until the event MBUS (whose ctrls stay event-global).
+        ent = r.inst_by_guid.get(ig)
+        if not ent or not mbus_guid:
+            return []
+        cur = ent[1].get('nested_guid')
+        out = []
+        seen = set()
+        for _ in range(8):
+            if not cur or cur in seen:
+                break
+            seen.add(cur)
+            for cg in prop_key0.get(cur, []):
+                if cg not in out:
+                    out.append(cg)
+            gb = r.gbus_by_guid.get(cur)
+            if not gb:
+                break
+            parent = gb[0]
+            if parent == mbus_guid:
+                break
+            cur = parent
+        return out
+
+    def chain_pair_db(ig, mbus_guid):
+        # Pass 20: summed GBUS pair_a (dB) over the same chain walk
+        # as chain_ctrls (INST nested -> GBUS parents until MBUS;
+        # the MBUS pair rides the EVENT busgain, excluded here).
+        ent = r.inst_by_guid.get(ig)
+        if not ent or not mbus_guid:
+            return 0.0
+        cur = ent[1].get('nested_guid')
+        total = 0.0
+        seen = set()
+        for _ in range(8):
+            if not cur or cur in seen:
+                break
+            seen.add(cur)
+            gb = r.gbus_by_guid.get(cur)
+            if gb:
+                total += gb[1].get('pair_a', 0.0)
+                parent = gb[0]
+                if parent == mbus_guid:
+                    break
+                cur = parent
+                continue
+            # Intermediate MBUS (nested-event routing): its pair is
+            # a gain on this clip's path; the event MBUS pair rides
+            # EVENT busgain instead. The C walk continues via SbRec
+            # parents; both stop at the event MBUS.
+            mb = r.mbus_by_guid.get(cur)
+            if mb is not None and cur != mbus_guid:
+                total += mb.get('pair_a', 0.0)
+            break
+        return total
+
     def emit_clips(top_path, info, lines, stats, offset=0, seeded=None,
                    outer_conds=(), seen=frozenset(), depth=0,
-                   sheet_layer=0, sheet_loop=0):
+                   sheet_layer=0, sheet_loop=0, sheet_box=None,
+                   mbus_guid=None):
         for clip in info['clips']:
             ig = clip['guid']
             pos = offset + clip['position']
@@ -495,10 +588,14 @@ def main(argv):
                 if sres is None or sres[0] != 'samples':
                     stats['clip_unresolved'] += 1
                     continue
-                for bn2, fsb_i, samp_i, wt in sres[1]:
-                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%r\t%d\t%s\t%d\t%d' % (
+                for bn2, fsb_i, samp_i, wt, wig2 in sres[1]:
+                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%r\t%d\t%s\t%d\t%d\t%r' % (
                         top_path, 0, 0, bn2, fsb_i, samp_i, wt, 0, ig.hex(),
-                        -sidx, 0))
+                        -sidx, 0, cr.clip_gain_db(ig, wig2)))
+                    _ch = chain_ctrls(wig2, mbus_guid)
+                    if _ch:
+                        lines.append('CLIPBUS\t%s' % ','.join(g.hex() for g in _ch))
+                    lines.append('CLIPPAIR\t%r' % (chain_pair_db(wig2, mbus_guid),))
                     stats['clips'] += 1
                     stats['sheet_clips'] += 1
                 continue
@@ -543,7 +640,15 @@ def main(argv):
                            seeded=seed2,
                            outer_conds=outer_conds + ((cond,) if cond else ()),
                            seen=seen | {tg}, depth=depth + 1,
-                           sheet_layer=sheet_layer, sheet_loop=sheet_loop)
+                           sheet_layer=sheet_layer, sheet_loop=sheet_loop,
+                           sheet_box=sheet_box, mbus_guid=mbus_guid)
+                # Pass 13: a nested target may itself be sheet-only
+                # (e.g. lantern/_destroy -> collision/glass): walk its
+                # sheet layers too, EVIB-seeded, or it voices nothing.
+                emit_sheet_walk(top_path, tinfo, lines, stats,
+                                outer_conds=outer_conds + ((cond,) if cond else ()),
+                                seeded=seed2, seen=seen | {tg},
+                                layer_box=sheet_box, mbus_guid=mbus_guid)
                 continue
             _k, candidates, from_playlist = res
             conds = []
@@ -565,15 +670,19 @@ def main(argv):
                 stats['playlist_clips'] += 1
                 group_counter[0] += 1
                 gid = group_counter[0]
-            for bn2, fsb_i, samp_i, wt in candidates:
+            for bn2, fsb_i, samp_i, wt, wig2 in candidates:
                 # Pass 7: always emit weight/group + instrument GUID
                 # (standalone clips: weight 1, group 0). Pass 11 adds
                 # sheet layer id + loop flag (0/0 for timeline clips).
-                lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s\t%d\t%d' % (
+                lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s\t%d\t%d\t%r' % (
                     top_path, pos, clip['length'], bn2, fsb_i, samp_i,
                     cond1, cond2, wt if from_playlist else 1.0,
                     gid if from_playlist else 0, ig.hex(),
-                    sheet_layer, sheet_loop))
+                    sheet_layer, sheet_loop, cr.clip_gain_db(ig, wig2)))
+                _ch = chain_ctrls(ig, mbus_guid)
+                if _ch:
+                    lines.append('CLIPBUS\t%s' % ','.join(g.hex() for g in _ch))
+                lines.append('CLIPPAIR\t%r' % (chain_pair_db(ig, mbus_guid),))
                 stats['clips'] += 1
                 if sheet_layer:
                     stats['sheet_clips'] += 1
@@ -581,7 +690,8 @@ def main(argv):
                     stats['clips_cond'] += 1
 
     def emit_sheet_walk(top_path, info, lines, stats, outer_conds=(),
-                        seeded=None, seen=frozenset(), layer_box=None):
+                        seeded=None, seen=frozenset(), layer_box=None,
+                        mbus_guid=None):
         """Pass 11: PMLB parameter-sheet layers for one event.
 
         Sheet instruments are not on any timeline: stock spawns each
@@ -643,11 +753,12 @@ def main(argv):
                     emit_clips(top_path, tinfo, lines, stats, offset=0,
                                seeded=seed2, outer_conds=tuple(all_conds),
                                seen=seen | {tg}, depth=1,
-                               sheet_layer=layer, sheet_loop=loop)
+                               sheet_layer=layer, sheet_loop=loop,
+                               mbus_guid=mbus_guid)
                     emit_sheet_walk(top_path, tinfo, lines, stats,
                                     outer_conds=tuple(all_conds),
                                     seeded=seed2, seen=seen | {tg},
-                                    layer_box=layer_box)
+                                    layer_box=layer_box, mbus_guid=mbus_guid)
                     continue
                 _k, candidates, from_playlist = res
                 conds = []
@@ -669,28 +780,41 @@ def main(argv):
                     stats['playlist_clips'] += 1
                     group_counter[0] += 1
                     gid = group_counter[0]
-                for bn2, fsb_i, samp_i, wt in candidates:
-                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s\t%d\t%d' % (
+                for bn2, fsb_i, samp_i, wt, wig2 in candidates:
+                    lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%r\t%d\t%s\t%d\t%d\t%r' % (
                         top_path, 0, 0, bn2, fsb_i, samp_i,
                         cond1, cond2, wt if from_playlist else 1.0,
                         gid if from_playlist else 0, ig.hex(),
-                        layer, 0))
+                        layer, 0, cr.clip_gain_db(ig, wig2)))
+                    _ch = chain_ctrls(ig, mbus_guid)
+                    if _ch:
+                        lines.append('CLIPBUS\t%s' % ','.join(g.hex() for g in _ch))
+                    lines.append('CLIPPAIR\t%r' % (chain_pair_db(ig, mbus_guid),))
                     stats['clips'] += 1
                     stats['sheet_clips'] += 1
                     if conds:
                         stats['clips_cond'] += 1
 
+    # Pass 20: MBUS pair_a IS emitted as gain (pass 14's revert was
+    # confounded by the pass-17 release/busctrl bugs; bench-grouped
+    # ratios scale with pair_a exactly as a gain predicts - see
+    # GBUSPAIR note in collect_raw).
+    def bus_gain_db(info):
+        _b = r.mbus_by_guid.get(info['evtb']['guids'][4])
+        return _b['pair_a'] if _b else 0.0
+
     lines = []
     stats = collections.Counter()
+    collect_raw(banks, r, lines, stats)  # pass 17: prop_key0 must exist before emit_clips
     for guid, path in sorted(r.path_by_guid.items(), key=lambda kv: kv[1]):
         info = r.event_info(path)
         if info is None:
             continue
         bn = bank_of.get(guid, '?')
-        lines.append('EVENT\t%s\t%s\t%d\t%r\t%r\t%d\t%d\t%d\t%r' % (
+        lines.append('EVENT\t%s\t%s\t%d\t%r\t%r\t%d\t%d\t%d\t%r\t%r' % (
             bn, path, info['length_ms'], info['min_dist'], info['max_dist'],
             1 if info['snapshot'] else 0, info['evtb']['u50'],
-            info['evtb']['u_b'], info['evtb']['f_c']))
+            info['evtb']['u_b'], info['evtb']['f_c'], bus_gain_db(info)))
         stats['events'] += 1
         for p in info['params']:
             full = r.path_by_guid.get(p['param_guid'], '')
@@ -724,13 +848,17 @@ def main(argv):
                     path, upper, lower, pos, tempo))
                 stats['segs'] += 1
             for (_g, pos, name, _u) in tl['markers']:
-                if name:
-                    lines.append('MARKER\t%s\t%d\t%s' % (
-                        path, pos, name.decode('utf-8', 'replace')))
-                    stats['markers'] += 1
+                # Pass 19: emit empty-name markers too: (pos, aux) with
+                # aux > 0 is a timeline loop region.
+                lines.append('MARKER\t%s\t%d\t%s\t%d' % (
+                    path, pos, name.decode('utf-8', 'replace'), _u))
+                stats['markers'] += 1
         scat_counter[0] = 0
-        emit_clips(path, info, lines, stats)
-        emit_sheet_walk(path, info, lines, stats)
+        sheet_box = [0]
+        emit_clips(path, info, lines, stats, sheet_box=sheet_box,
+                   mbus_guid=info['evtb']['guids'][4])
+        emit_sheet_walk(path, info, lines, stats, layer_box=sheet_box,
+                        mbus_guid=info['evtb']['guids'][4])
         for name, val in info['evtb']['user_props_f']:
             lines.append('USERPROPF\t%s\t%s\t%r' % (
                 path, name.decode('utf-8', 'replace'), val))
@@ -740,7 +868,6 @@ def main(argv):
                 path, name.decode('utf-8', 'replace'),
                 val.decode('utf-8', 'replace')))
             stats['props_s'] += 1
-    collect_raw(banks, r, lines, stats)
     with open(out_path, 'w') as f:
         f.write('# noitaforge native resolver table (generated, do not commit)\n')
         f.write('\n'.join(lines))
