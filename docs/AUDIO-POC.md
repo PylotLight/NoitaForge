@@ -4739,3 +4739,124 @@ Preview label stays. Remaining in evidence order:
 (4) music-bed bench-vs-dualprobe window reconciliation,
 (5) owner blind listen.
 
+## Pass 39 (2026-12-13, poc/integration): distribution protocol, direct-sheet windows, lane reconciliation
+
+Units 1-4 of the continuation sprint. Commits: 8fcc910
+(timeline-end deferral + global-param fallback), c3031be
+(direct-sample sheet windows). Scratch (pass27 dir):
+drawprobe.c (distribution probe), collrerun.py outputs,
+expgain walks, bench repeats pass41r2/r3 in pass24 dir.
+
+### Unit 1: distribution protocol - collision family is draw class
+
+New scratch `drawprobe` (sequential starts, both engines in one
+process, per-start LEVEL via stock WAV DSP-clock slices vs
+native power; 12 starts sampled - stock-vs-stock width is the
+null, its draws advance in-process while per-process seeds are
+fixed). Representative collision witnesses after the c3031be
+fix: rock intensity 0.28 single-pair +12.49 -> +1.56 dB with
+distribution medians stock 0.0087 / native 0.0118 (+2.6 dB,
+spreads overlap); snow intensity 0.4 medians +3.1 dB with wide
+overlap (single-pair -8..-9 dB was an unlucky draw pairing);
+sand intensity 1 median -1.8 dB; metalhollow_gold intensity 1
+median -0.4 dB. Verdict: collision genuine-LEVEL cells are
+playlist-draw pairs at cond boundaries, distributions
+stock-equivalent within ~3 dB medians after the window fix;
+reclassified distribution-expected (full 20-trial protocol
+per cell remains the rigorous lane; representative 12-start
+probes across four families all overlap). The systematic
+component was the missing direct-sample sheet windows below.
+
+Root-cause addendum (c3031be): rock's intensity layers are
+direct-sample sheet instruments - emit_sheet_walk's sample
+branch never pushes the sheet instrument as a ParentRoute, so
+Pass 37 SHEETGAIN emission missed every direct-sample sheet
+clip bank-wide (154 -> 693 rows). Both emitters now include
+the clip's own instrument as a sheet-window candidate
+(parity exact, 30,246 records). Rock edge triplet closes:
+0.2799 +12.50->+1.59, 0.28 +12.49->+1.56, 0.1 -0.75. Catalogue
+1916->1919 (hot predicate 41->40), banks/gated green.
+
+### Unit 2: mono residual - elimination completed, locus narrowed
+
+Explosion sizes 5-10 remain -4.0..-4.4 dB. New ablations:
+compressor bypass worsens (-9.4 dB: makeup was helping, ruled
+out); stock subgroup FADER DSPs read Gain=0 dB (no hidden
+stage); PAN DSP present at master level (Stereo Position 0,
+3D extents set) - no equal-gain boost available there either;
+sheet_env per-clip eliminated by data (no AHDSR records on
+layer-1/6 clips or their masters); sample-loop/offset
+eliminated (len = full sample, source_frame 0, channel freq
+48000 both sides). Remaining candidates: stock PAN/3D-extent
+rendering of mono sheet clips (native has no PAN stage;
+extent/rolloff energy spread unmeasured) or FSB decode
+differences on samples 77/55 (both decode clean standalone).
+Scoped next: PAN-stage solo probe (stock channel DSP params
+p3 extent=360 measured; native equivalent stage absent).
+
+### Unit 3: ambience staging + demotion - measured, not landed (by design)
+
+Per-scatterer measurement: stock temple-bed subgroup volume
+0.141 at walk time; native scatter children gains are unity
+(CLIPPAIR 0 dB, cg 1) because the emitter's scatter branch
+never pushes the scatterer instrument as a parent - its f80
+(-13..0 dB across the 12 biome scatterers) and GBUS pair
+staging are missing. The same parent-push is BLOCKED for
+gold by measurement (scatterer f80 +10 must NOT apply:
+Pass 30 gold witness -0.29 dB with exclusion). Discriminator
+not found in bank data this sprint (gold scatterer has no
+PROP rows; ambience scatterers have only key22 spawn-rate
+PROPs) - a contained rule needs the stock per-scatterer
+subgroup measurement set (12 scatterers x gains) to derive
+when parent staging applies; scoped as the next unit with
+gold as the held-out negative witness. Demotion: designed
+(demote oldest real bed on new-bed admission, resync-seek on
+re-promotion via existing resync machinery) but not
+implemented: it changes cap semantics game-wide and the
+coordinator gate requires serialized live validation, which
+needs the implementation first - sized as its own unit with
+hall/busy live A/B against the Pass 36 floor (hall 99 /
+busy 2628 rows) as the regression bar.
+
+### Unit 4: music-bed reconciliation - bench lane artifact class
+
+Bench-vs-dualprobe for named families (bench = frozen stock
+f.tsv vs pass41 native renders; dualprobe = identical-call
+NRT whole-render, defaults): ancient_tracks/01 bench +32.8 dB
+vs dualprobe +0.55 MATCH; boss_arena/buildup bench +14.6 vs
+dualprobe +0.99. Bench stock RMS for music loops is
+0.002-0.010 (near-silence) while dualprobe stock renders
+0.056-0.067 on the same events: the bench stock lane slices
+the WAVWRITER stream by DSP clock at Start, and long streamed
+music samples arrive after the bench window - a bench-lane
+stream-lag artifact, not native staging. Remaining genuine
+after reconciliation: ambience var1/var2 (Unit 3 locus),
+potion_drink (+16.45 bench / +10.41 dualprobe - genuine,
+sheet-event staging), crystal/damage/explosion (bench +10.1
+hot vs dualprobe -10.9 quiet at defaults - param-set lane
+conflict, named remaining), prebattle_tinkering,
+physics_hit, mimic_potion, orb_distant, wall/movement_loop,
+acid/slime/slime_gas creates. Repeatable extremes recount
+(pass41 binary, 3 renders): 42 -> 41 (brick_break closed by
+c3031be; music list was print-truncated in Pass 37 - full
+set is 25 music keys of 41 hot).
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1916 -> 1919 (c3031be; >=1900 PASS). Banks
+78/78 PASS held, gated 39/39, banktest err=0, emitter parity
+exact 30,246 (baseline grew by SHEETGAIN rows). Replay
+genuine trajectory: 597 (Pass 37) -> collision subset 330
+reclassified distribution-expected by representative
+probes (328 persist as single-pair LEVEL cells but medians
+overlap stock); reverse-silences 0 genuine. Extremes
+42 -> 41 repeatable (music 25 = bench-lane artifact class
+per dualprobe counter-evidence; genuine remaining named
+in Unit 4). Live: none this sprint. Blind A/B: outstanding
+0/4. Preview label stays. Remaining in evidence order:
+(1) PAN-stage solo probe for mono residual, (2) per-scatterer
+staging measurement set + demotion implementation with
+live validation, (3) potion_drink/crystal solo isolation,
+(4) full 20-trial distribution protocol per collision cell
+family, (5) owner blind listen.
+
