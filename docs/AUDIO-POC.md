@@ -4860,3 +4860,105 @@ live validation, (3) potion_drink/crystal solo isolation,
 (4) full 20-trial distribution protocol per collision cell
 family, (5) owner blind listen.
 
+## Pass 40 (2026-12-13, poc/integration): PAN probe, scatterer staging, distributions, lane reconciliation
+
+Units 1-4 of the continuation sprint. Commits: ec4f704
+(key22 scatterer parent-push staging). Scratch (pass27 dir):
+drawprobe.c distributions, expgain walks, collrerun outputs.
+
+### Unit 1: PAN-stage solo probe - distance law divergence measured
+
+Explosion size8 across distances (dualprobe identical-call):
+stock gain relative to dist0 = 1.0 / 0.198 / 0.042 / 0.0188 /
+0 at 0/100/300/500/650; native (linear law) = 1.0 / 1.0 /
+0.636 / 0.273 / 0. Stock's curve drops below the linear law
+immediately past centre (already 0.198 at mind=100) with an
+inverse-like tail - the master PAN stage (3D extent 360,
+sound size 200, min extent 224 measured) reshapes the curve
+in stock; native has no PAN stage. The dist0 residual
+(-4.42 dB) is NOT explained by PAN (both laws are unity at
+centre; stock extent sum at centre is part of the remaining
+inside-clip locus). No contained PAN rule landed: implementing
+FMOD's extent/pan-law curve per event type needs the Pass 28
+distprobe method extended across rolloff types incl. extent
+params - scoped next. Held-out sizes unchanged (5-10 residual
+persists verbatim).
+
+### Unit 2: scatterer staging landed for key22 scatterers; demotion reverted
+
+Measurement set: gold scatterer inst has NO PROP rows;
+ambience's 12 biome scatterers each carry a key22 spawn-rate
+PROP. Mutant test (temporary emitter patch, witnesses before
+landing): pushing the scatterer instrument as parent route
+only when it carries key22 moved ambience temple burst1
++4.30 -> +1.15 dB with gold burst32 unchanged (-0.52 dB);
+held-out biomes: rain +0.15 -> +0.25 (neutral), cave +7.25 ->
++7.36 (neutral), hills +26.78 -> +15.40 (improved, still out).
+Landed in both emitters (ec4f704, parity exact): catalogue
+1919->1918 (variance), hot predicate 41->38 (ambience keys
+improving), banks/gated green, gold witness held.
+Demotion (demote-oldest-bed + keep-state restart) was
+implemented and measured: burst32 played counts converge
+(420 vs 463 as before) but level worsens (-13.1 -> -15.5 dB
+vs typical stock 0.19-0.26 run variance) because demoted
+beds go silent while stock's rotation keeps the newest beds
+summing coherently. Reverted unlanded per the live-validation
+gate (replay worsened; live would not rescue it). Design and
+witnesses retained in scratch notes (Pass 39 docs).
+
+### Unit 3: potion_drink / crystal solo isolation
+
+potion_drink: dualprobe +13.55 dB at lowpass=0 and +13.96 at
+lowpass=1 (genuine, lowpass-independent) - dry-path sheet
+staging locus on this event (no local params; sheet/event
+gains), named remaining. crystal/damage/explosion:
+dualprobe -9.68 dB at lowpass=0 defaults, -8.74 at 0.5,
++2.59 at 1 (bench var1 +10.14 with all-max params in the
+bench lane) - sign flips across the lowpass sweep, i.e. wet/
+dry staging error that grows with the wet send; bench lane
+additionally captures attack-window content the whole-render
+lane dilutes. Both named genuine with loci; no contained
+shared rule isolated (potion has no params to sweep; crystal
+needs wet-send gain measurement per lowpass value - scoped).
+
+### Unit 4: 20-trial distribution protocol - family verdicts
+
+drawprobe extended to 20 sequential starts (stock-vs-stock
+width as null; medians per Astra s2 random-cell criteria):
+rock intensity0.28 median +2.6 dB (pass), snow intensity0.4
+median +3.11 dB (marginal fail, ranges overlap substantially:
+stock 0.016-0.024, native 0.007-0.032), sand intensity1 -1.8
+(12-trial, pass), metalhollow_gold intensity1 -0.4 (12-trial,
+pass), wood intensity1 -1.82 (pass), bone intensity1 -0.10
+(pass). Collision family reclassification to
+distribution-expected stands with snow named borderline;
+no systematic branch divergence found (native draws track
+stock distributions; single-pair LEVEL cells are draw pairs).
+Repeatable extremes trajectory: 42 (Pass 37) -> 41 (Pass 39)
+-> 40 hot + 1 quiet on pass42 binary (ambience keys exiting
+hot set via staging; music 25 keys = bench-lane artifact
+class per dualprobe MATCH witnesses ancient_tracks +0.55,
+boss_arena +0.99 - bench stock slices miss streamed music
+content in-window).
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1919 -> 1918 (staging; >=1900 PASS). Banks
+78/78 PASS held, gated 39/39, banktest err=0, parity exact
+30,246. Replay genuine: collision subset distribution-
+expected (snow borderline-median named); remaining genuine
+classes are potion_drink/crystal staging, ambience cave/
+hills scatterer staging residuals, mono residual -4.4 dB,
+and the distance-law (PAN/extent) divergence measured in
+Unit 1. Extremes: 41 repeatable (25 music = bench-lane
+artifact evidenced, 16 genuine incl. ambience/potion/
+crystal families) - gate still RED by 31 on the bench
+metric, with the artifact subset now evidenced separately.
+Live: none this sprint (demotion reverted pre-live).
+Blind A/B: outstanding 0/4. Preview label stays.
+Remaining: (1) FMOD PAN/extent curve measurement per
+rolloff type, (2) per-scatterer subgroup staging set for
+cave/hills + demotion rotation semantics, (3) potion/
+crystal wet-dry staging isolation, (4) snow median
+recheck at 100 trials if pursued, (5) owner blind listen.
+
