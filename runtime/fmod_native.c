@@ -2914,6 +2914,12 @@ static void scatter_update(Obj *inst, int initial) {
             continue;
         }
         if (!initial && DSP_SEC < sts[si].next_spawn) continue;
+        /* Pass 28 scatter cadence: deadlines accumulate from the prior
+         * deadline (not from now), with catch-up when a coarse Update
+         * (bench 4096-frame blocks = 85 ms) spans several expiries of a
+         * 46-72 ms scatterer. Each expiry draws its own probability
+         * gate and interval; a long stall resyncs instead of bursting. */
+        for (int expiry = 0; expiry < 16; expiry++) {
         /* Key22 spawn-rate factor (pass 11): curve(driver finalvalue)
          * clamped [0,1] scales the probability; absent = 1. */
         float factor = 1.0f;
@@ -2950,7 +2956,12 @@ static void scatter_update(Obj *inst, int initial) {
                 voice_spawn_clip(inst, pick, spos, mf - spos);
         }
         double span = sd->maxint > sd->minint ? (double)(sd->maxint - sd->minint) : 0.0;
-        sts[si].next_spawn = DSP_SEC + (double)sd->minint + span * sheet_prng_float();
+        double iv = (double)sd->minint + span * sheet_prng_float();
+        if (initial) sts[si].next_spawn = DSP_SEC + iv;
+        else sts[si].next_spawn += iv;
+        if (initial || DSP_SEC < sts[si].next_spawn) break;
+        if (sts[si].next_spawn <= DSP_SEC - 1.0) { sts[si].next_spawn = DSP_SEC + iv; break; }
+        }
     }
 }
 
