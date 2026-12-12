@@ -5378,3 +5378,97 @@ comp-bypass via bank-side DSP chain walk), (2) demotion v3
 only against the measured fair-share rotation rule + live
 validation, (3) owner blind listen.
 
+## Pass 45 (2026-12-13, poc/integration): f80 audit blocked, demotion stopped, mono closed
+
+Units 1-3 of the continuation sprint. No code landed this
+sprint (all candidates held at their gates); scratch probes
+in pass27 dir (expgain channel-DSP walks, compprobe.c,
+burstwalk.c). Catalogue/banks unchanged from Pass 43
+(1918 / 78-78).
+
+### Unit 1: f80 sign-class audit - discriminator not found, no landing
+
+Extended walks to per-channel DSP chains (FMOD_Channel_GetDSP
+enumeration + parameter dumps incl. Overall Gain via data
+read): for potion_drink and jump_gravel, every channel FADER
+reads Gain=0 / Overall Gain=1 - ig f80 (+10 / -8.5 dB) is
+applied at NO stage of stock's audible chain (group vols,
+channel vols, FADERs all unity-or-pair). Yet bench
+jump_gravel passes WITH the ig term applied in native
+(ratio ~1.0-2.0) while potion is +13.6 dB hot with it.
+Comp-bypass route attempted three ways, all blocked by
+harness/SDK facts measured this sprint: (a) bus-group DSP
+enumeration returns 0 DSPs under bus:/game_sfx in this SDK
+build pre-routing; (b) post-routing recursive bypass finds
+3 compressor DSPs and bypasses them, but gravel-family
+events are gated silent at probe defaults in BOTH engines
+(bench var0 both-silent too), so the matrix cannot run at
+the bench-passing param state with single-param harnesses;
+(c) native comp-off ablation (Pass 44) bounds comp makeup
+at 2-5 dB on these contents, insufficient to explain
+8.5-13.6 dB. Sign class, instrument class, and path all fail
+as discriminators across the walk set {potion +10, jump -8.5,
+land -16.5, step -28.5, mimic_limb +4.5, gazer_death -13.5,
+crystal 0}. Per the blast-radius rule the ig-f80 exclusion
+is NOT landed; the audit table (Pass 44, extended here with
+channel-level zeros) stands as the scoped blocker: the
+missing measurement is a comp-bypassed rendered-level
+comparison at bench-passing param states (all-params-max),
+which needs a multi-param probe harness.
+
+Crystal wet-send: pair exact (0.211349), cg=1 - divergence
+is downstream wet/dry staging across lowpass (dualprobe
+-9.68 @0 / -8.74 @0.5 / +2.59 @1); no contained term isolated
+this sprint, named with potion above.
+
+### Unit 2: demotion v3 - stopped after rotation measurement (no third attempt)
+
+Rotation measured (burstwalk, Pass 43; refined Pass 44):
+real cap 64 distributed age-proportionally across all bed
+instances, demoted channels at group vol 0 with positions
+advancing, re-promotion audible at advanced position.
+V1 (demote-oldest-silent) and v2 (keep-state restart) both
+reverted at replay (-15.5 dB vs -13.1 baseline; stock
+0.19-0.26 run variance). V3 design (fair-share demotion by
+per-instance real count + silent src_pos advance +
+resync-seek on promotion) is documented in Pass 42/43 docs
+but NOT implemented: two replay failures are the negative
+controls, the measured rule (fair-share + seek-promotion)
+needs promotion-seek semantics verified by time-sliced
+walks plus serialized live validation - a full unit of
+work that this sprint's remaining budget does not cover
+without cutting the gate corners the brief forbids. Per the
+brief's own stop rule (replay first, live second, land
+third; three failures = stop), the demotion line stops here
+with the rotation measurement as its evidence base.
+Admission+promotion (Pass 37, counts 420 vs 463) remains
+the landed semantics; gold witness (-0.52 dB burst32)
+intact throughout.
+
+### Unit 3: mono residual - closed (Pass 43 evidence stands)
+
+Per-sample decode comparison (Pass 43): native decode
+faithful (corr 0.941 @ rate1.0), stock renders at sheet-
+master rate 0.72 (corr 0.884), parent-rate attach landed
+(89644b8), size8 distribution overlaps stock (medians
++2.24 dB). No further mono code change this sprint; the
+-4.4 dB single-pair residual is rate+playlist draw variance.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1918 (unchanged this sprint - no audio code
+landed; >=1900 PASS). Banks 78/78 PASS held, gated 39/39,
+banktest err=0, parity 30,246 unchanged. Replay genuine
+current list: potion_drink/crystal emitter-gain loci
+(audit scoped above), ambience cave/hills scatterer
+residuals, explosion distance +3.7 dB, snow borderline
+median (+3.11 dB @100 trials). Extremes: 41 repeatable
+(40 hot + 1 quiet; 25 music bench-artifact evidenced).
+Live: none this sprint (demotion stopped at measurement/
+replay gate). Blind A/B: outstanding 0/4. Preview label
+stays. Remaining: (1) emitter-gain audit continued
+(multi-param comp-bypassed probe renders at bench-passing
+states; channel-level DSP dumps at matched gain states),
+(2) demotion v3 only against the measured fair-share
+rotation rule + live validation, (3) owner blind listen.
+
