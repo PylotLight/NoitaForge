@@ -3662,3 +3662,211 @@ runtime change, new game session or listening result.
 The default build and a live world start delivered nonzero native output
 without the Mac API. The installer is unnecessary for native play. This
 review supersedes the Pass 25 estimates and graph-first interpretation.
+
+## Pass 28 (2026-12-12, poc/integration): paired capture detector and first shared fixes
+
+Implements Snoekstim Pass 27 rows 1-3 plus the Pass 26 units that gates
+allowed (playlist fades, loop lifecycle, scatter cadence, packaging).
+Lowpass, randomized pitch and ambient sends remain open (below). No
+owner listening was used to generate any finding; every discrepancy
+below was produced by the automated comparator or by offline stock
+probes. Scratch tooling (live runner, Lua scene mod, distance probe)
+lives in the pass27 scratch directory and is referenced, not shipped:
+`/private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/pass27/`
+(`run_pair.py`, `mod/pass27scene/`, `distprobe.c`).
+
+### Detection method (1a9d96e)
+
+`NOITAFORGE_AUDIO_PAIR=<file>` (runtime/fmod.c, env-gated, zero
+records when unset) writes one JSONL stream at the backend boundary:
+identical hooks fire for the native backend and for stock FMOD
+(`NOITAFORGE_AUDIO=fmod`), covering createInstance, start/stop/release
+(with return codes), setParameterByName/ByID, setVolume, setPaused,
+set3DAttributes with position, setTimelinePosition, setCallback mask,
+getBus (first lookup per path), bus volume/pause, master volume,
+setListenerAttributes, System_Set3DSettings arguments, sys_initialize,
+and every timeline/sound callback with type and (native only) sample
+name/subsound. Each record carries a monotonic `seq`, monotonic
+`upd` (Studio_System_Update count, the cross-backend frame proxy),
+wall `t`, backend name and the bridge handle. Native-only admission
+reasons go to stderr as `[pair-native]` lines from
+runtime/fmod_native.c when the same env is set: start_blocked
+(cooldown/cap), start_no_child, voice_fail (bank/sample_info/empty/
+source_range/decode/cap_all_beds) and start_3d (distance + attenuation
+at Start). `poc/fmod-engine/scenediff.py compare STOCK NATIVE
+[--bank-table TSV] [--native-log LOG]` joins per event path by start
+order (never raw handles), snapshots params/volume/3D/bus state at
+each Start, and emits a severity-ranked TSV with first-divergence
+classes NO_REQUEST, LOOKUP, REJECTED, NO_CHILD, NO_PCM, STOLEN,
+BURIED, ROUTE, LOW_SOLO, GAIN_HOT, PARAM, LOOP_TRUNCATED,
+MISSING_CALLBACK, CALLBACK_COUNT, LATE (per-path median-offset
+corrected), EXTRA, STUCK, UNKNOWN. `--self-test` injects the seven
+brief defect types (dropped start, wrong gain, wrong bus, truncated
+loop, missing callback, buried under mix, extra spurious event) into
+synthetic paired streams: **7/7 classified correctly**, and both the
+identical-handle and renumbered-handle clean controls report zero
+rows. With the env unset, gated/banks/banktest readings are
+bit-identical to Pass 24 (39/39; 74/78 with the same four readings).
+
+Live paired runs are serialized and pgrep-gated on a cloned game and
+a scratch save whose basename is `Nolla_Games_Noita`; the real game
+dir and real saves are never touched and no game process is left
+running. Scenes are a scratch Lua mod at fixed `WORLD_SEED=123456789`
+(actions by game frame, logged to pass27scene.txt): `hall` (mountain
+entrance spawn; drop one then five physics_stone_01 props, crate+TNT,
+quiet) and `busy` (Underground Jungle teleport, mob waves, fire/TNT).
+`NOITAFORGE_KEYS`/`NOITAFORGE_CLICKS` were not needed for actions
+(the mod drives by frame) beyond the bootstrap New Game clicks.
+Runs taken: bootstrap, hall native+stock, busy native+stock, hall and
+busy native post-rolloff. Live guest streams are not world-locked:
+combat/physics outcomes drift between backends (player pushed by
+falling props in one hall run), so per-path count rows in busy are
+inflated by sim divergence; the detector's aggregate classes and the
+offline catalogue remain the quantitative lanes. A stock-vs-stock
+calibration pair is still owed (below).
+
+### Discrepancies the detector/probes found (named, ranked)
+
+1. **Per-event 3D rolloff was linear for every event.** Census over
+   the banks (PAN DSP type 27, vals[11] = FMOD_DSP_PAN_3D_ROLLOFF):
+   inverse-tapered 486 events, linear-squared 243, linear 50,
+   inverse 15, custom 0, none/2D 172. Stock curves measured offline
+   (WAVWRITER_NRT distance probe, scratch `distprobe.c`): linear and
+   linear-squared are exact; inverse is `min/d` with distance clamped
+   at max (never zeroed); inverse-tapered is `min/d` with a quadratic
+   taper over the last quarter of the normalized range (fitted onset
+   x=0.75, power 2; residuals <=18% on the clean collision family).
+   Native linear was up to +12 dB hot at 100-300 px for the tapered
+   family and invisible to the isolated catalogue (bench distance 0).
+   The guest calls Set3DSettings(32,16,1); stock Studio events ignore
+   distancefactor entirely (probe: factor 0.01..100 identical RMS),
+   so native ignoring it was correct and no factor is applied.
+2. **Loop-wrap callback duplication:** both-played callback diffs
+   242, of which stock-1/native-2 = 167 (loop-marker beds).
+3. **Scatter cadence was quantum-bound:** gold played 82 native vs
+   ~122 stock at the bench 4096-frame quantum (authored interval
+   46-72 ms < 85 ms quantum; deadlines scheduled from now).
+4. **Playlist key-4 curves evaluated as pitch, not amplitude**
+   (Pass 26 experiment, landed below).
+5. **Menu music selection swap (unresolved):** stock starts
+   `music/menu/loading02` at upd 1 in both scenes; native starts
+   `loading05` (bootstrap: `loading06`). TRNB/parameter selection
+   differs before any gameplay. Nobody had reported this.
+6. **Busy-scene contention semantics:** native log shows
+   voice_fail cap_all_beds (STOLEN class, 38 paths in busy) and
+   native PLAYED callbacks 7434 vs stock 4239 in busy - stock
+   virtualizes under load without firing the same callbacks. Open.
+7. Hall-only NO_REQUEST rows (new_biome/create, step_gravel/wood,
+   bomb/create, item_equipped) track sim drift (player/footstep
+   divergence), not bridge losses: the same paths are requested by
+   the guest in both modes when the sim reaches them.
+
+### Stalactite acceptance case: verdict
+
+The mandatory case does **not** reproduce as a bridge loss in the
+hall scene: stock and native both request `event:/collision/rock`
+(74 vs 77 starts, 158 vs 161 PLAYED, intensity/size snapshots match:
+intensity binary 0/1, size ~0.1-0.2). What is proven instead:
+
+- The event's in-game gain was wrong at every distance 20-350 px
+  (linear vs inverse-tapered, up to +12 dB hot) - the isolated
+  catalogue passes it at all settings precisely because the bench
+  sits at distance 0 where all curves are unity.
+- Beyond the authored max (350 px) both backends are silent by
+  design (stock probe: RMS exactly 0 at >=350). Native start_3d logs
+  show many hall impacts at 400-1000 px with att=0 in native; stock
+  is equally silent there. If the owner's stalactites land beyond
+  350 px, that is `stock silent`, not a native defect.
+- Below 350 px native was *louder* than stock, so distance law alone
+  cannot explain inaudibility at close range; and the stone-drop
+  hall scene does not trigger the specific material-body path
+  (`rock_static_intro_breakable` -> `rock_static_box2d` conversion,
+  verified in data.wak: child of ice_static, wall/solid overridden
+  to rock, event inherited absent so the fallback is collision/rock;
+  fracture candidate `materials/ice_cracked` also starts and plays
+  in both modes in hall). The acceptance case therefore stays
+  **open**: reproduced as a wrong-gain shared defect and fixed
+  (below), not reproduced as missing requests. Closing it needs a
+  mod action that actually breaks the formation (digging/shooting
+  the ceiling cells), which the drop-based stress control does not.
+
+Fix evidence (two scenes): offline stock probe curve vs native
+attenuation after the fix - hall native log att at dist~270 is
+0.067 (stock probe 0.059; pre-fix linear was 0.242) and at dist~320
+is 0.0078 (probe 0.0078); busy native post-fix runs clean with the
+same law in its start_3d log. Catalogue is bench-neutral by
+construction (distance 0) and stayed 1420-1421 passes.
+
+### Fixes landed (one logical change per commit, gates each time)
+
+Gates on every unit: `./build/engine build` no argument (100,214
+functions, 0 stubs), `nativetest gated` 39/39, banktest err=0, and
+banks with no new failure identities. Catalogue = `rank.py <tag>`
+full renders against the frozen stock reference (2706 keys).
+
+| Commit | Change | Catalogue before -> after | Banks |
+| --- | --- | --- | --- |
+| 1a9d96e | Pair capture + scenediff (detector) | unchanged (instrumentation off: identical readings) | 74/78 known four |
+| 11697e5 | Per-event PAN rolloff (emit fld 11 in both C/Python emitters; native render + steal estimate + pair log) | 1420 -> 1421 (first render 1415, band-flip variance; extremes 43 hot + 1 quiet, extra 47) | 74/78 same four readings |
+| 7de67cb | Playlist key-4 curves as amplitude fades (one line) | 1421 -> 1435, extremes 44 -> 39, extra 47 | **75/78**: pitch sweep passes genuinely (357/301); modb1/reverb/echo remain |
+| 56146c1 | Loop lifecycle: continuous voices retained across wraps (shift/extend window, phase restart when consumed), one-shots re-enter | 1435 -> 1432 (variance), extremes 39; callback diffs **242 -> 130**, stock1/native2 **167 -> 8** | 75/78 same three |
+| ebf96b6 | Scatter deadlines accumulate with catch-up expiries | 1432 -> **1441**, extremes 39 -> 41 (two SCATDEF hot rows flipped by correct counts: prebattle var0, gold var1; still <=44 floor) | 75/78 same three |
+| 2ee5419 | Packaging: wizard verifies SDL rewrite (status + re-otool, fails closed); launcher never auto-selects bundled FMOD | n/a (swift builds; rewrite verified on a disposable binary) | 75/78 |
+
+Emitter parity after the rolloff field: C and Python EVENT records
+966/966 identical after float32 normalization; full tables 29,536
+lines both. Playlist-fade regressions vs the rolloff render: gained
+26, lost 12 - five lost rows are band-threshold flips at essentially
+unchanged RMS (frog_big/death1, wraith_glowing/shoot2,
+player/damage/melee2, trap_fire/create1, megalaser_beam/bounce2),
+seven are genuine fade-applied level/spectrum moves
+(boss_centipede damage rows, fireskull/death, explosions/moving_fast,
+potion_drink_empty1). Net passes and extremes meet the Pass 27
+row-6 targets (>=1430, <=39) with the pitch check genuinely fixed.
+Other-session packaging commits on this branch: fb7134f (dual-path
+spec), ea6c089 (launcher/bundle collision), bcc476f (otool tab trim);
+package_app.sh already bundles zero FMOD dylibs in both layouts.
+
+### Kill-criterion verdict: continue native
+
+Detection works: it produced reliable fault classification (7/7 +
+clean controls) and found real shared discrepancies nobody had
+reported - most importantly the per-event rolloff family (744 of 794
+3D events wrong in-game, invisible to the isolated catalogue) and
+the menu-music selection swap. Four shared corrections landed and
+held every existing gate, with the rolloff correction proven against
+stock measurements in two live scenes. That meets the Pass 27
+continue condition (a real discrepancy found, a shared correction
+surviving a held-out scene). It is not a completion claim: the
+stalactite material-body path itself is still not reproduced, and
+the units below remain. Pivot to an authorized-FMOD route remains
+an owner/licence decision (Pass 26/27); nothing in this sprint's
+evidence justifies abandoning the native path.
+
+### Remaining, ranked
+
+1. **Lowpass/bus tone** (Pass 27 row 7): 163/164 max-lowpass rows
+   carry excess HF energy with matched counts; ordered BEFB/SEFB
+   send taps and per-route state. Largest known catalogue class.
+2. **Scatter gain** (row 9): gold RMS still ~3.5x stock despite
+   correct cadence; per-child gain/send owner unresolved.
+3. **Randomized pitch composition** (row 8): banks modb1 rate fits
+   still 0/12 (the remaining bank failure with a clear target);
+   group/candidate pitch, combine units, draw lifetime.
+4. **Busy contention semantics** (row 11): voice-cap stealing vs
+   stock virtualization; native PLAYED counts under load diverge
+   (7434 vs 4239 in busy). Needs identical-call replay at 32/64/96
+   voices, not live sims.
+5. **Ambient sends/snapshots** (row 10): ambient band 6/10,
+   reverb/echo tail bank failures (readings base=0.0460782
+   snap=0.0125372; base=0.00598423 snap=0.0110742).
+6. **Menu TRNB selection**: loading02 (stock) vs loading05/06
+   (native) at upd 1 in every captured run.
+7. **Stalactite formation action**: a mod that breaks
+   rock_static_intro_breakable cells (not stone drops) to close the
+   acceptance case; plus a stock-vs-stock calibration pair to bound
+   live sim drift in the detector.
+8. Inverse-tapered fit residuals (<=18% on collision family;
+   Distance-parameter-gated events confound the stock probe and
+   already flow through native param ctrls separately).
+
