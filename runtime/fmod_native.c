@@ -1153,6 +1153,16 @@ static int ctrl_param_index(EventRec *r, CurvRecR *curv) {
     return -1;
 }
 
+/* Pass 30: FMOD LOWPASS_SIMPLE measured law (stock probe, tone
+ * bursts at fc 500/1500/4000): two cascaded RC one-poles,
+ * a = 2*pi*fc / (2*pi*fc + fs), response matching within 0.3% at
+ * fc=4000 and 2.6% at gain floors. The previous single exponential
+ * pole (1-exp(-2*pi*fc/fs)) left the 163/164 max-lowpass catalogue
+ * rows with excess HF (median band ratio 2.84). */
+static float lp_simple_alpha(float fc) {
+    double w = 2.0 * 3.141592653589793 * (double)fc;
+    return (float)(w / (w + 48000.0));
+}
 /* The lowpass crossfade is two independent curves: the MBUS dry
  * fader and a pre-fader send. The return has one Lowpass Simple.
  * Resolve by GUID, not by the event parameter's display name. */
@@ -1164,7 +1174,7 @@ static void resolve_lowpass_send(EventRec *r) {
         for (int k = 0; k < NBEFBBUS; k++) {
             BefbBusR *fx = &BEFBBUS[k];
             if (fx->type == 20 && fx->nvals && !strcmp(path, fx->bus_path)) {
-                r->send_alpha = (float)(1.0 - exp(-2.0 * 3.141592653589793 * fx->vals[0] / 48000.0));
+                r->send_alpha = lp_simple_alpha(fx->vals[0]);
                 break;
             }
         }
@@ -1983,7 +1993,8 @@ typedef struct Voice {
     int loop_fill;         /* clip window longer than sample: producer
                               loops the sample to fill it (pass 12) */
     float lp[2];         /* snapshot lowpass state (pass 7) */
-    float send_lp[2];    /* linear return, distributed over contributing voices */
+    float send_lp[2];    /* linear return pole 1, distributed over contributing voices */
+    float send_lp2[2];   /* pass 30: cascaded second pole (LOWPASS_SIMPLE law) */
     int lp_init;
 } Voice;
 
@@ -3240,7 +3251,7 @@ static float comp_gain(CompState *s, const CompSettings *c, float x) {
 /* Active master chain: 17 kHz lowpass, +10 dB, -5 dB compressor,
  * +8 dB, -1.3 dB limiter. The -14 dB compressor is bypassed. */
 enum { MX2_FADER = 7, MX2_LIMITER = 11, MX2_COMPRESSOR = 18, MX2_LOWPASS_SIMPLE = 20 };
-typedef struct { float lp[16][2]; CompState comp[16][2]; float lim_gain[16][2]; } MasterState;
+typedef struct { float lp[16][2]; float lp2[16][2]; CompState comp[16][2]; float lim_gain[16][2]; } MasterState; /* pass 30: lp2 second cascade pole */
 static MasterState MAST;
 static void mx_static_master(float *out, int frames) {
     for (int fi = 0; fi < NMASTERFX; fi++) {
@@ -3248,7 +3259,7 @@ static void mx_static_master(float *out, int frames) {
         float *p = fx->vals;
         int slot = fi < 16 ? fi : 15;
         if (fx->type == MX2_LOWPASS_SIMPLE && fx->nvals >= 1) {
-            float a = (float)(1.0 - exp(-2.0 * 3.141592653589793 * (double)p[0] / 48000.0));
+            float a = lp_simple_alpha(p[0]);
             if (a < 0.0f) a = 0.0f;
             if (a > 1.0f) a = 1.0f;
             for (int i = 0; i < frames; i++)
@@ -3256,7 +3267,9 @@ static void mx_static_master(float *out, int frames) {
                     float x = out[i * 2 + ch];
                     float y = MAST.lp[slot][ch] + a * (x - MAST.lp[slot][ch]);
                     MAST.lp[slot][ch] = y;
-                    out[i * 2 + ch] = y;
+                    float y2 = MAST.lp2[slot][ch] + a * (y - MAST.lp2[slot][ch]);
+                    MAST.lp2[slot][ch] = y2;
+                    out[i * 2 + ch] = y2;
                 }
         } else if (fx->type == MX2_FADER && fx->nvals >= 1) {
             float g = db2lin(p[0]); /* gain, dB */
@@ -3490,7 +3503,7 @@ int fmod_native_render(float *out, int frames) {
             if (rate_f < 0.05f) rate_f = 0.05f;
             if (rate_f > 20.0f) rate_f = 20.0f;
         }
-        if (send == 0) v->send_lp[0] = v->send_lp[1] = 0;
+        if (send == 0) v->send_lp[0] = v->send_lp[1] = v->send_lp2[0] = v->send_lp2[1] = 0;
         float lp_fc = inst->rec ? snap_lp_cutoff(inst->rec->bus_path) : 0.0f;
         float lp_alpha = lp_fc > 0 ? (float)(1.0 - exp(-2.0 * 3.141592653589793 * lp_fc / 48000.0)) : 0.0f;
         if (GAIN_DEBUG_ON == 1 && lp_alpha > 0.0f && lp_alpha < 1e-3f) GAIN_LP_TINY++;
@@ -3534,12 +3547,18 @@ int fmod_native_render(float *out, int frames) {
             if (send > 0) {
                 v->send_lp[0] += alpha * (smp0 * send - v->send_lp[0]);
                 v->send_lp[1] += alpha * (smp1 * send - v->send_lp[1]);
+                v->send_lp2[0] += alpha * (v->send_lp[0] - v->send_lp2[0]);
+                v->send_lp2[1] += alpha * (v->send_lp[1] - v->send_lp2[1]);
                 if (sfx) {
-                    out[(off + i) * 2] += v->send_lp[0] * sfx_volume;
-                    out[(off + i) * 2 + 1] += v->send_lp[v->channels == 1 ? 0 : 1] * sfx_volume;
+                    /* Pass 30: the lowpass return feeds bus:/game_sfx in
+                     * stock (pausing game_sfx silences the wet signal in
+                     * the oracle), so wet enters the pre-compressor sum
+                     * like dry instead of bypassing comp+makeup. */
+                    SFX_BUFFER[(off + i) * 2] += v->send_lp2[0];
+                    SFX_BUFFER[(off + i) * 2 + 1] += v->send_lp2[v->channels == 1 ? 0 : 1];
                 } else {
-                    x0 += v->send_lp[0];
-                    x1 += v->send_lp[1];
+                    x0 += v->send_lp2[0];
+                    x1 += v->send_lp2[1];
                 }
             }
             if (v->channels == 1) {
