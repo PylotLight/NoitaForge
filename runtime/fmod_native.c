@@ -3400,16 +3400,16 @@ int fmod_native_render(float *out, int frames) {
          * ~2.2 s this way). Late audio plays at block start instead. */
         if (v->src_init && v->src_pos >= (double)v->len) continue;
         if (!v->src_init && need_to <= need_from) continue;
-        /* Direct WAITs without random rate modulation: Studio advances
-         * PCM at constant pitch through the key-4 in/out fades. Evaluate
-         * those fades per frame (pause has a 480-frame attack). */
+        /* On direct WAITs a random rate draw modulates the authored
+         * pitch, it does not replace it. Key-4 timeline fades change
+         * amplitude independently of PCM advance. */
         ClipCtrlDef *fades = NULL;
         int nfade_ctrls = 0;
         float rate_f = 1.0f;
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips) {
             Clip *cl = &inst->rec->clips[v->clip_idx];
             ClipCtrlDef *cds = (ClipCtrlDef *)cl->ctrls;
-            int direct = !cl->layer && !cl->group && !cl->nmdr1;
+            int direct = !cl->layer && !cl->group;
             float pitch_tl = 1.0f, rate_add_tl = 0.0f;
             long tpos = v->start_pos + need_from;
             BusCtrlDef *bus = cl->busctrls;
