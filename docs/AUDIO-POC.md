@@ -4498,3 +4498,127 @@ LEVEL reclassification of the 555 X / 433 B leads via bench lane,
 (5) param-less + sheet-internal-param driver modes to close
 harness cells, (6) owner blind listen.
 
+## Pass 37 (2026-12-13, poc/integration): solo-layer isolation, bursts, reclassification, driver completion
+
+Units 1-5 of the continuation sprint. Commits: 025fa8c (mono law),
+5d7911f (sheet window curves), 8a98425 (bed virtualization),
+a058a7a (dualprobe param-less mode). Scratch (pass27 dir):
+tlprobe/chainprobe/expgain probes, omoracle.py, rerun33.py
+(rerun_w*.tsv), harness33.py/harnessx.py (harness_w*.tsv,
+harnessx_w*.tsv), merged classifications in rerun outputs.
+
+### Unit 1: solo-layer isolation - two contained rules landed
+
+Ablations against explosion witnesses (sizes 5/8/20, dualprobe
+NRT LEVEL; stock side invariant per ablation):
+
+- Clip-length truncation: no effect (deltas identical to 0.01 dB).
+- Clip pitch (own key-4): no effect (native pitch already 1.0).
+- Event-level AHDSR: no effect (gain already unity here).
+- Mono equal-power factor on game_sfx dry path (line 3444
+  0.70710678): REMOVING it moved size4 -3.16->-0.36 dB,
+  size5 -5.07->-2.26, size8 -7.43->-4.42, rock -2.65->-1.41;
+  stereo sizes unchanged. Stock mono duplication is equal-gain
+  on this path. Landed (025fa8c): catalogue 1904->1913, no
+  pass->hot verdict flips; hot-predicate keys 36->41 (five
+  already-non-pass keys crossed factor-3, masked overshoots now
+  visible - see Unit 4 list).
+
+Root cause for the size-window staging (the main residual):
+PMLB sheet CTRO curves (prop==4, target==sheet instrument) are
+sheet-layer WINDOW curves over the sheet parameter. Stock
+channel-group walks proved it numerically: explosion master
+volumes at sizes 10/14/16/20/25/30/40 follow the CTRO curve
+products exactly (e.g. layer8/9 window (19.972,0)->(30,1) gives
+0.00424 at size20 measured vs curve ~0.003-0.004, 0.506 at 25
+vs 0.503 linear). Both emitters dropped these curves entirely
+(they attach only PROP ctrls/Gbus chains). Fix (5d7911f):
+SHEETGAIN records emitted per affected clip in both emitters
+(C ft. Python parity exact, 29,707 records), native resolves
+them via CTRO and multiplies clip gain linearly. Witnesses:
+size20 +3.73->+0.44 dB, size25 +1.51->+0.08, sizes 14/16/30
+within 0.63 dB, sizes 45-100 unchanged (<=0.43). Held-out sizes
+(14/16/25/30, not tuned) close with the tuned ones. Catalogue
+1913->1912 (1 flip = render variance). Residual: sizes 5-10
+(mono layers 1/6) still -4.0..-4.4 dB - next inside-clip locus
+unisolated (gains/counts/pitch/len/AHDSR all ablated clean);
+ambience beds unaffected by SHEETGAIN (no rows; scatterer
+staging locus, separate).
+
+### Unit 2: scatter-under-pressure - Pass 36 numbers were a driver artifact
+
+Re-measurement with verified burst delivery: gold burst32
+played stock 2365 / native 2382 (LEVEL -0.54 dB), burst64
+4729/4795 (+0.37 dB), burst1 75/74 (-0.34 dB). The Pass 36
+74-vs-96 figures reproduce only at burst=1: that batch's
+burst env did not reach the driver for D cells. Corrected
+here; scatter cadence/admission semantics agree at 32/64.
+No code change.
+
+### Unit 3: ambience virtualization - admission half landed
+
+Stock rule measured (dualprobe step-5): ambience burst32 =
+192-203 channels, 34-36 real, PLAYED firing for virtuals
+(463 total). Native pinned at 64 played (cap, all-beds skip).
+Implemented minimal virtualization (8a98425): over-cap bed
+clips admitted as virtual voices (no producer thread, silent,
+PLAYED/STOPPED by instance position), promoted oldest-first
+when real slots free; finite-clip steal/skip unchanged;
+cap now counts real voices only. Result: played 420 vs stock
+463 (was 64), LEVEL still -13.08 dB (promotion starves on
+endless beds within the window; stock additionally rotates/
+demotes real voices - semantics measured but not implemented).
+Gated 39/39, banks 78/78, catalogue 1912 (variance flips only).
+
+### Unit 4: audibility-gated reclassification (current build)
+
+All 1,284 originally-divergent executed cells re-run with
+absolute RMS retained (per-process temps), plus rc=10 cells;
+191 harness cells under Unit 5. Combined re-measured: 1,643
+cells. Classes: inaudible artifacts 672, audible-match 240
+(fixed by Units 1-3 or ratio noise), genuine LEVEL (both
+>=0.002 RMS, >3 dB) 597 cells, intermediate one-quiet 132,
+genuine reverse-silence 2 (lantern _destroy lowpass=1:
+0.00555 vs 0; glass_potion/destroy size=1: 0.0267 vs 0).
+Genuine LEVEL concentrates in collision/* (snow 27, sand 25,
+rock/metal* ~20 cells each) and animal voc/death/explosion
+witnesses at -3..-9 dB - the inside-clip family at scale,
+now sized as audible defects, not leads. Bench extremes
+(3 paced native renders vs frozen stock): 42 repeatable
+factor-three keys (41 hot + 1 quiet) of 42 any-render -
+gate needs <=10, RED by 32. Top: ambience var1/var2, music
+ancient_tracks/boss_arena/coalmine beds, potion_drink.
+
+### Unit 5: driver completion - harness cells closed
+
+dualprobe param-less mode (a058a7a): B __defaults__ (24) and
+music/temple/enter bursts (6) executed. X distance edges
+(155): automatic Distance params cannot be set by name
+(rc74 measured); re-driven via listener placement
+(NOPARAM+DIST) - the semantically correct identical call.
+Result: B 19 inaudible + 5 genuine-LEVEL, D 10 match +
+2 match+callback, X 155 executed (115 audible-match incl.
+callback-flagged, rest in combined counts above). Zero
+HARNESS cells remain; replay accounting is now 4,730/4,730
+executed-or-catalogue-covered with no driver hiding places.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1904 -> 1913 (mono) -> 1912 (sheetgain) -> 1912
+(virtualization); variance band +-5, gate >=1900 PASS.
+Banks 78/78 PASS (identities unchanged), gated 39/39,
+banktest err=0, emitter parity exact 29,707. Replay gate:
+accounting complete, but genuine divergences remain
+(597 LEVEL cells + 2 reverse-silence + C-bed callbacks) -
+RED. Extremes: 42 repeatable - RED. Live: unchanged from
+Pass 36 (no live runs this sprint). Blind A/B: outstanding
+0/4 (pairs untouched). Preview label stays.
+Remaining in evidence order: (1) mono-layer inside-clip
+residual at explosion sizes 5-10 (-4.4 dB) and collision/
+animal LEVEL family (597 cells - solo-clip isolation per
+sample class), (2) ambience bed staging (+4.3 dB burst1,
+scatterer locus) + virtual-voice demotion semantics,
+(3) music-bed hot extremes (41-key list), (4) owner blind
+listen. Promoting beyond preview still requires every gate
+green on one candidate.
+
