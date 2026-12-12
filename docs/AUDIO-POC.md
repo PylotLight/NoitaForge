@@ -6156,3 +6156,155 @@ outstanding 0/4. Preview label stays. Remaining:
 (4) hills native rotation trace, (5) owner blind
 listen.
 
+## Pass 51 (2026-12-13, poc/integration): GBUS stage evidence, potion candidate distributions, SEG mapping, hills rotation
+
+Three ordered units. Unit 1 measured (no landing,
+scoped rule path); Unit 2 distributions complete
+(definitive blocker stands with tables); Unit 3
+mapping + rotation tables, no code change. Scratch
+(pass27 dir): distwalk.c, solodraw.c (rate-locked
+subgroup targeting + PLAYED capture), segmap2_probe.py,
+sheetpan_probe.py, mixprobe hooks.
+
+### Unit 1: GBUS Distance-curve residue - stage evidence, no landing
+
+Per-stage walks at size20 dist0/375/500 (distwalk):
+group vols identical across distances; event PAN
+Overall reads 1 / 0.5 / 0.272727 exactly on the
+native linear law. Two distance-dependent structures
+appear: (a) a SEND DSP activates at dist>=375
+(Send Level 0.630957 = -4.0 dB, the ((0,-42),
+(120,-4)) SEFB send_ctrl curve clamp, curve owner
+identified in bank data: SEFB 58f42173 PROP key0
+curve 00353a30); at dist0 all sends read 0. (b) A
+whole subgroup branch present at dist0 (vol ~1.0
+decaying 0.999->0.385->0.184 over stages 0-2) is
+absent at dist375 from stage 0 - instant-Distance
+spawn gating in stock. Windowed stock/native WAV
+energies at 375 show the extra attenuation present
+from the first 100 ms (+11.5 dB) and sustained
+(+12-14 dB windows), i.e. onset-instant, not a
+seek-window transient; native evaluates the
+corresponding busctrl/cond stages at seek-smoothed
+Distance (Pass 41) while stock's branch gating and
+send activation read instant Distance. No dry-mute
+is visible in FADER reads (all Overall Gain = 1);
+the -8.69 dB (size20@375) composite decomposes as
+missing-branch share + send-routing change, but
+the branch layer identity (which clips, which cond
+site - timeline clip cond vs sheet spawn cond -
+and why Pass 41 layer4 spawns smoothed in stock
+while this branch gates instant) is not isolated.
+No contained rule landed (any instant-vs-smoothed
+split by cond site risks the Pass 41 layer4 fix and
+the collision dist cells); scoped next measurement:
+per-layer spawn traces at dist375 in stock
+(subgroup->layer mapping in walk) vs native clip
+spawn sets. Curve table (Pass 47 grid + 45 cells)
+stands as the evidence base.
+
+### Unit 2: potion candidate-stratified solo distributions - blocker stands
+
+Capability built: solodraw (stock sequential solo
+starts, subgroup muting, rate-locked target picking
+at step35 - traversal order varies per run, picking
+by measured channel rate; PLAYED-name capture;
+DSP-clock WAV slicing) + native seed sweeps with
+PLAYED names. Stock draws vary per start in-process
+(deterministic per process restart in Pass 50 was
+same-second seeding). Per-group solo medians
+(native/stock energy ratio, leak-excluded slices):
+gid548 +10.52 dB overall, **+9.78 dB same-candidate**
+(glass_potion_small_01: stock med 0.021158 n=4,
+native med 0.201301 n=12 - the clin +10 dB absence
+signature from Pass 42 walks, now isolated);
+gid550 +12.35 dB (stock fade-in near-absent);
+gid549 +8.38 dB (stock hotter - native fade-in
+suppresses; correct-pick iters only, n=8);
+gid0 +1.95 dB (match). No evaluated form (event-
+eval, clip-local, linear shape, no-fade, pitch-off;
+Pass 48 controls) reproduces the per-group pattern:
+clip-local predicts gid549 -11 dB (measured -8.4
+draw-adjusted) but gid550 -0.8 dB (measured -12.4).
+Sign-scoped ig exclusion (Pass 46 Cs +12.87) fixes
+only gid548's share and cannot close the
+fade-in groups. Full-event median stays +12.8 dB;
+NO landing. Definitive blocker, exact missing
+capability: stock candidate-forced draws are not
+available (no candidate-force API in 2.01.23;
+draws are process-seeded), and stock fade values
+remain API-unobservable (volume/DSP reads static,
+seek non-spawning Pass 49) - per-group attribution
+for the shared step_water pool (549/550) also rests
+on PLAYED order, not a force hook.
+
+### Unit 3a: SEG/key22 resolution - mapping table, no rule
+
+Layer-to-family mapping via candidate sample names
+(segmap2_probe): L-1 temple (parent f80 -13.0),
+L-2 level_04 (-10.0), L-3 rainforest (0.0),
+L-4 vault (-3.0), L-5 level1 (0.0), L-6 fungi_cave
+(-15.0), L-7/L-10 outside_wind (-10.5), L-8
+level_03 (-20.5), L-9 level_02 (0.0), L-11 crypt
+(-3.0), L-12 wand_cave (-8.0). Stock subgroup vols:
+temple/cave -17.0 dB matches NO parent f80 and no
+clip product (nearest parent L-6 -15.0, pair -15.0
+L-7); hills -13.0 = L-2 clip product exact (parent
+-10.0 + pair -3.0) and L-1 temple parent coincidentally;
+rain -14.6 matches no parent/product (nearest
+L-6 -15.0). All 12 key22 PROPs share param guid
+6bb3a5fc (path-unresolved in strings; biome
+identity must come from curve shapes over biome
+params, CTRO param resolution still missing).
+Cave biome-layer assignment (fungi_cave vs
+wand_cave vs level_02/03) unproven by names.
+No contained staging rule; guards unchanged
+(temple +1.64, rain -0.26, gold -0.52).
+
+### Unit 3b: hills rotation - stock measured, native trace artifact-bound
+
+Stock burst32 rotation (burstwalk): fair-share
+confirmed per biome (stage3 per-instance realpos:
+hills min3/med3/max4 mean3.5; cave mean4.2;
+temple 2.8; rain 1.1). Native per-instance real
+distribution could not be cleanly measured: the
+mixer tracer (gain>0.001, !virtual, last-seen per
+voice) collapses to exactly 1/instance at
+steps150 - a sampling artifact (busctrl-zeroed
+voices dominate last-seen samples), while the
+delta grows +4.46@60 steps -> +11.2@150 steps,
+consistent with rotation divergence but not
+quantifiable per-instance. No demotion adjustment
+(no measured distributional rule; live gate would
+also be required). Hills residual documented;
+blocker = native burstwalk-equivalent per-instance
+real-set trace at mature stages (producer-pos,
+not gain-sampled).
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1918 unchanged (no audio code landed
+this sprint; >=1900 PASS). Banks 78/78, gated
+39/39, banktest err=0, emitter parity exact
+30,246. Extremes: 41 repeatable (unchanged).
+Live: none this sprint (clone fmod.dll md5
+verified). Replay genuine current list:
+potion_drink (per-group distributions measured;
+fade form blocked on stock candidate forcing +
+API observability), ambience cave (no -17.0 dB
+native staging value; biome-layer mapping
+unproven) / hills rotation residual (product
+exact; distribution qualitative), explosion
+distance GBUS residue (branch+send stage
+evidence; cond-evaluation split unresolved),
+snow borderline median (+3.11 dB @100,
+unchanged). Crystal closed Pass 47; demotion
+v3 Pass 46 and sheet-master PAN Pass 50 stand.
+Blind A/B: outstanding 0/4. Preview label stays.
+Remaining: (1) potion stock candidate forcing
+or per-layer spawn-trace equivalent,
+(2) ambience key22 CTRO biome-param resolution,
+(3) explosion branch-layer spawn identification,
+(4) hills native rotation trace, (5) owner blind
+listen.
+
