@@ -6009,3 +6009,150 @@ table, (3) explosion sheet-master PAN emitter+
 native implementation with replay-dist held-outs,
 (4) owner blind listen.
 
+## Pass 50 (2026-12-13, poc/integration): sheet-master PAN landed, potion distributions, SEG resolution, hills rotation
+
+Unit 1 landed (`107c72b`). Units 2-3 measured, no
+code change. Scratch (pass27 dir): sheetpan_probe.py,
+segmap2_probe.py (layer/biome mapping), soloswalk.c,
+distwalk.c, mixprobe hooks (SOLO_GID, MIX_SEED).
+
+### Unit 1: sheet-master subgroup PAN - LANDED
+
+Implementation (data-driven, no size conditionals):
+both emitters append sheet-master MBUS PAN
+(min/max/rolloff from the sheet MBUS fx chain,
+BEFBUS type27, last-wins mirroring EVENT PAN
+resolution) to SHEETMASTER rows when present; native
+parses per-clip sheet PAN (SHEETMASTER trailing
+fields, has_sp zero-init safe) and applies
+rolloff_gain at the sheet stage in the mixer.
+Parity exact: 30,246 records both emitters
+(numeric float32 compare), SHEETPAN rows identical
+7/51 sheet masters carry a PAN: explosion layer6,
+explosions/nuke 9, explosions/old/box 5 (all
+25/300 inverse) and four materials layers
+(9.6/100, 100/200 tapered). Validation grid
+(whole-render, size-param state, baseline Pass
+47/48): sizes 5/8 close from +20.0 dB to +4.0/-1.7
+dB at dist 300-500 (dist100 +10.3 -> -0.6/-1.7);
+sizes 20/45 bit-identical to baseline (+9.31/+3.72
+at 375; no PAN voices at those sizes - falls out of
+sheet-window data); held-outs size14 (+1.48@200,
++9.29@375/450 = 20-class behavior) and size30
+(-0.44@200, +3.72@375/450 = 45-class) behave per
+model; dist0 deltas identical to baseline
+(-3.59/-3.75/+0.62/-0.37) and dist650 both-silent
+preserved. Gates: engine build clean, gated 39/39,
+banks 78/78, banktest err=0, catalogue 1918
+(1917+1 variance flip). Residual explosion
+distance = GBUS Distance curve/layer-cond term
+(size20 class +9.3 dB at 375+), separate locus,
+documented. LANDED `107c72b`, pushed.
+
+### Unit 2: potion 5-seed group-solo distributions - definitive blocker stands
+
+Stock solo energies are deterministic across
+repeated processes (identical to 5 digits x5 runs:
+549=0.30443, 548=0.02580, 550=0.00047, gid0=0.00235
+mono-left E with corrected rate-locked mapping
+[sub0=548@0.870, sub1=550@0.648, sub2=549 pre-spawn]
+- note this corrects the Pass 49 traversal-order
+assignment). Native seed distributions (5 seeds):
+gid548 point-identical (rms 0.00255984), gid549 two
+draw values (0.000727/0.001248), gid550 three
+(0.00259/0.00277/0.00465), gid0 constant. Per-group
+median energy ratios (native/stock): gid548 +8.9 dB
+(native hotter; draw caveat, glass spread ~10 dB),
+gid550 +9.0 dB (native hotter; stock solo ~silent),
+gid549 -8.0 dB (stock hotter; native fade-in
+suppresses), gid0 +1.7 dB (match). No tested fade
+form (clip-local, linear shape, no-fade, pitch-off:
+Pass 48 controls) reproduces the per-group pattern
+(stock fade-ins for 549/550 attenuate far beyond
+any evaluated form: gid549 -20 dB, gid550 -9 dB vs
+native event-eval; gid548 agrees within draws).
+Full-event median stays +12.8 dB (no rule closes);
+land_gravel witness holds under all mutants.
+Definitive blocker stands with distribution tables
+as evidence: stock fade evaluation form remains
+API-unobservable (volume/DSP reads static, seek
+non-spawning Pass 49); next capability would be
+group-solo renders with per-group stock draw
+control (stock draws are process-deterministic,
+so candidate-forced stock draws are needed).
+
+### Unit 3a: SEG resolution + cave product - mapping table, no rule
+
+Scatter children are playlist samples on the parent
+event (layer=-idx CLIP rows), staging already in
+table via Pass 40 parent-push. Layer-to-family
+mapping via candidate sample names (segmap2): L-1
+temple (parent f80 -13.0), L-2 level_04 (-10.0),
+L-3 rainforest (0.0), L-4 vault (-3.0), L-5 level1
+(0.0), L-6 fungi_cave (-15.0), L-7/L-10 outside_wind
+(-10.5), L-8 level_03 (-20.5), L-9 level_02 (0.0),
+L-11 crypt (-3.0), L-12 wand_cave (-8.0). Stock
+subgroup vols vs native parent f80: hills -13.0 =
+L-1 parent (but hills samples are L-2 level_04,
+parent -10; L-2 clip product -13.0 exact);
+temple/cave -17.0 matches no parent f80 (nearest
+L-6 fungi -15.0, L-8 -20.5) and no clip-pair product;
+rain -14.6 matches no parent (nearest L-6 -15.0
+fungi, L-7/L-10 -10.5 wind). Cave's -17.0 dB
+subgroup staging has no native counterpart value:
+candidate missing term is subgroup GBUS pair
+staging beyond the clip pair surface, but biome
+assignment for cave (fungi_cave vs wand_cave vs
+level_02/03) and rain (rainforest vs level1 vs
+wind) is not proven by names alone (key22 CTRO
+param resolution still missing: all 12 key22 PROPs
+share param guid 6bb3a5fc, path-unresolved).
+No contained rule; guards temple +1.64 / rain
+-0.26 / gold -0.52 hold (no change made).
+
+### Unit 3b: hills rotation distribution - documented residual
+
+Stock burst32 rotation (burstwalk, hills):
+per-instance realpos spreads tight by stage 3
+(min 3 / median 3 / max 4, mean 3.5; cave mean 4.2,
+temple 2.8, rain 1.1) - fair-share confirmed.
+Native per-instance real distribution is not
+cleanly measurable with the current tracer
+(sampled last-seen gain collapses to exactly
+1/instance at steps150, a sampling artifact;
+delta grows +4.46@60 steps -> +11.2@150 steps,
+qualitatively consistent with rotation divergence
+but no distributional rule measurable). No
+demotion-distribution adjustment landed (no
+measured rule; live gate would be required).
+Hills residual +4.46 dB (60-step lane) stands
+documented; blocker = native burstwalk-equivalent
+per-instance real-set trace at mature stages.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1917 -> 1918 (Unit 1; >=1900 PASS).
+Banks 78/78, gated 39/39, banktest err=0, emitter
+parity exact 30,246 (SHEETPAN fields added, line
+count unchanged). Extremes: 41 (rank pass50 hot
+38 - unchanged class). Live: none this sprint
+(no live-affecting change beyond Unit 1 dist-only
+term; clone fmod.dll md5 verified). Replay genuine
+current list: potion_drink (per-group distribution
+tables; fade form blocked on stock draw control +
+API observability), ambience cave (no -17.0 dB
+native staging value exists; biome-layer mapping
+unproven) / hills rotation residual (product
+exact; distribution divergence qualitative),
+explosion distance residual GBUS-curve term
+(+9.3 dB size20-class at 375+; sheet PAN closed
+sizes 5/8), snow borderline median (+3.11 dB
+@100, unchanged). Crystal closed Pass 47;
+demotion v3 Pass 46 stands. Blind A/B:
+outstanding 0/4. Preview label stays. Remaining:
+(1) potion stock candidate-forced solo draws,
+(2) ambience key22 CTRO biome-param resolution,
+(3) explosion GBUS Distance curve layer set,
+(4) hills native rotation trace, (5) owner blind
+listen.
+
