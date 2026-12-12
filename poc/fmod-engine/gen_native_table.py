@@ -17,7 +17,7 @@ from game banks). One line per record, tab-separated fields:
       tables, where the native parser defaults to unlimited.)
   PARAM\teventpath\tname\tfullpath\tid1hex\tid2hex\tmin\tmax\tdef\ttype\tdescflags\tseek_up\tseek_down
   SEG\teventpath\tupper\tlower\tpos_samples\ttempo
-  MARKER\teventpath\tpos_samples\tname        (named markers only)
+  MARKER\teventpath\tpos_samples\tname\tlength[\tpriority\tlo\thi]
   USERPROPF\teventpath\tname\tvalue
   USERPROPS\teventpath\tname\tvalue
   CLIP\teventpath\tpos\tlen\tbank\tfsb\tsample\tcond1\tcond2\tweight\tgroup\tiguidhex\tlayer\tloop
@@ -896,11 +896,17 @@ def main(argv):
                 lines.append('SEG\t%s\t%d\t%d\t%d\t%r' % (
                     path, upper, lower, pos, tempo))
                 stats['segs'] += 1
+            gates = {}
+            for tr in r.tracks_by_tl.get(info['evtb']['guids'][2], ()):
+                tail = tr['tail']
+                if [tag for tag, value in tail] == [17, 0x5020]:
+                    gates[tr['marker_guid']] = (len(gates) + 1, *tail[1][1])
             for (_g, pos, name, _u) in tl['markers']:
                 # Pass 19: emit empty-name markers too: (pos, aux) with
                 # aux > 0 is a timeline loop region.
-                lines.append('MARKER\t%s\t%d\t%s\t%d' % (
-                    path, pos, name.decode('utf-8', 'replace'), _u))
+                gate = '\t%d\t%.9g\t%.9g' % gates[_g] if _g in gates else ''
+                lines.append('MARKER\t%s\t%d\t%s\t%d%s' % (
+                    path, pos, name.decode('utf-8', 'replace'), _u, gate))
                 stats['markers'] += 1
         scat_counter[0] = 0
         sheet_box = [0]

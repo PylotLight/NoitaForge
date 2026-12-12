@@ -127,7 +127,7 @@ typedef struct NestedClip {
 } NestedClip;
 
 typedef struct Seg { int upper, lower; long pos; double tempo; } Seg;
-typedef struct Marker { long pos; char *name; long aux; } Marker;
+typedef struct Marker { long pos; char *name; long aux; int priority; float lo, hi; } Marker;
 typedef struct UserProp { char *name; int type; float f; char *s; } UserProp;
 
 /* Pass 11 SPIB scatterer (SCATDEF): spawns a weighted-random child
@@ -701,6 +701,9 @@ static void table_parse_stream(FILE *f) {
             m->pos = atol(fld[2]);
             m->name = xstrdup(fld[3]);
             m->aux = nf >= 5 ? atol(fld[4]) : 0;
+            m->priority = nf >= 8 ? atoi(fld[5]) : 0;
+            m->lo = nf >= 8 ? strtof(fld[6], NULL) : 0;
+            m->hi = nf >= 8 ? strtof(fld[7], NULL) : 0;
         } else if (!strcmp(fld[0], "CLIP") && nf >= 9) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -4647,7 +4650,7 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     build_events(o);
     o->pos = 0;
     o->playlist_end = 0;
-    /* Marker-named parameter at maximum before Start sets the initial
+    /* First matching TRNB in track order before Start sets the initial
      * timeline position (oracle probe pass 8: start2=1 -> start at the
      * start2 marker, marker fires on the first update; post-start sets
      * do not seek). Resync the callback cursor so events before the
@@ -4655,13 +4658,19 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     {
         EventRec *r0 = o->rec;
         long initpos = 0;
+        int priority = 0;
         if (r0 && o->values) {
             for (int k = 0; k < r0->nmarkers; k++) {
-                if (!r0->markers[k].name[0]) continue;
-                int idx = param_index_by_name(r0, r0->markers[k].name);
-                if (idx >= 0 && o->values[idx] >= r0->params[idx].maximum &&
-                    r0->params[idx].maximum > r0->params[idx].minimum)
-                    initpos = r0->markers[k].pos;
+                Marker *m = &r0->markers[k];
+                if (!m->name[0] || (priority && (!m->priority || m->priority >= priority))) continue;
+                int idx = param_index_by_name(r0, m->name);
+                if (idx < 0) continue;
+                if (m->priority) {
+                    if (o->values[idx] < m->lo || o->values[idx] > m->hi) continue;
+                    priority = m->priority;
+                } else if (o->values[idx] < r0->params[idx].maximum ||
+                           r0->params[idx].maximum <= r0->params[idx].minimum) continue;
+                initpos = m->pos;
             }
         }
         if (initpos > 0) {

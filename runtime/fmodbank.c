@@ -278,7 +278,7 @@ typedef struct {
     char *bank;
 } Evtb;
 typedef struct { Guid guid; uint32_t pos, len; } TlClip;
-typedef struct { uint32_t pos; char *name; unsigned nlen; uint32_t aux; } TlMarker;
+typedef struct { uint32_t pos; char *name; unsigned nlen; uint32_t aux; Guid guid; } TlMarker;
 typedef struct { uint32_t upper, lower, pos; float tempo; } TlBeat;
 typedef struct {
     Guid own;
@@ -287,7 +287,7 @@ typedef struct {
     TlMarker *markers; int nmarkers, capmarkers;
     TlBeat *beats; int nbeats, capbeats;
 } Tl;
-typedef struct { Guid tl; uint32_t ub; } TrackEnd;
+typedef struct { Guid tl, marker; uint32_t ub; int gated; float lo, hi; } TrackEnd;
 typedef struct {
     Guid own, param;
     Guid *insts; int ninsts, capinsts;
@@ -679,6 +679,7 @@ static int parse_tlnb(Cur *c, Tl *t) {
             unsigned nl; char *nm = cur_str(c, &nl);
             uint32_t aux = cur_u32(c); /* pass 19: loop-region length */
             GROW(t->markers, t->nmarkers, t->capmarkers);
+            memcpy(t->markers[t->nmarkers].guid, g, 16);
             t->markers[t->nmarkers].pos = pos;
             t->markers[t->nmarkers].name = nm;
             t->markers[t->nmarkers].nlen = nl;
@@ -704,15 +705,21 @@ static int parse_tlnb(Cur *c, Tl *t) {
     return cur_done(c);
 }
 
-static int parse_trnb(Cur *c, uint32_t *ub_out) {
-    Guid own, marker;
+static int parse_trnb(Cur *c, TrackEnd *track) {
+    Guid own;
     cur_guid(c, own);
-    cur_guid(c, marker);
+    cur_guid(c, track->marker);
     (void)cur_u32(c);
-    uint32_t ub = cur_u32(c);
-    if (cur_tagged(c, NULL, 0, NULL)) return -1;
+    track->ub = cur_u32(c);
+    TagEnt tail[2];
+    int n = 0;
+    if (cur_tagged(c, tail, 2, &n)) return -1;
+    if (n == 2 && tail[0].tag == 17 && tail[1].tag == 0x5020) {
+        track->gated = 1;
+        track->lo = tail[1].f0;
+        track->hi = tail[1].f1;
+    }
     (void)cur_u32(c); (void)cur_u32(c); (void)cur_f32(c); (void)cur_u32(c);
-    if (ub_out) *ub_out = ub;
     return cur_done(c);
 }
 
@@ -1141,13 +1148,12 @@ static int item_tlnb(PCtx *pc, size_t off, uint32_t sz) {
                     const ChEnt *tb = &tran.ch[k];
                     if (!memcmp(tb->cid, "TRNB", 4)) {
                         Cur c = chunk_cur(pc->m, tb->off, tb->sz);
-                        uint32_t ub = 0;
-                        if (parse_trnb(&c, &ub)) { note_err(pc, &pc->counts->trnb); continue; }
+                        TrackEnd track = {0};
+                        if (parse_trnb(&c, &track)) { note_err(pc, &pc->counts->trnb); continue; }
                         note_ok(pc, &pc->counts->trnb);
                         GROW(pc->db->tracks, pc->db->ntracks, pc->db->captracks);
-                        TrackEnd *x = &pc->db->tracks[pc->db->ntracks++];
-                        memcpy(x->tl, tlg, 16);
-                        x->ub = ub;
+                        memcpy(track.tl, tlg, 16);
+                        pc->db->tracks[pc->db->ntracks++] = track;
                     } else if (!memcmp(tb->cid, "TRTL", 4)) {
                         if (tb->sz != 0) note_err(pc, &pc->counts->trtl);
                         else note_ok(pc, &pc->counts->trtl);
@@ -2914,7 +2920,17 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
                 /* Pass 19: emit empty-name markers too (loop regions). */
                 fprintf(out, "MARKER\t%s\t%u\t", path, tl->markers[i].pos);
                 fwrite(tl->markers[i].name, 1, tl->markers[i].nlen, out);
-                fprintf(out, "\t%u\n", tl->markers[i].aux);
+                fprintf(out, "\t%u", tl->markers[i].aux);
+                int priority = 0;
+                for (int j = 0; j < db->ntracks; j++) {
+                    TrackEnd *tr = &db->tracks[j];
+                    if (!tr->gated || memcmp(tr->tl, e->guids[2], 16)) continue;
+                    priority++;
+                    if (memcmp(tr->marker, tl->markers[i].guid, 16)) continue;
+                    fprintf(out, "\t%d\t%.9g\t%.9g", priority, tr->lo, tr->hi);
+                    break;
+                }
+                fputc('\n', out);
                 stats->markers++;
             }
             Guid seen[1] = {{0}};
