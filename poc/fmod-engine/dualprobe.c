@@ -30,6 +30,14 @@
  * Exit codes: 0 = MATCH (no sustained PLAYED divergence),
  * 10 = CLASS CALLBACK_COUNT_DIVERGENCE sustained >=10 polls,
  * other nonzero = harness/setup failure.
+ *
+ * Audibility tap (NRT mode): NOITAFORGE_DUAL_WAV=<path> routes the
+ * stock side through WAVWRITER_NRT and compares whole-render RMS
+ * against the native rendered power, printing a LEVEL line and, for
+ * |delta| > 3 dB, CLASS LEVEL_DIVERGENCE (exit still reflects the
+ * callback class). NOITAFORGE_DUAL_PLANT_DB=<db> attenuates only the
+ * native shadow instance by that many dB after Start: the planted
+ * check proves level detection fires while PLAYED counts stay equal.
  */
 #define FMOD_REAL_HEADERS
 #include "fmod.h"
@@ -38,6 +46,7 @@
 #include <glob.h>
 #include <math.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -124,10 +133,15 @@ int main(int argc, char **argv) {
         unsigned v;
         CHECK(a[i]->System_GetVersion(c[i], &v));
         printf("side%d version=%x ", i, v);
-        CHECK(a[i]->System_SetOutput(c[i], is_nrt ? FMOD_OUTPUTTYPE_NOSOUND_NRT : FMOD_OUTPUTTYPE_NOSOUND));
+        const char *wavp = getenv("NOITAFORGE_DUAL_WAV");
+        FMOD_OUTPUTTYPE out_type = is_nrt ? FMOD_OUTPUTTYPE_NOSOUND_NRT : FMOD_OUTPUTTYPE_NOSOUND;
+        if (!i && is_nrt && wavp && *wavp) out_type = FMOD_OUTPUTTYPE_WAVWRITER_NRT;
+        CHECK(a[i]->System_SetOutput(c[i], out_type));
         CHECK(a[i]->System_SetDSPBufferSize(c[i], 512, 4));
         if (!i) CHECK(xname_System_SetSoftwareFormat(c[i], 48000, FMOD_SPEAKERMODE_STEREO, 0));
-        CHECK(a[i]->Studio_System_Initialize(s[i], 512, FMOD_STUDIO_INIT_SYNCHRONOUS_UPDATE, 0, NULL));
+        void *extra = NULL;
+        if (!i && is_nrt && wavp && *wavp) extra = (void *)wavp;
+        CHECK(a[i]->Studio_System_Initialize(s[i], 512, FMOD_STUDIO_INIT_SYNCHRONOUS_UPDATE, 0, extra));
         if (!i) {
             int rate;
             CHECK(xname_System_GetSoftwareFormat(c[i], &rate, NULL, NULL));
@@ -163,6 +177,13 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 2; i++) {
         CHECK(a[i]->Studio_EventInstance_Start(e[i]));
         CHECK(a[i]->Studio_System_Update(s[i]));
+    }
+    const char *plant = getenv("NOITAFORGE_DUAL_PLANT_DB");
+    if (plant && *plant) {
+        double db = atof(plant);
+        float g = (float)pow(10.0, db / 20.0);
+        CHECK(a[1]->Studio_EventInstance_SetVolume(e[1], g));
+        printf("planted native attenuation %g dB (gain %g)\n", db, g);
     }
     int steps = strstr(argv[4], "rock") ? 20 : 400;
     for (int step = 1; step <= steps; step++) {
@@ -232,6 +253,30 @@ int main(int argc, char **argv) {
         }
     }
     printf("native energy=%g\n", power);
+    {   /* audibility: stock WAV RMS vs native rendered RMS */
+        const char *wavp = getenv("NOITAFORGE_DUAL_WAV");
+        if (is_nrt && wavp && *wavp && frames > 0) {
+            FILE *wf = fopen(wavp, "rb");
+            if (wf) {
+                /* FMOD 2.01 WAVWRITER: 68-byte header, 48 kHz stereo PCM16 */
+                unsigned char hdr[68];
+                if (fread(hdr, 1, sizeof hdr, wf) == sizeof hdr) {
+                    double ss = 0;
+                    long n = 0;
+                    int16_t v;
+                    while (fread(&v, 2, 1, wf) == 1) { double x = v / 32768.0; ss += x * x; n++; }
+                    double stock_rms = n ? sqrt(ss / n) : 0;
+                    double native_rms = sqrt(power / (double)(frames * 2));
+                    double delta_db = (stock_rms > 0 && native_rms > 0) ? 20.0 * log10(native_rms / stock_rms) : 0;
+                    printf("LEVEL stock_rms=%.6g native_rms=%.6g delta_db=%+.2f samples=%ld\n",
+                           stock_rms, native_rms, delta_db, n);
+                    if (fabs(delta_db) > 3.0)
+                        printf("CLASS LEVEL_DIVERGENCE delta_db=%+.2f (threshold 3 dB)\n", delta_db);
+                }
+                fclose(wf);
+            }
+        }
+    }
     if (sustained) {
         printf("CLASS CALLBACK_COUNT_DIVERGENCE first_sustained_step=%d frame=%ld pos=%ld/%ld played=%d/%d max_pos_delta_ms=%d\n",
                div_step, div_frame, div_pos0, div_pos1, played[0], played[1], max_pos_delta);
