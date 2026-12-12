@@ -2245,13 +2245,21 @@ static void voices_fire_stopped_pending(Obj *inst) {
  * regression (his config sets GAME_DIR but not the DLL env). */
 static const char *fm_dll_resolved(void) {
     static char buf[1024];
+    static int logged;  // announce once: a missing dll must be visible, not silent
     const char *e = getenv("NOITAFORGE_NATIVE_FMOD_DLL");
-    if (e && *e) return e;
+    if (e && *e) {
+        if (!logged) { logged = 1; fprintf(stderr, "[noitaforge-native] fmod.dll=%s (env)\n", e); }
+        return e;
+    }
     const char *g = getenv("NOITAFORGE_GAME_DIR");
     if (g && *g) {
         snprintf(buf, sizeof buf, "%s/fmod.dll", g);
         FILE *f = fopen(buf, "rb");
-        if (f) { fclose(f); return buf; }
+        if (f) {
+            fclose(f);
+            if (!logged) { logged = 1; fprintf(stderr, "[noitaforge-native] fmod.dll=%s (game dir)\n", buf); }
+            return buf;
+        }
     }
     if (BANK_DIR[0]) {
         const char *suf = "/data/audio/Desktop";
@@ -2259,8 +2267,17 @@ static const char *fm_dll_resolved(void) {
         if (bl > sl && !strcmp(BANK_DIR + bl - sl, suf)) {
             snprintf(buf, sizeof buf, "%.*s/fmod.dll", (int)(bl - sl), BANK_DIR);
             FILE *f = fopen(buf, "rb");
-            if (f) { fclose(f); return buf; }
+            if (f) {
+                fclose(f);
+                if (!logged) { logged = 1; fprintf(stderr, "[noitaforge-native] fmod.dll=%s (bank dir)\n", buf); }
+                return buf;
+            }
         }
+    }
+    if (!logged) {
+        logged = 1;
+        fprintf(stderr, "[noitaforge-native] fmod.dll unresolved: Vorbis voices will not decode "
+                        "(set NOITAFORGE_GAME_DIR or NOITAFORGE_NATIVE_FMOD_DLL)\n");
     }
     return e;
 }
