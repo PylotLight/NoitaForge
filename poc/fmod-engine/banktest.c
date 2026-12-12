@@ -36,6 +36,7 @@ int main(int argc, char **argv) {
     fclose(out);
     printf("INST-wait  ok=%-6ld\n", counts.inst_wait);
     printf("INST-muit  ok=%-6ld\n", counts.inst_muit);
+    printf("INST-spit  ok=%-6ld\n", counts.inst_spit);
     printf("INST-evis  ok=%-6ld\n", counts.inst_evis);
     printf("EVIB       ok=%-6ld\n", counts.evib);
     printf("TLNB       ok=%-6ld\n", counts.tlnb);

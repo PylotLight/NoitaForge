@@ -1249,6 +1249,7 @@ static int item_playlist(PCtx *pc, size_t off, uint32_t sz, int is_spit) {
     memset(own, 0, 16);
     if (hb && hb->sz >= 16) memcpy(own, pc->m->base + hb->off + 8, 16);
     if (is_spit) {
+        handle_inst_item(pc, &l, own, &pc->counts->inst_spit);
         const ChEnt *sb = ch_find(&l, "SPIB");
         if (sb) {
             Cur c = chunk_cur(pc->m, sb->off, sb->sz);
@@ -1850,6 +1851,13 @@ typedef struct { Guid pg; float v; } Seed;
 
 static void fmt_f(char *buf, size_t cap, double v) { snprintf(buf, cap, "%.9g", v); }
 
+/* Flattening an EVIB removes its event boundary, but the nested mix
+ * still passes through the enclosing instrument's group bus. */
+typedef struct ParentRoute {
+    const unsigned char *instrument;
+    const struct ParentRoute *outer;
+} ParentRoute;
+
 typedef struct {
     NfBankDb *db;
     FILE *out;
@@ -1858,6 +1866,7 @@ typedef struct {
     int scat_idx; /* pass 11: per-event scatterer counter */
     int sheet_layer_box; /* pass 13: per-event sheet layer counter */
     Guid mbus; /* pass 17: current event MBUS guid (CLIPBUS chain end) */
+    const ParentRoute *route;
 } EmitCtx;
 
 static void guid_hex(const Guid g, char hex[33]) {
@@ -2073,6 +2082,11 @@ static float clip_chain_pair_db(NfBankDb *db, const Guid ig, const Guid mbus) {
 static void emit_clipbus(EmitCtx *ec, const Guid ig) {
     Guid out[16];
     int n = clip_chain_ctrls(ec->db, ig, ec->mbus, out, 16);
+    float pdb = clip_chain_pair_db(ec->db, ig, ec->mbus);
+    for (const ParentRoute *r = ec->route; r; r = r->outer) {
+        n += clip_chain_ctrls(ec->db, r->instrument, ec->mbus, out + n, 16 - n);
+        pdb += clip_chain_pair_db(ec->db, r->instrument, ec->mbus);
+    }
     if (n) {
         fputs("CLIPBUS\t", ec->out);
         for (int i = 0; i < n; i++) {
@@ -2084,7 +2098,6 @@ static void emit_clipbus(EmitCtx *ec, const Guid ig) {
     }
     {
         char vb[40];
-        float pdb = clip_chain_pair_db(ec->db, ig, ec->mbus);
         fmt_f(vb, sizeof vb, pdb);
         fprintf(ec->out, "CLIPPAIR\t%s\n", vb);
     }
@@ -2135,7 +2148,8 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                             fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%s\t%d\t%s\t%d\t%d\t%s\n",
                                     top_path, 0, 0, sc[k2].bank, sc[k2].fsb,
                                     sc[k2].sample, wb, 0, ighex, -sidx, 0, gb); }
-                            emit_clipbus(ec, sc[k2].wig);
+                            /* SPIB owns the route; the selected WAIT has no bus. */
+                            emit_clipbus(ec, clip->guid);
                             ec->stats->clips++;
                             ec->stats->sheet_clips++;
                         }
@@ -2203,9 +2217,12 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 int nsn2 = nseen < 31 ? nseen : 31;
                 for (int i = 0; i < nsn2; i++) memcpy(seen2[i], seen[i], 16);
                 memcpy(seen2[nsn2++], target, 16);
+                ParentRoute route = {clip->guid, ec->route};
+                ec->route = &route;
                 if (ttl) emit_clips(ec, top_path, ttl, pos, seed2, ns2, outer2, no2, seen2, nsn2, depth + 1, sheet_layer, sheet_loop);
                 /* Pass 13: nested target may be sheet-only (lantern -> glass). */
                 emit_sheet_walk(ec, top_path, tev, seed2, ns2, outer2, no2, seen2, nsn2, &ec->sheet_layer_box);
+                ec->route = route.outer;
                 free(cands);
                 continue;
             }
@@ -2306,8 +2323,11 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
                 for (int i = 0; i < nsn2; i++) memcpy(seen2[i], seen[i], 16);
                 memcpy(seen2[nsn2++], target, 16);
                 int loop = tl_has_track(db, tev->guids[2]);
+                ParentRoute route = {ig, ec->route};
+                ec->route = &route;
                 if (ttl) emit_clips(ec, top_path, ttl, 0, seed2, ns2, all, nall, seen2, nsn2, 1, layer, loop);
                 emit_sheet_walk(ec, top_path, tev, seed2, ns2, all, nall, seen2, nsn2, layer_box);
+                ec->route = route.outer;
                 free(cands);
                 continue;
             }
@@ -2682,7 +2702,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
     memset(stats, 0, sizeof *stats);
     stats->paramid_checked = db->paramid_checked;
     stats->paramid_ok = db->paramid_ok;
-    EmitCtx ec = {db, out, stats, 0, 0, 0, {0}};
+    EmitCtx ec = {db, out, stats, 0, 0, 0, {0}, NULL};
     fprintf(out, "# noitaforge native resolver table (generated, do not commit)\n");
     /* stable order: sort pointers by (path, original index) */
     StrEnt **order = malloc(sizeof *order * (db->nstrings ? db->nstrings : 1));

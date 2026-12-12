@@ -99,6 +99,7 @@ class Resolver:
             self.prmb_by_guid.setdefault(prm['guid'], prm)
         for sec, lt, kind in (('LISTWAIS', b'WAIT', 'WAIT'),
                               ('LISTMUIS', b'MUIT', 'MUIT'),
+                              ('LISTSPIS', b'SPIT', 'SPIT'),
                               ('LISTEVIS', b'EVIT', 'EVIT')):
             for ch in _lists(data, bank, sec, lt):
                 inst = chunks.parse_inst(ch[b'INST'][0])
@@ -106,6 +107,8 @@ class Resolver:
                     guid = chunks.parse_evib(ch[b'EVIB'][0])['own_guid']
                 elif kind == 'WAIT':
                     guid = ch[b'WAIB'][0][:16]
+                elif kind == 'SPIT':
+                    guid = ch[b'SPIB'][0][:16]
                 else:
                     guid = ch[b'MUIB'][0][:16]
                 self.inst_by_guid.setdefault(guid, (kind, inst))

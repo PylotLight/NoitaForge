@@ -24,7 +24,7 @@
 typedef struct NfBankDb NfBankDb;
 
 typedef struct {
-    long inst_wait, inst_muit, inst_evis, evib, tlnb, pmlb, ctro;
+    long inst_wait, inst_muit, inst_evis, inst_spit, evib, tlnb, pmlb, ctro;
     long befb, pmef, prmb, trnb, trtl, ctrl, curv, evtb, sb, bus, prop;
     long modb, spib, plst, sefb, snab, scef, map;
     long errors;

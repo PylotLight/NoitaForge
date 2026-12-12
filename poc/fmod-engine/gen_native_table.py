@@ -566,10 +566,18 @@ def main(argv):
             break
         return total
 
+    def emit_route(lines, ig, parents, mbus_guid):
+        # Nested events still feed their enclosing EVIB instruments.
+        route = (ig,) + parents
+        ctrls = [c for g in route for c in chain_ctrls(g, mbus_guid)]
+        if ctrls:
+            lines.append('CLIPBUS\t%s' % ','.join(c.hex() for c in ctrls))
+        lines.append('CLIPPAIR\t%r' % sum(chain_pair_db(g, mbus_guid) for g in route))
+
     def emit_clips(top_path, info, lines, stats, offset=0, seeded=None,
                    outer_conds=(), seen=frozenset(), depth=0,
                    sheet_layer=0, sheet_loop=0, sheet_box=None,
-                   mbus_guid=None):
+                   mbus_guid=None, parents=()):
         for clip in info['clips']:
             ig = clip['guid']
             pos = offset + clip['position']
@@ -592,10 +600,7 @@ def main(argv):
                     lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%r\t%d\t%s\t%d\t%d\t%r' % (
                         top_path, 0, 0, bn2, fsb_i, samp_i, wt, 0, ig.hex(),
                         -sidx, 0, cr.clip_gain_db(ig, wig2)))
-                    _ch = chain_ctrls(wig2, mbus_guid)
-                    if _ch:
-                        lines.append('CLIPBUS\t%s' % ','.join(g.hex() for g in _ch))
-                    lines.append('CLIPPAIR\t%r' % (chain_pair_db(wig2, mbus_guid),))
+                    emit_route(lines, ig, parents, mbus_guid)
                     stats['clips'] += 1
                     stats['sheet_clips'] += 1
                 continue
@@ -641,14 +646,14 @@ def main(argv):
                            outer_conds=outer_conds + ((cond,) if cond else ()),
                            seen=seen | {tg}, depth=depth + 1,
                            sheet_layer=sheet_layer, sheet_loop=sheet_loop,
-                           sheet_box=sheet_box, mbus_guid=mbus_guid)
+                           sheet_box=sheet_box, mbus_guid=mbus_guid, parents=(ig,) + parents)
                 # Pass 13: a nested target may itself be sheet-only
                 # (e.g. lantern/_destroy -> collision/glass): walk its
                 # sheet layers too, EVIB-seeded, or it voices nothing.
                 emit_sheet_walk(top_path, tinfo, lines, stats,
                                 outer_conds=outer_conds + ((cond,) if cond else ()),
                                 seeded=seed2, seen=seen | {tg},
-                                layer_box=sheet_box, mbus_guid=mbus_guid)
+                                layer_box=sheet_box, mbus_guid=mbus_guid, parents=(ig,) + parents)
                 continue
             _k, candidates, from_playlist = res
             conds = []
@@ -679,10 +684,7 @@ def main(argv):
                     cond1, cond2, wt if from_playlist else 1.0,
                     gid if from_playlist else 0, ig.hex(),
                     sheet_layer, sheet_loop, cr.clip_gain_db(ig, wig2)))
-                _ch = chain_ctrls(ig, mbus_guid)
-                if _ch:
-                    lines.append('CLIPBUS\t%s' % ','.join(g.hex() for g in _ch))
-                lines.append('CLIPPAIR\t%r' % (chain_pair_db(ig, mbus_guid),))
+                emit_route(lines, ig, parents, mbus_guid)
                 stats['clips'] += 1
                 if sheet_layer:
                     stats['sheet_clips'] += 1
@@ -691,7 +693,7 @@ def main(argv):
 
     def emit_sheet_walk(top_path, info, lines, stats, outer_conds=(),
                         seeded=None, seen=frozenset(), layer_box=None,
-                        mbus_guid=None):
+                        mbus_guid=None, parents=()):
         """Pass 11: PMLB parameter-sheet layers for one event.
 
         Sheet instruments are not on any timeline: stock spawns each
@@ -754,11 +756,11 @@ def main(argv):
                                seeded=seed2, outer_conds=tuple(all_conds),
                                seen=seen | {tg}, depth=1,
                                sheet_layer=layer, sheet_loop=loop,
-                               mbus_guid=mbus_guid)
+                               mbus_guid=mbus_guid, parents=(ig,) + parents)
                     emit_sheet_walk(top_path, tinfo, lines, stats,
                                     outer_conds=tuple(all_conds),
                                     seeded=seed2, seen=seen | {tg},
-                                    layer_box=layer_box, mbus_guid=mbus_guid)
+                                    layer_box=layer_box, mbus_guid=mbus_guid, parents=(ig,) + parents)
                     continue
                 _k, candidates, from_playlist = res
                 conds = []
@@ -786,10 +788,7 @@ def main(argv):
                         cond1, cond2, wt if from_playlist else 1.0,
                         gid if from_playlist else 0, ig.hex(),
                         layer, 0, cr.clip_gain_db(ig, wig2)))
-                    _ch = chain_ctrls(ig, mbus_guid)
-                    if _ch:
-                        lines.append('CLIPBUS\t%s' % ','.join(g.hex() for g in _ch))
-                    lines.append('CLIPPAIR\t%r' % (chain_pair_db(ig, mbus_guid),))
+                    emit_route(lines, ig, parents, mbus_guid)
                     stats['clips'] += 1
                     stats['sheet_clips'] += 1
                     if conds:
