@@ -1588,6 +1588,34 @@ static void mod_resolve(void) {
                     }
                 }
             }
+            /* Pass 43: sheet-master rate modulators. The sheet instrument's
+             * key1 type-1 MODB (owner = master MBUS) draws the nested
+             * instance rate in stock (explosion layer6: sample77 renders
+             * at rate ~0.72, corr 0.884 vs native 1.0). Attach it to sheet
+             * clips of that master (deduped via seen2 against own mods). */
+            if (cl->layer > 0) {
+                for (int pi = 0; pi < NPROPS; pi++) {
+                    PropRecR *p = &PROPS[pi];
+                    if (p->key != 1) continue;
+                    for (int ki = 0; ki < p->nmodb; ki++) {
+                        ModbRecR *m = modb_by_g1(p->modb[ki]);
+                        if (!m || m->type != 1 || m->ua != 1) continue;
+                        if (memcmp(m->g2, cl->sheet_master, 16)) continue;
+                        if (guid_seen(seen2, n2, m->g1)) continue;
+                        if (n2 >= cap2) { cap2 = cap2 ? cap2 * 2 : 8; seen2 = realloc(seen2, cap2 * sizeof *seen2); }
+                        memcpy(seen2[n2++], m->g1, 16);
+                        cl->mdr1 = realloc(cl->mdr1, (cl->nmdr1 + 1) * sizeof(ClipModb1Def));
+                        ClipModb1Def *md = &((ClipModb1Def *)cl->mdr1)[cl->nmdr1++];
+                        memset(md, 0, sizeof *md);
+                        md->value = m->nfloats ? m->floats[0] : 0.0f;
+                        md->uc = m->uc;
+                        md->key = p->key;
+                        md->combine = p->h1;
+                        md->mode = p->h2;
+                        md->map = map_by_guid(p->map);
+                    }
+                }
+            }
             /* Pass 17: per-clip GBUS-chain bus controllers (CLIPBUS). */
             for (int gi = 0; gi < cl->nchain; gi++) {
                 CtrlRecR *c = ctrl_by_guid(cl->chain[gi]);
