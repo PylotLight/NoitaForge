@@ -2758,19 +2758,23 @@ static float bus_gain_db(NfBankDb *db, Evtb *e) {
 /* Ambient has a muted dry fader. Its pre-fader send and return are
  * both in the audible path.
  * The guest's volume on that return is applied separately at mix time. */
-static float ambient_route_db(NfBankDb *db, const Guid guid) {
+static void emit_ambient_route(NfBankDb *db, const Guid guid, FILE *out) {
     BusRec *bus = find_bus(db, guid);
-    if (!bus) return 0;
+    if (!bus) return;
     for (int i = 0; i < bus->n1; i++) {
         for (int j = 0; j < db->nsefb; j++) {
             SefbRec *send = &db->sefb[j];
             if (memcmp(send->guid, bus->a1[i], 16) ||
                 strcmp(path_of(db, send->target), "bus:/ambience+reverb")) continue;
             BusRec *ret = find_bus(db, send->target);
-            if (ret) return send->f + ret->pair_a;
+            if (ret) {
+                char hex[33];
+                guid_hex(send->guid, hex);
+                fprintf(out, "\t%.9g\t%s", send->f + ret->pair_a, hex);
+                return;
+            }
         }
     }
-    return 0;
 }
 
 int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
@@ -2857,7 +2861,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
                 if (*bp) {
                     fprintf(out, "BUS\t%s\t%s", path, bp);
                     if (!strcmp(bp, "bus:/ambient"))
-                        fprintf(out, "\t%.9g", ambient_route_db(db, ib->nested));
+                        emit_ambient_route(db, ib->nested, out);
                     else if (!strcmp(bp, "bus:/music") || !strcmp(bp, "bus:/music_intro_etc") ||
                              !strcmp(bp, "bus:/Ui")) {
                         BusRec *group = find_bus(db, ib->nested);

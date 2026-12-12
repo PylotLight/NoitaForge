@@ -194,6 +194,7 @@ typedef struct EventRec {
     char *bus_path; /* named bus (BUS line, pass 6); NULL when none */
     void *bus_obj;  /* cached named-bus Obj once resolved (pass 6) */
     float route_gain; /* named output route, before guest volume */
+    unsigned char route_send[16]; /* SEFB, distinct from its return bus */
     /* Pass 7 modulator graph (resolved at table load, see mod_resolve). */
     unsigned char mbus_guid[16];  /* EVTB slot 4 */
     unsigned char (*pre_fx)[16];  /* MBUS a1, before the event fader */
@@ -311,7 +312,7 @@ typedef struct {
 } ClipModb1Def;
 
 /* Snapshot sends resolved per snapshot event. */
-typedef struct { char *bus_path; float gain; } SnapSendDef;
+typedef struct { char *bus_path; float gain; SefbRecR *send; } SnapSendDef;
 typedef struct { char *bus_path; float cutoff; } SnapLpDef;
 /* Snapshot DSP effect (pass 8): BEFB base params (PMEF) overlaid with the
  * snapshot's u>=1000 parameter entries (index = u-1000). */
@@ -557,7 +558,7 @@ static Obj *bus_find(const char *path) {
     return found;
 }
 
-static float snap_send_gain(const char *bus_path);
+static float snap_send_gain(const EventRec *r);
 
 /* game_sfx and ambient reach the master through the ambience+reverb
  * return. The guest holds it at zero through loading, then fades it in.
@@ -581,7 +582,7 @@ static float bus_gain_for(EventRec *r) {
         !strcmp(r->bus_path, "bus:/ambient"))
         g *= WORLD_RETURN_VOLUME;
     /* Pass 7: active snapshot sends to this bus (dB gains x envelope). */
-    return g * r->route_gain * snap_send_gain(r->bus_path);
+    return g * r->route_gain * snap_send_gain(r);
 }
 
 #define O(p) ((Obj *)(p))
@@ -757,6 +758,7 @@ static void table_parse_stream(FILE *f) {
             free(r->bus_path);
             r->bus_path = xstrdup(fld[2]);
             r->route_gain = nf >= 4 ? db2lin(strtof(fld[3], NULL)) : 1.0f;
+            if (nf >= 5) parse_guid_hex(fld[4], r->route_send);
         } else if (!strcmp(fld[0], "SHEETMASTER") && nf >= 4) {
             EventRec *r = rec_find(fld[1]);
             int layer = atoi(fld[2]);
@@ -1227,6 +1229,20 @@ static void mod_resolve(void) {
             else if (r->clips[ci].layer == 0) tl++;
             /* layer<0: scatterer candidates, counted separately */
         r->ntimeline = tl;
+        /* Full-span snapshot instruments on audible timelines have the
+         * owner's lifetime. Reuse the hidden snapshot registration and
+         * teardown used by unconditional parameter-sheet layers. Short
+         * snapshot-only timelines need separate scheduling. */
+        for (int j = 0; tl && j < r->nnested; j++) {
+            NestedClip *nc = &r->nested[j];
+            if (nc->pos || (nc->len + 24L) / 48 < r->length_ms ||
+                strncmp(nc->target_path, "snapshot:/", 10)) continue;
+            GROW(r->sheet_snaps, r->nsheet_snaps, r->capsheet_snaps);
+            SheetSnapDef *sd = &r->sheet_snaps[r->nsheet_snaps++];
+            memset(sd, 0, sizeof *sd);
+            sd->snap_path = nc->target_path;
+            sh++;
+        }
         r->nsheet_total = sh;
         /* Pass 19: timeline loop region = empty-name marker with aux>0. */
         for (int mi = 0; mi < r->nmarkers; mi++)
@@ -1343,6 +1359,7 @@ static void mod_resolve(void) {
                         r->sends = realloc(r->sends, (r->nsends + 1) * sizeof(SnapSendDef));
                         SnapSendDef *sd = &((SnapSendDef *)r->sends)[r->nsends++];
                         sd->bus_path = xstrdup(bp);
+                        sd->send = sf;
                         /* entry.f is a direct dB send level (oracle:
                          * music_duck -50 renders at -50.4 dB, not the
                          * -80 MAP-inverse clamp - pass 8). All bank send
@@ -1626,7 +1643,8 @@ static void snap_unregister(Obj *inst) {
     }
     pthread_mutex_unlock(&VOICE_LOCK);
 }
-static float snap_send_gain(const char *bus_path) {
+static float snap_send_gain(const EventRec *r) {
+    const char *bus_path = r->bus_path;
     if (!bus_path) return 1.0f;
     float g = 1.0f;
     for (SnapActive *s = SNAPS; s; s = s->next) {
@@ -1635,7 +1653,8 @@ static float snap_send_gain(const char *bus_path) {
         if (env > 1.0f) env = 1.0f;
         SnapSendDef *sends = (SnapSendDef *)s->rec->sends;
         for (int i = 0; i < s->rec->nsends; i++)
-            if (!strcmp(sends[i].bus_path, bus_path))
+            if (sends[i].send ? !memcmp(sends[i].send->guid, r->route_send, 16) :
+                                !strcmp(sends[i].bus_path, bus_path))
                 /* Pass 15: snapshot sends are bus-volume OVERRIDES
                  * blended by the snapshot envelope: dry stays unity
                  * at env=0, full override at env=1. The previous
@@ -3338,7 +3357,7 @@ int fmod_native_render(float *out, int frames) {
                 if (inst->busctrl_gain < GAIN_MIN_BUSCTRL) GAIN_MIN_BUSCTRL = inst->busctrl_gain;
                 if (busf < GAIN_MIN_BUSF) GAIN_MIN_BUSF = busf;
                 if (inst->rec && inst->rec->bus_path) {
-                    float sf = snap_send_gain(inst->rec->bus_path);
+                    float sf = snap_send_gain(inst->rec);
                     if (sf < GAIN_MIN_SNAPF) {
                         GAIN_MIN_SNAPF = sf;
                         snprintf(GAIN_MIN_SNAPBUS, sizeof GAIN_MIN_SNAPBUS, "%s", inst->rec->bus_path);

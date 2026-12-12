@@ -50,7 +50,7 @@ from game banks). One line per record, tab-separated fields:
       SPIB u_a, carried but not enforced in v1 - oracle timing
       shows air_whoosh running ~5 concurrent children at u_a=2,
       so u_a is not a hard concurrency cap.)
-  BUS\teventpath\tbuspath[\troute_db]
+  BUS\teventpath\tbuspath[\troute_db[\tsend_guid]]
       named bus for the event: EVTB slot-3 (IBSB) nested GUID resolved
       through the strings bank (bus:/game_sfx, bus:/music, bus:/Ui,
       bus:/music_intro_etc, bus:/ambient, or bus:/ for master).
@@ -871,7 +871,7 @@ def main(argv):
                 for fx in group['a1']:
                     send = sends.get(fx)
                     if send and send['target_guid'] == target and target in buses:
-                        route = '\t%.9g' % (send['f'] + buses[target]['pair_a'])
+                        route = '\t%.9g\t%s' % (send['f'] + buses[target]['pair_a'], fx.hex())
                         break
             lines.append('BUS\t%s\t%s%s' % (path, buspath, route))
             stats['buses'] += 1
