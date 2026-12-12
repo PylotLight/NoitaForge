@@ -2627,6 +2627,15 @@ static void spawn_timeline_clips(Obj *inst, EventRec *r) {
     pthread_mutex_unlock(&VOICE_LOCK);
     for (int i = 0; i < r->nclips; i++) {
         if (r->clips[i].layer != 0 || chosen[i] != 1) continue;
+        /* Pass 28: a retained continuous voice (loop wrap) owns its
+         * clip/group site; do not spawn a second voice beside it. */
+        if (voice_for_clip(inst, i)) continue;
+        if (r->clips[i].group > 0) {
+            int group_live = 0;
+            for (int j = 0; j < r->nclips; j++)
+                if (r->clips[j].group == r->clips[i].group && voice_for_clip(inst, j)) { group_live = 1; break; }
+            if (group_live) continue;
+        }
         Clip *c = &r->clips[i];
         int pass = 1;
         for (int k = 0; k < 2 && pass; k++) {
@@ -3424,6 +3433,7 @@ int fmod_native_render(float *out, int frames) {
          * ~2.2 s this way). Late audio plays at block start instead. */
         if (v->src_init && v->src_pos >= (double)v->len) continue;
         if (!v->src_init && need_to <= need_from) continue;
+        if (need_to <= need_from && src0 + frames <= 0) continue; /* window entirely in a future block */
         /* On direct WAITs a random rate draw modulates the authored
          * pitch, it does not replace it. Key-4 timeline fades change
          * amplitude independently of PCM advance. */
@@ -4109,8 +4119,42 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
             inst->pos -= (double)lr->loop_len;
             inst->next_ev = 0;
             while (inst->next_ev < inst->nevents && inst->events[inst->next_ev].pos < (double)lr->loop_begin) inst->next_ev++;
-            for (int ci = 0; ci < lr->nclips; ci++)
-                if (lr->clips[ci].layer == 0) voice_kill_clip(inst, ci);
+            /* Pass 28 loop lifecycle: voices whose clip entered at or
+             * before the loop point survive the wrap with a single
+             * PLAYED identity - stock does not retrigger continuous
+             * beds (exact-fill sample loops dominate the 1->2 callback
+             * diffs). Sample-loop voices keep phase; consumed windows
+             * restart the sample (backward-seek pattern); still-sounding
+             * windows just shift. True re-entry (clip starts inside the
+             * region) still kills+respawns. */
+            for (int ci = 0; ci < lr->nclips; ci++) {
+                if (lr->clips[ci].layer != 0) continue;
+                Voice *v = voice_for_clip(inst, ci);
+                if (v && lr->clips[ci].pos <= lr->loop_begin) {
+                    int consumed = !(v->loop_fill || v->loop) &&
+                        (!v->src_init || v->src_pos >= (double)v->len - 8192.0);
+                    pthread_mutex_lock(&VOICE_LOCK);
+                    pthread_mutex_lock(&v->lock);
+                    v->mix0 += lr->loop_len;
+                    v->len += lr->loop_len;
+                    if (consumed) {
+                        v->src_base = 0;
+                        v->src_pos = 0;
+                        v->src_init = 1;
+                        v->resync_skip = lr->clips[ci].source_frame;
+                        v->resync_pending = 1;
+                        v->resync_gen++;
+                        v->ring_write = 0;
+                        v->ring_read = 0;
+                        v->eof = 0;
+                        pthread_cond_broadcast(&v->cond);
+                    }
+                    pthread_mutex_unlock(&v->lock);
+                    pthread_mutex_unlock(&VOICE_LOCK);
+                } else {
+                    voice_kill_clip(inst, ci);
+                }
+            }
             spawn_timeline_clips(inst, lr);
         }
         while (inst->next_ev < inst->nevents && inst->events[inst->next_ev].pos <= inst->pos) {
