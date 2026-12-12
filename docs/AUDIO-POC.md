@@ -3445,12 +3445,13 @@ tails. No test assertions changed.
 Run from the integration root on this machine:
 
 ```console
-python3 /private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/pass24/rank.py delayed
+python3 /private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/pass24/rank.py group
 ```
 
 Full report:
-`/private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/pass24/delayed.report.tsv`.
-Use a fresh tag instead of `delayed` to keep the recorded run. The script
+`/private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/pass24/group.report.tsv`.
+Use a fresh tag instead of `group` to keep the recorded run. Append
+`--reuse` after an existing tag to rerank its saved render. The script
 and large outputs are temporary local analysis files. The command builds
 banktest and the native bench, emits the current bank table, renders the
 catalogue and runs `audiobench compare`. Beside the report are the raw
@@ -3492,42 +3493,48 @@ Max accounted for 172 loud variants versus 100 mid and 86 default.
 | Nested instrument gain (`parent`) | 1413 | 146 | 4 | 43 | 0 | 47 |
 | Track priority (`markers`) | 1407 | 145 | 2 | 43 | 0 | 47 |
 | Delayed one-shots (`delayed`) | 1407 | 144 | 1 | 43 | 0 | 47 |
+| Modulated direct samples (`directwait`) | 1404 | 142 | 1 | 43 | 0 | 47 |
+| Static playlist pitch (`group`) | 1420 | 139 | 1 | 43 | 0 | 47 |
 
 Silent native stayed at zero. Of 389 old level outliers, 348 moved
-inside the limits, 41 remained outside and three crossed outwards:
+inside the limits, 40 stayed loud, one swung from loud to quiet
+(`bullet_heavy_fast/create` max) and three crossed outwards:
 `misc/potion_drink_empty` default and `player/pick_gold_sand` default
 and mid. The median signed error went from +1.04 to +0.39 dB.
 Other verdicts moved too: tail 239 to 57, onset 55 to 217, band
-648 to 743. Verdicts are exclusive: 139 current onset rows previously
-failed tail, two previously passed. Of the band rows, 31 previously
+648 to 735. Verdicts are exclusive: 139 current onset rows previously
+failed tail, two previously passed. Of the band rows, 43 previously
 passed. Level agreement alone does not establish timing or tonal parity.
 
 | Cohort | Rows | Quiet before / after | Loud before / after | Final median dB |
 | --- | ---: | ---: | ---: | ---: |
 | `bus:/music` | 191 | 0 / 0 | 174 / 22 | +0.65 |
 | `bus:/music_intro_etc` | 21 | 0 / 0 | 19 / 1 | +0.04 |
-| `bus:/game_sfx` | 1911 | 29 / 1 | 157 / 18 | +0.42 |
+| `bus:/game_sfx` | 1911 | 29 / 1 | 157 / 18 | +0.40 |
 | `bus:/Ui` | 49 | 2 / 0 | 3 / 2 | +0.04 |
 | `bus:/ambient` | 9 | 0 / 0 | 5 / 0 | +0.87 |
 | Music banks across buses | 225 | 0 / 0 | 199 / 27 | +0.72 |
-| Lowpass max | 535 | 7 / 1 | 106 / 7 | -1.58 |
-| Lowpass mid | 671 | 12 / 0 | 26 / 6 | +1.02 |
+| Lowpass max | 535 | 7 / 1 | 106 / 7 | -1.61 |
+| Lowpass mid | 671 | 12 / 0 | 26 / 6 | +1.01 |
 
-### Remaining ranked variants at eaea1a6
+### Remaining ranked variants at 7a7ca90
 
-The last two report columns use cached `*.paced` spot renders from
+The `paced_stock` and `vs_paced_dB` columns use cached `*.paced` spot renders from
 `NF_BENCH_PACE=1` on stock. Fast non-real-time streaming can repeat
 buffers while decoding catches up. The headline counts keep the fixed
-oracle. Of the 44 outliers, 15 still exceed the factor-three limit
-on recheck. Playlist draws can also change between captures.
+oracle. All 44 fixed-reference outliers were rechecked; 14 still
+exceed the factor-three limit. Playlist draws can also change between
+captures. The report includes the transition counts, a paced recheck
+ranking and both level classifications on every row. The last full
+sweep added no new factor-three outlier versus `directwait`.
 
 | Event and setting | Fixed dB | Paced dB |
 | --- | ---: | ---: |
 | `music/ancient_tracks/01` mid | +34.03 | +0.03 |
-| `music/ancient_tracks/03` mid | +32.33 | +1.31 |
+| `music/ancient_tracks/03` mid | +32.29 | +1.28 |
 | `music/oneshot/dark_02` default | +29.74 | +0.13 |
-| `misc/potion_drink` default | +20.67 | +20.63 |
-| `misc/potion_drink` mid | +18.36 | +16.93 |
+| `misc/potion_drink` default | +20.90 | +20.86 |
+| `misc/potion_drink` mid | +18.51 | +17.08 |
 | `music/intro/00_old` max | +15.13 | +11.95 |
 | `collision/brick_break` mid | +14.80 | +13.05 |
 | `magic_wand/recharging` default | +12.44 | +12.47 |
@@ -3561,13 +3568,13 @@ default (-9.37 dB) and `animals/spitmonster/damage/projectile` max
   Native test windows measured 0.136545, 0.000224 dry and 0.164308 mixed.
   All five near-silent cases needed the finite pre-fader send.
 
-| Max setting | Stock RMS | Pass 23 | After routing (ambient run) |
+| Max setting | Stock RMS | Pass 23 | Final native |
 | --- | ---: | ---: | ---: |
-| `player/pet` | .03846 | .000036 | .04643 |
+| `player/pet` | .03846 | .000036 | .04247 |
 | `game_effect/blindness/create` | .09549 | .000083 | .08647 |
-| `game_effect/food_poisoning/create` | .04504 | .000087 | .09400 |
+| `game_effect/food_poisoning/create` | .04504 | .000087 | .08318 |
 | `game_effect/on_fire/create` | .09203 | .000058 | .07045 |
-| `game_effect/on_fire/game_effect_end` | .01335 | .000019 | .01546 |
+| `game_effect/on_fire/game_effect_end` | .01335 | .000019 | .01053 |
 
 * Stock `digger_loop` advanced from PCM 280298 to 320 across a
   512-frame boundary. Trimmed sources wrap to sample zero. Parallel
@@ -3595,6 +3602,17 @@ default (-9.37 dB) and `animals/spitmonster/damage/projectile` max
   of lead-in. Native mid RMS went from 0.0164 to 0.0866 against
   0.0864 paced stock. Marker names identify the corresponding start
   parameters in these banks.
+* Stock `delayed_spell/create` played a +24 semitone direct clip at
+  3.35x with random modulation. Native had discarded the base pitch.
+  Applying the modulation on top of it moved default RMS from 0.01392
+  to 0.00688 vs 0.00703 stock. Median absolute error for 71 eligible
+  variants with modulated direct clip metadata fell from 1.79 to
+  1.45 dB. Separately, apply the static MUIT group pitch measured in
+  pass 23. Randomized playlist groups and candidate pitch composition
+  remain unresolved. The stock gold scatterer had 122 callbacks vs 83
+  native at default, so its excess level is not explained by too many
+  starts. Bypassing stock multiband EQ gave 0.0344 vs 0.0291 normal,
+  still well below 0.0957 native.
 
 ### Gates and interpretation
 
@@ -3622,6 +3640,10 @@ voices in a scratch harness produced zero dry tails and teleport HF
 1.55432 to 0.08321. The checked-in banks sequence retains the four
 original assertions. A broader playlist pitch/fade trial swapped a
 failure for the randomized-rate check and silenced six variants;
-it was excluded. A scratch timeline-playlist fade-only trial also
-changed the gate to 75/78 (pitch 390/217). No live game or save was used. Listening in a busy
-scene remains the owner check.
+it was excluded. `directwait` and `group` repeated all gates with the
+same four failures. Final readings: rate fits 0/12, pitch 155/305,
+reverb 0.0463448/0.0125372, echo 0.00598423/0.0110742. A scratch
+timeline-playlist fade-only trial on that build changed the gate to
+75/78 (pitch 357/223), so it remains outside the branch under the
+exact four-failure constraint. No live game or save was used.
+Listening in a busy scene remains the owner check.
