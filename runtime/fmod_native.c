@@ -543,6 +543,11 @@ static Obj *bus_find(const char *path) {
 
 static float snap_send_gain(const char *bus_path);
 
+/* game_sfx and ambient reach the master through the ambience+reverb
+ * return. The guest holds it at zero through loading, then fades it in.
+ * Publish the fader to the render thread without a second bus lookup. */
+static _Atomic float WORLD_RETURN_VOLUME = 1.0f;
+
 /* Event -> named bus gain: the volume of the bus the event routes to
  * (EVTB slot-3 IBSB chain, pass 6), 0 when that bus is paused, 1 when
  * the event has no named bus or the game has not fetched it yet. */
@@ -555,6 +560,8 @@ static float bus_gain_for(EventRec *r) {
         if (b) r->bus_obj = b;
     }
     g = b ? (b->paused ? 0.0f : b->volume) : 1.0f;
+    if (!strcmp(r->bus_path, "bus:/game_sfx") || !strcmp(r->bus_path, "bus:/ambient"))
+        g *= WORLD_RETURN_VOLUME;
     /* Pass 7: active snapshot sends to this bus (dB gains x envelope). */
     return g * snap_send_gain(r->bus_path);
 }
@@ -4659,6 +4666,7 @@ static FMOD_RESULT bus_setvolume(FMOD_STUDIO_BUS *b, float v) {
     Obj *o = O(b);
     if (o->volume == v) return FM_OK;
     o->volume = v;
+    if (!strcasecmp(o->name, "bus:/ambience+reverb")) WORLD_RETURN_VOLUME = v;
     return FM_OK;
 }
 
