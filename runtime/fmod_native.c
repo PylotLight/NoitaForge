@@ -264,6 +264,12 @@ static SnabRecR *SNABS; static int NSNABS;
 static CtroRecR *CTROS; static int NCTROS;
 static StrGuidR *STRGUIDS; static int NSTRGUIDS;
 static BefbBusR *BEFBBUS; static int NBEFBBUS;
+/* The game_sfx group sends its post-compressor sum to ambience+reverb.
+ * Event lowpass sends enter the return separately. */
+static struct {
+    float threshold2, exponent, attack, release, makeup;
+    float power, envelope;
+} SFX_COMP;
 static GbusNestR *GBUSNESTS; static int NGBUSNESTS;
 static int MOD_RESOLVED;
 
@@ -568,7 +574,8 @@ static float bus_gain_for(EventRec *r) {
         if (b) r->bus_obj = b;
     }
     g = b ? (b->paused ? 0.0f : b->volume) : 1.0f;
-    if (!strcmp(r->bus_path, "bus:/game_sfx") || !strcmp(r->bus_path, "bus:/ambient"))
+    if ((!strcmp(r->bus_path, "bus:/game_sfx") && !SFX_COMP.threshold2) ||
+        !strcmp(r->bus_path, "bus:/ambient"))
         g *= WORLD_RETURN_VOLUME;
     /* Pass 7: active snapshot sends to this bus (dB gains x envelope). */
     return g * r->route_gain * snap_send_gain(r->bus_path);
@@ -1190,6 +1197,18 @@ static int owner_is_event_bus(const unsigned char owner[16], EventRec *r) {
 static void mod_resolve(void) {
     if (MOD_RESOLVED || !NRECS) return;
     MOD_RESOLVED = 1;
+    for (int i = 0; i < NBEFBBUS; i++) {
+        BefbBusR *fx = &BEFBBUS[i];
+        if (fx->type != 18 || fx->nvals < 7 || strcmp(fx->bus_path, "bus:/game_sfx")) continue;
+        const float *p = fx->vals;
+        if (p[1] <= 1 || p[2] <= 0 || p[3] <= 0 || p[5] || !p[6]) continue;
+        SFX_COMP.threshold2 = db2lin(2 * p[0]);
+        SFX_COMP.exponent = 0.5f * (1 / p[1] - 1);
+        SFX_COMP.attack = -expm1f(-3.14159265f / (48 * p[2]));
+        SFX_COMP.release = -expm1f(-3.14159265f / (48 * p[3]));
+        SFX_COMP.makeup = db2lin(p[4]);
+        break;
+    }
     /* Pass 11: per-record timeline/sheet clip counts. */
     for (int ri = 0; ri < NRECS; ri++) {
         EventRec *r = &RECS[ri];
@@ -3227,6 +3246,29 @@ static float LVL_PEAK;
 static long LVL_LAST_SEC = -1;
 static int GAIN_EV_N;
 
+/* Linked detector: stock's opposite-polarity step and equal dual-mono
+ * step have the same reduction. Two smoothed power stages approximate
+ * the measured attack and release, including the delayed onset. */
+enum { SFX_FRAMES = 48000 };
+static float SFX_BUFFER[SFX_FRAMES * 2]; /* protected by VOICE_LOCK */
+static void mix_sfx(float *out, int frames, float volume) {
+    float power = SFX_COMP.power, env = SFX_COMP.envelope;
+    for (int i = 0; i < frames * 2; i += 2) {
+        float l = SFX_BUFFER[i], r = SFX_BUFFER[i + 1];
+        float x = l * l + r * r;
+        if (!isfinite(x)) continue;
+        power += (x - power) * (x > power ? SFX_COMP.attack : SFX_COMP.release);
+        env += (power - env) * (power > env ? SFX_COMP.attack : SFX_COMP.release);
+        float gain = volume * SFX_COMP.makeup;
+        if (env > SFX_COMP.threshold2)
+            gain *= powf(env / SFX_COMP.threshold2, SFX_COMP.exponent);
+        out[i] += gain * l;
+        out[i + 1] += gain * r;
+    }
+    SFX_COMP.power = power < 1e-30f ? 0 : power;
+    SFX_COMP.envelope = env < 1e-30f ? 0 : env;
+}
+
 /*
  * Mix frames of 48 kHz stereo float32 into out (zeroed first). Offline
  * harnesses call this directly; the AUHAL callback calls it from the
@@ -3234,8 +3276,19 @@ static int GAIN_EV_N;
  */
 int fmod_native_render(float *out, int frames) {
     if (!out || frames <= 0) return 0;
+    if (frames > SFX_FRAMES) {
+        for (int done = 0; done < frames; ) {
+            int n = frames - done > SFX_FRAMES ? SFX_FRAMES : frames - done;
+            fmod_native_render(out + 2L * done, n);
+            done += n;
+        }
+        return frames;
+    }
     memset(out, 0, sizeof(float) * (size_t)frames * 2);
     pthread_mutex_lock(&VOICE_LOCK);
+    int compress = SFX_COMP.threshold2 > 0;
+    float sfx_volume = MASTER_VOLUME * WORLD_RETURN_VOLUME;
+    if (compress) memset(SFX_BUFFER, 0, sizeof(float) * (size_t)frames * 2);
     long g0 = MIX_FRAMES;
     for (Voice *v = VOICES; v; v = v->next) {
         Obj *inst = v->inst;
@@ -3244,7 +3297,9 @@ int fmod_native_render(float *out, int frames) {
         /* A mono UI input is panned to stereo at equal power. */
         if (v->channels == 1 && inst->rec && inst->rec->bus_path &&
             !strcmp(inst->rec->bus_path, "bus:/Ui")) busf *= 0.70710678f;
-        float gain = inst->volume * MASTER_VOLUME * busf * inst->ahdsr_gain;
+        int sfx = compress && inst->rec && inst->rec->bus_path &&
+                  !strcmp(inst->rec->bus_path, "bus:/game_sfx");
+        float gain = inst->volume * (sfx ? 1 : MASTER_VOLUME) * busf * inst->ahdsr_gain;
         if (inst->clip_gains && inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->clip_gains[v->clip_idx];
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
@@ -3265,6 +3320,7 @@ int fmod_native_render(float *out, int frames) {
                 gain *= (float)(1.0 - (d - inst->rec->min_dist) / (inst->rec->max_dist - inst->rec->min_dist));
         }
         float send = gain * inst->send_gain;
+        if (sfx && v->channels == 1) gain *= 0.70710678f;
         float alpha = inst->rec ? inst->rec->send_alpha : 0.0f;
         gain *= (inst->rec ? inst->rec->bus_gain_lin : 1.0f) * inst->busctrl_gain;
         int gain_ei = -1;
@@ -3353,7 +3409,7 @@ int fmod_native_render(float *out, int frames) {
         if (GAIN_DEBUG_ON == 1 && lp_alpha > 0.0f && lp_alpha < 1e-3f) GAIN_LP_TINY++;
         long off = need_from - src0;
         pthread_mutex_lock(&v->lock);
-        float *dst = out + off * 2;
+        float *dst = (sfx ? SFX_BUFFER : out) + off * 2;
         long capch = v->ring_cap * v->channels;
         /* Pass 8 resampling: fractional source position with linear
          * interpolation. rate_f==1 reproduces the pass-5 1:1 copy. */
@@ -3387,8 +3443,13 @@ int fmod_native_render(float *out, int frames) {
             if (send > 0) {
                 v->send_lp[0] += alpha * (smp0 * send - v->send_lp[0]);
                 v->send_lp[1] += alpha * (smp1 * send - v->send_lp[1]);
-                x0 += v->send_lp[0];
-                x1 += v->send_lp[1];
+                if (sfx) {
+                    out[(off + i) * 2] += v->send_lp[0] * sfx_volume;
+                    out[(off + i) * 2 + 1] += v->send_lp[v->channels == 1 ? 0 : 1] * sfx_volume;
+                } else {
+                    x0 += v->send_lp[0];
+                    x1 += v->send_lp[1];
+                }
             }
             if (v->channels == 1) {
                 if (GAIN_DEBUG_ON == 1 && gain_ei >= 0) GAIN_EV[gain_ei].sumabs += fabsf(x0);
@@ -3447,6 +3508,7 @@ int fmod_native_render(float *out, int frames) {
             GAIN_MIN_SNAPBUS[0] = 0;
         }
     }
+    if (compress) mix_sfx(out, frames, sfx_volume * 1.77827941f); /* +5 dB return */
     mx_master_stage(out, frames);
     mx_static_master(out, frames); /* pass 19: bank master chain (bus:/) */
     /* Pass 13 defense in depth: never let a non-finite sample reach
