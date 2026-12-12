@@ -28,7 +28,7 @@ enum { HOST_STACK = 64 << 20 };  // as thread.c: recompiled code keeps its C fra
 
 static const FmodApi *F;
 
-typedef struct { void *host; uint32_t handle, user, cb, mask, next_free; char path[160]; } Entry;
+typedef struct { void *host; uint32_t handle, user, cb, mask, next_free; char path[160]; int d_played, d_stopped, d_failed, d_started; } Entry; /* d_* = pass-29 dual primary callback counters */
 static Entry *TAB;
 static uint32_t NEXT_SLOT = 1, FREE_SLOT;
 static os_unfair_lock LOCK = OS_UNFAIR_LOCK_INIT;
@@ -207,6 +207,221 @@ static void pair_log(const char *op, const char *fmt, ...) {
     fflush(PAIRF);
     os_unfair_lock_unlock(&PAIR_LOCK);
 }
+/* Pass 29 dual-path mirror (docs/AUDIO-PASS-28-DUALPATH.md): dev-only
+ * shadow behind the primary backend, env NOITAFORGE_AUDIO_DUAL=1.
+ * The primary alone answers the guest (its callbacks are the only ones
+ * delivered); every lifecycle call is also forwarded to the shadow
+ * engine (stock FMOD NOSOUND when primary is native, native silent
+ * render when primary is stock) under a handle map, and results are
+ * compared at DSP-frame watermarks. First divergence freezes the
+ * comparison and logs one [dual] FREEZE record to stderr; mirroring
+ * continues but no further divergences are reported. Zero behavior
+ * change when the env is unset. Never linked into shipped bundles as
+ * an FMOD dependency: stock libraries are dlopen'd dev-only here. */
+extern int fmod_native_render(float *out, int frames);
+extern long fmod_native_mix_frames(void);
+typedef FMOD_RESULT (*DualDspClockFn)(FMOD_CHANNELGROUP *, unsigned long long *, unsigned long long *);
+static int DUAL_ON, DUAL_TRIED, DUAL_FROZEN, DUAL_SH_INITED;
+static const FmodApi *DUAL_SH;
+static FMOD_STUDIO_SYSTEM *DUAL_SH_SYS, *DUAL_PR_SYS;
+static void *DUAL_SH_CORE, *DUAL_PR_CORE;
+static FMOD_CHANNELGROUP *DUAL_SH_MASTER, *DUAL_PR_MASTER;
+static DualDspClockFn DUAL_DSPCLOCK;
+static uint64_t DUAL_SEQ, DUAL_PR_FRAMES, DUAL_SH_FRAMES, DUAL_INVALID_WINDOWS, DUAL_LAG_MAX, DUAL_UPDATES;
+static int DUAL_MAX_PLAYED_DELTA;
+static uint64_t DUAL_ANCHOR_PR, DUAL_ANCHOR_SH;
+static int DUAL_ANCHORED;
+static os_unfair_lock DUAL_LOCK = OS_UNFAIR_LOCK_INIT;
+static os_unfair_lock DUAL_SH_LOCK = OS_UNFAIR_LOCK_INIT;
+static void dual_log(const char *op, const char *fmt, ...) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t seq = __atomic_add_fetch(&DUAL_SEQ, 1, __ATOMIC_RELAXED);
+    os_unfair_lock_lock(&DUAL_LOCK);
+    fprintf(stderr, "[dual] seq=%llu t=%lld.%03lld op=%s", (unsigned long long)seq,
+            (long long)ts.tv_sec, (long long)(ts.tv_nsec / 1000000), op);
+    if (fmt && *fmt) {
+        va_list ap;
+        va_start(ap, fmt);
+        fputc(' ', stderr);
+        vfprintf(stderr, fmt, ap);
+        va_end(ap);
+    }
+    fputc('\n', stderr);
+    fflush(stderr);
+    os_unfair_lock_unlock(&DUAL_LOCK);
+}
+static void dual_freeze(const char *cls, const char *fmt, ...) {
+    if (DUAL_FROZEN) return;
+    DUAL_FROZEN = 1;
+    char detail[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(detail, sizeof detail, fmt, ap);
+    va_end(ap);
+    int64_t alag = 0;
+    if (DUAL_ANCHORED) {
+        int64_t pd = (int64_t)(DUAL_PR_FRAMES - DUAL_ANCHOR_PR), sd = (int64_t)(DUAL_SH_FRAMES - DUAL_ANCHOR_SH);
+        alag = pd - sd;
+    }
+    dual_log("FREEZE", "class=%s %s pr_frames=%llu sh_frames=%llu anchored_lag=%lld invalid=%llu",
+             cls, detail, (unsigned long long)DUAL_PR_FRAMES, (unsigned long long)DUAL_SH_FRAMES,
+             (long long)alag,
+             (unsigned long long)DUAL_INVALID_WINDOWS);
+}
+typedef struct DualEnt {
+    void *prim, *shad;
+    uint32_t kind, pair, handle; /* primary bridge handle (instances) */
+    int played, stopped, failed, started, destroyed, mismatch, drift_streak;
+    struct DualEnt *next;
+} DualEnt;
+static DualEnt *DUAL_MAP[1024];
+static uint32_t DUAL_PAIR_SEQ;
+static DualEnt *dual_find(void *prim, uint32_t kind) {
+    if (!prim) return NULL;
+    DualEnt **b = &DUAL_MAP[((uintptr_t)prim >> 4) * 0x9e3779b1u % 1024];
+    os_unfair_lock_lock(&DUAL_SH_LOCK);
+    DualEnt *r = NULL;
+    for (DualEnt *e = *b; e; e = e->next)
+        if (e->prim == prim && e->kind == kind) { r = e; break; }
+    os_unfair_lock_unlock(&DUAL_SH_LOCK);
+    return r;
+}
+static DualEnt *dual_put(void *prim, uint32_t kind, void *shad, uint32_t handle) {
+    if (!prim) return NULL;
+    DualEnt **b = &DUAL_MAP[((uintptr_t)prim >> 4) * 0x9e3779b1u % 1024];
+    os_unfair_lock_lock(&DUAL_SH_LOCK);
+    DualEnt *e = NULL;
+    for (e = *b; e; e = e->next)
+        if (e->prim == prim && e->kind == kind) break;
+    if (!e) {
+        e = calloc(1, sizeof *e);
+        e->prim = prim, e->kind = kind, e->pair = ++DUAL_PAIR_SEQ;
+        e->next = *b, *b = e;
+    }
+    e->shad = shad;
+    if (handle) e->handle = handle;
+    os_unfair_lock_unlock(&DUAL_SH_LOCK);
+    return e;
+}
+static void *dual_shadow_of(void *prim, uint32_t kind) {
+    DualEnt *e = dual_find(prim, kind);
+    return e && !e->destroyed ? e->shad : NULL;
+}
+static FMOD_RESULT dual_recorder(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE *ev, void *params) {
+    (void)params;
+    void *u = NULL;
+    if (!DUAL_SH || !ev) return FM_OK;
+    DUAL_SH->Studio_EventInstance_GetUserData(ev, &u);
+    DualEnt *e = u;
+    if (!e) return FM_OK;
+    if (type == FM_EVENT_CALLBACK_SOUND_PLAYED) __atomic_add_fetch(&e->played, 1, __ATOMIC_RELAXED);
+    else if (type == FM_EVENT_CALLBACK_SOUND_STOPPED) __atomic_add_fetch(&e->stopped, 1, __ATOMIC_RELAXED);
+    else if (type == FM_EVENT_CALLBACK_START_FAILED) __atomic_add_fetch(&e->failed, 1, __ATOMIC_RELAXED);
+    else if (type == FM_EVENT_CALLBACK_STARTED) __atomic_add_fetch(&e->started, 1, __ATOMIC_RELAXED);
+    else if (type == FM_EVENT_CALLBACK_DESTROYED) __atomic_store_n(&e->destroyed, 1, __ATOMIC_RELAXED);
+    return FM_OK;
+}
+#define DUAL_CB_MASK (FM_EVENT_CALLBACK_CREATED | FM_EVENT_CALLBACK_STARTING | FM_EVENT_CALLBACK_STARTED | \
+                      FM_EVENT_CALLBACK_STOPPED | FM_EVENT_CALLBACK_DESTROYED | FM_EVENT_CALLBACK_START_FAILED | \
+                      FM_EVENT_CALLBACK_SOUND_PLAYED | FM_EVENT_CALLBACK_SOUND_STOPPED)
+static void dual_init(void) {
+    DUAL_TRIED = 1;
+    const char *e = getenv("NOITAFORGE_AUDIO_DUAL");
+    if (!e || !*e || !strcmp(e, "0")) return;
+    if (F == &FMOD_STUB) { dual_log("dual_disabled", "reason=stub-primary"); return; }
+    if (F == &FMOD_NATIVE_SKELETON) {
+        const char *err = load_native();
+        if (err) { dual_log("dual_disabled", "reason=stock-load-failed err=%s", err); return; }
+        DUAL_SH = &NATIVE;
+    } else {
+        DUAL_SH = &FMOD_NATIVE_SKELETON;
+        unsetenv("NOITAFORGE_NATIVE_AUDIO_OUT"); /* shadow native must stay silent */
+    }
+    if (F == &NATIVE || DUAL_SH == &NATIVE)
+        DUAL_DSPCLOCK = (DualDspClockFn)dlsym(RTLD_DEFAULT, "FMOD_ChannelGroup_GetDSPClock");
+    DUAL_ON = 1;
+    dual_log("dual_init", "primary=%s shadow=%s dspclock=%d", pair_backend_name(),
+             DUAL_SH == &FMOD_NATIVE_SKELETON ? "native" : "fmod", DUAL_DSPCLOCK != NULL);
+}
+static uint64_t dual_clock_of(FMOD_CHANNELGROUP *g, int is_native_side) {
+    if (is_native_side) return (uint64_t)fmod_native_mix_frames();
+    if (g && DUAL_DSPCLOCK) {
+        unsigned long long v = 0;
+        if (!DUAL_DSPCLOCK(g, &v, NULL)) return v;
+    }
+    return UPDATE_SEQ * 768ull; /* degraded fallback: ~16 ms updates at 48 kHz */
+}
+static void dual_compare_callbacks(void) {
+    for (int b = 0; b < 1024 && !DUAL_FROZEN; b++) {
+        /* snapshot-free walk: entries are only added on the guest
+         * thread (this path); recorder touches atomics only */
+        for (DualEnt *e = DUAL_MAP[b]; e; e = e->next) {
+            if (e->kind != K_INSTANCE || !e->shad || e->destroyed) continue;
+            Entry *pe = entry(e->handle, K_INSTANCE);
+            if (!pe) continue;
+            int pp = __atomic_load_n(&pe->d_played, __ATOMIC_RELAXED);
+            int sp = __atomic_load_n(&e->played, __ATOMIC_RELAXED);
+            int delta = pp > sp ? pp - sp : sp - pp;
+            { int cur = __atomic_load_n(&DUAL_MAX_PLAYED_DELTA, __ATOMIC_RELAXED);
+              if (delta > cur) __atomic_store_n(&DUAL_MAX_PLAYED_DELTA, delta, __ATOMIC_RELAXED); }
+            /* Randomized scatter/sheet children legitimately draw
+             * different counts on each engine; only a one-sided
+             * missing/extra child set is a semantic divergence. */
+            if ((pp == 0) != (sp == 0)) {
+                if (++e->mismatch >= 10) {
+                    dual_freeze("PLAYED_MISSING_OR_EXTRA", "pair=%u path=%s primary_played=%d shadow_played=%d primary_failed=%d shadow_failed=%d",
+                                e->pair, pe->path[0] ? pe->path : "?", pp, sp,
+                                __atomic_load_n(&pe->d_failed, __ATOMIC_RELAXED),
+                                __atomic_load_n(&e->failed, __ATOMIC_RELAXED));
+                    return;
+                }
+            } else {
+                e->mismatch = 0;
+            }
+        }
+    }
+}
+static void dual_advance(void) {
+    DUAL_PR_FRAMES = dual_clock_of(DUAL_PR_MASTER, F == &FMOD_NATIVE_SKELETON);
+    if (DUAL_SH == &FMOD_NATIVE_SKELETON) {
+        static float scratch[1024];
+        int budget = 32768;
+        while (DUAL_SH_FRAMES + 512 <= DUAL_PR_FRAMES && budget >= 512) {
+            fmod_native_render(scratch, 512);
+            DUAL_SH_FRAMES += 512;
+            budget -= 512;
+        }
+        if (DUAL_SH_FRAMES + 512 <= DUAL_PR_FRAMES) DUAL_INVALID_WINDOWS++;
+        if (DUAL_SH_SYS) DUAL_SH->Studio_System_Update(DUAL_SH_SYS);
+        DUAL_SH_FRAMES = dual_clock_of(NULL, 1);
+    } else if (DUAL_SH_SYS) {
+        DUAL_SH->Studio_System_Update(DUAL_SH_SYS);
+        DUAL_SH_FRAMES = dual_clock_of(DUAL_SH_MASTER, 0);
+    }
+    if (!DUAL_ANCHORED && DUAL_PR_FRAMES > 0 && DUAL_SH_FRAMES > 0) {
+        DUAL_ANCHOR_PR = DUAL_PR_FRAMES, DUAL_ANCHOR_SH = DUAL_SH_FRAMES, DUAL_ANCHORED = 1;
+        dual_log("anchor", "pr=%llu sh=%llu (clock origins differ; lag measured from here)",
+                 (unsigned long long)DUAL_ANCHOR_PR, (unsigned long long)DUAL_ANCHOR_SH);
+    }
+    if (!DUAL_ANCHORED) return; /* one clock not live yet: no lag judgement */
+    uint64_t pd = DUAL_PR_FRAMES - DUAL_ANCHOR_PR, sd = DUAL_SH_FRAMES - DUAL_ANCHOR_SH;
+    uint64_t lag = pd > sd ? pd - sd : sd - pd;
+    if (lag > DUAL_LAG_MAX) DUAL_LAG_MAX = lag;
+    if (lag > 4096) DUAL_INVALID_WINDOWS++;
+    else if (!DUAL_FROZEN) dual_compare_callbacks();
+    if (++DUAL_UPDATES % 600 == 0)
+        dual_log("watermark", "pr_frames=%llu sh_frames=%llu lag=%llu max_lag=%llu invalid=%llu max_played_delta=%d frozen=%d",
+                 (unsigned long long)DUAL_PR_FRAMES, (unsigned long long)DUAL_SH_FRAMES,
+                 (unsigned long long)lag, (unsigned long long)DUAL_LAG_MAX,
+                 (unsigned long long)DUAL_INVALID_WINDOWS,
+                 __atomic_load_n(&DUAL_MAX_PLAYED_DELTA, __ATOMIC_RELAXED), DUAL_FROZEN);
+}
+static void dual_compare_ret(const char *op, uint32_t pair, int pret, int sret) {
+    if (pret == sret || DUAL_FROZEN) return;
+    dual_freeze("RET_MISMATCH", "op=%s pair=%u primary_ret=%d shadow_ret=%d", op, pair, pret, sret);
+}
+
 static void select_backend(void) {
     if (F) return;
     trace_open();
@@ -360,6 +575,12 @@ static FMOD_RESULT event_callback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STU
             tracef("cb_type=%#x %s handle=%#x", type, p, h);
         }
     }
+    if (DUAL_ON && e) {
+        if (type == FM_EVENT_CALLBACK_SOUND_PLAYED) __atomic_add_fetch(&e->d_played, 1, __ATOMIC_RELAXED);
+        else if (type == FM_EVENT_CALLBACK_SOUND_STOPPED) __atomic_add_fetch(&e->d_stopped, 1, __ATOMIC_RELAXED);
+        else if (type == FM_EVENT_CALLBACK_START_FAILED) __atomic_add_fetch(&e->d_failed, 1, __ATOMIC_RELAXED);
+        else if (type == FM_EVENT_CALLBACK_STARTED) __atomic_add_fetch(&e->d_started, 1, __ATOMIC_RELAXED);
+    }
     FMOD_RESULT r = FM_OK;
     if (e && e->cb && e->mask & type) {
         CPU *c = callback_cpu();
@@ -417,6 +638,14 @@ HOST(fmod, getMasterChannelGroup, "?getMasterChannelGroup@System@FMOD@@QAG?AW4FM
     OBJ(FMOD_SYSTEM, K_CORE, 0);
     FMOD_CHANNELGROUP *g = NULL;
     FMOD_RESULT r = F->System_GetMasterChannelGroup(o, &g);
+    DUAL_PR_MASTER = g;
+    if (DUAL_ON && DUAL_SH_CORE) {
+        FMOD_CHANNELGROUP *shg = NULL;
+        if (!DUAL_SH->System_GetMasterChannelGroup(DUAL_SH_CORE, &shg)) {
+            DUAL_SH_MASTER = shg;
+            dual_put(g, K_CHANNELGROUP, shg, 0);
+        }
+    }
     out32(ARG(1), wrap(K_CHANNELGROUP, g)), RET(r);
 }
 HOST(fmod, getVersion, "?getVersion@System@FMOD@@QAG?AW4FMOD_RESULT@@PAI@Z", 8) { OBJ(FMOD_SYSTEM, K_CORE, 0); RET(F->System_GetVersion(o, GP(1))); }
@@ -424,31 +653,52 @@ HOST(fmod, set3DSettings, "?set3DSettings@System@FMOD@@QAG?AW4FMOD_RESULT@@MMM@Z
     OBJ(FMOD_SYSTEM, K_CORE, 0);
     FMOD_RESULT r = F->System_Set3DSettings(o, ARG_F32(1), ARG_F32(2), ARG_F32(3));
     pair_log("set3DSettings", "\"a\":%g,\"b\":%g,\"c\":%g,\"ret\":%d", pair_num(ARG_F32(1)), pair_num(ARG_F32(2)), pair_num(ARG_F32(3)), (int)r);
+    if (DUAL_ON && DUAL_SH_CORE) DUAL_SH->System_Set3DSettings(DUAL_SH_CORE, ARG_F32(1), ARG_F32(2), ARG_F32(3));
     RET(r);
 }
 HOST(fmod, setDSPBufferSize, "?setDSPBufferSize@System@FMOD@@QAG?AW4FMOD_RESULT@@IH@Z", 12) {
     OBJ(FMOD_SYSTEM, K_CORE, 0);
-    RET(F->System_SetDSPBufferSize(o, ARG(1), (int32_t)ARG(2)));
+    { FMOD_RESULT r = F->System_SetDSPBufferSize(o, ARG(1), (int32_t)ARG(2));
+      if (DUAL_ON && DUAL_SH_CORE) DUAL_SH->System_SetDSPBufferSize(DUAL_SH_CORE, ARG(1), (int32_t)ARG(2));
+      RET(r); }
 }
 HOST(fmod, setOutput, "?setOutput@System@FMOD@@QAG?AW4FMOD_RESULT@@W4FMOD_OUTPUTTYPE@@@Z", 8) {
     OBJ(FMOD_SYSTEM, K_CORE, 0);
-    RET(F->System_SetOutput(o, (FMOD_OUTPUTTYPE)ARG(1)));
+    { FMOD_RESULT r = F->System_SetOutput(o, (FMOD_OUTPUTTYPE)ARG(1));
+      if (DUAL_ON && DUAL_SH_CORE)
+          DUAL_SH->System_SetOutput(DUAL_SH_CORE, DUAL_SH == &NATIVE ? (FMOD_OUTPUTTYPE)FM_OUTPUTTYPE_NOSOUND : (FMOD_OUTPUTTYPE)ARG(1));
+      RET(r); }
 }
 HOST(fmod, setSoftwareChannels, "?setSoftwareChannels@System@FMOD@@QAG?AW4FMOD_RESULT@@H@Z", 8) {
     OBJ(FMOD_SYSTEM, K_CORE, 0);
-    RET(F->System_SetSoftwareChannels(o, (int32_t)ARG(1)));
+    { FMOD_RESULT r = F->System_SetSoftwareChannels(o, (int32_t)ARG(1));
+      if (DUAL_ON && DUAL_SH_CORE) DUAL_SH->System_SetSoftwareChannels(DUAL_SH_CORE, (int32_t)ARG(1));
+      RET(r); }
 }
 HOST(fmod, cc_setVolume, "?setVolume@ChannelControl@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", 8) {  // on the master channel group
     OBJ(FMOD_CHANNELGROUP, K_CHANNELGROUP, 0);
     tracef("master_setVolume val=%g", ARG_F32(1));
     pair_log("master_setVolume", "\"val\":%g", pair_num(ARG_F32(1)));
-    RET(F->ChannelGroup_SetVolume(o, ARG_F32(1)));
+    { FMOD_RESULT r = F->ChannelGroup_SetVolume(o, ARG_F32(1));
+      if (DUAL_ON) { void *shg = dual_shadow_of(o, K_CHANNELGROUP); if (shg) DUAL_SH->ChannelGroup_SetVolume(shg, ARG_F32(1)); }
+      RET(r); }
 }
 
 HOST(fmodstudio, create, "?create@System@Studio@FMOD@@SG?AW4FMOD_RESULT@@PAPAV123@I@Z", 8) {
     select_backend();
     FMOD_STUDIO_SYSTEM *s = NULL;
     FMOD_RESULT r = F->Studio_System_Create(&s, ARG(1));
+    if (!DUAL_TRIED) dual_init();
+    if (DUAL_ON && s && !r) {
+        FMOD_STUDIO_SYSTEM *shs = NULL;
+        FMOD_SYSTEM *shc = NULL;
+        int sr = DUAL_SH->Studio_System_Create(&shs, ARG(1));
+        DUAL_PR_SYS = s, DUAL_SH_SYS = shs;
+        DUAL_FROZEN = 0, DUAL_SH_INITED = 0, DUAL_PR_FRAMES = DUAL_SH_FRAMES = 0, DUAL_ANCHORED = 0;
+        dual_put(s, K_SYSTEM, shs, 0);
+        if (!sr && shs && !DUAL_SH->Studio_System_GetCoreSystem(shs, &shc)) DUAL_SH_CORE = shc;
+        dual_compare_ret("sys_create", 0, r, sr);
+    }
     out32(ARG(0), wrap(K_SYSTEM, s)), RET(r);
 }
 HOST(fmodstudio, sys_initialize, "?initialize@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@HIIPAX@Z", 20) {
@@ -461,18 +711,39 @@ HOST(fmodstudio, sys_initialize, "?initialize@System@Studio@FMOD@@QAG?AW4FMOD_RE
     FMOD_RESULT r = F->Studio_System_Initialize(o, (int32_t)ARG(1), ARG(2), ARG(3), extra);
     tracef("sys_initialize channels=%d flags=%#x coreflags=%#x -> %d", (int32_t)ARG(1), ARG(2), ARG(3), r);
     pair_log("sys_initialize", "\"ret\":%d", (int)r);
+    if (DUAL_ON && DUAL_SH_SYS && !DUAL_SH_INITED) {
+        int sr = DUAL_SH->Studio_System_Initialize(DUAL_SH_SYS, (int32_t)ARG(1), ARG(2) | FM_STUDIO_INIT_SYNCHRONOUS_UPDATE, ARG(3), NULL);
+        DUAL_SH_INITED = 1;
+        dual_compare_ret("sys_initialize", 0, r, sr);
+    }
     RET(r);
 }
 HOST(fmodstudio, sys_release, "?release@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
     OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
     FMOD_RESULT r = F->Studio_System_Release(o);
     handle_retire(ARG(0), K_SYSTEM);
+    if (DUAL_ON && DUAL_SH_SYS) {
+        dual_log("dual_summary", "pr_frames=%llu sh_frames=%llu max_lag=%llu invalid=%llu frozen=%d",
+                 (unsigned long long)DUAL_PR_FRAMES, (unsigned long long)DUAL_SH_FRAMES,
+                 (unsigned long long)DUAL_LAG_MAX, (unsigned long long)DUAL_INVALID_WINDOWS, DUAL_FROZEN);
+        DUAL_SH->Studio_System_Release(DUAL_SH_SYS);
+        os_unfair_lock_lock(&DUAL_SH_LOCK);
+        for (int b = 0; b < 1024; b++) {
+            DualEnt *e = DUAL_MAP[b];
+            while (e) { DualEnt *nx = e->next; free(e); e = nx; }
+            DUAL_MAP[b] = NULL;
+        }
+        os_unfair_lock_unlock(&DUAL_SH_LOCK);
+        DUAL_SH_SYS = NULL, DUAL_SH_CORE = NULL, DUAL_SH_MASTER = NULL, DUAL_PR_MASTER = NULL, DUAL_SH_INITED = 0;
+    }
     RET(r);
 }
 HOST(fmodstudio, sys_update, "?update@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
     OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
     __atomic_add_fetch(&UPDATE_SEQ, 1, __ATOMIC_RELAXED);
-    RET(F->Studio_System_Update(o));
+    { FMOD_RESULT r = F->Studio_System_Update(o);
+      if (DUAL_ON && DUAL_SH_INITED) dual_advance();
+      RET(r); }
 }
 HOST(fmodstudio, sys_isValid, "?isValid@System@Studio@FMOD@@QBG_NXZ", 4) {
     void *o = host_of(ARG(0), K_SYSTEM);
@@ -482,6 +753,14 @@ HOST(fmodstudio, getCoreSystem, "?getCoreSystem@System@Studio@FMOD@@QBG?AW4FMOD_
     OBJ(FMOD_STUDIO_SYSTEM, K_SYSTEM, 0);
     FMOD_SYSTEM *core = NULL;
     FMOD_RESULT r = F->Studio_System_GetCoreSystem(o, &core);
+    DUAL_PR_CORE = core;
+    if (DUAL_ON && DUAL_SH_SYS) {
+        FMOD_SYSTEM *shc = NULL;
+        if (!DUAL_SH->Studio_System_GetCoreSystem(DUAL_SH_SYS, &shc)) {
+            DUAL_SH_CORE = shc;
+            dual_put(core, K_CORE, shc, 0);
+        }
+    }
     out32(ARG(1), wrap(K_CORE, core)), RET(r);
 }
 HOST(fmodstudio, getBus, "?getBus@System@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAPAVBus@23@@Z", 12) {
@@ -502,6 +781,12 @@ HOST(fmodstudio, getBus, "?getBus@System@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PBDPAP
     uint32_t h = wrap(K_BUS, b);
     tracef("getBus %s handle=%#x -> %d", path, h, r);
     pair_log("getBus", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d", pair_jesc(path), h, (int)r);
+    if (DUAL_ON && DUAL_SH_SYS && b) {
+        FMOD_STUDIO_BUS *shb = NULL;
+        int sr = DUAL_SH->Studio_System_GetBus(DUAL_SH_SYS, path, &shb);
+        dual_put(b, K_BUS, shb, 0);
+        dual_compare_ret("getBus", 0, r, sr);
+    }
     out32(ARG(2), h);
     if (!r && b && path && strlen(path) < sizeof BUSCACHE[0].path) {
         os_unfair_lock_lock(&WRAP_LOCK);
@@ -520,6 +805,13 @@ HOST(fmodstudio, getEvent, "?getEvent@System@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PB
     FMOD_RESULT r = F->Studio_System_GetEvent(o, ARG_STR(1), &d);
     tracef("getEvent %s -> %d", ARG_STR(1), r);
     if (r) pair_log("getEvent", "\"path\":\"%s\",\"ret\":%d", pair_jesc(ARG_STR(1)), (int)r);
+    if (DUAL_ON && DUAL_SH_SYS) {
+        FMOD_STUDIO_EVENTDESCRIPTION *shd = NULL;
+        int sr = DUAL_SH->Studio_System_GetEvent(DUAL_SH_SYS, ARG_STR(1), &shd);
+        dual_put(d, K_DESC, shd, 0);
+        dual_compare_ret("getEvent", 0, r, sr);
+        if (r != sr) { /* ret mismatch already froze; keep mapping best-effort */ }
+    }
     out32(ARG(2), wrap(K_DESC, d)), RET(r);
 }
 HOST(fmodstudio, loadBankFile, "?loadBankFile@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@PBDIPAPAVBank@23@@Z", 16) {
@@ -529,6 +821,12 @@ HOST(fmodstudio, loadBankFile, "?loadBankFile@System@Studio@FMOD@@QAG?AW4FMOD_RE
     FMOD_STUDIO_BANK *b = NULL;
     FMOD_RESULT r = F->Studio_System_LoadBankFile(o, path, ARG(2), &b);
     tracef("loadBankFile %s flags=%#x -> %d", path, ARG(2), r);
+    if (DUAL_ON && DUAL_SH_SYS) {
+        FMOD_STUDIO_BANK *shb = NULL;
+        int sr = DUAL_SH->Studio_System_LoadBankFile(DUAL_SH_SYS, path, ARG(2), &shb);
+        dual_put(b, K_BANK, shb, 0);
+        dual_compare_ret("loadBankFile", 0, r, sr);
+    }
     out32(ARG(3), wrap(K_BANK, b)), RET(r);
 }
 HOST(fmodstudio, sys_setCallback, "?setCallback@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@P6G?AW44@PAUFMOD_STUDIO_SYSTEM@@IPAX1@ZI@Z", 12) {
@@ -547,7 +845,9 @@ HOST(fmodstudio, setListenerAttributes, "?setListenerAttributes@System@Studio@FM
         const FMOD_3D_ATTRIBUTES *a = GP(2);
         pair_log("setListenerAttributes", "\"idx\":%d,\"x\":%g,\"y\":%g,\"z\":%g", (int32_t)ARG(1), pair_num(a->position.x), pair_num(a->position.y), pair_num(a->position.z));
     }
-    RET(F->Studio_System_SetListenerAttributes(o, (int32_t)ARG(1), GP(2), GP(3)));
+    { FMOD_RESULT r = F->Studio_System_SetListenerAttributes(o, (int32_t)ARG(1), GP(2), GP(3));
+      if (DUAL_ON && DUAL_SH_SYS) DUAL_SH->Studio_System_SetListenerAttributes(DUAL_SH_SYS, (int32_t)ARG(1), GP(2), GP(3));
+      RET(r); }
 }
 
 HOST(fmodstudio, getEventCount, "?getEventCount@Bank@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAH@Z", 8) {
@@ -580,6 +880,21 @@ HOST(fmodstudio, createInstance, "?createInstance@EventDescription@Studio@FMOD@@
         pair_log("createInstance", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d", pair_jesc(desc_path(o)), h, (int)r);
         F->Studio_EventInstance_SetUserData(i, (void *)(uintptr_t)h);
         F->Studio_EventInstance_SetCallback(i, event_callback, FM_EVENT_CALLBACK_DESTROYED);
+        if (DUAL_ON) {
+            void *shd = dual_shadow_of(o, K_DESC);
+            FMOD_STUDIO_EVENTINSTANCE *shi = NULL;
+            int sr = FM_ERR_INVALID_HANDLE;
+            DualEnt *ent = NULL;
+            if (shd) {
+                sr = DUAL_SH->Studio_EventDescription_CreateInstance(shd, &shi);
+                ent = dual_put(i, K_INSTANCE, shi, h);
+                if (shi) {
+                    DUAL_SH->Studio_EventInstance_SetUserData(shi, ent);
+                    DUAL_SH->Studio_EventInstance_SetCallback(shi, dual_recorder, DUAL_CB_MASK);
+                }
+            }
+            dual_compare_ret("createInstance", ent ? ent->pair : 0, r, sr);
+        }
     }
     out32(ARG(1), h), RET(r);
 }
@@ -629,7 +944,9 @@ HOST(fmodstudio, isSnapshot, "?isSnapshot@EventDescription@Studio@FMOD@@QBG?AW4F
 }
 HOST(fmodstudio, loadSampleData, "?loadSampleData@EventDescription@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
     OBJ(FMOD_STUDIO_EVENTDESCRIPTION, K_DESC, 0);
-    RET(F->Studio_EventDescription_LoadSampleData(o));
+    { FMOD_RESULT r = F->Studio_EventDescription_LoadSampleData(o);
+      if (DUAL_ON) { void *shd = dual_shadow_of(o, K_DESC); if (shd) DUAL_SH->Studio_EventDescription_LoadSampleData(shd); }
+      RET(r); }
 }
 // Parameter descriptions: the guest struct is 32 bytes ({name, id{2},
 // min, max, default, type, flags}); the host struct is 64-bit padded.
@@ -679,7 +996,11 @@ HOST(fmodstudio, ei_setParamByID, "?setParameterByID@EventInstance@Studio@FMOD@@
     FMOD_STUDIO_PARAMETER_ID id = {ARG(1), ARG(2)};
     tracef("setParameterByID %s handle=%#x id=%#x/%#x val=%g", inst_path(ARG(0)), ARG(0), id.data1, id.data2, ARG_F32(3));
     { FMOD_RESULT r = F->Studio_EventInstance_SetParameterByID(o, id, ARG_F32(3), ARG(4) & 0xff);
-      pair_log("setParameterByID", "\"path\":\"%s\",\"handle\":%u,\"id1\":%u,\"id2\":%u,\"val\":%g,\"seek\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), id.data1, id.data2, pair_num(ARG_F32(3)), ARG(4) & 0xff, (int)r); RET(r); }
+      pair_log("setParameterByID", "\"path\":\"%s\",\"handle\":%u,\"id1\":%u,\"id2\":%u,\"val\":%g,\"seek\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), id.data1, id.data2, pair_num(ARG_F32(3)), ARG(4) & 0xff, (int)r);
+      if (DUAL_ON) { void *shi = dual_shadow_of(o, K_INSTANCE); DualEnt *de = dual_find(o, K_INSTANCE);
+                     int sr = shi ? DUAL_SH->Studio_EventInstance_SetParameterByID(shi, id, ARG_F32(3), ARG(4) & 0xff) : r;
+                     dual_compare_ret("setParameterByID", de ? de->pair : 0, r, sr); }
+      RET(r); }
 }
 HOST(fmodstudio, ei_getParamByID, "?getParameterByID@EventInstance@Studio@FMOD@@QBG?AW4FMOD_RESULT@@UFMOD_STUDIO_PARAMETER_ID@@PAM1@Z", 20) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
@@ -695,7 +1016,11 @@ HOST(fmodstudio, ei_release, "?release@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RE
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("release %s handle=%#x", inst_path(ARG(0)), ARG(0));
     { FMOD_RESULT r = F->Studio_EventInstance_Release(o);
-      pair_log("release", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int)r); RET(r); }
+      pair_log("release", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int)r);
+      if (DUAL_ON) { void *shi = dual_shadow_of(o, K_INSTANCE); DualEnt *de = dual_find(o, K_INSTANCE);
+                     int sr = shi ? DUAL_SH->Studio_EventInstance_Release(shi) : r;
+                     dual_compare_ret("release", de ? de->pair : 0, r, sr); }
+      RET(r); }
 }
 HOST(fmodstudio, ei_getUserData, "?getUserData@EventInstance@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAPAX@Z", 8) {
     Entry *e = entry(ARG(0), K_INSTANCE);
@@ -714,6 +1039,31 @@ HOST(fmodstudio, getTimelinePosition, "?getTimelinePosition@EventInstance@Studio
         if ((__atomic_add_fetch(&tl_count, 1, __ATOMIC_RELAXED) & 63) == 0)
             tracef("getTimelinePosition %s handle=%#x -> %d val=%d", inst_path(ARG(0)), ARG(0), r, GP(1) ? *(int *)GP(1) : 0);
     }
+    if (DUAL_ON && !DUAL_FROZEN) {
+        static volatile uint32_t dual_tl_count;
+        if ((__atomic_add_fetch(&dual_tl_count, 1, __ATOMIC_RELAXED) & 63) == 0) {
+            DualEnt *de = dual_find(o, K_INSTANCE);
+            uint64_t lag = 0;
+            if (DUAL_ANCHORED) {
+                uint64_t pd2 = DUAL_PR_FRAMES - DUAL_ANCHOR_PR, sd2 = DUAL_SH_FRAMES - DUAL_ANCHOR_SH;
+                lag = pd2 > sd2 ? pd2 - sd2 : sd2 - pd2;
+            }
+            if (de && de->shad && lag <= 4096 && GP(1)) {
+                int spos = 0;
+                if (!DUAL_SH->Studio_EventInstance_GetTimelinePosition(de->shad, &spos)) {
+                    int pdiff = *(int *)GP(1) - spos;
+                    if (pdiff < 0) pdiff = -pdiff;
+                    if (pdiff > 250) {
+                        if (++de->drift_streak >= 10)
+                            dual_freeze("TIMELINE_DRIFT", "pair=%u primary_pos_ms=%d shadow_pos_ms=%d lag=%llu",
+                                        de->pair, *(int *)GP(1), spos, (unsigned long long)lag);
+                    } else {
+                        de->drift_streak = 0;
+                    }
+                }
+            }
+        }
+    }
     RET(r);
 }
 HOST(fmodstudio, setTimelinePosition, "?setTimelinePosition@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@H@Z", 8) {
@@ -721,6 +1071,9 @@ HOST(fmodstudio, setTimelinePosition, "?setTimelinePosition@EventInstance@Studio
     FMOD_RESULT r = F->Studio_EventInstance_SetTimelinePosition(o, (int32_t)ARG(1));
     tracef("setTimelinePosition %s handle=%#x -> %d pos=%d", inst_path(ARG(0)), ARG(0), r, (int32_t)ARG(1));
     pair_log("setTimelinePosition", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d,\"pos\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int)r, (int32_t)ARG(1));
+    if (DUAL_ON) { void *shi = dual_shadow_of(o, K_INSTANCE); DualEnt *de = dual_find(o, K_INSTANCE);
+                   int sr = shi ? DUAL_SH->Studio_EventInstance_SetTimelinePosition(shi, (int32_t)ARG(1)) : r;
+                   dual_compare_ret("setTimelinePosition", de ? de->pair : 0, r, sr); }
     RET(r);
 }
 HOST(fmodstudio, set3DAttributes, "?set3DAttributes@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@PBUFMOD_3D_ATTRIBUTES@@@Z", 8) {
@@ -732,6 +1085,9 @@ HOST(fmodstudio, set3DAttributes, "?set3DAttributes@EventInstance@Studio@FMOD@@Q
     { FMOD_RESULT r = F->Studio_EventInstance_Set3DAttributes(o, GP(1));
       if (PAIRF && GP(1)) { const FMOD_3D_ATTRIBUTES *a = GP(1);
         pair_log("set3DAttributes", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d,\"x\":%g,\"y\":%g,\"z\":%g", pair_jesc(inst_path(ARG(0))), ARG(0), (int)r, pair_num(a->position.x), pair_num(a->position.y), pair_num(a->position.z)); }
+      if (DUAL_ON) { void *shi = dual_shadow_of(o, K_INSTANCE); DualEnt *de = dual_find(o, K_INSTANCE);
+                     int sr = shi ? DUAL_SH->Studio_EventInstance_Set3DAttributes(shi, GP(1)) : r;
+                     dual_compare_ret("set3DAttributes", de ? de->pair : 0, r, sr); }
       RET(r); }
 }
 HOST(fmodstudio, ei_setCallback, "?setCallback@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@P6G?AW44@IPAUFMOD_STUDIO_EVENTINSTANCE@@PAX@ZI@Z", 12) {
@@ -746,42 +1102,70 @@ HOST(fmodstudio, setParameterByName, "?setParameterByName@EventInstance@Studio@F
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("setParameterByName %s handle=%#x name=%s val=%g seek=%d", inst_path(ARG(0)), ARG(0), ARG_STR(1), ARG_F32(2), ARG(3) & 0xff);
     { FMOD_RESULT r = F->Studio_EventInstance_SetParameterByName(o, ARG_STR(1), ARG_F32(2), ARG(3) & 0xff);
-      pair_log("setParameterByName", "\"path\":\"%s\",\"handle\":%u,\"name\":\"%s\",\"val\":%g,\"seek\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), pair_jesc(ARG_STR(1)), pair_num(ARG_F32(2)), ARG(3) & 0xff, (int)r); RET(r); }
+      pair_log("setParameterByName", "\"path\":\"%s\",\"handle\":%u,\"name\":\"%s\",\"val\":%g,\"seek\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), pair_jesc(ARG_STR(1)), pair_num(ARG_F32(2)), ARG(3) & 0xff, (int)r);
+      if (DUAL_ON) { void *shi = dual_shadow_of(o, K_INSTANCE); DualEnt *de = dual_find(o, K_INSTANCE);
+                     int sr = shi ? DUAL_SH->Studio_EventInstance_SetParameterByName(shi, ARG_STR(1), ARG_F32(2), ARG(3) & 0xff) : r;
+                     dual_compare_ret("setParameterByName", de ? de->pair : 0, r, sr); }
+      RET(r); }
 }
 HOST(fmodstudio, ei_setPaused, "?setPaused@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@_N@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("ei_setPaused %s handle=%#x val=%d", inst_path(ARG(0)), ARG(0), ARG(1) & 0xff);
     { FMOD_RESULT r = F->Studio_EventInstance_SetPaused(o, ARG(1) & 0xff);
-      pair_log("setPaused", "\"path\":\"%s\",\"handle\":%u,\"val\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), ARG(1) & 0xff, (int)r); RET(r); }
+      pair_log("setPaused", "\"path\":\"%s\",\"handle\":%u,\"val\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), ARG(1) & 0xff, (int)r);
+      if (DUAL_ON) { void *shi = dual_shadow_of(o, K_INSTANCE); DualEnt *de = dual_find(o, K_INSTANCE);
+                     int sr = shi ? DUAL_SH->Studio_EventInstance_SetPaused(shi, ARG(1) & 0xff) : r;
+                     dual_compare_ret("setPaused", de ? de->pair : 0, r, sr); }
+      RET(r); }
 }
 HOST(fmodstudio, ei_setVolume, "?setVolume@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("ei_setVolume %s handle=%#x val=%g", inst_path(ARG(0)), ARG(0), ARG_F32(1));
     { FMOD_RESULT r = F->Studio_EventInstance_SetVolume(o, ARG_F32(1));
-      pair_log("setVolume", "\"path\":\"%s\",\"handle\":%u,\"val\":%g,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), pair_num(ARG_F32(1)), (int)r); RET(r); }
+      pair_log("setVolume", "\"path\":\"%s\",\"handle\":%u,\"val\":%g,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), pair_num(ARG_F32(1)), (int)r);
+      if (DUAL_ON) { void *shi = dual_shadow_of(o, K_INSTANCE); DualEnt *de = dual_find(o, K_INSTANCE);
+                     int sr = shi ? DUAL_SH->Studio_EventInstance_SetVolume(shi, ARG_F32(1)) : r;
+                     dual_compare_ret("setVolume", de ? de->pair : 0, r, sr); }
+      RET(r); }
 }
 HOST(fmodstudio, ei_start, "?start@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", 4) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("start %s handle=%#x", inst_path(ARG(0)), ARG(0));
     { FMOD_RESULT r = F->Studio_EventInstance_Start(o);
-      pair_log("start", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int)r); RET(r); }
+      pair_log("start", "\"path\":\"%s\",\"handle\":%u,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int)r);
+      if (DUAL_ON) { void *shi = dual_shadow_of(o, K_INSTANCE); DualEnt *de = dual_find(o, K_INSTANCE);
+                     int sr = shi ? DUAL_SH->Studio_EventInstance_Start(shi) : r;
+                     dual_compare_ret("start", de ? de->pair : 0, r, sr); }
+      RET(r); }
 }
 HOST(fmodstudio, ei_stop, "?stop@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@W4FMOD_STUDIO_STOP_MODE@@@Z", 8) {
     OBJ(FMOD_STUDIO_EVENTINSTANCE, K_INSTANCE, 0);
     tracef("stop %s handle=%#x mode=%d", inst_path(ARG(0)), ARG(0), (int32_t)ARG(1));
     { FMOD_RESULT r = F->Studio_EventInstance_Stop(o, (FMOD_STUDIO_STOP_MODE)ARG(1));
-      pair_log("stop", "\"path\":\"%s\",\"handle\":%u,\"mode\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int32_t)ARG(1), (int)r); RET(r); }
+      pair_log("stop", "\"path\":\"%s\",\"handle\":%u,\"mode\":%d,\"ret\":%d", pair_jesc(inst_path(ARG(0))), ARG(0), (int32_t)ARG(1), (int)r);
+      if (DUAL_ON) { void *shi = dual_shadow_of(o, K_INSTANCE); DualEnt *de = dual_find(o, K_INSTANCE);
+                     int sr = shi ? DUAL_SH->Studio_EventInstance_Stop(shi, (FMOD_STUDIO_STOP_MODE)ARG(1)) : r;
+                     dual_compare_ret("stop", de ? de->pair : 0, r, sr); }
+      RET(r); }
 }
 
 HOST(fmodstudio, bus_setPaused, "?setPaused@Bus@Studio@FMOD@@QAG?AW4FMOD_RESULT@@_N@Z", 8) {
     OBJ(FMOD_STUDIO_BUS, K_BUS, 0);
     tracef("bus_setPaused handle=%#x val=%d", ARG(0), ARG(1) & 0xff);
     { FMOD_RESULT r = F->Studio_Bus_SetPaused(o, ARG(1) & 0xff);
-      pair_log("bus_setPaused", "\"handle\":%u,\"val\":%d,\"ret\":%d", ARG(0), ARG(1) & 0xff, (int)r); RET(r); }
+      pair_log("bus_setPaused", "\"handle\":%u,\"val\":%d,\"ret\":%d", ARG(0), ARG(1) & 0xff, (int)r);
+      if (DUAL_ON) { void *shb = dual_shadow_of(o, K_BUS); DualEnt *de = dual_find(o, K_BUS);
+                     int sr = shb ? DUAL_SH->Studio_Bus_SetPaused(shb, ARG(1) & 0xff) : r;
+                     dual_compare_ret("bus_setPaused", de ? de->pair : 0, r, sr); }
+      RET(r); }
 }
 HOST(fmodstudio, bus_setVolume, "?setVolume@Bus@Studio@FMOD@@QAG?AW4FMOD_RESULT@@M@Z", 8) {
     OBJ(FMOD_STUDIO_BUS, K_BUS, 0);
     tracef("bus_setVolume handle=%#x val=%g", ARG(0), ARG_F32(1));
     { FMOD_RESULT r = F->Studio_Bus_SetVolume(o, ARG_F32(1));
-      pair_log("bus_setVolume", "\"handle\":%u,\"val\":%g,\"ret\":%d", ARG(0), pair_num(ARG_F32(1)), (int)r); RET(r); }
+      pair_log("bus_setVolume", "\"handle\":%u,\"val\":%g,\"ret\":%d", ARG(0), pair_num(ARG_F32(1)), (int)r);
+      if (DUAL_ON) { void *shb = dual_shadow_of(o, K_BUS); DualEnt *de = dual_find(o, K_BUS);
+                     int sr = shb ? DUAL_SH->Studio_Bus_SetVolume(shb, ARG_F32(1)) : r;
+                     dual_compare_ret("bus_setVolume", de ? de->pair : 0, r, sr); }
+      RET(r); }
 }
