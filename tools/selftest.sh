@@ -32,7 +32,9 @@ EOF
 printf '<SaveSettings sandbox="0" />\n' >"$NOITAFORGE_SAVE/save_shared/config.xml"
 MC="$ROOT/build/native/noitaforge-mod"
 [ -x "$MC" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
-SS="$ROOT/tools/save-snapshot.sh"
+NF="$ROOT/tools/noitaforge.sh"
+SNAPROOT="$HOME/Library/Application Support/noitaforge/snapshots"
+BACKROOT="$HOME/Library/Application Support/noitaforge/backups"
 
 # --- noitaforge-mod --------------------------------------------------------------------------------------------
 if "$MC" install "$FIX/src/AlphaMod" Alpha >/dev/null 2>&1 &&
@@ -99,38 +101,191 @@ else
     ok "noitaforge-mod rejects invalid mod names"
 fi
 
-# --- save-snapshot ---------------------------------------------------------------------------------------
+# --- snapshot (the native save manager through the dispatcher's legacy verb mapping) ------------------------
 echo original >"$NOITAFORGE_SAVE/save00/marker.txt"
-if "$SS" save s1 >/dev/null 2>&1 &&
-   [ -f "$HOME/Library/Application Support/noitaforge/snapshots/s1/save00/marker.txt" ]; then
-    ok "save-snapshot save captures the whole save dir"
+if "$NF" snapshot save s1 >/dev/null 2>&1 &&
+   [ -f "$SNAPROOT/s1/save00/marker.txt" ]; then
+    ok "noitaforge.sh snapshot save captures the whole save dir"
 else
-    bad "save-snapshot save"
+    bad "noitaforge.sh snapshot save"
 fi
 
 echo changed >"$NOITAFORGE_SAVE/save00/marker.txt"
-# restore confirms on stdin before replacing; feed it the yes
-if printf 'y\n' | "$SS" restore s1 >/dev/null 2>&1 &&
+if "$NF" snapshot restore s1 >/dev/null 2>&1 &&
    cmp -s "$NOITAFORGE_SAVE/save00/marker.txt" <(echo original); then
-    ok "save-snapshot restore brings the save back (and backs up first)"
+    ok "noitaforge.sh snapshot restore brings the whole save back"
 else
-    bad "save-snapshot restore"
+    bad "noitaforge.sh snapshot restore"
 fi
-if [ -d "$HOME/Library/Application Support/noitaforge/snapshots/"s1.pre-restore.* ]; then
-    ok "restore leaves a pre-restore backup of the replaced state"
+if [ -d "$SNAPROOT/"pre-restore-all-* ]; then
+    ok "the whole-save restore is snapshot-first (pre-restore-all backup kept)"
 else
-    bad "no pre-restore backup"
+    bad "no pre-restore-all backup"
 fi
 
-sllist=$("$SS" list 2>/dev/null)
+sllist=$("$NF" snapshot list 2>/dev/null)
 case "$sllist" in
 *s1*) ssdel=1 ;; *) ssdel="" ;;
 esac
-if [ -n "$ssdel" ] && "$SS" delete s1 >/dev/null 2>&1 &&
-   [ ! -d "$HOME/Library/Application Support/noitaforge/snapshots/s1" ]; then
-    ok "save-snapshot list and delete round-trip"
+if [ -n "$ssdel" ] && "$NF" snapshot delete s1 >/dev/null 2>&1 &&
+   [ ! -d "$SNAPROOT/s1" ]; then
+    ok "noitaforge.sh snapshot list and delete round-trip"
 else
-    bad "save-snapshot list/delete"
+    bad "noitaforge.sh snapshot list/delete"
+fi
+
+# --- noitaforge.sh save (the dispatcher's save verb, offline) ------------------------------------------------
+# save00 gets the structure the validator requires; the mod checks above only read mod_config.xml.
+mkdir -p "$NOITAFORGE_SAVE/save00/world" "$NOITAFORGE_SAVE/save00/persistent/flags"
+printf 'WORLDATA\n' >"$NOITAFORGE_SAVE/save00/world/area_-1.bin"
+printf '<player><id>1</id></player>\n' >"$NOITAFORGE_SAVE/save00/player.xml"
+printf '<world><seed>42</seed></world>\n' >"$NOITAFORGE_SAVE/save00/world_state.xml"
+touch "$NOITAFORGE_SAVE/save00/persistent/flags/placeholder"
+
+out=$("$NF" save validate --slot save00 2>&1); rc=$?
+case "$out" in *"result: VALID"*) v=1 ;; *) v="" ;; esac
+if [ "$rc" = 0 ] && [ -n "$v" ]; then
+    ok "noitaforge.sh save validate --slot passes a complete slot"
+else
+    bad "noitaforge.sh save validate --slot (rc=$rc)"
+fi
+
+# save01 is deliberately incomplete, so the whole-root validate must fail it.
+out=$("$NF" save validate 2>&1); rc=$?
+case "$out" in *"result: INVALID"*) iv=1 ;; *) iv="" ;; esac
+if [ "$rc" = 1 ] && [ -n "$iv" ]; then
+    ok "noitaforge.sh save validate flags the incomplete save01 (INVALID, exit 1)"
+else
+    bad "noitaforge.sh save validate INVALID path (rc=$rc)"
+fi
+
+out=$("$NF" save list 2>&1); rc=$?
+case "$out" in *"save root:"*) lr=1 ;; *) lr="" ;; esac
+if [ "$rc" = 0 ] && [ -n "$lr" ]; then
+    ok "noitaforge.sh save list shows the save root"
+else
+    bad "noitaforge.sh save list (rc=$rc)"
+fi
+
+if "$NF" save snapshot st-save >/dev/null 2>&1 &&
+   [ -f "$SNAPROOT/st-save/save00/player.xml" ]; then
+    ok "noitaforge.sh save snapshot captures the save under the shared snapshots dir"
+else
+    bad "noitaforge.sh save snapshot"
+fi
+
+printf '<player><id\n' >"$NOITAFORGE_SAVE/save00/player.xml" # truncated: corrupt XML
+if "$NF" save restore --slot save00 --from st-save >/dev/null 2>&1 &&
+   [ "$(cat "$NOITAFORGE_SAVE/save00/player.xml")" = "<player><id>1</id></player>" ]; then
+    ok "noitaforge.sh save restore brings the slot back from the snapshot"
+else
+    bad "noitaforge.sh save restore"
+fi
+
+pre=$(ls -d "$SNAPROOT"/pre-restore-save00-* 2>/dev/null | head -1)
+if [ -n "$pre" ] && [ -d "$pre/save00" ]; then
+    ok "the dispatcher's save restore is snapshot-first (pre-restore snapshot kept)"
+else
+    bad "no pre-restore snapshot from the dispatcher's save restore"
+fi
+
+out=$("$NF" save backup --slot save00 2>&1); rc=$?
+bak=$(ls -d "$BACKROOT"/save00-* 2>/dev/null | tail -1)
+if [ "$rc" = 0 ] && [ -n "$bak" ] && [ -f "$bak/noitaforge-backup-manifest.txt" ]; then
+    ok "noitaforge.sh save backup writes a sha256-manifested export"
+else
+    bad "noitaforge.sh save backup (rc=$rc)"
+fi
+
+printf '<player><name>changed</name></player>\n' >"$NOITAFORGE_SAVE/save00/player.xml"
+if [ -n "$bak" ] && "$NF" save restore-backup --slot save00 --from "$bak" >/dev/null 2>&1 &&
+   [ "$(cat "$NOITAFORGE_SAVE/save00/player.xml")" = "<player><id>1</id></player>" ]; then
+    ok "noitaforge.sh save restore-backup restores from the verified backup"
+else
+    bad "noitaforge.sh save restore-backup"
+fi
+
+if "$NF" save delete-snapshot st-save >/dev/null 2>&1 &&
+   [ ! -d "$SNAPROOT/st-save" ]; then
+    ok "noitaforge.sh save delete-snapshot removes the snapshot"
+else
+    bad "noitaforge.sh save delete-snapshot"
+fi
+
+"$NF" save restore --slot save00 >/dev/null 2>&1; rc=$?
+if [ "$rc" = 2 ]; then
+    ok "noitaforge.sh save rejects a restore without --from (usage error, exit 2)"
+else
+    bad "save restore usage error (rc=$rc, want 2)"
+fi
+
+# --- noitaforge.sh cloudfetch (the legacy fetch through the dispatcher, offline paths only) -------------------
+out=$("$NF" cloudfetch 2>&1); rc=$?
+case "$out" in *noitaforge-cloudfetch*) us=1 ;; *) us="" ;; esac
+if [ "$rc" = 2 ] && [ -n "$us" ]; then
+    ok "noitaforge.sh cloudfetch with no arguments prints usage (exit 2)"
+else
+    bad "noitaforge.sh cloudfetch usage (rc=$rc)"
+fi
+
+# A fresh fake HOME holds no Steam userdata: the offline list must say so, cleanly.
+out=$("$NF" cloudfetch list --offline 2>&1); rc=$?
+case "$out" in *"no local cloud cache"*) nc=1 ;; *) nc="" ;; esac
+if [ "$rc" = 1 ] && [ -n "$nc" ]; then
+    ok "noitaforge.sh cloudfetch list --offline reports the missing local cache"
+else
+    bad "noitaforge.sh cloudfetch list --offline nocache (rc=$rc)"
+fi
+
+# A fixture cache VDF, as the Steam client writes it: two legacy names plus one nf-* name.
+cat >"$FIX/remotecache.vdf" <<'EOF'
+"881100"
+{
+    "Nolla_Games_Noita/save00/player.xml"
+    {
+        "size"      "1234"
+    }
+    "Nolla_Games_Noita/save00/world_state.xml"
+    {
+        "size"      "567"
+    }
+    "nf-own-file"
+    {
+        "size"      "9"
+    }
+}
+EOF
+out=$("$NF" cloudfetch list --vdf "$FIX/remotecache.vdf" --offline 2>&1); rc=$?
+case "$out" in *"Nolla_Games_Noita/save00/player.xml"*) hd=1 ;; *) hd="" ;; esac
+case "$out" in *nf-own-file*) hf=1 ;; *) hf="" ;; esac
+out2=$("$NF" cloudfetch list --vdf "$FIX/remotecache.vdf" --offline --include-nf 2>&1)
+case "$out2" in *nf-own-file*) hi=1 ;; *) hi="" ;; esac
+if [ "$rc" = 0 ] && [ -n "$hd" ] && [ -z "$hf" ] && [ -n "$hi" ]; then
+    ok "noitaforge.sh cloudfetch list --offline reads the cache VDF (nf- names kept only with --include-nf)"
+else
+    bad "noitaforge.sh cloudfetch list --offline/--include-nf (rc=$rc)"
+fi
+
+out=$("$NF" cloudfetch import --from "$FIX/no-such-tree" 2>&1); rc=$?
+case "$out" in *"not a directory"*) nd=1 ;; *) nd="" ;; esac
+if [ "$rc" = 1 ] && [ -n "$nd" ]; then
+    ok "noitaforge.sh cloudfetch import refuses a missing fetched tree"
+else
+    bad "noitaforge.sh cloudfetch import missing-tree (rc=$rc)"
+fi
+
+# --- the retirement (the whole-save script is gone; the native manager replaced it) ---------------------------
+if [ ! -e "$ROOT/tools/save-snapshot.sh" ]; then
+    ok "save-snapshot.sh is retired (the native save manager replaced it)"
+else
+    bad "save-snapshot.sh still exists"
+fi
+# selftest.sh itself names the retired script (in this very check), so it is excluded.
+refs=$(grep -l "save-snapshot" "$ROOT"/tools/*.sh 2>/dev/null | grep -v "selftest\.sh$")
+if [ -z "$refs" ]; then
+    ok "no tool script references save-snapshot.sh anymore"
+else
+    bad "dangling save-snapshot.sh references: $refs"
 fi
 
 echo "selftest: $PASS passed, $FAIL failed"

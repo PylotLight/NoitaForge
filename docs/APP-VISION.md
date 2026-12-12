@@ -84,7 +84,7 @@ python when present and guide when not).
 | Asset setup | `setup_steam.sh`, `setup_fmod.sh`, README paths, wizard steps 2-3 | done |
 | Runtime build | `build_all.py`, wizard step 4, staleness self-heal | done |
 | Mod management | `mod-cli.sh` (install/remove/enable/disable/presets) | done |
-| Save snapshots | `save-snapshot.sh` | done |
+| Save snapshots | `noitaforge-save` (replaced the retired `save-snapshot.sh`; queue item 7) | done |
 | On-screen fps counter | `tools/fps_counter` (verified on screen); `NOITAFORGE_FPS` built-in | done |
 | Benchmarks / A-B | `perfbench.sh`, `perfab.sh`, `ab_vsync.sh`, `perfprof`, `playprof` | done |
 | Diagnostics | `doctor.sh` (`noitaforge.sh doctor`) | done |

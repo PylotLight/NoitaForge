@@ -32,7 +32,7 @@ step() {  # step <name> <cmd...>: run, log to $LOG/<name>.log, abort on non-zero
     fi
 }
 
-# The game-independent half first: save-side round-trips (mod-cli, save-snapshot) on fixtures.
+# The game-independent half first: save-side round-trips (mod-cli, save manager) on fixtures.
 step selftest bash tools/selftest.sh
 
 # The reference lifter reads build/<module>/discover.pkl (the engine writes its own discover.json

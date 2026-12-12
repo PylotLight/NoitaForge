@@ -30,9 +30,19 @@ BENCH
 MODS
   mod <command>           build/native/noitaforge-mod (install|remove|enable|disable|list|save-preset|load-preset)
 STATE
-  snapshot <command>      tools/save-snapshot.sh (save|restore|list|delete)
+  snapshot <command>      the whole-save verbs over build/native/noitaforge-save:
+                         save|restore|list|delete (the legacy whole-save contract,
+                         mapped onto the manager: save=snapshot, restore=restore-all,
+                         delete=delete-snapshot; the manager's other verbs pass through)
   cloud <command>         tools/steam-sync.sh (test|sync|pull|list|probe|prune): sync the save
                          dir through Steam RemoteStorage (app-managed; game must be closed)
+  save <command>          build/native/noitaforge-save (list|validate|snapshot|restore|
+                         delete-snapshot|backup|restore-backup): the local save system:
+                         validate the save tree, snapshot it, back a slot up (sha256-
+                         manifested) and restore (docs/SAVE-SYSTEM.md)
+  cloudfetch <command>    build/native/noitaforge-cloudfetch (login|session|list|fetch|import):
+                         fetch the legacy Windows-era AutoCloud uploads through Steam's web
+                         pages (docs/STEAM-CLOUD-FETCH.md)
   shot [out.png] [delay]  tools/screenshot.sh: grab the game window (default build/window.png)
   determinism <command>   tools/determinism.sh (install|remove|diff|run)
 PACKAGE
@@ -43,7 +53,7 @@ DEPENDENCIES (the native wizard runs the whole idempotent sequence; these two ve
   steam <dylib path>     wizard Steam-features step: copy your own libsteam_api.dylib (from the
                          Steamworks SDK) into build/steam_api/
 INFO
-  env                   print the resolved directories (game, save, profiles, presets, snapshots)
+  env                   print the resolved directories (game, save, profiles, presets, snapshots, backups)
 EOF
 }
 
@@ -94,10 +104,33 @@ mod)
     exec "$ROOT/build/native/noitaforge-mod" "$@"
     ;;
 snapshot)
-    "$TOOLS/save-snapshot.sh" "$@"
+    # The legacy whole-save verbs over the native save manager (the retired
+    # whole-save script's contract, queue item 7): save=snapshot, delete=
+    # delete-snapshot, restore=restore-all (whole-save, snapshot-first),
+    # list=list. Anything else passes through to the manager.
+    [ -x "$ROOT/build/native/noitaforge-save" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
+    sub=${1:-}
+    [ $# -gt 0 ] && shift
+    case $sub in
+        save) exec "$ROOT/build/native/noitaforge-save" snapshot "$@" ;;
+        delete) exec "$ROOT/build/native/noitaforge-save" delete-snapshot "$@" ;;
+        restore)
+            [ $# -ge 1 ] || die "snapshot restore: a snapshot name is required"
+            exec "$ROOT/build/native/noitaforge-save" restore-all --from "$1" "${@:2}"
+            ;;
+        *) exec "$ROOT/build/native/noitaforge-save" ${sub:+"$sub"} "$@" ;;
+    esac
     ;;
 cloud)
     "$TOOLS/steam-sync.sh" "$@"
+    ;;
+save)
+    [ -x "$ROOT/build/native/noitaforge-save" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
+    exec "$ROOT/build/native/noitaforge-save" "$@"
+    ;;
+cloudfetch)
+    [ -x "$ROOT/build/native/noitaforge-cloudfetch" ] || bash "$ROOT/tools/build_setup_gui.sh" >/dev/null
+    exec "$ROOT/build/native/noitaforge-cloudfetch" "$@"
     ;;
 shot)
     "$TOOLS/screenshot.sh" "$@"
@@ -124,6 +157,7 @@ env)
     printf 'test profiles  = %s (PROFILE= selects; see tools/test-profiles/)\n' "$ROOT/tools/test-profiles"
     printf 'mod presets    = %s (override with NOITAFORGE_PRESET_DIR)\n' "${NOITAFORGE_PRESET_DIR:-$HOME/Library/Application Support/noitaforge/mod-presets}"
     printf 'snapshots      = %s\n' "$HOME/Library/Application Support/noitaforge/snapshots"
+    printf 'backups        = %s\n' "$HOME/Library/Application Support/noitaforge/backups"
     ;;
 *)
     die "unknown command: '$cmd' (try 'tools/noitaforge.sh' with no arguments)"

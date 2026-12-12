@@ -425,9 +425,553 @@ final class BackendsModel: ObservableObject {
     @Published var audio = "native"  // runtime default: NOITAFORGE_AUDIO unset is native
 }
 
+// Steam Cloud card state. The login runs the SAME flows as the CLI
+// (tools/cloudfetch_core.swift, compiled into this app too): the password
+// flow (username + hidden password + adaptive Steam Guard, code when one is
+// offered) and the QR flow (BeginAuthSessionViaQR: scan + approve in the
+// Steam app, no password, no code); both end with the steamLoginSecure
+// cookie into the Keychain. The password lives in memory only; only the
+// cookie is ever stored. Status reads come from the Keychain (presence +
+// age, never the value).
+enum CloudLoginMode { case password, qr }
+
+@MainActor
+final class SteamCloudModel: ObservableObject {
+    @Published var statusText = "checking..."
+    @Published var hasSession = false
+    @Published var showLogin = false
+    @Published var busy = false
+    @Published var sheetMessage = ""
+    @Published var sheetError = ""
+    @Published var username = ""
+    @Published var password = ""
+    @Published var guardCode = ""
+    // The account name detected from the Steam client's local loginusers.vdf
+    // (MostRecent user); it prefills the username field and is shown under
+    // the status line. Never anything else is prefilled, and a missing Steam
+    // install just leaves it empty.
+    @Published var detectedAccount = ""
+    // The inline "session expired - log in again" affordance: any action of
+    // ours that fails auth (401/403) calls noteCloudAuthFailure(); the card
+    // then offers re-login until the next successful one.
+    @Published var cloudAuthFailed = false
+    // QR login mode: the sheet switches between the password flow and the QR
+    // flow (BeginAuthSessionViaQR: scan + approve in the Steam app, no
+    // password, no code).
+    @Published var loginMode: CloudLoginMode = .password
+    @Published var qrImage: NSImage? = nil
+    @Published var qrStatus = ""
+    // The adaptive guard step can offer several guard methods; the login flow
+    // blocks on a semaphore until the owner picks one in the sheet.
+    @Published var guardOffers: [GuardOffer] = []
+    var guardChoiceIndex = 0
+    var guardSemaphore: DispatchSemaphore? = nil
+    // Cancel flag: the bounded polls check it between tries (the app's Cancel
+    // button; the CLI has no cancel, Ctrl-C kills the process).
+    private let cancelLock = NSLock()
+    private var cancelRequested = false
+
+    init() {
+        let pre = loginusersMostRecentAccount(homeDir: NSHomeDirectory()) ?? ""
+        detectedAccount = pre
+        username = pre // prefilled, still editable
+        refreshStatus()
+    }
+
+    func refreshStatus() {
+        do {
+            if let entry = try keychainCopy() {
+                hasSession = true
+                if let mod = entry.modified {
+                    statusText = "session stored (\(ageString(mod)))"
+                } else {
+                    statusText = "session stored"
+                }
+            } else {
+                hasSession = false
+                statusText = "no session stored"
+            }
+        } catch let e as RuntimeFault {
+            hasSession = false
+            statusText = "session unknown: \(e.message)"
+        } catch {
+            hasSession = false
+            statusText = "session unknown: \(error)"
+        }
+    }
+
+    func noteCloudAuthFailure() {
+        cloudAuthFailed = true
+        Setup.append("[\(Setup.stamp())] steam cloud: an action failed auth; the card offers re-login\n")
+    }
+
+    private func requestCancel() {
+        cancelLock.lock(); cancelRequested = true; cancelLock.unlock()
+        guardSemaphore?.signal() // unblock a pending guard choice too
+    }
+
+    private func isCancelled() -> Bool {
+        cancelLock.lock(); defer { cancelLock.unlock() }
+        return cancelRequested
+    }
+
+    private func resetCancel() {
+        cancelLock.lock(); cancelRequested = false; cancelLock.unlock()
+    }
+
+    func cancelLogin() {
+        if busy {
+            requestCancel() // the flow exits at its next check and closes the sheet
+            return
+        }
+        showLogin = false
+        sheetError = ""
+        sheetMessage = ""
+        password = ""
+        guardCode = ""
+        qrImage = nil
+        qrStatus = ""
+        guardOffers = []
+    }
+
+    func chooseGuard(_ index: Int) {
+        guard let sem = guardSemaphore else { return }
+        guardChoiceIndex = index
+        guardSemaphore = nil
+        sem.signal()
+    }
+
+    // Blocks the login thread until the owner picks a guard method in the
+    // sheet (or cancels). The semaphore is published before the offers, so
+    // the first tap always has something to signal.
+    private func awaitGuardChoice(_ offers: [GuardOffer]) throws -> Int {
+        let sem = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async {
+            self.guardSemaphore = sem
+            self.guardChoiceIndex = 0
+            self.guardOffers = offers
+            self.sheetMessage += "Steam offers several Steam Guard methods; pick one below\n"
+        }
+        sem.wait()
+        DispatchQueue.main.async {
+            self.guardSemaphore = nil
+            self.guardOffers = []
+        }
+        if isCancelled() { throw LoginCancelledFault() }
+        return guardChoiceIndex
+    }
+
+    private func makeLoginDeps(u: String, p: String, g: String) -> LoginDeps {
+        LoginDeps(
+            http: realLoginHTTP(),
+            readUsername: { u },
+            readPassword: { p },
+            readGuardCode: { g },
+            say: { [weak self] msg in
+                DispatchQueue.main.async { self?.sheetMessage += msg + "\n" }
+            },
+            sleep: { Thread.sleep(forTimeInterval: $0) },
+            chooseGuardType: { [weak self] offers in
+                guard let self = self else { throw RuntimeFault("the login sheet went away") }
+                return try self.awaitGuardChoice(offers)
+            },
+            cancelled: { [weak self] in self?.isCancelled() ?? false }
+        )
+    }
+
+    func startLogin() {
+        guard !busy else { return }
+        let u = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !u.isEmpty, !password.isEmpty else {
+            sheetError = "username and password are required"
+            return
+        }
+        let g = guardCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let p = password // snapshot on the main thread; the flow runs off it
+        busy = true
+        resetCancel()
+        sheetError = ""
+        sheetMessage = "starting the Steam login...\n"
+        Setup.append("[\(Setup.stamp())] steam cloud: login started for \(u)\n")
+        let deps = makeLoginDeps(u: u, p: p, g: g)
+        // The flow is synchronous (network + bounded poll waits), so it runs
+        // off the main thread; every UI touch comes back through main.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result: Result<String, Error>
+            do {
+                result = .success(try runLoginFlow(usernameArg: u, deps: deps).cookie)
+            } catch {
+                result = .failure(error)
+            }
+            DispatchQueue.main.async { self?.finishLogin(result) }
+        }
+    }
+
+    func startQRLogin() {
+        guard !busy else { return }
+        busy = true
+        resetCancel()
+        qrImage = nil
+        qrStatus = "starting the QR login..."
+        sheetError = ""
+        sheetMessage = ""
+        Setup.append("[\(Setup.stamp())] steam cloud: QR login started\n")
+        let deps = LoginDeps(
+            http: realLoginHTTP(),
+            readUsername: { throw UsageFault("login: the QR flow needs no username") },
+            readPassword: { throw UsageFault("login: the QR flow needs no password") },
+            readGuardCode: { throw UsageFault("login: the QR flow needs no guard code") },
+            say: { [weak self] msg in
+                DispatchQueue.main.async {
+                    self?.sheetMessage += msg + "\n"
+                    self?.qrStatus = msg
+                }
+            },
+            sleep: { Thread.sleep(forTimeInterval: $0) },
+            showQR: { [weak self] url in
+                let img = qrCGImage(url).flatMap { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+                DispatchQueue.main.async {
+                    self?.qrImage = img
+                    self?.qrStatus = img == nil
+                        ? "could not render the QR; see the messages above"
+                        : "scan with the Steam app (Steam Guard > Scan QR Code), then approve there"
+                }
+            },
+            cancelled: { [weak self] in self?.isCancelled() ?? false }
+        )
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result: Result<String, Error>
+            do {
+                result = .success(try runQRLoginFlow(deps: deps).cookie)
+            } catch {
+                result = .failure(error)
+            }
+            DispatchQueue.main.async { self?.finishLogin(result) }
+        }
+    }
+
+    private func finishLogin(_ result: Result<String, Error>) {
+        busy = false
+        switch result {
+        case .success(let cookie):
+            do {
+                try keychainSave(cookie)
+                password = ""      // never keep it in UI state
+                guardCode = ""
+                qrImage = nil
+                qrStatus = ""
+                guardOffers = []
+                showLogin = false
+                sheetError = ""
+                sheetMessage = ""
+                cloudAuthFailed = false
+                refreshStatus()
+                Setup.append("[\(Setup.stamp())] steam cloud: login succeeded; session stored in the Keychain\n")
+            } catch let e as RuntimeFault {
+                sheetError = e.message
+                Setup.append("[\(Setup.stamp())] steam cloud: login succeeded but the Keychain write failed: \(e.message)\n")
+            } catch {
+                sheetError = "\(error)"
+            }
+        case .failure(let error):
+            if error is LoginCancelledFault {
+                // the owner cancelled; not a failure
+                showLogin = false
+                sheetError = ""
+                sheetMessage = ""
+                password = ""
+                guardCode = ""
+                qrImage = nil
+                qrStatus = ""
+                guardOffers = []
+                Setup.append("[\(Setup.stamp())] steam cloud: login cancelled\n")
+                return
+            }
+            let msg: String
+            if let rf = error as? RuntimeFault { msg = rf.message }
+            else if let uf = error as? UsageFault { msg = uf.message }
+            else { msg = "\(error)" }
+            sheetError = msg
+            Setup.append("[\(Setup.stamp())] steam cloud: login failed: \(msg)\n")
+            if msg.contains("session expired") { noteCloudAuthFailure() }
+        }
+    }
+}
+
+// Save Manager card state: the local save system's integrity layer
+// (tools/save_core.swift, compiled into this app too, the cloudfetch_core
+// precedent). Lists slots, snapshots and backups; validate/snapshot/backup/
+// restore run the same code paths as the noitaforge-save CLI. Restore is
+// snapshot-first (the whole save is snapshotted before anything is written),
+// so the card's destructive action stays protected. The live Steam sync
+// stays steam-sync/cloudfetch; this card is the local layer only.
+@MainActor
+final class SaveManagerModel: ObservableObject {
+    @Published var statusText = "checking..."
+    @Published var slots: [SaveSlotInfo] = []
+    @Published var snapshots: [SaveEntryInfo] = []
+    @Published var backups: [SaveEntryInfo] = []
+    @Published var result = ""
+    @Published var busy = false
+    @Published var chosenSlot = ""
+    @Published var chosenSnapshot = ""
+
+    init() { refresh() }
+
+    func refresh() {
+        let root = saveResolvedPath(saveRootDir())
+        slots = saveListSlots(saveRoot: root)
+        snapshots = saveListSnapshots()
+        backups = saveListBackups()
+        let slotCount = slots.filter { $0.isSlotName }.count
+        statusText = slots.isEmpty
+            ? "no save root yet (\(root))"
+            : "\(slotCount) slot(s), \(snapshots.count) snapshot(s), \(backups.count) backup(s)"
+        // Keep the pickers valid.
+        if !slots.contains(where: { $0.name == chosenSlot }) {
+            chosenSlot = slots.first(where: { $0.isSlotName })?.name ?? slots.first?.name ?? ""
+        }
+        if !snapshots.contains(where: { $0.name == chosenSnapshot }) {
+            chosenSnapshot = snapshots.last?.name ?? "" // newest (sorted) last
+        }
+    }
+
+    private func run(_ label: String, _ work: @escaping () throws -> String) {
+        guard !busy else { return }
+        busy = true
+        result = ""
+        Setup.append("[\(Setup.stamp())] save manager: \(label) started\n")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome: Result<String, Error>
+            do { outcome = .success(try work()) } catch { outcome = .failure(error) }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.busy = false
+                switch outcome {
+                case .success(let msg):
+                    self.result = msg
+                    Setup.append("[\(Setup.stamp())] save manager: \(label): \(msg)\n")
+                case .failure(let error):
+                    let msg: String
+                    if let rf = error as? SaveRuntimeFault { msg = rf.message }
+                    else if let uf = error as? SaveUsageFault { msg = uf.message }
+                    else { msg = "\(error)" }
+                    self.result = msg
+                    Setup.append("[\(Setup.stamp())] save manager: \(label) failed: \(msg)\n")
+                }
+                self.refresh()
+            }
+        }
+    }
+
+    func validate() {
+        run("validate") {
+            let r = try saveValidate(saveRoot: saveRootDir(), slot: nil)
+            return r.valid
+                ? "VALID (\(r.warningCount) warning(s))"
+                : "INVALID: \(r.errorCount) error(s), \(r.warningCount) warning(s); the CLI's validate lists the findings"
+        }
+    }
+
+    func snapshotNow() {
+        run("snapshot") {
+            let dest = try saveCreateSnapshot(name: nil, saveRoot: saveRootDir(), actionPrefix: "gui")
+            return "snapshot stored: \((dest as NSString).lastPathComponent)"
+        }
+    }
+
+    func backupChosen() {
+        guard !chosenSlot.isEmpty else { result = "no slot to back up"; return }
+        let slot = chosenSlot
+        run("backup \(slot)") {
+            let dest = try saveCreateBackup(slot: slot, to: nil, saveRoot: saveRootDir())
+            return "slot \(slot) backed up: \((dest as NSString).lastPathComponent)"
+        }
+    }
+
+    func restoreChosen() {
+        guard !chosenSlot.isEmpty, !chosenSnapshot.isEmpty else {
+            result = "pick a slot and a snapshot first"
+            return
+        }
+        let slot = chosenSlot, snap = chosenSnapshot
+        run("restore \(slot)") {
+            let outcome = try saveRestoreFromSnapshot(slot: slot, snapshotName: snap, saveRoot: saveRootDir(), dryRun: false)
+            let pre = outcome.preSnapshot.map { " (previous save protected at \(($0 as NSString).lastPathComponent))" } ?? ""
+            return "slot \(slot) restored from \"\(snap)\"\(pre)"
+        }
+    }
+}
+
+func benchVerdictColor(_ verdict: String) -> Color {
+    verdict == "REGRESSION" ? .red : (verdict == "improvement" ? .green : .secondary)
+}
+
+// Bench view card state: the read-only bench store layer (tools/bench_core.swift,
+// compiled into this app too, the cloudfetch_core/save_core precedent). The
+// store is written by benchrun (runtime/bench_store.c, poc/system-improve
+// branch; docs/BENCH-RUNNER.md): one text record per perfbench run. This card
+// only reads it: list the stored runs, pick any two, and show the documented
+// diff (per-metric % delta, direction-aware: fps up good, every ms metric down
+// good, verdicts at the 2.0% default threshold), highlighting the baseline run.
+// All filesystem work here is small read-only text parsing, so refresh runs
+// on the main thread like the other models' refresh; there are no writes.
+@MainActor
+final class BenchModel: ObservableObject {
+    @Published var statusText = "checking..."
+    @Published var storeDir = ""
+    @Published var runs: [BenchRunRecord] = []
+    @Published var corruptCount = 0
+    @Published var baselineID: String?
+    @Published var baselineMissing = false
+    @Published var chosenA = "" // the base of the comparison (older)
+    @Published var chosenB = "" // the compared run (newer)
+    @Published var diff: BenchDiff?
+    @Published var diffLabels = ""
+    @Published var result = ""
+
+    init() { refresh() }
+
+    func refresh() {
+        guard let dir = benchStoreDir() else {
+            storeDir = ""
+            statusText = "bench store unresolvable (set NOITAFORGE_BENCH_DIR or HOME)"
+            runs = []; corruptCount = 0; baselineID = nil; baselineMissing = false
+            diff = nil; diffLabels = ""; result = ""
+            return
+        }
+        storeDir = dir
+        let listing = benchListStore(dir: dir)
+        runs = listing.runs
+        corruptCount = listing.corruptFiles.count
+        baselineID = listing.baselineID
+        baselineMissing = listing.baselineMissing
+        statusText = statusText(for: listing)
+        // Keep the pickers valid: the base defaults to the baseline run (or the
+        // oldest), the compared run to the newest.
+        if !runs.contains(where: { $0.id == chosenA }) {
+            chosenA = listing.baselineID.flatMap { id in runs.first { $0.id == id }?.id } ?? runs.last?.id ?? ""
+        }
+        if !runs.contains(where: { $0.id == chosenB }) {
+            chosenB = runs.first?.id ?? ""
+        }
+        diff = nil
+        diffLabels = ""
+        result = ""
+    }
+
+    private func statusText(for l: BenchStoreListing) -> String {
+        if !l.dirExists {
+            return "no bench store yet (\(l.storeDir)); record a run with: benchrun record <perfbench.txt>"
+        }
+        if l.runs.isEmpty {
+            return l.corruptFiles.isEmpty
+                ? "the store holds no runs yet; record one with: benchrun record <perfbench.txt>"
+                : "no readable runs (\(l.corruptFiles.count) corrupt file(s) skipped)"
+        }
+        var s = "\(l.runs.count) run(s)"
+        if let b = l.baselineID { s += l.baselineMissing ? ", baseline \(b) is missing from the store" : ", baseline \(b)" }
+        if !l.corruptFiles.isEmpty { s += ", \(l.corruptFiles.count) corrupt file(s) skipped" }
+        return s
+    }
+
+    func compare() {
+        guard !chosenA.isEmpty, !chosenB.isEmpty else { result = "pick two runs first"; return }
+        guard let a = runs.first(where: { $0.id == chosenA }),
+              let b = runs.first(where: { $0.id == chosenB }) else {
+            result = "one of the picked runs is gone; refresh"
+            diff = nil
+            return
+        }
+        let d = benchDiff(a: a, b: b)
+        diff = d
+        diffLabels = "A \(a.id) (\(a.date), \(a.scene), \(a.version)) vs B \(b.id) (\(b.date), \(b.scene), \(b.version))"
+        result = benchFormatDiffSummary(d)
+        Setup.append("[\(Setup.stamp())] bench: compared \(chosenA) vs \(chosenB): \(result)\n")
+    }
+}
+
+struct SteamLoginSheet: View {
+    @ObservedObject var scm: SteamCloudModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Log in to Steam").font(.system(size: 15, weight: .semibold))
+            Picker("", selection: $scm.loginMode) {
+                Text("Password").tag(CloudLoginMode.password)
+                Text("Scan QR code").tag(CloudLoginMode.qr)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(scm.busy)
+            if scm.loginMode == .password {
+                Text("The same login the CLI runs (noitaforge-cloudfetch login). The password is encrypted in memory for Steam's login endpoint and never stored; only the resulting session cookie goes into the Keychain. Steam Guard adapts to your account: if it offers a code, paste it below; if it wants an approval, just approve the sign-in in the Steam app.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                TextField("Steam username", text: $scm.username)
+                    .textFieldStyle(.roundedBorder)
+                SecureField("Steam password", text: $scm.password)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Steam Guard code (if asked)", text: $scm.guardCode)
+                    .textFieldStyle(.roundedBorder)
+            } else {
+                Text("QR login: no password, no code. Start the QR login, scan the code with the Steam mobile app (Steam Guard > Scan QR Code) and approve the sign-in there. Needs the Steam Guard Mobile Authenticator active. Only approve a QR this window just showed you - it is your own login attempt from this Mac.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let img = scm.qrImage {
+                    Image(nsImage: img)
+                        .interpolation(.none)
+                        .resizable()
+                        .frame(width: 240, height: 240)
+                        .padding(8)
+                        .background(Color.white)
+                        .cornerRadius(6)
+                } else {
+                    Text(scm.busy ? "waiting for the QR..." : "press \"Start QR login\" to show the code")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Text(scm.qrStatus)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !scm.guardOffers.isEmpty {
+                Text("Steam offers several Steam Guard methods; pick one:")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                ForEach(Array(scm.guardOffers.enumerated()), id: \.offset) { idx, offer in
+                    GlassButton(title: guardOfferLabel(offer), system: "checkmark",
+                                action: { scm.chooseGuard(idx) })
+                }
+            }
+            if !scm.sheetMessage.isEmpty {
+                Text(scm.sheetMessage)
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            if !scm.sheetError.isEmpty {
+                Text(scm.sheetError)
+                    .font(.system(size: 11)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            HStack(spacing: 6) {
+                if scm.busy { ProgressView().controlSize(.small) }
+                if scm.loginMode == .password {
+                    GlassButton(title: scm.busy ? "Working..." : "Log in", system: "key",
+                                action: { scm.startLogin() }, primary: true)
+                } else {
+                    GlassButton(title: scm.busy ? "Waiting..." : "Start QR login", system: "qrcode",
+                                action: { scm.startQRLogin() }, primary: true)
+                }
+                GlassButton(title: "Cancel", system: "xmark", action: { scm.cancelLogin() })
+            }
+        }
+        .padding(16)
+        .frame(width: 340)
+    }
+}
+
 struct ContentView: View {
     @StateObject var s = Setup()
     @StateObject var bm = BackendsModel()
+    @StateObject var scm = SteamCloudModel()
+    @StateObject var svm = SaveManagerModel()
+    @StateObject var bvm = BenchModel()
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             card
@@ -542,6 +1086,180 @@ struct ContentView: View {
                 }
                 Text(Backends.nativeAudioInBuild ? "" :
                      "Native audio unlocks with the native-backend merge; FMOD stays the library path.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.top, 6)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Steam Cloud").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: scm.hasSession ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(scm.hasSession ? Color.green : Color.secondary)
+                    Text(scm.statusText)
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !scm.detectedAccount.isEmpty {
+                    Text("detected Steam account: \(scm.detectedAccount)")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if scm.cloudAuthFailed {
+                    // The inline affordance: a saved action failed auth.
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11)).foregroundStyle(.orange)
+                            Text("session expired - log in again")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                        GlassButton(title: "Log in again", system: "person.crop.circle.badge.questionmark",
+                                    action: { scm.showLogin = true })
+                    }
+                }
+                GlassButton(title: "Log in to Steam", system: "person.crop.circle.badge.key",
+                            action: { scm.showLogin = true })
+                Text("No devtools cookie-pasting: this runs the same login as the CLI (noitaforge-cloudfetch login), and only the session cookie is stored, in the Keychain. Listing, fetching and importing stay in the CLI for now.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.top, 6)
+            .sheet(isPresented: $scm.showLogin) {
+                SteamLoginSheet(scm: scm)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Save Manager").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: svm.slots.isEmpty ? "circle" : "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(svm.slots.isEmpty ? Color.secondary : Color.green)
+                    Text(svm.statusText)
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(svm.slots.prefix(5).enumerated()), id: \.offset) { _, s in
+                    Text("\(s.name)  \(saveFormatBytes(s.bytes))  \(saveFormatDate(s.modified))")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if svm.slots.count > 5 {
+                    Text("+\(svm.slots.count - 5) more")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                if !svm.snapshots.isEmpty {
+                    Text("snapshots: \(svm.snapshots.map { $0.name }.joined(separator: ", "))")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).lineLimit(2)
+                }
+                if !svm.slots.isEmpty {
+                    Picker("slot", selection: $svm.chosenSlot) {
+                        ForEach(svm.slots.map { $0.name }, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                if !svm.snapshots.isEmpty {
+                    Picker("snapshot", selection: $svm.chosenSnapshot) {
+                        ForEach(svm.snapshots.map { $0.name }, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                if !svm.result.isEmpty {
+                    Text(svm.result)
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+                HStack(spacing: 6) {
+                    if svm.busy { ProgressView().controlSize(.small) }
+                    GlassButton(title: "Validate", system: "checkmark.shield", action: { svm.validate() })
+                    GlassButton(title: "Snapshot", system: "camera", action: { svm.snapshotNow() })
+                }
+                HStack(spacing: 6) {
+                    GlassButton(title: "Backup", system: "arrow.down.doc", action: { svm.backupChosen() })
+                    GlassButton(title: "Restore", system: "arrow.up.doc", action: { svm.restoreChosen() })
+                }
+                Text("The local save layer: validate the save tree, snapshot the whole save, back a slot up (sha256-manifested) and restore it. Restore is snapshot-first: the whole save is snapshotted before anything is written. The CLI (noitaforge-save) has the full verb set; the live Steam sync stays steam-sync/cloudfetch.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.top, 6)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Bench Runs").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: bvm.runs.isEmpty ? "circle" : "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(bvm.runs.isEmpty ? Color.secondary : Color.green)
+                    Text(bvm.statusText)
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(bvm.runs.prefix(5).enumerated()), id: \.offset) { _, r in
+                    Text("\(r.scene)  \(r.date)  \(r.version)  \(r.machineID)  \(r.status)\(bvm.baselineID == r.id ? "  [baseline]" : "")")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if bvm.runs.count > 5 {
+                    Text("+\(bvm.runs.count - 5) more")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                if !bvm.runs.isEmpty {
+                    Picker("base", selection: $bvm.chosenA) {
+                        ForEach(bvm.runs.map { $0.id }, id: \.self) { id in
+                            Text(bvm.baselineID == id ? "\(id) (baseline)" : id).tag(id)
+                        }
+                    }
+                    Picker("compare", selection: $bvm.chosenB) {
+                        ForEach(bvm.runs.map { $0.id }, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                if let d = bvm.diff {
+                    if !bvm.diffLabels.isEmpty {
+                        Text(bvm.diffLabels)
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if d.sceneMismatch {
+                        Text("warning: the runs cross scenes; the deltas are not like-for-like")
+                            .font(.system(size: 10)).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if d.machineMismatch {
+                        Text("warning: different machines; treat the deltas with care")
+                            .font(.system(size: 10)).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(Array(d.rows.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: 6) {
+                            Text(row.metric)
+                                .font(.system(size: 10)).foregroundStyle(.secondary)
+                            Text("\(benchFormatMetric(row.a)) -> \(benchFormatMetric(row.b))")
+                                .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                            Text(benchFormatPct(row.pct))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(benchVerdictColor(row.verdict))
+                            Text(row.verdict)
+                                .font(.system(size: 10))
+                                .foregroundStyle(benchVerdictColor(row.verdict))
+                        }
+                    }
+                    if !bvm.result.isEmpty {
+                        Text(bvm.result)
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    }
+                }
+                HStack(spacing: 6) {
+                    GlassButton(title: "Compare", system: "chart.bar.xaxis", action: { bvm.compare() })
+                    GlassButton(title: "Refresh", system: "arrow.clockwise", action: { bvm.refresh() })
+                }
+                Text("Stored perf runs, read-only. benchrun (poc/system-improve) records them; this card lists them, diffs any two, and highlights the baseline. Diff semantics: per-metric percent delta, direction-aware (fps up is good, every millisecond metric wants to go down), verdicts at the 2.0% threshold; a single run is noisy, prefer medians over repeats. Recording and the CLI wiring arrive with the system-improve merge.")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
