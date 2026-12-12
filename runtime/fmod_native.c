@@ -2462,7 +2462,7 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     /* A playlist region triggers the selected sample. Parallel MUITs
      * have independent tails: stock spore_pod/create advances both
      * channels beyond their 1632 and 1440 frame trigger regions. */
-    if (r->playlist_shot && v->len < (long)info.frames) v->len = (long)info.frames;
+    if (r->playlist_shot) v->len = (long)info.frames;
     v->mix0 = mix0;
     v->channels = info.channels;
     v->dec = dec;
@@ -2475,7 +2475,9 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
      * with len >> frames; stock loops them, native idled at EOF). */
     /* The first pass starts at the authored offset. For example,
      * digger_loop plays the last 4800 frames, then wraps to PCM 0. */
-    v->loop_fill = c->len > (long)info.frames - c->source_frame;
+    /* A long MUIT trigger is not a loop bed. In player/damage the
+     * short layer stops while the parallel one continues. */
+    v->loop_fill = !r->playlist_shot && c->len > (long)info.frames - c->source_frame;
     v->fsb = c->fsb;
     v->sample = c->sample;
     v->dllpath = dll ? xstrdup(dll) : NULL;
