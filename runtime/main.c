@@ -108,6 +108,11 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s isn't the noita.exe this binary was recompiled from (rebuild for this game folder)\n", path);
         return 2;
     }
+    // Export the resolved game dir so runtime pieces that read it back see the same
+    // install the engine is using (the native audio backend resolves fmod.dll from it;
+    // without it Vorbis voices fail to decode and only PCM beds sound). setenv rides
+    // here because it isn't thread-safe and no guest thread exists yet.
+    setenv("NOITAFORGE_GAME_DIR", dir, 1);
     steam_env_init();  // before any guest thread: setenv isn't thread-safe
 
     sched_init();
