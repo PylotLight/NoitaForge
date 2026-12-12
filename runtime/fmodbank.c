@@ -2130,6 +2130,19 @@ static void emit_clipbus(EmitCtx *ec, const Guid ig) {
     for (const ParentRoute *r = ec->route; r; r = r->outer) {
         n += clip_chain_ctrls(ec->db, r->instrument, ec->mbus, out + n, 16 - n);
         pdb += clip_chain_pair_db(ec, r->instrument);
+        /* Flattening a child preserves its enclosing event instrument's
+         * volume as well as the group it feeds. */
+        if (automated_volume(ec->db, r->instrument, ec->top)) {
+            for (int i = 0; i < ec->db->nprop; i++) {
+                PropRec *p = &ec->db->prop[i];
+                if (p->key || memcmp(p->owner, r->instrument, 16)) continue;
+                for (int k = 0; k < p->nctrl && n < 16; k++)
+                    memcpy(out[n++], p->ctrl[k], 16);
+            }
+        } else {
+            InstRec *parent = find_inst(ec->db, r->instrument);
+            if (parent) pdb += parent->f80;
+        }
     }
     if (n) {
         fputs("CLIPBUS\t", ec->out);

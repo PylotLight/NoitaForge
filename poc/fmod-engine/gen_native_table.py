@@ -581,9 +581,16 @@ def main(argv):
         # Nested events still feed their enclosing EVIB instruments.
         route = (ig,) + parents
         ctrls = [c for g in route for c in chain_ctrls(g, mbus_guid)]
+        gain = sum(chain_pair_db(g, mbus_guid) for g in route)
+        for parent in parents:
+            volume = prop_key0.get(parent, ())
+            if bound_ctrls.intersection(volume):
+                ctrls.extend(volume)
+            elif parent in r.inst_by_guid:
+                gain += r.inst_by_guid[parent][1]['f80']
         if ctrls:
             lines.append('CLIPBUS\t%s' % ','.join(c.hex() for c in ctrls))
-        lines.append('CLIPPAIR\t%r' % sum(chain_pair_db(g, mbus_guid) for g in route))
+        lines.append('CLIPPAIR\t%r' % gain)
 
     def emit_clips(top_path, info, lines, stats, offset=0, seeded=None,
                    outer_conds=(), seen=frozenset(), depth=0,
