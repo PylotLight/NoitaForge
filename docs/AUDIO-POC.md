@@ -4254,3 +4254,66 @@ clips in both emitters (explosion sizes 2..30 as the held-out
 witness set; ambience temple bed as second witness), parity exact,
 then frozen rerank.
 
+## Pass 34 (2026-12-13, poc/integration): qualification prep and scorecard
+
+Astra Pass 31 s3 scorecard on the current candidate (HEAD after
+Passes 32-33; no native runtime changes since the snapshot-LP unit,
+so frozen evidence carries). Frozen catalogue reranked this pass
+(tag `pass33` via the pass24 scratch renderer): **1,904 passes** /
+2,706 keys (band 253, onset 217, envelope 135, both-silent 104,
+tail 59, extra 48, hot 36, silent-fmod 34, quiet 2), inside the
+1,905 +/-5 render-variance band and above the raised 1,900 floor.
+
+| Gate (s3) | Score | Verdict |
+|---|---|---|
+| Frozen catalogue >=1,900, no unexplained foreground regression | 1,904 pass (count green); 801 non-passes classified by verdict class in the frozen report | Count PASS, classification open |
+| Absolute dB p95 <=6 mutually audible; <=10 repeatable factor-three extremes; zero unexplained reverse/masked cues | 38 raw extremes (36 hot + 2 quiet); repeatable subset not yet re-measured with paced repeats; p95 not computed from frozen artifacts this pass; temple bed +4.22 dB and explosion small-size staging are known >3 dB identical-call divergences (Pass 33) | RED / open |
+| Replay 100% accounted, zero invalid/unresolved required cells | Denominator frozen: 4,730 planned (3,576 base + 1,154 edges). Executed: frozen catalogue (Tier A evidence, 2,706 keys both backends), checkpoint controls (4), stratified pilot (21 identical-call cells: B/E/X/C/D tiers + assassin). Remaining ~1,976 base cells + most edges unresolved | RED / blocked |
+| Live calibrated scenes (hall/busy/held-out, 3 matched runs) | Pass 30 calibration stands (hall stock/stock 61 vs stock/native 76; busy 302 vs 371 pre-fix); no complete post-fix three-scene set rerun this pass | Open |
+| nativetest gated 39/39; banktest err=0; banks 78/78 | 39/39 pass; err=0 pass; banks 76/78 (only modb1 corr/range block fails, envelope rates correct) | FAIL (modb1) |
+| Owner blind A/B + normal play | Pairs prepared (below); owner verdict outstanding 0/4 | Open |
+
+### Blind A/B pair preparation (not an owner verdict)
+
+Four trimmed, common-length, level-unmodified pairs recorded in the
+scratch `ab/` dir (stock side via dualprobe NRT WAV tap, native side
+via scratch `natwav.c` offline render, both 48 kHz stereo):
+impact (`collision/rock`), explosion size 45, blob death, gold
+pickup. A/B assignment randomized (seed 20261213); the key lives
+only in scratch `ab/KEY.txt`, never in filenames. Protocol for the
+owner: listen to A then B per pair at identical playback gain, say
+which (if either) sounds wrong/synthetic/missing, and whether the
+difference would matter in play; no fault inventory is shown.
+Transition and pause/resume pairs are NOT prepared: they need
+scripted live-session capture pairs, recorded here as the blocker.
+Note the blob pair carries a draw-variance level difference
+(playlist draws differ by backend RNG), so a level-only preference
+there is not a staging verdict.
+
+### Artifacts
+
+Distributed bundles contain zero FMOD dylibs by construction
+(`package_app.sh`: FMOD never copied, pipeline rsync excludes
+`build/`); the FMOD probe helper (`fmodprobe`) ships in the
+pipeline so the saved-FMOD escape hatch validates before launch.
+No bundle/DMG build was run this pass; the claim is code-level.
+
+### Qualification verdict: STOPPED, preview label stays
+
+Native-only qualification did not pass: extremes, replay
+completeness, modb1, live post-fix set and blind A/B gates are red
+or open, and the Step 3 stop rule tripped (Pass 33: sheet/bus
+gain-chain classes reproduced with locus narrowed to emitter
+bus-chain tracing, no contained fix landed in budget). What the
+owner gets now: native-default preview at catalogue 1,904 with the
+settings escape hatch (Pass 32: validated owner-supplied FMOD,
+audible native fallback, both graphics choices), bookended by the
+explosion-class fix. Remaining in evidence order: (1) emitter
+bus-chain gain tracing for sheet clips (explosion sizes 2..30 +
+ambience temple witnesses, parity + frozen rerank), (2) full
+3,576-cell replay execution on the batch lane, (3) modb1 oracle
+replacement validated against stock + planted wrong rates,
+(4) post-fix calibrated live set, (5) owner blind A/B using the
+prepared pairs plus live transition/pause pairs. Promoting beyond
+preview requires every gate above green on one candidate.
+
