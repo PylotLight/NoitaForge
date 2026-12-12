@@ -3437,3 +3437,191 @@ before and after the committed changes: 100214 functions, zero
 stubs, 39/39 gated, 74/78 banks and zero bank errors. The same
 four failures were rate fits, potion pitch and the two snapshot
 tails. No test assertions changed.
+
+## Pass 24 (2026-12-12, poc/integration): ranked catalogue and shared levels
+
+### Reproduce the ranking
+
+Run from the integration root on this machine:
+
+```console
+python3 /private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/pass24/rank.py delayed
+```
+
+Full report:
+`/private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/pass24/delayed.report.tsv`.
+Use a fresh tag instead of `delayed` to keep the recorded run. The script
+and large outputs are temporary local analysis files. The command builds
+banktest and the native bench, emits the current bank table, renders the
+catalogue and runs `audiobench compare`. Beside the report are the raw
+`.tsv`, `.bank.tsv`, `.matrix` and `.run.log`. It needs the sibling
+`astra-audio2/f.tsv` (stock WAVWRITER windows cut by master DSP clock)
+and `astra-audio2/post.tsv` (pass 23 native). Reusing both fixes the
+reference across changes. Stock FMOD was used only in offline probes.
+
+The join requires identical event/variant keys in all three renders and
+the matrix: 2,706 rows. Settings 0/1/2 mean default/all max/all midpoint.
+Pass and envelope are comparator verdicts across the full set. For levels
+require a stock SOUND_PLAYED callback and stock RMS > 0.002 (2,181 rows).
+Rank by `20 log10(native RMS / stock RMS)` in both directions. Quiet is
+below 1/3, loud above 3x, near below 1%, silent below 0.00001 RMS.
+Reverse counts stock below 0.00001 and native above 0.002 across all rows.
+The report includes bus, bank, system, setting and parameter cohorts,
+top 20 per direction, then every variant with stock, native, change from
+pass 23 and verdict. Parameter membership overlaps: the all-max run
+cannot identify which parameter caused a difference.
+
+The first ranking reproduced pass 23. Music led by count: 174/191 on
+`bus:/music` (+14.91 dB median), 19/21 on `music_intro_etc` (+15.05).
+Game SFX had 157 loud and 29 quiet out of 1,911 despite a +0.53 dB
+median. Ambient was 5/9 loud (+14.27 dB median); Ui was -1.95 dB.
+Max accounted for 172 loud variants versus 100 mid and 86 default.
+
+| Cumulative native change (scratch tag) | Pass | Envelope | Quiet | Loud | Near | Reverse |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pass 23 (`baseline`) | 1260 | 366 | 31 | 358 | 5 | 48 |
+| Music and UI faders (`named`) | 1287 | 351 | 30 | 191 | 5 | 48 |
+| Shared compressor (`comp`) | 1273 | 341 | 22 | 168 | 5 | 48 |
+| Finite lowpass sends (`wet`) | 1359 | 215 | 25 | 75 | 0 | 48 |
+| Parallel tails and source wrap (`lifetime`) | 1376 | 186 | 3 | 75 | 0 | 48 |
+| Master DSP (`master`) | 1375 | 187 | 3 | 75 | 0 | 48 |
+| Timeline group automation (`timeline`) | 1387 | 177 | 3 | 59 | 0 | 48 |
+| One-shot end (`shots`) | 1409 | 146 | 3 | 49 | 0 | 47 |
+| Snapshot send identity (`route`) | 1411 | 147 | 4 | 46 | 0 | 47 |
+| Ambient return (`ambient`) | 1415 | 145 | 3 | 44 | 0 | 47 |
+| Nested instrument gain (`parent`) | 1413 | 146 | 4 | 43 | 0 | 47 |
+| Track priority (`markers`) | 1407 | 145 | 2 | 43 | 0 | 47 |
+| Delayed one-shots (`delayed`) | 1407 | 144 | 1 | 43 | 0 | 47 |
+
+Silent native stayed at zero. Of 389 old level outliers, 348 moved
+inside the limits, 41 remained outside and three crossed outwards:
+`misc/potion_drink_empty` default and `player/pick_gold_sand` default
+and mid. The median signed error went from +1.04 to +0.39 dB.
+Other verdicts moved too: tail 239 to 57, onset 55 to 217, band
+648 to 743. Verdicts are exclusive: 139 current onset rows previously
+failed tail, two previously passed. Of the band rows, 31 previously
+passed. Level agreement alone does not establish timing or tonal parity.
+
+| Cohort | Rows | Quiet before / after | Loud before / after | Final median dB |
+| --- | ---: | ---: | ---: | ---: |
+| `bus:/music` | 191 | 0 / 0 | 174 / 22 | +0.65 |
+| `bus:/music_intro_etc` | 21 | 0 / 0 | 19 / 1 | +0.04 |
+| `bus:/game_sfx` | 1911 | 29 / 1 | 157 / 18 | +0.42 |
+| `bus:/Ui` | 49 | 2 / 0 | 3 / 2 | +0.04 |
+| `bus:/ambient` | 9 | 0 / 0 | 5 / 0 | +0.87 |
+| Music banks across buses | 225 | 0 / 0 | 199 / 27 | +0.72 |
+| Lowpass max | 535 | 7 / 1 | 106 / 7 | -1.58 |
+| Lowpass mid | 671 | 12 / 0 | 26 / 6 | +1.02 |
+
+### Remaining ranked variants at eaea1a6
+
+The last two report columns use cached `*.paced` spot renders from
+`NF_BENCH_PACE=1` on stock. Fast non-real-time streaming can repeat
+buffers while decoding catches up. The headline counts keep the fixed
+oracle. Of the 44 outliers, 15 still exceed the factor-three limit
+on recheck. Playlist draws can also change between captures.
+
+| Event and setting | Fixed dB | Paced dB |
+| --- | ---: | ---: |
+| `music/ancient_tracks/01` mid | +34.03 | +0.03 |
+| `music/ancient_tracks/03` mid | +32.33 | +1.31 |
+| `music/oneshot/dark_02` default | +29.74 | +0.13 |
+| `misc/potion_drink` default | +20.67 | +20.63 |
+| `misc/potion_drink` mid | +18.36 | +16.93 |
+| `music/intro/00_old` max | +15.13 | +11.95 |
+| `collision/brick_break` mid | +14.80 | +13.05 |
+| `magic_wand/recharging` default | +12.44 | +12.47 |
+| `animals/homunculus/damage/projectile` max | +11.87 | +12.52 |
+| `player_projectiles/bullet_heavy_fast/create` max | -10.50 | -10.16 |
+
+The next quiet variants are `music/oneshot/tripping_balls_01`
+default (-9.37 dB) and `animals/spitmonster/damage/projectile` max
+(-8.25 dB), both inside the limit. The game_sfx bus includes
+`ancient_tracks`; grouping only by bank would hide that distinction.
+
+### Measurements behind the changes
+
+* Named group faders precede guest volume. After the first change the
+  music, intro and UI medians were +0.30, +1.62 and +0.05 dB. Center
+  mono feeds use equal power; stereo beds retain both channels.
+* Stock `game_sfx` has a linked -38 dB, 6.4:1 compressor with 96 ms
+  attack and 200 ms release. A 0.1 right step with 0.001 left gave
+  gain 0.174033 on both. Two 0.1 inputs gave 0.129913 even in opposite
+  phase. Mix voices first and detect L²+R². Two smoothing stages with
+  coefficient `-expm1(-pi/(48*ms))` approximate the measured timing.
+  World and master volumes follow detection (`comp` was at unity).
+  Over 15 seconds one/two `fire_gas` sources measured 0.118/0.126
+  native vs 0.123/0.130 stock and 0.232/0.318 stock bypassed. The
+  master has independent channels, the -14 dB DSP bypassed and -5 dB
+  active. Honoring the bypass slightly reduced total comparator passes.
+* Stock blindness lowpass alone reproduced the all-max effect: RMS
+  0.05256 at zero, 0.08999 at one, 0.000084 with the return paused.
+  The test pauses the actual return for the original dry thresholds
+  and additionally requires the restored wet mix to exceed dry at zero.
+  Native test windows measured 0.136545, 0.000224 dry and 0.164308 mixed.
+  All five near-silent cases needed the finite pre-fader send.
+
+| Max setting | Stock RMS | Pass 23 | After routing (ambient run) |
+| --- | ---: | ---: | ---: |
+| `player/pet` | .03846 | .000036 | .04643 |
+| `game_effect/blindness/create` | .09549 | .000083 | .08647 |
+| `game_effect/food_poisoning/create` | .04504 | .000087 | .09400 |
+| `game_effect/on_fire/create` | .09203 | .000058 | .07045 |
+| `game_effect/on_fire/game_effect_end` | .01335 | .000019 | .01546 |
+
+* Stock `digger_loop` advanced from PCM 280298 to 320 across a
+  512-frame boundary. Trimmed sources wrap to sample zero. Parallel
+  `spore_pod` voices ran past their 1632/1440 frame trigger regions.
+  Conversely, the short `player/damage/melee` layer ended while the
+  other continued. Repeating the shorter one to fill the region gave
+  0.0812 RMS vs 0.0121 stock; stopping it gave 0.0208. A 73-frame
+  offset on `swapper/create` also hid a one-shot: stock advanced beyond
+  PCM 11000 despite a 1440-frame region. Include the offset in its end.
+* Timeline volume curves on nested groups reduced `magic_orb/loop`
+  from 0.0651 to 0.0120 (stock 0.0091). Preserving enclosing event
+  instrument volume reduced `fire_wood_` default from +24.2 to +3.3 dB
+  in isolation; `liquid_flow` mid went from +6.6 to -0.7 dB.
+* Bypassing the ambient compressor barely changed stock. The
+  concentration snapshot instead changed the ambient send from
+  0.141254 to 0.028184 (-14 dB). Register full-span snapshots with
+  their parent, match the send GUID rather than just its destination,
+  and keep the ambient return out of the world reverb input.
+  Concentration went from +14.2 dB to within 0.1 dB. Individual
+  ambient layer sends are still approximate.
+* Correction to the early TRNB census: 307 gated tracks have [1,1],
+  one has [0,1]. First match wins in track order. At all-max stock
+  loading04 started at 5000 ms; start2 alone still selected 13400.
+  Boss arena battle took start1 even at default, skipping 10667 ms
+  of lead-in. Native mid RMS went from 0.0164 to 0.0866 against
+  0.0864 paced stock. Marker names identify the corresponding start
+  parameters in these banks.
+
+### Gates and interpretation
+
+Each runtime class above, including the later parent, marker and
+delayed-tail changes, ran `./build/engine build` (100,214 functions,
+zero stubs), `nativetest gated` (39/39), `nativetest banks` (74/78)
+and banktest (zero errors). Logs in the report directory use the table
+tags plus `build.log`, `gated.log`, `banks.log` and `banktest.log`;
+`initial` is the original tree and `linked` the post-volume compressor.
+The final C and Python tables matched as multisets of 29,535 records
+after float32 normalization, including comma-separated values. No
+separate 6,887-record reference was identified.
+The independent `resume` rerun at `eaea1a6` reproduced all four
+`delayed` failures and readings, 39/39 gated, zero bank errors and
+the same default build and parity results.
+
+**Same four failed checks, different readings.** Rate fits stayed
+0/12. Initial pitch 204/287 became 168/281 after faders and 166/285
+after wet routing. Initial reverb 0.207478/0.0744384 became
+0.0467675/0.0125372; echo 0.0356453/0.0295456 became
+0.00598423/0.0110742. Even the initial tails differed slightly from
+the earlier log. Release leaves loading04 playing through these tests,
+so its corrected fader changes the measured mix. Stopping released
+voices in a scratch harness produced zero dry tails and teleport HF
+1.55432 to 0.08321. The checked-in banks sequence retains the four
+original assertions. A broader playlist pitch/fade trial swapped a
+failure for the randomized-rate check and silenced six variants;
+it was excluded. A scratch timeline-playlist fade-only trial also
+changed the gate to 75/78 (pitch 390/217). No live game or save was used. Listening in a busy
+scene remains the owner check.
