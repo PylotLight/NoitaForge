@@ -112,7 +112,9 @@ static uint32_t intern(const char *s) {
 }
 
 static FmodApi NATIVE;
-static const char *load_native(void) {
+/* Pass 32: populate a caller-provided table; publish only on complete
+ * success (soft saved-FMOD requests must never half-publish). */
+static const char *load_native_into(FmodApi *tbl) {
     static char err[PATH_MAX + 256];
     char dir[PATH_MAX], exe[PATH_MAX], path[PATH_MAX];
     const char *env = getenv("NOITAFORGE_FMOD");
@@ -133,7 +135,7 @@ static const char *load_native(void) {
         }
     }
 #define FMOD_API_SYM(ret, name, params)                                                                \
-    if (!(*(void **)&NATIVE.name = dlsym(RTLD_DEFAULT, "FMOD_" #name))) {                              \
+    if (!(*(void **)&tbl->name = dlsym(RTLD_DEFAULT, "FMOD_" #name))) {                                \
         snprintf(err, sizeof err, "%s has no FMOD_%s", dir, #name);                                    \
         return err;                                                                                    \
     }
@@ -141,6 +143,7 @@ static const char *load_native(void) {
 #undef FMOD_API_SYM
     return NULL;
 }
+static const char *load_native(void) { return load_native_into(&NATIVE); }
 static void trace_open(void);
 static void pair_open(void);
 /* Pass 28 (docs/AUDIO-PASS-27.md): structured paired-stream capture at
@@ -331,8 +334,11 @@ static void dual_init(void) {
     if (!e || !*e || !strcmp(e, "0")) return;
     if (F == &FMOD_STUB) { dual_log("dual_disabled", "reason=stub-primary"); return; }
     if (F == &FMOD_NATIVE_SKELETON) {
-        const char *err = load_native();
+        FmodApi tmp;
+        memset(&tmp, 0, sizeof tmp);
+        const char *err = load_native_into(&tmp);
         if (err) { dual_log("dual_disabled", "reason=stock-load-failed err=%s", err); return; }
+        NATIVE = tmp;
         DUAL_SH = &NATIVE;
     } else {
         DUAL_SH = &FMOD_NATIVE_SKELETON;
@@ -427,6 +433,7 @@ static void select_backend(void) {
     trace_open();
     pair_open();
     const char *mode = getenv("NOITAFORGE_AUDIO");
+    int explicit_override = mode != NULL; /* pass 32: any explicit env clears soft requests */
     if (mode && strcmp(mode, "stub") && strcmp(mode, "fmod") && strcmp(mode, "native")) {
         fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=%s: expected fmod, stub or native\n", mode);
         mode = NULL;
@@ -434,9 +441,32 @@ static void select_backend(void) {
     if (mode && !strcmp(mode, "stub")) { F = &FMOD_STUB; return; }
     if (mode && !strcmp(mode, "native")) {
         F = &FMOD_NATIVE_SKELETON;
-        fprintf(stderr, "[noitaforge] audio: native skeleton backend active (silent, resolver table%s)\n",
+        fprintf(stderr, "[noitaforge] audio: native backend active (resolver table%s)\n",
                 getenv("NOITAFORGE_NATIVE_TABLE") ? "" : " absent: permissive");
         return;
+    }
+    /* Pass 32 soft request (saved settings via launcher/script): only
+     * when NOITAFORGE_AUDIO is unset. Complete-or-nothing publish;
+     * failure falls back to native with a log line, never exit(2). */
+    if (!mode && !explicit_override) {
+        const char *soft = getenv("NOITAFORGE_AUDIO_SOFT");
+        if (soft && !strcmp(soft, "fmod")) {
+            FmodApi tmp;
+            memset(&tmp, 0, sizeof tmp);
+            const char *err = load_native_into(&tmp);
+            if (!err) {
+                NATIVE = tmp;
+                F = &NATIVE;
+                fprintf(stderr, "[noitaforge] audio: FMOD backend active (saved selection)%s\n",
+                        getenv("NOITAFORGE_FMOD") ? " ($NOITAFORGE_FMOD)" : "");
+                for (int t = FM_THREAD_TYPE_STUDIO_UPDATE; t <= FM_THREAD_TYPE_STUDIO_LOAD_SAMPLE; t++)
+                    F->Thread_SetAttributes(t, FM_THREAD_AFFINITY_GROUP_DEFAULT, FM_THREAD_PRIORITY_DEFAULT, HOST_STACK);
+                return;
+            }
+            fprintf(stderr, "[noitaforge] saved FMOD unavailable (%s): using native backend\n", err);
+            F = &FMOD_NATIVE_SKELETON;
+            return;
+        }
     }
     if (!mode) {
         /* Default backend (pass 10): the native skeleton replaces
