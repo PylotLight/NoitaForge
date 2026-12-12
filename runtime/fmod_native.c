@@ -228,7 +228,7 @@ typedef struct EventRec {
 
 typedef struct { float x, y; } MapKnotR;
 typedef struct { unsigned char guid[16]; MapKnotR *knots; int nknots, cap; } MapRecR;
-typedef struct { unsigned int id1, id2; float def; } ParamDefaultR;
+typedef struct { unsigned int id1, id2; float def; float seekup, seekdn; } ParamDefaultR;
 static ParamDefaultR *PARAM_DEFAULTS;
 static int NPARAM_DEFAULTS;
 typedef struct { unsigned int w0; float y, tan; unsigned int w3; } CurvKnotR;
@@ -467,6 +467,8 @@ typedef struct Obj {
     float *values;        /* instance: parameter target values parallel to rec->params */
     float *finals;        /* instance: seek-smoothed finalvalues, same layout */
     float pos3d[3];       /* instance: last Set3DAttributes position */
+    float auto_final[8];  /* pass 41: seek-smoothed automatic-param finals by AUTO_IDS slot */
+    int auto_init;
     void *voices;         /* instance: Voice list head (opaque, see below) */
     TlEv *events;         /* instance: precomputed beat/marker sequence */
     int nevents, next_ev;
@@ -649,6 +651,7 @@ static int split_tabs(char *line, char **fields, int maxf) {
  * shared Distance parameter (be527d13...) that is not declared on the
  * host event; stock evaluates those against the live listener
  * distance, native previously passed them unconditionally. */
+static float LISTENER_POS[3]; /* tentative; defined with storage below passes */
 static unsigned int AUTO_IDS[64][2];
 static int N_AUTO_IDS;
 static void auto_param_note(unsigned int id1, unsigned int id2) {
@@ -660,6 +663,58 @@ static int auto_param_known(unsigned int id1, unsigned int id2) {
     for (int i = 0; i < N_AUTO_IDS; i++)
         if (AUTO_IDS[i][0] == id1 && AUTO_IDS[i][1] == id2) return 1;
     return 0;
+}
+
+static int auto_param_slot(unsigned int id1, unsigned int id2) {
+    for (int i = 0; i < N_AUTO_IDS; i++)
+        if (AUTO_IDS[i][0] == id1 && AUTO_IDS[i][1] == id2) return i;
+    return -1;
+}
+
+/* Pass 41: seek-smoothed automatic-param final for an instance.
+ * Stock automatic params (Distance) seek from their bank default
+ * toward the listener distance per update (seekup/seekdn from the
+ * param record), so cond/busctrl evaluation at spawn sees the
+ * smoothed value, not the instant distance. Falls back to instant
+ * distance when no slot/default is available. */
+static float auto_param_instant(Obj *inst) {
+    double dx = inst->pos3d[0] - LISTENER_POS[0], dy = inst->pos3d[1] - LISTENER_POS[1], dz = inst->pos3d[2] - LISTENER_POS[2];
+    return (float)sqrt(dx * dx + dy * dy + dz * dz);
+}
+static void auto_params_init(Obj *inst) {
+    if (inst->auto_init) return;
+    inst->auto_init = 1;
+    int n = N_AUTO_IDS < 8 ? N_AUTO_IDS : 8;
+    for (int i = 0; i < n; i++) {
+        float d = 0.0f;
+        for (int k = 0; k < NPARAM_DEFAULTS; k++)
+            if (PARAM_DEFAULTS[k].id1 == AUTO_IDS[i][0] && PARAM_DEFAULTS[k].id2 == AUTO_IDS[i][1]) { d = PARAM_DEFAULTS[k].def; break; }
+        inst->auto_final[i] = d;
+    }
+}
+static float auto_param_final(Obj *inst, unsigned int id1, unsigned int id2) {
+    if (!inst) return 0.0f;
+    int slot = auto_param_slot(id1, id2);
+    if (slot < 0 || slot >= 8) return auto_param_instant(inst);
+    auto_params_init(inst);
+    return inst->auto_final[slot];
+}
+static void auto_params_step(Obj *inst, double dt) {
+    auto_params_init(inst);
+    float target = auto_param_instant(inst);
+    int n = N_AUTO_IDS < 8 ? N_AUTO_IDS : 8;
+    for (int i = 0; i < n; i++) {
+        float up = 0.0f, dn = 0.0f;
+        for (int k = 0; k < NPARAM_DEFAULTS; k++)
+            if (PARAM_DEFAULTS[k].id1 == AUTO_IDS[i][0] && PARAM_DEFAULTS[k].id2 == AUTO_IDS[i][1]) {
+                up = PARAM_DEFAULTS[k].seekup; dn = PARAM_DEFAULTS[k].seekdn; break;
+            }
+        float cur = inst->auto_final[i];
+        float nc = cur;
+        if (target > cur) nc = (up > 0.0f && cur + up * (float)dt < target) ? cur + up * (float)dt : target;
+        else if (target < cur) nc = (dn > 0.0f && cur - dn * (float)dt > target) ? cur - dn * (float)dt : target;
+        inst->auto_final[i] = nc;
+    }
 }
 static void table_parse_stream(FILE *f) {
     int cap = 0, n = 0;
@@ -722,6 +777,8 @@ static void table_parse_stream(FILE *f) {
                     PARAM_DEFAULTS[NPARAM_DEFAULTS].id1 = p->id.data1;
                     PARAM_DEFAULTS[NPARAM_DEFAULTS].id2 = p->id.data2;
                     PARAM_DEFAULTS[NPARAM_DEFAULTS].def = p->defaultvalue;
+                    PARAM_DEFAULTS[NPARAM_DEFAULTS].seekup = nf >= 13 ? strtof(fld[11], NULL) : 0.0f;
+                    PARAM_DEFAULTS[NPARAM_DEFAULTS].seekdn = nf >= 13 ? strtof(fld[12], NULL) : 0.0f;
                     NPARAM_DEFAULTS++;
                 }
             }
@@ -1802,8 +1859,8 @@ static int cond_param_value(Obj *inst, EventRec *r, unsigned int id1, unsigned i
         return 1;
     }
     if (auto_param_known(id1, id2)) {
-        double dx = inst->pos3d[0] - LISTENER_POS[0], dy = inst->pos3d[1] - LISTENER_POS[1], dz = inst->pos3d[2] - LISTENER_POS[2];
-        *out = (float)sqrt(dx * dx + dy * dy + dz * dz);
+        /* Pass 41: seek-smoothed automatic final (stock behaviour). */
+        *out = auto_param_final(inst, id1, id2);
         return 1;
     }
     return 0;
@@ -4122,6 +4179,7 @@ static void inst_mod_update(Obj *inst, double dt) {
     EventRec *r = inst->rec;
     if (!r) return;
     if (inst->paused || (!inst->playing && !inst->releasing)) return;
+    auto_params_step(inst, dt); /* pass 41: seek-smoothed automatic finals */
     inst->mod_clock += dt;
     double t = inst->mod_clock;
     float g = 1.0f;
@@ -4186,7 +4244,10 @@ static void inst_mod_update(Obj *inst, double dt) {
                 if (cds[k].key != 0 || cds[k].param_idx == -1) continue;
                 float fv = 0;
                 if (cds[k].param_idx >= 0) param_get(inst, cds[k].param_idx, NULL, &fv);
-                else if (cds[k].param_idx == -2) fv = global_param_final(cds[k].gid1, cds[k].gid2);
+                else if (cds[k].param_idx == -2) {
+                    if (auto_param_known(cds[k].gid1, cds[k].gid2)) fv = auto_param_final(inst, cds[k].gid1, cds[k].gid2);
+                    else fv = global_param_final(cds[k].gid1, cds[k].gid2);
+                }
                 else continue; /* -1: timeline-input, handled in fade path */
                 cg *= db2lin(ctrl_contrib_db(&cds[k], curv_eval_f(cds[k].curv, fv), 0));
             }
@@ -4196,7 +4257,10 @@ static void inst_mod_update(Obj *inst, double dt) {
                     if (bcds2[k].param_idx == -1) continue;
                     float fv = 0;
                     if (bcds2[k].param_idx >= 0) param_get(inst, bcds2[k].param_idx, NULL, &fv);
-                    else if (bcds2[k].param_idx == -2) fv = global_param_final(bcds2[k].gid1, bcds2[k].gid2);
+                    else if (bcds2[k].param_idx == -2) {
+                        if (auto_param_known(bcds2[k].gid1, bcds2[k].gid2)) fv = auto_param_final(inst, bcds2[k].gid1, bcds2[k].gid2);
+                        else fv = global_param_final(bcds2[k].gid1, bcds2[k].gid2);
+                    }
                     else continue;
                     float level = ctrl_contrib_db(&bcds2[k], curv_eval_f(bcds2[k].curv, fv), 0);
                     cg *= level <= -80 ? 0 : db2lin(level);
