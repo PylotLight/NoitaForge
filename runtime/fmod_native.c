@@ -103,6 +103,7 @@ typedef struct Clip {
     int layer;     /* pass 11: 0 = timeline clip, >0 = sheet layer id */
     int sheet_loop; /* pass 11: retrigger on natural end while cond holds */
     unsigned char sheet_master[16]; /* nested event's own MBUS */
+    float sp_min, sp_max; int sp_rolloff, has_sp; /* pass 50: sheet-master MBUS PAN */
     void *sheet_env; /* AhdsrDef, if the child has a volume envelope */
     float clip_gain_lin; /* pass 13: INST f80 dB, linear */
     long source_frame;    /* PCM offset within the selected WAIT */
@@ -871,7 +872,16 @@ static void table_parse_stream(FILE *f) {
             int layer = atoi(fld[2]);
             if (!r || layer <= 0) continue;
             for (int i = 0; i < r->nclips; i++)
-                if (r->clips[i].layer == layer) parse_guid_hex(fld[3], r->clips[i].sheet_master);
+                if (r->clips[i].layer == layer) {
+                    parse_guid_hex(fld[3], r->clips[i].sheet_master);
+                    /* Pass 50: trailing sheet-master PAN (min max rolloff). */
+                    if (nf >= 7) {
+                        r->clips[i].sp_min = strtof(fld[4], NULL);
+                        r->clips[i].sp_max = strtof(fld[5], NULL);
+                        r->clips[i].sp_rolloff = atoi(fld[6]);
+                        r->clips[i].has_sp = 1;
+                    }
+                }
         } else if (!strcmp(fld[0], "SHEETSNP") && nf >= 6) {
             /* Pass 11: SHEETSNP eventpath layer cond1 cond2 snappath */
             EventRec *r = rec_find(fld[1]);
@@ -3733,12 +3743,21 @@ int fmod_native_render(float *out, int frames) {
          * assumption was up to +12 dB hot at mid distances for the 486
          * inverse-tapered events (collision/rock family) while the
          * isolated bench at the origin cannot see any curve. */
-        if (inst->rec && inst->rec->max_dist > 0.0f) {
-            double dx = inst->pos3d[0] - LISTENER_POS[0];
-            double dy = inst->pos3d[1] - LISTENER_POS[1];
-            double dz = inst->pos3d[2] - LISTENER_POS[2];
-            double d = sqrt(dx * dx + dy * dy + dz * dz);
-            gain *= rolloff_gain(inst->rec->min_dist, inst->rec->max_dist, inst->rec->rolloff, d);
+        {
+            int has_sp = inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips &&
+                         inst->rec->clips[v->clip_idx].has_sp;
+            if (inst->rec && (inst->rec->max_dist > 0.0f || has_sp)) {
+                double dx = inst->pos3d[0] - LISTENER_POS[0];
+                double dy = inst->pos3d[1] - LISTENER_POS[1];
+                double dz = inst->pos3d[2] - LISTENER_POS[2];
+                double d = sqrt(dx * dx + dy * dy + dz * dz);
+                gain *= rolloff_gain(inst->rec->min_dist, inst->rec->max_dist, inst->rec->rolloff, d);
+                /* Pass 50: sheet-master MBUS PAN stage (subgroup rolloff). */
+                if (has_sp) {
+                    Clip *spc = &inst->rec->clips[v->clip_idx];
+                    gain *= rolloff_gain(spc->sp_min, spc->sp_max, spc->sp_rolloff, d);
+                }
+            }
         }
         float send = lowpass_paused ? 0 : gain * inst->send_gain;
         /* Pass 37: mono game_sfx dry feeds are NOT equal-power attenuated.

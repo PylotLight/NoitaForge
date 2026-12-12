@@ -808,8 +808,20 @@ def main(argv):
                                sheet_layer=layer, sheet_loop=loop,
                                mbus_guid=mbus_guid, parents=(ig,) + parents)
                     if tinfo['timeline'] is not None:
-                        lines.append('SHEETMASTER\t%s\t%d\t%s' % (
-                            top_path, layer, tinfo['evtb']['guids'][4].hex()))
+                        _sm = 'SHEETMASTER\t%s\t%d\t%s' % (
+                            top_path, layer, tinfo['evtb']['guids'][4].hex())
+                        # Pass 50: sheet-master MBUS PAN (type 27, last wins).
+                        _mbus = r.mbus_by_guid.get(tinfo['evtb']['guids'][4])
+                        _pan = None
+                        if _mbus:
+                            for _arr in ('a1', 'a2', 'a3'):
+                                for _fg in _mbus.get(_arr, []):
+                                    _bt = r.befb_by_guid.get(_fg)
+                                    if _bt and _bt[0] == 27 and len(_bt[1]) >= 14:
+                                        _pan = (_bt[1][12], _bt[1][13], int(_bt[1][11]))
+                        if _pan is not None:
+                            _sm += '\t%r\t%r\t%d' % _pan
+                        lines.append(_sm)
                     emit_sheet_walk(top_path, tinfo, lines, stats,
                                     outer_conds=tuple(all_conds),
                                     seeded=seed2, seen=seen | {tg},

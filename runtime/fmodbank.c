@@ -2465,7 +2465,28 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
                 if (ttl) {
                     char mb[33];
                     guid_hex(tev->guids[4], mb);
-                    fprintf(ec->out, "SHEETMASTER\t%s\t%d\t%s\n", top_path, layer, mb);
+                    /* Pass 50: sheet-master MBUS PAN (type 27, last wins -
+                     * mirrors the EVENT PAN resolution order). */
+                    double spmin = 0, spmax = 0; int sproll = 0, hassp = 0;
+                    BusRec *mbus = find_bus(db, tev->guids[4]);
+                    if (mbus) {
+                        Guid *arrs[3] = {mbus->a1, mbus->a2, mbus->a3};
+                        int ns_[3] = {mbus->n1, mbus->n2, mbus->n3};
+                        for (int a = 0; a < 3; a++)
+                            for (int i = 0; i < ns_[a]; i++) {
+                                BefbRec *fx = find_befb(db, arrs[a][i]);
+                                if (fx && fx->type == 27 && fx->nvals >= 14)
+                                    spmin = fx->vals[12], spmax = fx->vals[13], sproll = (int)fx->vals[11], hassp = 1;
+                            }
+                    }
+                    if (hassp) {
+                        char b1[64], b2[64];
+                        fmt_f(b1, sizeof b1, spmin);
+                        fmt_f(b2, sizeof b2, spmax);
+                        fprintf(ec->out, "SHEETMASTER\t%s\t%d\t%s\t%s\t%s\t%d\n", top_path, layer, mb, b1, b2, sproll);
+                    } else {
+                        fprintf(ec->out, "SHEETMASTER\t%s\t%d\t%s\n", top_path, layer, mb);
+                    }
                 }
                 emit_sheet_walk(ec, top_path, tev, seed2, ns2, all, nall, seen2, nsn2, layer_box);
                 ec->route = route.outer;
