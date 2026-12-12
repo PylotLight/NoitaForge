@@ -177,6 +177,7 @@ typedef struct EventRec {
     int max_instances;
     int steal_mode;
     float cooldown;
+    int rolloff; /* pass 28: PAN 3D rolloff type (EVENT fld 11; 1=linear default) */
     float bus_gain_lin; /* pass 13: MBUS+GBUS pair_a chain, linear */
     double last_start_dsp; /* DSP_SEC of the last accepted Start */
     int has_last_start;
@@ -668,6 +669,7 @@ static void table_parse_stream(FILE *f) {
                 if (r->max_instances <= 0) r->max_instances = 2147483647;
             }
             if (nf >= 11) r->bus_gain_lin = db2lin(strtof(fld[10], NULL));
+            r->rolloff = nf >= 12 ? atoi(fld[11]) : 1; /* pass 28 */
             NRECS = n; /* publish now: PARAM/SEG lines below attach by path */
         } else if (!strcmp(fld[0], "PARAM") && nf >= 11) {
             EventRec *r = rec_find(fld[1]);
@@ -3325,6 +3327,7 @@ static void mix_sfx(float *out, int frames, float volume) {
  * harnesses call this directly; the AUHAL callback calls it from the
  * render thread. Returns frames mixed.
  */
+static float rolloff_gain(float mind, float maxd, int rolloff, double d); /* pass 28, def. near inst_gain_estimate */
 int fmod_native_render(float *out, int frames) {
     if (!out || frames <= 0) return 0;
     if (frames > SFX_FRAMES) {
@@ -3359,18 +3362,17 @@ int fmod_native_render(float *out, int frames) {
             gain *= inst->rec->clips[v->clip_idx].clip_gain_lin;
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->rec->clips[v->clip_idx].busgain_lin; /* pass 20: GBUS pair chain */
-        /* Pass 19: 3D distance attenuation (EVTB min/max, linear -
-         * the steal-estimate curve). Bench/live-at-origin unaffected;
-         * distant beds/sources now attenuate as in stock instead of
-         * summing at full level (world-start over-sum/clipping). */
+        /* Pass 19: 3D distance attenuation. Pass 28: the rolloff curve
+         * is per-event (PAN type): stock probes show the old linear
+         * assumption was up to +12 dB hot at mid distances for the 486
+         * inverse-tapered events (collision/rock family) while the
+         * isolated bench at the origin cannot see any curve. */
         if (inst->rec && inst->rec->max_dist > 0.0f) {
             double dx = inst->pos3d[0] - LISTENER_POS[0];
             double dy = inst->pos3d[1] - LISTENER_POS[1];
             double dz = inst->pos3d[2] - LISTENER_POS[2];
             double d = sqrt(dx * dx + dy * dy + dz * dz);
-            if (d >= inst->rec->max_dist) gain = 0.0f;
-            else if (d > inst->rec->min_dist && inst->rec->max_dist > inst->rec->min_dist)
-                gain *= (float)(1.0 - (d - inst->rec->min_dist) / (inst->rec->max_dist - inst->rec->min_dist));
+            gain *= rolloff_gain(inst->rec->min_dist, inst->rec->max_dist, inst->rec->rolloff, d);
         }
         float send = lowpass_paused ? 0 : gain * inst->send_gain;
         if (sfx && v->channels == 1) gain *= 0.70710678f;
@@ -4621,6 +4623,31 @@ static void stop_instance_immediate(Obj *o) {
     if (o->started) fire(o, FM_EVENT_CALLBACK_STOPPED, NULL);
 }
 
+/* Pass 28: per-event PAN 3D rolloff gain. Stock curves measured with
+ * WAVWRITER_NRT probes (docs/AUDIO-POC.md Pass 28): type 0 linear-squared
+ * (1-x)^2 and type 1 linear are exact; type 2 inverse is min/d with the
+ * distance clamped at max (no zeroing); type 3 inverse-tapered is min/d
+ * with a quadratic taper over the last quarter of the normalized range
+ * (fitted onset x=0.75, power 2: <=18% residual on the clean collision
+ * family). Type 4 (custom) has no events in the shipped banks (census:
+ * tapered 486, squared 243, linear 50, inverse 15, custom 0); linear is
+ * the fallback. System_Set3DSettings distancefactor does not affect
+ * Studio events (probe: factor 0.01..100 identical), so none is applied. */
+static float rolloff_gain(float mind, float maxd, int rolloff, double d) {
+    if (maxd <= 0.0f || d <= (double)mind) return 1.0f;
+    if (rolloff == 2) { /* inverse: distance clamped at max, never zeroed */
+        double dc = d > (double)maxd ? (double)maxd : d;
+        return mind > 0.0f ? (float)((double)mind / dc) : 1.0f;
+    }
+    if (d >= (double)maxd) return 0.0f;
+    double x = (d - (double)mind) / ((double)maxd - (double)mind);
+    if (rolloff == 0) return (float)((1.0 - x) * (1.0 - x)); /* linear-squared */
+    if (rolloff == 3 && mind > 0.0f) { /* inverse-tapered */
+        double taper = x <= 0.75 ? 1.0 : ((1.0 - x) / 0.25) * ((1.0 - x) / 0.25);
+        return (float)((double)mind / d * taper);
+    }
+    return (float)(1.0 - x); /* linear (and custom fallback) */
+}
 static float inst_gain_estimate(Obj *o) {
     EventRec *r = o->rec;
     float att = 1.0f;
@@ -4629,9 +4656,7 @@ static float inst_gain_estimate(Obj *o) {
         double dy = o->pos3d[1] - LISTENER_POS[1];
         double dz = o->pos3d[2] - LISTENER_POS[2];
         double d = sqrt(dx * dx + dy * dy + dz * dz);
-        if (d >= r->max_dist) att = 0.0f;
-        else if (d > r->min_dist && r->max_dist > r->min_dist)
-            att = (float)(1.0 - (d - r->min_dist) / (r->max_dist - r->min_dist));
+        att = rolloff_gain(r->min_dist, r->max_dist, r->rolloff, d);
     }
     return o->volume * att;
 }
@@ -4846,7 +4871,7 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     if (pair_native_on() && r && r->max_dist > 0.0f) {
         double dx = o->pos3d[0] - LISTENER_POS[0], dy = o->pos3d[1] - LISTENER_POS[1], dz = o->pos3d[2] - LISTENER_POS[2];
         double d = sqrt(dx * dx + dy * dy + dz * dz);
-        float att = d >= r->max_dist ? 0.0f : d <= r->min_dist ? 1.0f : (float)(1.0 - (d - r->min_dist) / (r->max_dist - r->min_dist));
+        float att = rolloff_gain(r->min_dist, r->max_dist, r->rolloff, d);
         pair_nativef("op=start_3d path=%s dist=%g att=%g min=%g max=%g pos=%g,%g,%g listener=%g,%g,%g voiced=%d", r->path ? r->path : "?", d, (double)att, (double)r->min_dist, (double)r->max_dist, (double)o->pos3d[0], (double)o->pos3d[1], (double)o->pos3d[2], (double)LISTENER_POS[0], (double)LISTENER_POS[1], (double)LISTENER_POS[2], voiced);
     }
     if (nclips > 0 && voiced == 0) {

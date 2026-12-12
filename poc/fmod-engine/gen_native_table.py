@@ -848,10 +848,11 @@ def main(argv):
             continue
         bn = bank_of.get(guid, '?')
         bound_ctrls = timeline_ctrls.union(*(by_sheet[s] for s in info['evtb']['param_sheets']))
-        lines.append('EVENT\t%s\t%s\t%d\t%r\t%r\t%d\t%d\t%d\t%r\t%r' % (
+        lines.append('EVENT\t%s\t%s\t%d\t%r\t%r\t%d\t%d\t%d\t%r\t%r\t%d' % (
             bn, path, info['length_ms'], info['min_dist'], info['max_dist'],
             1 if info['snapshot'] else 0, info['evtb']['u50'],
-            info['evtb']['u_b'], info['evtb']['f_c'], bus_gain_db(info)))
+            info['evtb']['u_b'], info['evtb']['f_c'], bus_gain_db(info),
+            info.get('rolloff', 1)))
         stats['events'] += 1
         for p in info['params']:
             full = r.path_by_guid.get(p['param_guid'], '')

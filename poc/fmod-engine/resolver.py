@@ -195,6 +195,7 @@ class Resolver:
         # the oracle reports the second; every other event has at most
         # one). No PAN on the bus means the oracle reports (0, 0).
         min_dist, max_dist = 0.0, 0.0
+        rolloff = 1
         bus = self.mbus_by_guid.get(e['guids'][4])
         if bus is not None:
             for arr in ('a1', 'a2', 'a3'):
@@ -202,11 +203,17 @@ class Resolver:
                     fx = self.befb_by_guid.get(eguid)
                     if fx is not None and fx[0] == 27 and len(fx[1]) >= 14:
                         min_dist, max_dist = fx[1][12], fx[1][13]
+                        # FMOD_DSP_PAN_3D_ROLLOFF (PMEF idx 11): 0 linear-squared,
+                        # 1 linear, 2 inverse, 3 inverse-tapered, 4 custom.
+                        try:
+                            rolloff = int(fx[1][11])
+                        except (TypeError, ValueError):
+                            pass
         return {
             'path': path, 'guid': eg, 'evtb': e, 'timeline': tl,
             'snapshot': bool(path) and path.startswith('snapshot:/'),
             'length_ms': length_ms, 'params': params, 'clips': clips,
-            'min_dist': min_dist, 'max_dist': max_dist,
+            'min_dist': min_dist, 'max_dist': max_dist, 'rolloff': rolloff,
         }
 
 

@@ -2838,6 +2838,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
         long len_ms = have_end ? (long)(maxend * 1000 / 48000) : 0;
         /* min/max distance via MBUS PAN chain (last PAN wins) */
         double mind = 0, maxd = 0;
+        int rolloff = 1; /* FMOD_DSP_PAN_3D_ROLLOFF (PMEF idx 11), pass 28 */
         BusRec *bus = find_bus(db, e->guids[4]);
         if (bus) {
             Guid *arrs[3] = {bus->a1, bus->a2, bus->a3};
@@ -2845,7 +2846,8 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
             for (int a = 0; a < 3; a++)
                 for (int i = 0; i < ns_[a]; i++) {
                     BefbRec *fx = find_befb(db, arrs[a][i]);
-                    if (fx && fx->type == 27 && fx->nvals >= 14) mind = fx->vals[12], maxd = fx->vals[13];
+                    if (fx && fx->type == 27 && fx->nvals >= 14)
+                        mind = fx->vals[12], maxd = fx->vals[13], rolloff = (int)fx->vals[11];
                 }
         }
         int snapshot = !strncmp(path, "snapshot:/", 10);
@@ -2853,9 +2855,9 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
         fmt_f(b2, sizeof b2, maxd);
         fmt_f(b3, sizeof b3, e->cooldown);
         { char bg[64]; fmt_f(bg, sizeof bg, bus_gain_db(db, e));
-        fprintf(out, "EVENT\t%s\t%s\t%ld\t%s\t%s\t%d\t%u\t%u\t%s\t%s\n",
+        fprintf(out, "EVENT\t%s\t%s\t%ld\t%s\t%s\t%d\t%u\t%u\t%s\t%s\t%d\n",
                 e->bank, path, len_ms, b1, b2, snapshot,
-                e->max_instances, e->steal_mode, b3, bg); }
+                e->max_instances, e->steal_mode, b3, bg, rolloff); }
         stats->events++;
         for (int i = 0; i < e->nsheets; i++) {
             Pmlb *pm = find_pmlb(db, e->sheets[i]);

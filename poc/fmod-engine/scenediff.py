@@ -77,7 +77,7 @@ def load_native_log(path):
 
 
 def load_bank_table(path):
-    """EVENT -> (min_dist, max_dist), EVENT -> bus, from an emitted TSV."""
+    """EVENT -> (min_dist, max_dist, rolloff), EVENT -> bus, from an emitted TSV."""
     dist, bus = {}, {}
     if not path:
         return dist, bus
@@ -85,22 +85,30 @@ def load_bank_table(path):
         for line in f:
             r = line.rstrip("\n").split("\t")
             if r[0] == "EVENT" and len(r) >= 6:
-                dist[r[2]] = (float(r[4]), float(r[5]))
+                roll = int(r[11]) if len(r) >= 12 else 1
+                dist[r[2]] = (float(r[4]), float(r[5]), roll)
             elif r[0] == "BUS" and len(r) >= 3:
                 bus[r[1]] = r[2]
     return dist, bus
 
 
-def att_at(dist, mind, maxd, factor):
-    """Linear distance attenuation (the native render curve)."""
-    if maxd <= 0:
+def att_at(dist, mind, maxd, rolloff=1):
+    """Stock PAN rolloff gain (pass 28 probe-measured laws; the guest's
+    System_Set3DSettings distancefactor does not affect Studio events,
+    so no factor is applied on either side)."""
+    if maxd <= 0 or dist <= mind:
         return 1.0
-    d = dist * factor
-    if d >= maxd:
+    if rolloff == 2:  # inverse, distance clamped at max
+        return mind / min(dist, maxd) if mind > 0 else 1.0
+    if dist >= maxd:
         return 0.0
-    if d <= mind:
-        return 1.0
-    return 1.0 - (d - mind) / (maxd - mind)
+    x = (dist - mind) / (maxd - mind)
+    if rolloff == 0:  # linear-squared
+        return (1.0 - x) ** 2
+    if rolloff == 3 and mind > 0:  # inverse-tapered (fitted onset/power)
+        taper = 1.0 if x <= 0.75 else ((1.0 - x) / 0.25) ** 2
+        return (mind / dist) * taper
+    return 1.0 - x
 
 
 def summarize(recs):
@@ -248,13 +256,13 @@ def analyze(stock_recs, native_recs, bank_dist=None, bank_bus=None, native_log=N
         s_failed = sum(i["callbacks"].get("START_FAILED", 0) for i in si)
         n_failed = sum(i["callbacks"].get("START_FAILED", 0) for i in ni)
         # distance attenuation per matched pair (bank min/max if known)
-        mind, maxd = bank_dist.get(path, (0.0, 0.0))
+        mind, maxd, rolloff = bank_dist.get(path, (0.0, 0.0, 1))
         dist_note = ""
         buried_dist = False
         for a, b in zip(si, ni):
-            for tag, inst, factor in (("stock", a, a["set3d_b"] or 1.0), ("native", b, 1.0)):
+            for tag, inst in (("stock", a), ("native", b)):
                 if inst["att"] is None and inst["raw_dist"] is not None and maxd > 0:
-                    inst["att"] = att_at(inst["raw_dist"], mind, maxd, factor)
+                    inst["att"] = att_at(inst["raw_dist"], mind, maxd, rolloff)
             if ni and si:
                 # native sys_set3d is ignored today: effective factor 1
                 if b["att"] is not None and b["att"] == 0.0 and (a["att"] is None or a["att"] > 0.0):
@@ -330,11 +338,16 @@ def analyze(stock_recs, native_recs, bank_dist=None, bank_bus=None, native_log=N
             elif np_n != sp_n:
                 inst_rows.append(("CALLBACK_COUNT",
                                   "instance %d played stock=%d native=%d" % (idx, sp_n, np_n)))
-            # late first attack
+            # late first attack, relative to this path's median offset
+            # (boot/update pacing differs systematically between runs)
             if a["first_played_upd"] is not None and b["first_played_upd"] is not None:
                 du = b["first_played_upd"] - a["first_played_upd"]
-                if abs(du) > LATE_UPD:
-                    inst_rows.append(("LATE", "instance %d first PLAYED upd delta=%d" % (idx, du)))
+                offs = sorted(bb["first_played_upd"] - aa["first_played_upd"]
+                              for aa, bb in zip(si, ni)
+                              if aa["first_played_upd"] is not None and bb["first_played_upd"] is not None)
+                med = offs[len(offs) // 2] if offs else 0
+                if abs(du - med) > LATE_UPD:
+                    inst_rows.append(("LATE", "instance %d first PLAYED upd delta=%d (path median %d)" % (idx, du, med)))
         # primary row = highest severity instance row, if any
         if inst_rows:
             inst_rows.sort(key=lambda kv: -SEVERITY.get(kv[0], 40))
