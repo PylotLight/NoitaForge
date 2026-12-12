@@ -27,6 +27,18 @@
  * Set NOITAFORGE_DUAL_NRT=1 (plus NOITAFORGE_NATIVE_DSPCLOCK_RENDER=1)
  * for the deterministic NOSOUND_NRT stepped control.
  *
+ * Pass 33 extensions (boundary/pressure contract, AUDIO-PASS-31 s2):
+ *   NOITAFORGE_DUAL_DIST=<px> listener at origin, event placed at
+ *     x=<px> via Set3DAttributes on both sides (Tier B distance cells).
+ *   NOITAFORGE_DUAL_BURST=<n> start n-1 extra instances of the same
+ *     event/param per side alongside the target (Tier D contention).
+ *   NOITAFORGE_DUAL_PLANT_STOP=1 never start the native shadow
+ *     instance (planted missing-emission negative control: detector
+ *     must report CALLBACK_COUNT_DIVERGENCE and LEVEL reverse
+ *     silence). Stopping after Start is too late: PLAYED fires
+ *     during Start/Update on both sides (checkpoint finding).
+ *   NOITAFORGE_DUAL_STEPS=<n> override the poll-step count.
+ *
  * Exit codes: 0 = MATCH (no sustained PLAYED divergence),
  * 10 = CLASS CALLBACK_COUNT_DIVERGENCE sustained >=10 polls,
  * other nonzero = harness/setup failure.
@@ -83,6 +95,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: dualprobe <fmod_lib_dir> <bankdir> <fmod.dll> <event:/path> <param> <value>\n");
         return 2;
     }
+    const char *dist_env = getenv("NOITAFORGE_DUAL_DIST");
+    float dist_px = dist_env && *dist_env ? (float)atof(dist_env) : -1.0f;
+    const char *burst_env = getenv("NOITAFORGE_DUAL_BURST");
+    int burst_n = burst_env && *burst_env ? atoi(burst_env) : 1;
+    if (burst_n < 1) burst_n = 1;
+    FMOD_STUDIO_EVENTINSTANCE **burst[2] = {NULL, NULL};
     const char *nrt = getenv("NOITAFORGE_DUAL_NRT");
     int is_nrt = nrt && *nrt && strcmp(nrt, "0");
     char path[2048];
@@ -159,6 +177,28 @@ int main(int argc, char **argv) {
         CHECK(a[i]->Studio_EventDescription_CreateInstance(d[i], e + i));
         CHECK(a[i]->Studio_EventInstance_SetCallback(e[i], i ? cb1 : cb0, 0x6000));
         CHECK(a[i]->Studio_EventInstance_SetParameterByName(e[i], argv[5], atof(argv[6]), 1));
+        if (dist_px >= 0) {
+            FMOD_3D_ATTRIBUTES la, pa;
+            memset(&la, 0, sizeof la); memset(&pa, 0, sizeof pa);
+            la.forward.z = 1; la.up.y = 1;
+            pa.position.x = dist_px; pa.forward.z = 1; pa.up.y = 1;
+            CHECK(a[i]->Studio_System_SetListenerAttributes(s[i], 0, &la, NULL));
+            CHECK(a[i]->Studio_EventInstance_Set3DAttributes(e[i], &pa));
+        }
+        if (burst_n > 1) {
+            burst[i] = calloc(burst_n - 1, sizeof(FMOD_STUDIO_EVENTINSTANCE *));
+            for (int k = 0; k < burst_n - 1; k++) {
+                CHECK(a[i]->Studio_EventDescription_CreateInstance(d[i], &burst[i][k]));
+                CHECK(a[i]->Studio_EventInstance_SetCallback(burst[i][k], i ? cb1 : cb0, 0x6000));
+                CHECK(a[i]->Studio_EventInstance_SetParameterByName(burst[i][k], argv[5], atof(argv[6]), 1));
+                if (dist_px >= 0) {
+                    FMOD_3D_ATTRIBUTES pa;
+                    memset(&pa, 0, sizeof pa);
+                    pa.position.x = dist_px; pa.forward.z = 1; pa.up.y = 1;
+                    CHECK(a[i]->Studio_EventInstance_Set3DAttributes(burst[i][k], &pa));
+                }
+            }
+        }
         puts("ready");
     }
     CHECK(xname_Studio_System_FlushCommands(s[0]));
@@ -174,10 +214,17 @@ int main(int argc, char **argv) {
     double power = 0;
     float buf[1024];
 
+    { const char *ps = getenv("NOITAFORGE_DUAL_PLANT_STOP");
+      if (ps && *ps && strcmp(ps, "0")) printf("planted native never-start (missing-emission control)\n"); }
     for (int i = 0; i < 2; i++) {
+        const char *ps = getenv("NOITAFORGE_DUAL_PLANT_STOP");
+        if (i == 1 && ps && *ps && strcmp(ps, "0")) continue; /* planted: native shadow stays silent */
         CHECK(a[i]->Studio_EventInstance_Start(e[i]));
+        for (int k = 0; k + 1 < burst_n; k++) CHECK(a[i]->Studio_EventInstance_Start(burst[i][k]));
         CHECK(a[i]->Studio_System_Update(s[i]));
     }
+    if (burst_n > 1) printf("burst=%d instances per side\n", burst_n);
+    /* (plant-stop now handled by never-starting the native shadow) */
     const char *plant = getenv("NOITAFORGE_DUAL_PLANT_DB");
     if (plant && *plant) {
         double db = atof(plant);
@@ -186,6 +233,8 @@ int main(int argc, char **argv) {
         printf("planted native attenuation %g dB (gain %g)\n", db, g);
     }
     int steps = strstr(argv[4], "rock") ? 20 : 400;
+    { const char *st = getenv("NOITAFORGE_DUAL_STEPS");
+      if (st && *st) steps = atoi(st); }
     for (int step = 1; step <= steps; step++) {
         usleep(is_nrt ? 1500 : 10000);
         CHECK(xname_ChannelGroup_GetDSPClock(master, &now, NULL));
@@ -267,7 +316,10 @@ int main(int argc, char **argv) {
                     while (fread(&v, 2, 1, wf) == 1) { double x = v / 32768.0; ss += x * x; n++; }
                     double stock_rms = n ? sqrt(ss / n) : 0;
                     double native_rms = sqrt(power / (double)(frames * 2));
-                    double delta_db = (stock_rms > 0 && native_rms > 0) ? 20.0 * log10(native_rms / stock_rms) : 0;
+                    /* reverse silence is a divergence, not 0 dB (checkpoint fix) */
+                    double delta_db = (stock_rms > 0 && native_rms > 0) ? 20.0 * log10(native_rms / stock_rms)
+                                      : (stock_rms > 0 && native_rms == 0) ? -99.0
+                                      : (native_rms > 0 && stock_rms == 0) ? 99.0 : 0;
                     printf("LEVEL stock_rms=%.6g native_rms=%.6g delta_db=%+.2f samples=%ld\n",
                            stock_rms, native_rms, delta_db, n);
                     if (fabs(delta_db) > 3.0)
@@ -285,6 +337,10 @@ int main(int argc, char **argv) {
                played[0], played[1], stopped[0], stopped[1], max_pos_delta);
     }
     for (int i = 0; i < 2; i++) {
+        for (int k = 0; k + 1 < burst_n; k++) {
+            CHECK(a[i]->Studio_EventInstance_Stop(burst[i][k], FMOD_STUDIO_STOP_IMMEDIATE));
+            CHECK(a[i]->Studio_EventInstance_Release(burst[i][k]));
+        }
         CHECK(a[i]->Studio_EventInstance_Stop(e[i], FMOD_STUDIO_STOP_IMMEDIATE));
         CHECK(a[i]->Studio_EventInstance_Release(e[i]));
         CHECK(a[i]->Studio_System_Update(s[i]));
