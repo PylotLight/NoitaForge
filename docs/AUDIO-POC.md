@@ -4622,3 +4622,120 @@ scatterer locus) + virtual-voice demotion semantics,
 listen. Promoting beyond preview still requires every gate
 green on one candidate.
 
+## Pass 38 (2026-12-13, poc/integration): timeline-end deferral, global params, burst adjudications
+
+Units 1-3 of the continuation sprint. Commits: 8fcc910 (timeline-end
+deferral + global-param fallback). Scratch (pass27 dir):
+tlprobe/chainprobe/expgain walks, collrerun.py + coll_0/coll_1.tsv
+(collision trajectory), rerun outputs from Pass 37 reused as the
+before-state.
+
+### Unit 1: reverse-silences closed; collision edges are draw class
+
+Ablations already clean in Pass 37 (truncation/pitch/event-AHDSR)
+were not repeated. Named witnesses traced to mechanism:
+
+- glass_potion/destroy + lantern _destroy (both genuine
+  reverse-silences, native RMS exactly 0): instrumented render
+  showed PLAYED firing, cg healthy (0.48), prefill OK, but the
+  instance already `playing=0` at first render. Cause: event
+  length_ms=5 (240 frames) vs sheet clip window 17972 frames -
+  the timeline-end stop at studio_update fired on the first
+  update and silenced the still-sounding sheet voice (stock
+  lets sheet voices outlive the parent timeline). Fix (8fcc910):
+  defer timeline-end stop while any voice window extends past
+  the instance position (playlist_end-style exemption for sheet
+  voices). Both witnesses now audible with counts matching;
+  residual +5.0 dB (glass) / +7.1 dB (lantern) hot is a separate
+  pair-sum staging locus (emitter CLIPPAIR +6.5 dB vs stock
+  chain), documented below.
+- Global-param busctrl fallback (same commit): chain/clip ctrls
+  whose CTRO param is global (intensity, conflict-instance
+  lowpass) were skipped by native (param_idx -1/-2) instead of
+  evaluating at the global value. Native now stores the CTRO
+  param id at attach and evaluates at live global final or the
+  bank PRMB default (first-wins registry built at PARAM load).
+  Glass witness improved +7.60->+5.10 dB from this alone;
+  catalogue 1912->1916 (extra predicate 48->47). One banks
+  regression was caught and fixed pre-land (deferral metric
+  must use instance position, not MIX_FRAMES, for Update-only
+  contexts); final gates: build 100214/0, gated 39/39,
+  banks 78/78.
+- Collision genuine-LEVEL family (330 cells re-run on current
+  build): 328 persist, 2 driver NORMS. Edge triplet at rock
+  intensity 0.2799/0.28/0.2801: counts equal (4/4 below edge,
+  3/3 above), stock RMS flat 0.0137, native jumps 0.0576 ->
+  0.0165 across the edge - playlist branch/draw divergence at
+  cond boundaries (independent deterministic seeds per engine),
+  not a gain rule. Snow/sand quiet direction is the same class
+  with opposite draw luck. Per Astra s2 these are random cells:
+  distribution protocol (20 trials/side median) is the correct
+  lane; single-pair LEVEL on playlist events is not a defect
+  proof. No blind patch attempted.
+- Explosion mono residual (sizes 5-10, -4.0..-4.4 dB) unchanged
+  by both fixes (re-measured sizes 5/6/8/10: -4.02/-4.31/-4.42/
+  -4.42): gains, counts, pitch, length, AHDSR all ablated
+  clean in Pass 37 and re-verified unaffected here; locus
+  remains inside-clip rendering on mono sheet clips (stock
+  attack spectrum is band0-heavy vs native/decodes, channel
+  freq 48000 both - pitch-shift DSP absence noted).
+
+### Unit 2: ambience staging + demotion adjudication (no code change)
+
+Burst1 witness (+4.3 dB, played 15/14) traces to scatterer bed
+staging: ambience clips are scatter children (layer -1, no
+SHEETGAIN rows); stock tree shows 25 biome subgroups, most at
+0 volume, temple bed subgroup at 0.141 with channels still
+spawning at walk time. Native gains for scatter children use
+the Pass 30 parent-gain exclusion (proven correct for gold);
+ambience scatterer parent gains are negative, so exclusion
+overshoots hot here - but the same exclusion is measured
+correct on gold, so the residual is per-scatterer staging
+(child clip f80 / chain pairs), not a shared rule proven this
+sprint. Demotion: stock real-voice rotation measured at
+burst32 (34-36 real of ~200 channels, rotating as beds end);
+native admission+promotion (Pass 37) fixes counts (420 vs
+463) but audible sum starves (-13.1 dB) because native beds
+never yield slots. Faithful demotion (demote oldest real bed
+on new-bed admission, resync on re-promotion) is scoped but
+not landed blind: it changes cap semantics game-wide and
+needs live/busy validation beyond the replay lane. Documented
+as designed-but-not-landed with the burst32 witness retained.
+
+### Unit 3: repeatable extremes - families named, no shrink claimed
+
+42 repeatable factor-three keys (Pass 37 measurement, bench
+lane): ambience var1/var2 (Unit 2 locus), music beds
+(ancient_tracks 01/03, boss_arena/buildup x3, coalmine
+05/07/08 - spot dualprobe of ancient_tracks/01 defaults is
+MATCH +0.55 dB, so bench-hot is attack-window/staging lane
+conflict, not whole-render level), potion_drink (0/2),
+crystal/damage/explosion, brick_break, orb_distant_monster,
+prebattle_tinkering, mimic_potion/damage/projectile,
+physics_hit, plus the remaining collision/sheet keys from
+the Pass 40 report tails. One quiet key repeatable
+(tripping_balls_01 var0). Catalogue hot predicate 41 in
+pass40 - essentially the same set; no shared class from
+Units 1-2 findings closes music beds (dualprobe MATCH
+counter-evidence recorded). Gate remains RED by 32.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1912 -> 1916 (this sprint's two fixes; >=1900
+PASS). Banks 78/78 PASS held, gated 39/39, banktest err=0,
+parity baseline 29,707 unchanged (no emitter field changes
+this sprint). Replay: genuine LEVEL 597 (Pass 37 measure)
+-> collision subset 330 re-measured: 328 persist (draw
+class, documented), reverse-silences 2 -> 0 genuine
+(moved to hot-LEVEL residuals +5.0/+7.1 dB). Extremes:
+42 repeatable (unchanged count; families named above).
+Live: none this sprint. Blind A/B: outstanding 0/4.
+Preview label stays. Remaining in evidence order:
+(1) playlist-draw distribution protocol for edge cells
+(20-trial medians) to separate draw luck from staging,
+(2) mono sheet-clip inside-clip residual (sizes 5-10),
+(3) ambience scatterer staging per-scatterer measurement
++ demotion implementation with live validation,
+(4) music-bed bench-vs-dualprobe window reconciliation,
+(5) owner blind listen.
+
