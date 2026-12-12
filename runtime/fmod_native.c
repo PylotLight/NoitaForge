@@ -2029,6 +2029,7 @@ typedef struct Voice {
     long ring_cap; /* frames */
     long ring_write, ring_read;
     int eof, stop, dead;
+    int virtual;          /* pass 37: admitted over cap, silent until promoted */
     pthread_mutex_t lock;
     pthread_cond_t cond;
     /* resync (backward seek, pass 6): the producer reopens the decoder
@@ -2366,6 +2367,15 @@ static int voice_count_locked(void) {
     return n;
 }
 
+/* Real (producer-backed) voices only: virtual voices do not consume the
+ * scarce producer-thread slots the cap protects. */
+static int voice_real_count_locked(void) {
+    int n = 0;
+    for (Voice *v = VOICES; v; v = v->next)
+        if (!v->dead && !v->virtual) n++;
+    return n;
+}
+
 /* The oldest live stealable voice: the VOICES list is newest-first, so
  * the last match scanning from the head is the oldest. A voice is stealable
  * only when it is neither a looping-sample voice nor a loop_fill bed. No
@@ -2538,15 +2548,29 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     if (!dec) { pair_nativef("op=voice_fail reason=decode path=%s clip=%d sample=%d err=%s", r->path ? r->path : "?", i, c->sample, err); return 0; }
     /* Cap stealing (pass 9a): only once the new voice is known to be
      * creatable, so a clip whose sample fails to load never steals. */
+    int virt = 0;
     {
         pthread_mutex_lock(&VOICE_LOCK);
-        if (voice_count_locked() >= voice_cap()) {
+        if (voice_real_count_locked() >= voice_cap()) {
             Voice *victim = voice_oldest_finite_locked();
             if (!victim) {
+                /* Pass 37 virtualization (stock rule measured: ambience
+                 * burst32 shows stock 192 channels / 36 real, PLAYED
+                 * firing for virtuals). A looping bed clip that cannot
+                 * steal a slot is admitted as a virtual voice: no
+                 * producer thread, silent, promoted when a real slot
+                 * frees (voices_reap). Finite clips keep skip/steal. */
+                int cand_bed = (!r->playlist_shot && c->len > (long)info.frames - c->source_frame) ||
+                               (info.loop_end > info.loop_begin && info.loop_end > 0);
+                if (!cand_bed) {
+                    pthread_mutex_unlock(&VOICE_LOCK);
+                    pair_nativef("op=voice_fail reason=cap_all_beds path=%s clip=%d sample=%d", r->path ? r->path : "?", i, c->sample);
+                    fsb5_decoder_close(dec);
+                    return 0; /* every live voice loops: skip, as before */
+                }
+                virt = 1;
                 pthread_mutex_unlock(&VOICE_LOCK);
-                pair_nativef("op=voice_fail reason=cap_all_beds path=%s clip=%d sample=%d", r->path ? r->path : "?", i, c->sample);
-                fsb5_decoder_close(dec);
-                return 0; /* every live voice loops: skip, as before */
+                goto capdone;
             }
             Voice **link = &VOICES;
             while (*link && *link != victim) link = &(*link)->next;
@@ -2571,6 +2595,7 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
             pthread_mutex_unlock(&VOICE_LOCK);
         }
     }
+capdone:;
     Voice *v = calloc(1, sizeof *v);
     v->inst = inst;
     v->clip_idx = i;
@@ -2598,10 +2623,14 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     v->fsb = c->fsb;
     v->sample = c->sample;
     v->dllpath = dll ? xstrdup(dll) : NULL;
-    v->ring_cap = 48000L * 2;
-    v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)info.channels);
     pthread_mutex_init(&v->lock, NULL);
     pthread_cond_init(&v->cond, NULL);
+    if (virt) {
+        v->virtual = 1;
+        goto linked;
+    }
+    v->ring_cap = 48000L * 2;
+    v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)info.channels);
     /* Pass 15: synchronous first-fill. A clip whose mix window ends
      * inside the first render blocks after spawn (short one-shots at
      * small timeline positions) was lost whenever the async producer
@@ -2635,6 +2664,7 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
         return 0;
     }
     v->started = 1;
+linked:
     if (r->playlist_shot && inst->playlist_end < start_pos + v->len)
         inst->playlist_end = start_pos + v->len;
     pthread_mutex_lock(&VOICE_LOCK);
@@ -3032,6 +3062,39 @@ static void scatter_update(Obj *inst, int initial) {
     }
 }
 
+/* Pass 37: start a claimed virtual voice's producer (ring + prefill +
+ * thread), mirroring the spawn-time first-fill. */
+static void voice_promote(Voice *v) {
+    Obj *inst = v->inst;
+    if (!inst || !inst->rec || v->clip_idx < 0 || v->clip_idx >= inst->rec->nclips) return;
+    Clip *c = &inst->rec->clips[v->clip_idx];
+    v->ring_cap = 48000L * 2;
+    v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)v->channels);
+    if (!v->ring) return;
+    Fsb5Decoder *dec = v->dec;
+    if (c->source_frame > 48000) {
+        v->resync_pending = 1;
+        v->resync_skip = c->source_frame;
+    } else {
+        float prebuf[2048 * 2];
+        for (long left = c->source_frame; left > 0;) {
+            int got = fsb5_decoder_read(dec, prebuf, left > 2048 ? 2048 : (int)left);
+            if (got <= 0) break;
+            left -= got;
+        }
+        int r0 = fsb5_decoder_read(dec, prebuf, 2048);
+        if (r0 > 0) {
+            for (int i2 = 0; i2 < r0 * v->channels; i2++)
+                v->ring[i2] = prebuf[i2];
+            v->ring_write = r0;
+        } else {
+            v->eof = 1;
+        }
+    }
+    if (pthread_create(&v->th, NULL, voice_producer, v)) return;
+    v->started = 1;
+}
+
 static void voices_reap(void) {
     Voice *dead = NULL;
     pthread_mutex_lock(&VOICE_LOCK);
@@ -3040,6 +3103,11 @@ static void voices_reap(void) {
     while (*link) {
         Voice *v = *link;
         int finished = v->dead;
+        if (!finished && v->virtual) {
+            /* Pass 37: a virtual voice ends with its timeline window
+             * (PLAYED/STOPPED already fire by instance position). */
+            if (v->inst && v->inst->pos >= (double)(v->start_pos + v->len)) finished = 1;
+        }
         if (!finished) {
             pthread_mutex_lock(&v->lock);
             finished = v->eof && (mf >= v->mix0 + v->start_pos + v->len);
@@ -3060,6 +3128,18 @@ static void voices_reap(void) {
         Voice *v = dead;
         dead = v->next;
         voice_destroy(v);
+    }
+    /* Pass 37: promote oldest virtual voices into freed real slots. */
+    for (;;) {
+        Voice *cand = NULL;
+        pthread_mutex_lock(&VOICE_LOCK);
+        if (voice_real_count_locked() >= voice_cap()) { pthread_mutex_unlock(&VOICE_LOCK); break; }
+        for (Voice *v = VOICES; v; v = v->next)
+            if (!v->dead && v->virtual) cand = v; /* list is newest-first: last match is oldest */
+        if (!cand) { pthread_mutex_unlock(&VOICE_LOCK); break; }
+        cand->virtual = 0; /* claim under lock; producer starts below */
+        pthread_mutex_unlock(&VOICE_LOCK);
+        voice_promote(cand);
     }
 }
 
@@ -3437,7 +3517,7 @@ int fmod_native_render(float *out, int frames) {
     long g0 = MIX_FRAMES;
     for (Voice *v = VOICES; v; v = v->next) {
         Obj *inst = v->inst;
-        if (v->dead || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue;
+        if (v->dead || v->virtual || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue; /* pass 37: virtuals are silent until promoted */
         float busf = bus_gain_for(inst->rec);
         const char *path = inst->rec ? inst->rec->bus_path : NULL;
         int ambient = path && !strcmp(path, "bus:/ambient");
