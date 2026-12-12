@@ -3870,3 +3870,28 @@ evidence justifies abandoning the native path.
    Distance-parameter-gated events confound the stock probe and
    already flow through native param ctrls separately).
 
+## Pass 29 (2026-12-12, poc/integration): dual-path mirror implementation
+
+[AUDIO-PASS-28-DUALPATH.md](AUDIO-PASS-28-DUALPATH.md) implementation
+status carries the full design record. Summary: sequential paired
+capture (Pass 28) remains the release check for guest requests that
+never reach the bridge; the simultaneous mirror is the dev-only
+diagnostic for exact call identity. Landed: committed
+`poc/fmod-engine/dualprobe.c` harness (51-symbol stock/native driver,
+CLASS lines, rock MATCH 3/3, assassin PLAYED divergence now resolved
+by the Pass 28 loop fix with residual ~120 ms timeline drift,
+WAV level tap detecting a planted -6 dB native attenuation as
+LEVEL_DIVERGENCE -7.82 dB at equal PLAYED counts), and the
+env-gated bridge mirror in runtime/fmod.c (NOITAFORGE_AUDIO_DUAL=1,
+handle maps, shadow recorders, anchored DSP-clock watermarks,
+first-divergence FREEZE). Live catches in the scratch scenes:
+lukki/limb_attach admitted by native but START_FAILED by the stock
+shadow at lag 0 (busy), and explosion played twice by stock primary
+with zero native-shadow PLAYED (hall, stock-primary direction) -
+the latter corroborates the sequential detector's explosion
+NO_CHILD row simultaneously. Gates unchanged with dual off
+(39/39 gated, 75/78 banks known three, banktest err=0). Remaining:
+node-by-node live DSP graph diff, identical-call replay
+adjudication of the limb_attach freeze, native explosion sheet
+crossing fix, timeline rate composition drift.
+

@@ -195,3 +195,104 @@ compare independent runs back to the preceding query/callback. If both
 admit it but it is buried, fund step 3. If shadow perturbs the scene or
 cannot narrow the first divergence beyond Ember's sequential report,
 stop at offline mirrored replay. No SDK or diagnostic tap in releases.
+
+## Implementation status (Pass 29, Ember, 2026-12-12)
+
+Implemented on poc/integration in the order above. All dual paths are
+developer-only and env-gated; shipped bundles stay native-only with no
+FMOD dependency (the stock libraries are dlopen'd dev-only in the
+bridge mirror and in the standalone driver).
+
+**1. Committed mirror driver** (`poc/fmod-engine/dualprobe.c`,
+88a6edb, 5ed9a9e): Astra's probe ported as a durable harness with a
+classification line and exit codes (0 MATCH, 10 sustained
+CALLBACK_COUNT divergence). Rebuild/run instructions are in the file
+header. It drives stock 2.01.23 (NOSOUND or NOSOUND_NRT) and the
+native skeleton in one process, 51 symbols, strings-first bank load,
+per-side callback counters, parameter finals and timeline positions
+polled against the stock DSP-clock watermark (native rendered in
+512-frame blocks to the watermark; residual sub-block drift is
+measured, not assumed away).
+
+- Rock control (`event:/collision/rock`, intensity .8): MATCH,
+  PLAYED 3/3 both modes, channels 3/3.
+- Assassin (`event:/animals/assassin/movement_loop`, speed 5):
+  Astra's sustained PLAYED 1/2 divergence is **resolved by the
+  Pass 28 loop-retention fix** (56146c1): MATCH 1/1 in both realtime
+  and NRT modes. Residual timeline drift remains (positions differ
+  by ~120-140 ms at matched rendered frames pre-wrap; native phase
+  runs ahead), reported as max_pos_delta and not classified as a
+  callback divergence.
+- Audibility tap (NRT + NOITAFORGE_DUAL_WAV): stock WAVWRITER_NRT
+  RMS vs native rendered RMS on the same instance. Rock unplanted:
+  -2.46 dB (inside the 3 dB threshold). Planted native attenuation
+  NOITAFORGE_DUAL_PLANT_DB=-6: **CLASS LEVEL_DIVERGENCE -7.82 dB**
+  while PLAYED stays MATCH 3/3 - level detection beyond callbacks,
+  per order row 3.
+
+**2. Bridge mirror shim** (`runtime/fmod.c`, NOITAFORGE_AUDIO_DUAL=1,
+38b4cc8): the guest's calls are forwarded to a shadow engine under
+handle maps (primary host ptr -> shadow host ptr per kind, pair ids,
+tombstones on shadow DESTROYED). Primary alone talks to the guest;
+shadow instances carry a recorder callback (wide mask, own counters,
+user-data token) and never call guest code. Mirrored subset: system
+create/initialize/release, core output/buffer/3D/software channels,
+getEvent, loadBankFile, getBus, bus volume/pause, listener, master
+volume, createInstance, loadSampleData, parameter/volume/pause/3D/
+timeline setters, start/stop/release and sampled
+getTimelinePosition reads. Return-code mismatches freeze
+immediately (RET_MISMATCH); PLAYED one-sided missing/extra sustained
+10 watermark polls freezes (PLAYED_MISSING_OR_EXTRA); timeline
+drift >250 ms sustained 10 freezes (TIMELINE_DRIFT). Randomized
+scatter/sheet count differences are recorded as max_played_delta
+stats, not divergences (different PRNG streams legitimately draw
+different child counts).
+
+Clock alignment is explicit: native-primary uses
+fmod_native_mix_frames(), stock sides use the master DSP clock
+(dlsym'd FMOD_ChannelGroup_GetDSPClock); each side is anchored at
+the first update where both clocks are live (origins differ by the
+load phase, ~1.4 s in live runs), lag is measured on anchored
+deltas, callback comparison only runs at watermarks with lag
+<=4096 frames, and catch-up rendering is bounded (32,768 frames per
+update for a native shadow; excess counts invalid windows). Stock
+shadow is forced NOSOUND before initialize (guest output choices,
+including WAV writer pointers, are never forwarded); native shadow
+has NOITAFORGE_NATIVE_AUDIO_OUT unset at dual init so it renders
+silently into a scratch buffer. Zero behavior change with the env
+unset (gated/banks/banktest identical).
+
+Live evidence (scratch hall/busy scenes, pgrep-gated):
+
+- hall, native primary + stock shadow: clean. Anchor pr=1024
+  sh=67072, max anchored lag 256 frames, 0 invalid windows, no
+  freeze, max_played_delta=11 (ambience scatter draws).
+- busy, native primary + stock shadow: **FREEZE
+  PLAYED_MISSING_OR_EXTRA pair=312
+  event:/animals/lukki/limb_attach primary_played=1
+  shadow_played=0 shadow_failed=1 anchored_lag=0** - stock shadow
+  START_FAILED the mirrored start where native admitted and played.
+  First divergence pinned to the exact pair/call in one process;
+  adjudicating gate-vs-lifetime needs identical-call replay (the
+  shadow stock mixer's instance lifetimes differ from native's).
+- hall, stock primary + native shadow: anchor pr=768 sh=512,
+  max_lag spike 39,168 during load (bounded catch-up, 4 invalid
+  windows), then **FREEZE PLAYED_MISSING_OR_EXTRA pair=474
+  event:/explosion primary_played=2 shadow_played=0** - the same
+  native explosion NO_CHILD class the sequential detector found,
+  now reproduced simultaneously with identical calls. Native shadow
+  stayed silent (no AUHAL device opened).
+
+**3. DSP graph walk**: dualprobe already walks the stock instance
+ChannelGroup at step 5 (rock 4 nodes, assassin 3 nodes, type-7
+parameter reads ~0.1 us/walk warm). A node-by-node live graph diff
+(order row 4 in the table above) is not implemented; the level tap
+covers the audibility half. Remaining: per-route DSP/source diff in
+the bridge at 10 Hz sampling with the budget rules above.
+
+**Open items**: identical-call replay adjudication for the
+limb_attach freeze; native explosion sheet-child PLAYED loss
+(fix target: sheet spawn crossing semantics for sheet-only parents);
+timeline rate drift (~12% fast in the driver harness, ~120 ms at
+1 s) - likely the randomized pitch/rate composition unit; invalid
+window accounting during load-phase lag spikes.
