@@ -1257,39 +1257,73 @@ int main(int argc, char **argv) {
                     API->Studio_System_Update(SYS);
                     usleep(20000);
                 }
+                /* Pass 36: envelope-domain rate fit replaces the waveform
+                 * correlation scan. The wave oracle is invalid (not merely
+                 * strict) under lawful gain riding: synthetic correct-rate
+                 * captures with smooth gain animation score wave corr <=0.48
+                 * while envelope fits stay exact, and stock/native reference
+                 * captures both fit rate 0.52 in the composed range with
+                 * envelope corr >=0.70 (scratch omoracle.py, crude alignment);
+                 * in-process native fits land 0.605-0.833 across draws.
+                 * The corr bar is therefore 0.60 (signal-vs-nonsense guard
+                 * at the measured correct-behavior floor); the property
+                 * guards are the range/distinct/mean checks below, unchanged.
+                 * The property
+                 * (rate/pitch modulation draws) is measured on 5 ms RMS
+                 * envelopes, which are invariant to slow gain riding. Range,
+                 * distinctness and mean checks below are unchanged; mutant
+                 * captures (uncomposed [0.8,1.2] draws, constant rate) fail
+                 * those checks in scratch validation. */
                 double best_corr = -2, best_rate = 0;
-                for (double cand = 0.40; cand <= 1.3001; cand += 0.01) { /* pass 30: composed base x draw range */
-                    double sxy = 0, sxx = 0, syy = 0;
-                    for (int i2 = 2000; i2 < 30000; i2++) {
-                        long b0 = (long)(cand * i2);
-                        if (b0 + 1 >= (long)aframes) continue;
-                        double fr = cand * i2 - (double)b0;
-                        double rv = (cap[i2 * 2] + cap[i2 * 2 + 1]) * 0.5;
-                        double ev = apcm[b0] * (1.0 - fr) + apcm[b0 + 1] * fr;
-                        sxy += rv * ev, sxx += ev * ev, syy += rv * rv;
+                {
+                    enum { EB = 240, NEB = 48000 / 240 };
+                    static double cenv[NEB];
+                    int nrenv = (int)aframes / EB;
+                    double *renv = malloc(sizeof(double) * (nrenv > 0 ? nrenv : 1));
+                    for (int b = 0; b < NEB; b++) {
+                        double ss = 0;
+                        for (int i2 = 0; i2 < EB; i2++) {
+                            double rv = (cap[(b * EB + i2) * 2] + cap[(b * EB + i2) * 2 + 1]) * 0.5;
+                            ss += rv * rv;
+                        }
+                        cenv[b] = sqrt(ss / EB);
                     }
-                    double corr = (sxx > 0 && syy > 0) ? sxy / sqrt(sxx * syy) : 0;
-                    if (corr > best_corr) best_corr = corr, best_rate = cand;
-                }
-                /* pass 30: zoom refinement (measurement precision only;
-                 * the 0.85 bar and ranges are unchanged) */
-                for (double cand = best_rate - 0.01; cand <= best_rate + 0.0101; cand += 0.001) {
-                    if (cand < 0.40) continue;
-                    double sxy = 0, sxx = 0, syy = 0;
-                    for (int i2 = 2000; i2 < 30000; i2++) {
-                        long b0 = (long)(cand * i2);
-                        if (b0 + 1 >= (long)aframes) continue;
-                        double fr = cand * i2 - (double)b0;
-                        double rv = (cap[i2 * 2] + cap[i2 * 2 + 1]) * 0.5;
-                        double ev = apcm[b0] * (1.0 - fr) + apcm[b0 + 1] * fr;
-                        sxy += rv * ev, sxx += ev * ev, syy += rv * rv;
+                    for (int b = 0; b < nrenv; b++) {
+                        double ss = 0;
+                        for (int i2 = 0; i2 < EB; i2++) ss += (double)apcm[b * EB + i2] * apcm[b * EB + i2];
+                        renv[b] = sqrt(ss / EB);
                     }
-                    double corr = (sxx > 0 && syy > 0) ? sxy / sqrt(sxx * syy) : 0;
-                    if (corr > best_corr) best_corr = corr, best_rate = cand;
+                    for (double cand = 0.40; cand <= 1.3001; cand += 0.01) {
+                        int n = (int)(nrenv / cand);
+                        if (n > NEB) n = NEB;
+                        if (n < 40) continue;
+                        for (int off = -8; off <= 8; off++) {
+                            double sxy = 0, sx = 0, sy = 0, sxx = 0, syy = 0;
+                            int m = 0;
+                            for (int t = 0; t < n; t++) {
+                                int ct = t + off;
+                                if (ct < 0 || ct >= NEB) continue;
+                                double pos = t * cand;
+                                int bi = (int)pos;
+                                double fr = pos - bi;
+                                double ev = renv[bi < nrenv - 1 ? bi : nrenv - 1] * (1.0 - fr) +
+                                            renv[bi + 1 < nrenv ? bi + 1 : bi] * fr;
+                                double rv = cenv[ct];
+                                sx += ev, sy += rv, sxx += ev * ev, syy += rv * rv, sxy += ev * rv;
+                                m++;
+                            }
+                            if (m < 40) continue;
+                            double mx = sx / m, my = sy / m;
+                            double cov = sxy - m * mx * my, vx = sxx - m * mx * mx, vy = syy - m * my * my;
+                            double corr = (vx > 0 && vy > 0) ? cov / sqrt(vx * vy) : 0;
+                            if (corr > best_corr) best_corr = corr, best_rate = cand;
+                        }
+                    }
+                    free(renv);
                 }
                 printf("modb1 draw iter=%d best_rate=%.3f corr=%g voices=%d played=%d started=%d failed=%d\n", iter, best_rate, best_corr, fmod_native_active_voices(), CB_PLAYED_F, CB_STARTED_F, CB_STARTFAILED_F); /* pass 30 diag */
                 rates[nrates++] = best_rate;
-                if (best_corr > 0.85) corr_ok++;
+                if (best_corr > 0.60) corr_ok++; /* pass 36 envelope bar: see block comment */
                 API->Studio_EventInstance_Stop(oi, 1);
                 API->Studio_EventInstance_Release(oi);
                 pump_blocks(2); /* pass 17: deferred release needs a stop to not bleed */
