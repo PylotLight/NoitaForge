@@ -193,6 +193,7 @@ typedef struct EventRec {
     int nnested, capnested;
     char *bus_path; /* named bus (BUS line, pass 6); NULL when none */
     void *bus_obj;  /* cached named-bus Obj once resolved (pass 6) */
+    float route_gain; /* named output route, before guest volume */
     /* Pass 7 modulator graph (resolved at table load, see mod_resolve). */
     unsigned char mbus_guid[16];  /* EVTB slot 4 */
     unsigned char (*pre_fx)[16];  /* MBUS a1, before the event fader */
@@ -570,7 +571,7 @@ static float bus_gain_for(EventRec *r) {
     if (!strcmp(r->bus_path, "bus:/game_sfx") || !strcmp(r->bus_path, "bus:/ambient"))
         g *= WORLD_RETURN_VOLUME;
     /* Pass 7: active snapshot sends to this bus (dB gains x envelope). */
-    return g * snap_send_gain(r->bus_path);
+    return g * r->route_gain * snap_send_gain(r->bus_path);
 }
 
 #define O(p) ((Obj *)(p))
@@ -745,6 +746,7 @@ static void table_parse_stream(FILE *f) {
             if (!r) continue;
             free(r->bus_path);
             r->bus_path = xstrdup(fld[2]);
+            r->route_gain = nf >= 4 ? db2lin(strtof(fld[3], NULL)) : 1.0f;
         } else if (!strcmp(fld[0], "SHEETMASTER") && nf >= 4) {
             EventRec *r = rec_find(fld[1]);
             int layer = atoi(fld[2]);
