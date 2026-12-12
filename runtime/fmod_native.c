@@ -1463,8 +1463,17 @@ typedef struct SnapActive {
 } SnapActive;
 static void snap_active_dispose(SnapActive *s);
 static SnapActive *SNAPS;
+static pthread_mutex_t VOICE_LOCK = PTHREAD_MUTEX_INITIALIZER;
 static void snap_register(Obj *inst) {
     if (!inst->rec || !inst->rec->snapshot) return;
+    /* The render thread walks SNAPS under VOICE_LOCK (mx_master_stage,
+     * snap_send_gain, snap_lp_cutoff), so the writers must take the same
+     * lock: a free here racing a render walk is a use-after-free (garbage
+     * gains, silenced output, or worse). No caller holds a voice lock at
+     * these call sites: sheet_update drops VOICE_LOCK before its snapshot
+     * section, and ei_start/ei_stop/ei_release run unlocked on the guest
+     * thread. */
+    pthread_mutex_lock(&VOICE_LOCK);
     /* Pass 16: re-Start must not stack duplicate registrations for
      * the same instance (master-stage FX would apply N times). */
     {
@@ -1491,8 +1500,10 @@ static void snap_register(Obj *inst) {
     s->nfx_states = 0;
     s->next = SNAPS;
     SNAPS = s;
+    pthread_mutex_unlock(&VOICE_LOCK);
 }
 static void snap_unregister(Obj *inst) {
+    pthread_mutex_lock(&VOICE_LOCK);
     SnapActive **link = &SNAPS;
     while (*link) {
         if ((*link)->inst == inst) {
@@ -1502,10 +1513,12 @@ static void snap_unregister(Obj *inst) {
             *link = dead->next;
             snap_active_dispose(dead);
             free(dead);
+            pthread_mutex_unlock(&VOICE_LOCK);
             return;
         }
         link = &(*link)->next;
     }
+    pthread_mutex_unlock(&VOICE_LOCK);
 }
 static float snap_send_gain(const char *bus_path) {
     if (!bus_path) return 1.0f;
@@ -1823,7 +1836,6 @@ typedef struct Voice {
 } Voice;
 
 static Voice *VOICES;
-static pthread_mutex_t VOICE_LOCK = PTHREAD_MUTEX_INITIALIZER;
 static long MIX_FRAMES;
 static long RENDERED_FRAMES; /* frames actually handed out by the device callback */
 static int OUT_STATE;        /* 0 unprobed, 1 device on, -1 failed/disabled */
@@ -2131,13 +2143,19 @@ static int voice_count_locked(void) {
     return n;
 }
 
-/* The oldest live non-looping voice: the VOICES list is newest-first, so
- * the last match scanning from the head is the oldest. NULL when every
- * live voice loops (never steal those). VOICE_LOCK held. */
+/* The oldest live stealable voice: the VOICES list is newest-first, so
+ * the last match scanning from the head is the oldest. A voice is stealable
+ * only when it is neither a looping-sample voice nor a loop_fill bed. No
+ * sample in Noita's banks carries an FSB5 LOOP chunk (0/2164, loopscan
+ * probe), so v->loop alone protects nothing; the continuous ambience/music
+ * beds are the loop_fill flag (clip window > sample frames, producer loops
+ * it). Beds are the oldest voices, so without this they were stolen FIRST
+ * under churn and vanished mid-session. NULL when every live voice is a
+ * bed/loop: the caller skips the clip, as before pass 9a. VOICE_LOCK held. */
 static Voice *voice_oldest_finite_locked(void) {
     Voice *victim = NULL;
     for (Voice *v = VOICES; v; v = v->next)
-        if (!v->dead && !v->loop) victim = v;
+        if (!v->dead && !v->loop && !v->loop_fill) victim = v;
     return victim;
 }
 
@@ -2564,8 +2582,13 @@ static void sheet_update(Obj *inst, int from_update) {
         if (c->layer <= 0 || c->group > 0) continue;
         int in = conds_pass_finals(inst, c->cond);
         if (in && !inst->sheet_on[i]) {
-            voice_spawn_clip(inst, i, spos, mf - spos);
-            inst->sheet_on[i] = 1;
+            /* Only mark the layer on when a voice actually spawned: a failed
+             * spawn (cap full of beds, sample load failure) left sheet_on=1
+             * with no voice and, for non-loop layers, no respawn path, so the
+             * layer stayed silent until the condition toggled. Retry next
+             * update instead. */
+            if (voice_spawn_clip(inst, i, spos, mf - spos))
+                inst->sheet_on[i] = 1;
         } else if (in && inst->sheet_on[i] && c->sheet_loop && !voice_for_clip(inst, i)) {
             voice_spawn_clip(inst, i, spos, mf - spos); /* retrigger */
         } else if (!in && inst->sheet_on[i]) {
@@ -2596,8 +2619,8 @@ static void sheet_update(Obj *inst, int from_update) {
         if (active < 0) {
             int pick = sheet_group_pick(inst, gid);
             if (pick >= 0) {
-                voice_spawn_clip(inst, pick, spos, mf - spos);
-                inst->sheet_on[pick] = 1;
+                if (voice_spawn_clip(inst, pick, spos, mf - spos))
+                    inst->sheet_on[pick] = 1;
             }
         }
     }
