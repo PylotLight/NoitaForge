@@ -633,7 +633,9 @@ def main(argv):
                     lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%r\t%d\t%s\t%d\t%d\t%r' % (
                         top_path, 0, 0, bn2, fsb_i, samp_i, wt, 0, ig.hex(),
                         -sidx, 0, cr.clip_gain_db(ig, wig2, parent=False)))
-                    emit_route(lines, ig, parents, mbus_guid)
+                    # Pass 40: key22-carrying scatterers push themselves as
+                    # parent route (mirrors C emitter; gold has no key22).
+                    emit_route(lines, ig, parents + ((ig,) if ig in prop22_owners else ()), mbus_guid)
                     stats['clips'] += 1
                     stats['sheet_clips'] += 1
                 continue
@@ -869,6 +871,12 @@ def main(argv):
         elif line.startswith('CTRL\t'):
             _f = line.split('\t')
             ctrl_map[bytes.fromhex(_f[1])] = (bytes.fromhex(_f[2]), int(_f[4]))
+    prop22_owners = set()
+    for line in lines:
+        if line.startswith('PROP\t'):
+            _f = line.split('\t')
+            if len(_f) > 2 and _f[2] == '22':
+                prop22_owners.add(bytes.fromhex(_f[1]))
     sheet_owner = collections.defaultdict(list)
     for _own, _pm in r.pmlb_by_own.items():
         for _inst in _pm.get('instruments', ()):

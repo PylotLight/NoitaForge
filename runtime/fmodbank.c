@@ -2265,8 +2265,18 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                             fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%s\t%d\t%s\t%d\t%d\t%s\n",
                                     top_path, 0, 0, sc[k2].bank, sc[k2].fsb,
                                     sc[k2].sample, wb, 0, ighex, -sidx, 0, gb); }
-                            /* SPIB owns the route; the selected WAIT has no bus. */
-                            emit_clipbus(ec, clip->guid);
+                            /* SPIB owns the route; the selected WAIT has no bus.
+                             * Pass 40 MUTANT TEST: push scatterer as parent
+                             * route only when it carries a key22 PROP. */
+                            {
+                                int has22 = 0;
+                                for (int pi = 0; pi < db->nprop; pi++)
+                                    if (!memcmp(db->prop[pi].owner, clip->guid, 16) && db->prop[pi].key == 22) has22 = 1;
+                                ParentRoute sroute = {clip->guid, ec->route};
+                                if (has22) ec->route = &sroute;
+                                emit_clipbus(ec, clip->guid);
+                                if (has22) ec->route = sroute.outer;
+                            }
                             ec->stats->clips++;
                             ec->stats->sheet_clips++;
                         }
