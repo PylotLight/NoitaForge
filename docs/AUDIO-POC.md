@@ -5161,3 +5161,118 @@ positive vs negative MUIT ig f80 discriminator),
 then v3 implementation + live validation, (3) mono decode
 comparison per sample, (4) owner blind listen.
 
+## Pass 43 (2026-12-13, poc/integration): parent rate draws, rotation measurement, snow verdict
+
+Units 1-4 of the continuation sprint. Commits: 89644b8
+(sheet-master rate draws). Scratch (pass27 dir): pan33.py
+grids, drawprobe distributions, burstwalk.c rotation probe,
+expgain walks, collrerun outputs.
+
+### Unit 1: PAN/extent per-type grids - laws exact, stage eliminated
+
+Stock distance-gain curves vs native Pass 28 laws (dualprobe
+identical-call grids, normalized at dist0): type3
+(inverse-tapered, rock) resid 0.95-1.02 all points; type0
+(linear-squared, shotgun_cock) resid 0.98-1.00; type2
+(inverse, throw) resid 0.993-0.999. The same master PAN DSP
+is present in all walks with no shaping: there is no
+universal extent stage to implement. Type1 (explosion)
+resid 0.676 beyond mind is its Distance GBUS curve
+((0,-42)(120,-4) knots), already in the native chain; the
+dist375 cliff was seek-timing (Pass 41), now fixed. Separate
+dist0 mono residual (-4.42 dB) is not PAN (unity at centre
+both laws). No PAN code landed.
+
+### Unit 1b (landed): sheet-master rate draws on sheet clips
+
+Mono decode comparison (explosion size8, attack window):
+native vs raw FSB decode corr 0.941 at rate 1.0 (native
+decode faithful); stock vs decode corr peaks 0.884 at rate
+0.72 (lag-refined) - stock renders sheet clips at the sheet
+instrument's key1 type-1 rate draw (value 33 range, MAP
+07218cc1), which native never attached to sheet clips (only
+clip-owned mods). Fix (89644b8, native-only): sheet clips
+also attach rate mods whose MODB owner is their sheet master
+MBUS (deduped against own mods). Witnesses: size5 -4.02 ->
+-3.59 dB, size8 -4.42 -> -3.73 dB, sizes 20/45 unchanged
+(+0.62/-0.37); distribution at size8 (12 starts) overlaps
+stock (medians 0.0284 vs 0.0219, +2.24 dB, ranges overlap) -
+single-pair residual is draw variance on rate+playlist.
+Catalogue 1917->1918 (variance), banks/gated green.
+
+### Unit 2: rotation measured; demotion line stopped
+
+Burstwalk (32 ambience instances, stock walks at 10/90/290
+updates): system real channels pinned at 62-64 (the FMOD
+real cap is 64 - the same default native uses), total
+channels grow 132 -> 232 -> 461 (scatter spawns), and real
+channels distribute across ALL instances at every stage
+(early instances 3-4 real, late instances 1 real - roughly
+age-proportional fair share, no instance fully virtualized,
+no newest-only set). That rotation is what v1 (demote-oldest-
+silent) and v2 (keep-state restart) both failed to reproduce
+in level (-15.5 dB at burst32): native demoted beds go silent
+permanently (promotion needs a free slot that endless beds
+never provide), while stock's demoted channels keep their
+timeline position and re-enter audibly on rotation. A faithful
+v3 (demote quietest/oldest + advance virtual src_pos +
+resync-seek on promotion) is designed in Pass 42 docs but
+not implemented this sprint: two replay failures are the
+negative controls, and the coordinator gate (third failure =
+stop) plus live-validation cost close the line here.
+Admission+promotion (Pass 37) remains the landed semantics.
+
+### Unit 3: potion/crystal - emitter-gain audit verdicts
+
+potion_drink: stock Group Bus vol 0.354813 = emitter CLIPPAIR
+exactly; PlaylistInstrument groups vol=1, channel vol=1,
+FADER Gain=0 - the +10 dB clip f80 (gainlin 3.162) that native
+applies appears nowhere in stock staging. jump_gravel (MUIT,
+ig f80 -8.5): stock total = pair only 0.0562 (FADER 0), yet
+bench passes WITH ig term (native hotter x2 in bench window;
+comp makeup on quiet content confounds walk accounting).
+No landing: ig-f80 exclusion for direct timeline instruments
+closes potion (+13.6 dB witness) but the gravel bench rows
+that pass today are the blast-radius control, and no
+bank-data discriminator (sign, instrument class, path) was
+found across the walk set {potion +10 excluded, gravel -8.5
+walk-excluded but bench-applied, sheet masters applied via
+master vol, explosion layer clips f80=0 unaffected}.
+Scoped blocker: per-instrument stock-walk set across MUIT
+ig-f80 sign/magnitude classes with comp-bypassed probe
+renders to remove the comp confound. Crystal: pair exact,
+cg=1 - divergence is wet-send staging across lowpass
+(-9.68 @0 / -8.74 @0.5 / +2.59 @1 dualprobe), scoped with
+the same audit (wet gain measurement per lowpass value).
+
+### Unit 4: snow 100-trial verdict
+
+100 sequential starts (drawprobe, in-process): stock median
+0.02202 (range 0.0163-0.0238, 4 distinct draws), native
+median 0.03152 (range 0.0070-0.0316, 4 distinct), median
+delta +3.11 dB - identical to the 20-trial estimate (draw
+sequences are periodic; stock split-half median delta
+0.00 dB as null). Verdict: marginal fail vs the 3 dB bar
+with full range overlap; locus = candidate-gain distribution
+skew (uniform pick weights both sides). Named genuine-
+borderline, no tuning.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1917 -> 1918 (parent-rate; >=1900 PASS). Banks
+78/78 PASS held, gated 39/39, banktest err=0, parity 30,246
+(no emitter field changes this sprint). Replay genuine
+current list: potion/crystal emitter-gain loci (audit
+scoped), ambience cave/hills scatterer residuals, mono
+residual (now distribution-overlapping at size8), explosion
+distance residual +3.7 dB, snow borderline median.
+Extremes: 41 repeatable (40 hot + 1 quiet; 25 music
+bench-artifact evidenced, genuine subset named Pass 42).
+Live: none this sprint (demotion stopped pre-live).
+Blind A/B: outstanding 0/4. Preview label stays.
+Remaining: (1) emitter-gain audit continued (f80 sign-class
+walks with comp-bypassed probes), (2) demotion v3 only
+against measured rotation rule + live validation,
+(3) mono decode tilt (stock rate-draw semantics now landed;
+residual is draw variance), (4) owner blind listen.
+
