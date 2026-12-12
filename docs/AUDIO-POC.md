@@ -5276,3 +5276,105 @@ against measured rotation rule + live validation,
 (3) mono decode tilt (stock rate-draw semantics now landed;
 residual is draw variance), (4) owner blind listen.
 
+## Pass 44 (2026-12-13, poc/integration): f80 sign-class walks, demotion stop, mono decode closure
+
+Units 1-3 of the continuation sprint. No code landed (all
+candidates held at their gates; scratch probes in pass27 dir:
+expgain walks, compprobe.c, burstwalk.c). Catalogue/banks
+unchanged from Pass 43 (1918 / 78-78).
+
+### Unit 1: f80 sign-class walk set - discriminator NOT found, no landing
+
+Stock channel-group walks (expgain, FADER Gain + Overall Gain
+read via GetParameterData) across the sign-class set:
+
+| Witness | ig f80 | wig f80 | CLIPPAIR | Stock staging total | Native total | Bench |
+|---|---:|---:|---:|---:|---:|---|
+| potion_drink (MUIT gid548) | +10 | 0 | -9.0 dB | 0.355 (pair only) | 0.355 x 3.162 | envelope (hot) |
+| jump_gravel (MUIT) | -8.5 | 0 | -25 dB | 0.0562 (pair only) | 0.0562 x 0.376 | pass (ratio ~1.0-2.0) |
+| land_gravel | -16.5 | 0 | pair | pair only | pair x ig | pass |
+| step_gravel | -28.5 | 0 | pair | pair only | pair x ig | band |
+| mimic_potion/limb_attach | +4.5 | 0 | pair -39 dB node | pair only (walk) | pair x ig | - (held-out positive) |
+| gazer/death | -13.5 | 0 | pair | pair only (walk) | pair x ig | - (held-out negative) |
+| crystal clips | 0 | 0 | -13.5 dB | 0.211349 exact | exact | - |
+
+FADER Gain=0 and Overall Gain=1 (data-read) at every node for
+potion/jump_gravel: there is no hidden gain stage carrying
+ig f80 in stock. Yet jump_gravel bench passes WITH the ig
+term (native hotter x2 in bench window, ratio ~1.0-2.0 band)
+while potion is +13.6 dB hot with it. Comp-bypass probes were
+built (bus DSP enumeration + bypass in scratch compprobe.c)
+but the game_sfx compressor is not reachable via bus-group
+DSP enumeration in this SDK build (0 DSPs returned under
+bus:/game_sfx at any depth walked) - the comp confound could
+not be removed by bypass, only modelled (native comp-off
+ablation built and measured: comp contributes makeup ~2-5 dB
+on these quiet contents, not 8.5-13.6). Discriminator
+candidates all fail somewhere: sign (gravel negative also
+walk-absent), instrument class (both MUIT timeline),
+path (both direct timeline). Per the blast-radius rule the
+ig-f80 exclusion is NOT landed; the audit table above is the
+scoped blocker (needs per-instrument DSP-chain dumps at
+channel level, incl. the FADER Overall Gain automation
+source, to locate where stock applies or drops ig f80).
+
+Crystal wet sweep (dualprobe, current build): lowpass
+0/0.5/1 = -9.68/-8.74/+2.59 dB - wet send takes over above
+~0.7; dry-path staging (pair exact) matches at lp0 in walks
+yet renders -9.68 quiet, so the dry divergence sits in
+clip-level terms (cg=1 measured) downstream of group vols -
+same audit unit, scoped with potion.
+
+### Unit 2: demotion rotation measured; v3 not implemented (stop)
+
+Burstwalk (32 ambience instances, stock): system real
+channels pinned 62-64 (FMOD real cap = native default 64)
+while total channels grow 132 -> 232 -> 461; real channels
+distribute across ALL instances every stage (early 3-4,
+late 1 - age-proportional fair share, no instance fully
+virtualized, no newest-only set). Demoted channels' group
+volumes read 0 while positions advance (virtual playback
+continues silently). v1 (demote-oldest-silent) and v2
+(keep-state restart) both failed replay (-15.5 dB vs -13.1
+baseline; Pass 40/43 docs) because native demoted beds stay
+silent permanently. A faithful v3 (advance virtual src_pos,
+resync-seek on promotion, fair-share demotion) is designed
+but not implemented this sprint: two replay failures are the
+negative controls, the measured rule needs promotion-seek
+semantics verified by time-sliced walks beyond this budget,
+and the coordinator gate (third failure = stop) applies to
+attempts, not designs. Demotion line stops here with the
+rotation measurement as its evidence base; admission+
+promotion (Pass 37) remains landed semantics.
+
+### Unit 3: mono decode comparison - closed as draw variance
+
+Per-sample decode audit (explosion size8 attack lane):
+native vs raw FSB decode corr 0.941 at rate 1.0 (native
+decode faithful); stock vs decode corr 0.884 at rate 0.72
+(sheet-master rate draw, landed Pass 43). With parent-rate
+attach, size8 distribution overlaps stock (12-start medians
++2.24 dB, ranges overlap) - the -4.4 dB single-pair residual
+is rate+playlist draw variance, not a missing stage. Decode
+tilt hypothesis eliminated: spectrum difference is fully
+accounted by the 0.72 rate stretch (band0-heavy after
+resampling). Mono residual closed as distribution-expected;
+no further code change.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1918 (unchanged this sprint - no audio code
+landed; >=1900 PASS). Banks 78/78 PASS held, gated 39/39,
+banktest err=0, parity 30,246 unchanged. Replay genuine
+current list: potion_drink (ig-f80 audit scoped), crystal
+(wet staging), ambience cave/hills scatterer residuals,
+explosion distance +3.7 dB, snow borderline median.
+Extremes: 41 repeatable (40 hot + 1 quiet; 25 music
+bench-artifact evidenced). Live: none this sprint
+(demotion stopped at replay/measurement gate). Blind A/B:
+outstanding 0/4. Preview label stays. Remaining:
+(1) emitter-gain audit continued (channel-level DSP dumps /
+comp-bypass via bank-side DSP chain walk), (2) demotion v3
+only against the measured fair-share rotation rule + live
+validation, (3) owner blind listen.
+
