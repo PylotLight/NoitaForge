@@ -1891,6 +1891,10 @@ static void guid_hex(const Guid g, char hex[33]) {
     hex[32] = 0;
 }
 
+static float clip_gain_cand_of(NfBankDb *db, const Guid wig) {
+    InstRec *wr = find_inst(db, wig);
+    return wr ? wr->f80 : 0.0f;
+}
 static float clip_gain_db_of(NfBankDb *db, const Guid ig, const Guid wig) {
     /* Pass 21: clip instrument f80 + candidate f80 sum (MUIT
      * playlist instruments carry their own gain, e.g. -28.5 dB). */
@@ -2207,7 +2211,7 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                             char wb[64], ighex[33];
                             fmt_f(wb, sizeof wb, sc[k2].w);
                             guid_hex(clip->guid, ighex);
-                            { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, clip->guid, sc[k2].wig));
+                            { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_cand_of(db, sc[k2].wig)); /* pass 30: SPIT parent gain not applied to spawned children */
                             fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%s\t%d\t%s\t%d\t%d\t%s\n",
                                     top_path, 0, 0, sc[k2].bank, sc[k2].fsb,
                                     sc[k2].sample, wb, 0, ighex, -sidx, 0, gb); }

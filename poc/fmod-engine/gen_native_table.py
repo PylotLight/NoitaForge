@@ -181,15 +181,18 @@ class ClipResolver:
                 return (pg, val[0], val[1])
         return None
 
-    def clip_gain_db(self, ig, wig):
+    def clip_gain_db(self, ig, wig, parent=True):
         """INST f80 (per-clip volume dB): clip instrument plus
         candidate instrument gains sum (pass 21: MUIT playlist
         instruments carry their own f80, e.g. step_gravel -28.5 dB,
-        which candidate-only gain missed entirely)."""
+        which candidate-only gain missed entirely). Pass 30: SPIB
+        scatterer candidates pass parent=False (the SPIT generator
+        gain is not applied to spawned children; gold measured
+        +10.9 dB hot with it included)."""
         def f80(g):
             ent = self.r.inst_by_guid.get(g) if g else None
             return ent[1]['f80'] if ent else 0.0
-        return f80(ig) + (f80(wig) if wig != ig else 0.0)
+        return (f80(ig) if parent else 0.0) + (f80(wig) if wig != ig else 0.0)
 
     def cond_str(self, cond, seeded):
         """Format a runtime condition, or b'?' sentinel handled by caller:
@@ -617,7 +620,7 @@ def main(argv):
                 for bn2, fsb_i, samp_i, wt, wig2 in sres[1]:
                     lines.append('CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%r\t%d\t%s\t%d\t%d\t%r' % (
                         top_path, 0, 0, bn2, fsb_i, samp_i, wt, 0, ig.hex(),
-                        -sidx, 0, cr.clip_gain_db(ig, wig2)))
+                        -sidx, 0, cr.clip_gain_db(ig, wig2, parent=False)))
                     emit_route(lines, ig, parents, mbus_guid)
                     stats['clips'] += 1
                     stats['sheet_clips'] += 1
