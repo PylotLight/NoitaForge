@@ -2147,32 +2147,7 @@ static void emit_clipbus(EmitCtx *ec, const Guid ig) {
     for (const ParentRoute *r = ec->route; r; r = r->outer) {
         n += clip_chain_ctrls(ec->db, r->instrument, ec->mbus, out + n, 16 - n);
         pdb += clip_chain_pair_db(ec, r->instrument);
-        /* Pass 37: sheet-layer window curves. A sheet instrument that is
-         * a ParentRoute enclosing this clip carries PMLB CTRO curves
-         * (prop==4, target==instrument) that window the nested instance
-         * volume over the sheet parameter in stock (measured: explosion
-         * master volumes follow these curves exactly). Emit them as
-         * SHEETGAIN rows for the native clip-gain product. */
-        {
-            NfBankDb *db = ec->db;
-            for (int pi = 0; pi < db->npmlb; pi++) {
-                Pmlb *pm = &db->pmlb[pi];
-                int owns = 0;
-                for (int ii = 0; ii < pm->ninsts; ii++)
-                    if (!memcmp(pm->insts[ii], r->instrument, 16)) owns = 1;
-                if (!owns) continue;
-                for (int ci = 0; ci < pm->nctro; ci++) {
-                    CtrlRec *c = NULL;
-                    for (int k = 0; k < db->nctrl; k++)
-                        if (!memcmp(db->ctrl[k].guid, pm->ctro[ci], 16)) { c = &db->ctrl[k]; break; }
-                    if (!c || c->prop != 4 || memcmp(c->target, r->instrument, 16)) continue;
-                    int dup = 0;
-                    for (int k = 0; k < nsg; k++)
-                        if (!memcmp(sg[k], c->guid, 16)) dup = 1;
-                    if (!dup && nsg < 16) memcpy(sg[nsg++], c->guid, 16);
-                }
-            }
-        }
+        /* (sheet-window collection for this route parent below) */
         /* Flattening a child preserves its enclosing event instrument's
          * volume as well as the group it feeds. */
         if (automated_volume(ec->db, r->instrument, ec->top)) {
@@ -2185,6 +2160,39 @@ static void emit_clipbus(EmitCtx *ec, const Guid ig) {
         } else {
             InstRec *parent = find_inst(ec->db, r->instrument);
             if (parent) pdb += parent->f80;
+        }
+    }
+    /* Pass 37/39: sheet-layer window curves. A sheet instrument that is
+     * a ParentRoute enclosing this clip - or the clip's own instrument
+     * for direct-sample sheet layers (emit_sheet_walk sample branch,
+     * which never pushes the route) - carries PMLB CTRO curves
+     * (prop==4, target==instrument) that window the nested instance
+     * volume over the sheet parameter in stock (measured: explosion
+     * master volumes and rock layer-1 fade follow these curves). */
+    {
+        const unsigned char *cand[18];
+        int ncand = 0;
+        cand[ncand++] = ig; /* decayed param pointer (bytes), NOT &ig */
+        for (const ParentRoute *r = ec->route; r && ncand < 18; r = r->outer) cand[ncand++] = r->instrument;
+        NfBankDb *db = ec->db;
+        for (int cii = 0; cii < ncand; cii++) {
+            for (int pi = 0; pi < db->npmlb; pi++) {
+                Pmlb *pm = &db->pmlb[pi];
+                int owns = 0;
+                for (int ii = 0; ii < pm->ninsts; ii++)
+                    if (!memcmp(pm->insts[ii], cand[cii], 16)) owns = 1;
+                if (!owns) continue;
+                for (int ci = 0; ci < pm->nctro; ci++) {
+                    CtrlRec *c = NULL;
+                    for (int k = 0; k < db->nctrl; k++)
+                        if (!memcmp(db->ctrl[k].guid, pm->ctro[ci], 16)) { c = &db->ctrl[k]; break; }
+                    if (!c || c->prop != 4 || memcmp(c->target, cand[cii], 16)) continue;
+                    int dup = 0;
+                    for (int k = 0; k < nsg; k++)
+                        if (!memcmp(sg[k], c->guid, 16)) dup = 1;
+                    if (!dup && nsg < 16) memcpy(sg[nsg++], c->guid, 16);
+                }
+            }
         }
     }
     if (n) {

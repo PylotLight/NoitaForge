@@ -598,7 +598,7 @@ def main(argv):
         # sheet instrument in the route), sorted canonically like the C
         # emitter (fmodbank.c emit_clipbus).
         sgs = set()
-        for parent in parents:
+        for parent in route:
             for own in sheet_owner.get(parent, ()):
                 for cg in by_sheet.get(own, ()):
                     info = ctrl_map.get(cg)
