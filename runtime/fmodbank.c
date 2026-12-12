@@ -322,6 +322,7 @@ typedef struct { Guid own; int kind; Guid nested; } SbRec;
 typedef struct {
     Guid own;
     uint32_t type;
+    uint8_t bypass;
     double *vals; int nvals, capvals;
 } BefbRec;
 typedef struct { Guid guid, target, curve; uint32_t prop; } CtrlRec;
@@ -844,10 +845,10 @@ static int parse_bus_body(Cur *c, BusRec *b) {
     return cur_done(c);
 }
 
-static int parse_befb(Cur *c, Guid own, uint32_t *type) {
+static int parse_befb(Cur *c, Guid own, uint32_t *type, uint8_t *bypass) {
     cur_guid(c, own);
     *type = cur_u32(c);
-    (void)cur_u8(c);
+    *bypass = cur_u8(c);
     return cur_done(c);
 }
 
@@ -1399,10 +1400,11 @@ static int item_beff(PCtx *pc, size_t off, uint32_t sz) {
     Guid own;
     memset(own, 0, 16);
     uint32_t type = 0;
+    uint8_t bypass = 0;
     int have = 0;
     if (bb) {
         Cur c = chunk_cur(pc->m, bb->off, bb->sz);
-        if (parse_befb(&c, own, &type)) note_err(pc, &pc->counts->befb);
+        if (parse_befb(&c, own, &type, &bypass)) note_err(pc, &pc->counts->befb);
         else { note_ok(pc, &pc->counts->befb); have = 1; }
     } else note_err(pc, &pc->counts->befb);
     const ChEnt *pm = ch_find(&l, "PMEF");
@@ -1416,6 +1418,7 @@ static int item_beff(PCtx *pc, size_t off, uint32_t sz) {
         BefbRec r;
         memcpy(r.own, own, 16);
         r.type = type;
+        r.bypass = bypass;
         r.vals = vals; r.nvals = nv; r.capvals = capv;
         GROW(pc->db->befb, pc->db->nbefb, pc->db->capbefb);
         pc->db->befb[pc->db->nbefb++] = r;
@@ -2696,7 +2699,9 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
                     BefbRec *fx = NULL;
                     for (int bi = 0; bi < db->nbefb; bi++)
                         if (!memcmp(db->befb[bi].own, arrs[a][k], 16)) { fx = &db->befb[bi]; break; }
-                    if (!fx) continue;
+                    /* Keep BEFBUS for snapshot references. Only the active
+                     * nodes belong in the static master render chain. */
+                    if (!fx || fx->bypass) continue;
                     fprintf(out, "MCHAIN\t%d\t%u", seq, fx->type);
                     for (int vi = 0; vi < fx->nvals; vi++) {
                         char vb[40];

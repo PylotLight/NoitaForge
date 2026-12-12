@@ -285,6 +285,7 @@ def collect_raw(banks, r, lines, stats):
     recs = collections.defaultdict(list)  # kind -> [(sortkey, line)]
     _ctro_seen = set()
     sends = {}
+    bypassed = set()
 
     def add(kind, key, line):
         recs[kind].append((key, line))
@@ -292,6 +293,10 @@ def collect_raw(banks, r, lines, stats):
     for path in banks:
         data = open(path, 'rb').read()
         bank = fsb5lib.parse_fev(data)
+        for ch in resolver._lists(data, bank, 'LISTBEFX', b'BEFF'):
+            effect = chunks.parse_befb(ch[b'BEFB'][0])
+            if effect['flag']:
+                bypassed.add(effect['own_guid'])
         for ch in resolver._lists(data, bank, 'LISTMODS', b'MODU'):
             m = chunks.parse_modb(ch[b'MODB'][0])
             if m['type'] == 0:
@@ -472,7 +477,7 @@ def collect_raw(banks, r, lines, stats):
         for _arr in ('a1', 'a2', 'a3'):
             for _bg in _mb.get(_arr, []):
                 _fx = r.befb_by_guid.get(_bg)
-                if not _fx:
+                if not _fx or _bg in bypassed:
                     continue
                 _vals = ''.join('\t%r' % (_num2(v),) for v in _fx[1])
                 lines.append('MCHAIN\t%d\t%d%s' % (stats['mchain'], _fx[0], _vals))

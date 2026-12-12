@@ -266,10 +266,12 @@ static StrGuidR *STRGUIDS; static int NSTRGUIDS;
 static BefbBusR *BEFBBUS; static int NBEFBBUS;
 /* The game_sfx group sends its post-compressor sum to ambience+reverb.
  * Event lowpass sends enter the return separately. */
-static struct {
+typedef struct {
     float threshold2, exponent, attack, release, makeup;
-    float power, envelope;
-} SFX_COMP;
+} CompSettings;
+typedef struct { float power, envelope; } CompState;
+static CompSettings SFX_COMP;
+static CompState SFX_STATE;
 static GbusNestR *GBUSNESTS; static int NGBUSNESTS;
 static int MOD_RESOLVED;
 
@@ -1195,6 +1197,16 @@ static int owner_is_event_bus(const unsigned char owner[16], EventRec *r) {
     return 0;
 }
 
+static CompSettings comp_settings(const float *p) {
+    return (CompSettings){
+        .threshold2 = db2lin(2 * p[0]),
+        .exponent = 0.5f * (1 / p[1] - 1),
+        .attack = -expm1f(-3.14159265f / (48 * p[2])),
+        .release = -expm1f(-3.14159265f / (48 * p[3])),
+        .makeup = db2lin(p[4])
+    };
+}
+
 static void mod_resolve(void) {
     if (MOD_RESOLVED || !NRECS) return;
     MOD_RESOLVED = 1;
@@ -1203,11 +1215,7 @@ static void mod_resolve(void) {
         if (fx->type != 18 || fx->nvals < 7 || strcmp(fx->bus_path, "bus:/game_sfx")) continue;
         const float *p = fx->vals;
         if (p[1] <= 1 || p[2] <= 0 || p[3] <= 0 || p[5] || !p[6]) continue;
-        SFX_COMP.threshold2 = db2lin(2 * p[0]);
-        SFX_COMP.exponent = 0.5f * (1 / p[1] - 1);
-        SFX_COMP.attack = -expm1f(-3.14159265f / (48 * p[2]));
-        SFX_COMP.release = -expm1f(-3.14159265f / (48 * p[3]));
-        SFX_COMP.makeup = db2lin(p[4]);
+        SFX_COMP = comp_settings(p);
         break;
     }
     /* Pass 11: per-record timeline/sheet clip counts. */
@@ -3142,19 +3150,23 @@ static void mx_master_stage(float *out, int frames) {
     }
 }
 
-/* Pass 19: static master-bus (bus:/) chain in bank order (MCHAIN).
- * Noita's master chain: LOWPASS_SIMPLE 17 kHz -> FADER +10 dB ->
- * COMPRESSOR(-5 dB, 2.1:1, 62/88 ms) -> COMPRESSOR(-14 dB, 2.1:1,
- * 62/88 ms) -> FADER +8 dB -> LIMITER(52 ms release, -1.3 dB
- * ceiling) -> LOUDNESS_METER (ignored). Previously the whole chain
- * was unimplemented: quiet material sat ~18 dB under stock (menu
- * music inaudible) and loud sums peaked past 1.0 unclamped (stock
- * peaks sit at the -1.3 dB limiter ceiling, 0.861). Compressor:
- * per-channel gain-reduction smoothing (attack toward deeper GR,
- * release back); limiter: instant attack to ceiling, smoothed
- * release, per-channel unless its linked flag is set. */
+/* Two stages of power smoothing approximate the delayed attack and
+ * release measured with stock steps. The master detects each channel
+ * independently; the linked SFX group supplies summed stereo power. */
+static float comp_gain(CompState *s, const CompSettings *c, float x) {
+    if (!isfinite(x)) return 0;
+    s->power += (x - s->power) * (x > s->power ? c->attack : c->release);
+    s->envelope += (s->power - s->envelope) * (s->power > s->envelope ? c->attack : c->release);
+    if (s->power < 1e-30f) s->power = 0;
+    if (s->envelope < 1e-30f) s->envelope = 0;
+    if (s->envelope <= c->threshold2) return c->makeup;
+    return c->makeup * powf(s->envelope / c->threshold2, c->exponent);
+}
+
+/* Active master chain: 17 kHz lowpass, +10 dB, -5 dB compressor,
+ * +8 dB, -1.3 dB limiter. The -14 dB compressor is bypassed. */
 enum { MX2_FADER = 7, MX2_LIMITER = 11, MX2_COMPRESSOR = 18, MX2_LOWPASS_SIMPLE = 20 };
-typedef struct { float lp[16][2]; float comp_gr[16][2]; float lim_gain[16][2]; } MasterState;
+typedef struct { float lp[16][2]; CompState comp[16][2]; float lim_gain[16][2]; } MasterState;
 static MasterState MAST;
 static void mx_static_master(float *out, int frames) {
     for (int fi = 0; fi < NMASTERFX; fi++) {
@@ -3176,21 +3188,12 @@ static void mx_static_master(float *out, int frames) {
             float g = db2lin(p[0]); /* gain, dB */
             for (long i = 0; i < (long)frames * 2; i++) out[i] *= g;
         } else if (fx->type == MX2_COMPRESSOR && fx->nvals >= 5) {
-            float thresh = p[0], ratio = p[1] > 1.0f ? p[1] : 1.0f;
-            float atk_a = (float)exp(-1.0 / ((p[2] * 0.001) * 48000.0));
-            float rel_a = (float)exp(-1.0 / ((p[3] * 0.001) * 48000.0));
-            float makeup = p[4];
+            if (p[1] <= 1 || p[2] <= 0 || p[3] <= 0) continue;
+            CompSettings c = comp_settings(p);
             for (int i = 0; i < frames; i++)
                 for (int ch = 0; ch < 2; ch++) {
                     float x = out[i * 2 + ch];
-                    float in_db = 20.0f * log10f(fabsf(x) + 1e-12f);
-                    float over = in_db - thresh;
-                    float target = over > 0.0f ? -(1.0f - 1.0f / ratio) * over : 0.0f;
-                    float cur = MAST.comp_gr[slot][ch];
-                    float a = target < cur ? atk_a : rel_a;
-                    cur += (1.0f - a) * (target - cur);
-                    MAST.comp_gr[slot][ch] = cur;
-                    out[i * 2 + ch] = x * db2lin(cur + makeup);
+                    out[i * 2 + ch] = x * comp_gain(&MAST.comp[slot][ch], &c, x * x);
                 }
         } else if (fx->type == MX2_LIMITER && fx->nvals >= 3) {
             float rel_a = (float)exp(-1.0 / ((p[0] * 0.001) * 48000.0));
@@ -3254,21 +3257,14 @@ static int GAIN_EV_N;
 enum { SFX_FRAMES = 48000 };
 static float SFX_BUFFER[SFX_FRAMES * 2]; /* protected by VOICE_LOCK */
 static void mix_sfx(float *out, int frames, float volume) {
-    float power = SFX_COMP.power, env = SFX_COMP.envelope;
     for (int i = 0; i < frames * 2; i += 2) {
         float l = SFX_BUFFER[i], r = SFX_BUFFER[i + 1];
         float x = l * l + r * r;
         if (!isfinite(x)) continue;
-        power += (x - power) * (x > power ? SFX_COMP.attack : SFX_COMP.release);
-        env += (power - env) * (power > env ? SFX_COMP.attack : SFX_COMP.release);
-        float gain = volume * SFX_COMP.makeup;
-        if (env > SFX_COMP.threshold2)
-            gain *= powf(env / SFX_COMP.threshold2, SFX_COMP.exponent);
+        float gain = volume * comp_gain(&SFX_STATE, &SFX_COMP, x);
         out[i] += gain * l;
         out[i + 1] += gain * r;
     }
-    SFX_COMP.power = power < 1e-30f ? 0 : power;
-    SFX_COMP.envelope = env < 1e-30f ? 0 : env;
 }
 
 /*
