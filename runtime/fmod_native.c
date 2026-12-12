@@ -1256,7 +1256,7 @@ static void mod_resolve(void) {
             }
         r->playlist_shot = tl && tl == r->nclips && !sh && !r->loop_len;
         for (int ci = 0; ci < tl && r->playlist_shot; ci++)
-            if (r->clips[ci].pos || !r->clips[ci].group)
+            if (r->clips[ci].pos != r->clips[0].pos || !r->clips[ci].group)
                 r->playlist_shot = 0;
     }
     /* Pass 11: resolve each scatterer's key22 spawn-rate controller
@@ -2540,7 +2540,8 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
         return 0;
     }
     v->started = 1;
-    if (r->playlist_shot && inst->playlist_end < v->len) inst->playlist_end = v->len;
+    if (r->playlist_shot && inst->playlist_end < start_pos + v->len)
+        inst->playlist_end = start_pos + v->len;
     pthread_mutex_lock(&VOICE_LOCK);
     v->next = VOICES, VOICES = v;
     v->inext = (Voice *)inst->voices, inst->voices = v;
