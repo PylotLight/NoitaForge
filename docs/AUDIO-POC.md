@@ -4317,3 +4317,70 @@ replacement validated against stock + planted wrong rates,
 prepared pairs plus live transition/pause pairs. Promoting beyond
 preview requires every gate above green on one candidate.
 
+## Pass 35 (2026-12-13, poc/integration): sheet-gain tracing - GBUS hypothesis disproven
+
+Root-cause tracing for the Pass 33 classes (explosion small-size
+LEVEL staging; ambience temple +4.22 dB), held-out witnesses:
+explosion sizes 2..30 sweep + ambience temple dualprobe. Scratch
+probes (pass27 dir): `tlprobe.c` (bank timeline dump via fmodbank
+internals), `expgain.c` (stock channel-group walk), `dualdbg.c`
+(name-printing copy of dualprobe), `paramid.c`, `natwav` debug runs.
+
+### What was ruled out (measured, not inferred)
+
+- GBUS chain gains are CORRECT. The shared size curve on every
+  explosion clip (CTRL 198c891a, knots -42@0 / -28.5@2.46 /
+  -28.25@15.6 / -27.5@32.8 dB, input = size param confirmed via
+  spooky param-id 6b628dcb/40c70c03) is applied by native
+  (instrumented sheet_update: cg=0.0224783 at size 8) and stock
+  Group Bus volume at size 8 is exactly 0.0224783. Per-clip
+  products also match: stock nested master MBUS 1.58489 x
+  subgroups 1.12202 / 0.237137 = 0.03996 / 0.008445 vs native
+  cg x CLIPPAIR (+5 dB / -8.5 dB) = 0.0400 / 0.00845 for the two
+  layer-6 clips. Same equality spot-checked at sizes 20/45
+  (stock group volumes 0.024784 / 0.028184).
+- Sheet gating, admission, PLAYED counts, and master timeline
+  positions are exact: tlprobe shows every explosion sheet-master
+  clip at pos=0 in the banks (the emitter's offset-0 flattening in
+  emit_sheet_walk loses nothing for this event), and Pass 33
+  verified gating edges at sizes 6 and 70 on both engines.
+- Explosion sheet clips/masters own almost no key-0 PROP ctrls
+  (verified in TSV): the continuous stock variation with size is
+  therefore NOT a missing gain curve in the emitter table.
+
+### What remains (inside-clip rendering)
+
+With gains, counts, positions and bus volumes all equal, stock
+and native still differ at size 8 by -7.41 dB whole-render:
+attack bucket RMS stock 0.1035 vs native 0.0369 (~2.5x from the
+first 100 ms, roughly uniform across buckets), stock envelope
+decays slower with a 300 ms bump (0.0249 > 0.0218 at 200 ms),
+waveform correlation caps at ~0.18 at best lag (but also ~0.1
+against raw FSB decodes for BOTH sides, so pitch/rate application
+confounds waveform identity; envelopes are the reliable lane).
+Candidate loci narrowed to inside-clip rendering on sheet clips:
+key-4 timeline pitch ctrls (degenerate knots 0->1 at pos 0),
+clip-length truncation (timeline len 33600/62400 vs sample
+75264/126976 frames - native truncates at TSV len, stock clip
+len semantics unverified), AHDSR sheet_env, or a stock second
+onset ~300 ms inside layer 6. Stock per-channel sample identity
+could not be read: the 2.01.23 SDK callback SOUND_INFO
+name_or_data is an opaque heap object in this build (measured
+blocker for the direct route).
+
+### Verdict: beyond contained scope here, no blind patch
+
+The GBUS/emitter fix hypothesized in Pass 33 does not exist -
+the emitter chain math is verified correct against stock bus
+volumes. The residual is a native inside-clip rendering
+difference on sheet clips (pitch/length/envelope), which needs a
+dedicated isolation unit: solo-layer renders (size windows with
+exactly one active layer) on both engines with envelope
+comparison per clip, then pitch/len/AHDSR ablation in native.
+Scoped estimate: 4-8h including catalogue cycle. Ambience temple
++4.22 dB is presumed same family (identical-call witness retained
+in Pass 33 pilot; not re-traced this unit). No code change landed
+for this class; instrumentation was temporary and reverted
+(tree clean). Moving to boundary replay execution per sprint
+order; the solo-layer isolation unit is first remaining item.
+
