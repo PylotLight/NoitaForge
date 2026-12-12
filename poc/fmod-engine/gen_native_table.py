@@ -50,7 +50,7 @@ from game banks). One line per record, tab-separated fields:
       SPIB u_a, carried but not enforced in v1 - oracle timing
       shows air_whoosh running ~5 concurrent children at u_a=2,
       so u_a is not a hard concurrency cap.)
-  BUS\teventpath\tbuspath
+  BUS\teventpath\tbuspath[\troute_db]
       named bus for the event: EVTB slot-3 (IBSB) nested GUID resolved
       through the strings bank (bus:/game_sfx, bus:/music, bus:/Ui,
       bus:/music_intro_etc, bus:/ambient, or bus:/ for master).
@@ -284,6 +284,7 @@ def collect_raw(banks, r, lines, stats):
     import fsb5lib
     recs = collections.defaultdict(list)  # kind -> [(sortkey, line)]
     _ctro_seen = set()
+    sends = {}
 
     def add(kind, key, line):
         recs[kind].append((key, line))
@@ -336,6 +337,7 @@ def collect_raw(banks, r, lines, stats):
         for ch in resolver._lists(data, bank, 'LISTSEFX', b'SEFF'):
             if b'SEFB' in ch:
                 srec = chunks.parse_sefb(ch[b'SEFB'][0])
+                sends.setdefault(srec['guid'], srec)
                 add('sefb', (srec['guid'].hex(),),
                     'SEFB\t%s\t%s\t%r\t%d' % (srec['guid'].hex(),
                                               srec['target_guid'].hex(),
@@ -401,6 +403,7 @@ def collect_raw(banks, r, lines, stats):
             add('strguid', (g.hex(),), 'STRGUID\t%s\t%s' % (g.hex(), p))
     stats['strguids'] = len(seen_str)
     befb_bus = {}
+    buses = {}
     gbus_nest = {}  # GBUS own -> nested (parent) guid (pass 8)
     for path in banks:
         data = open(path, 'rb').read()
@@ -413,6 +416,7 @@ def collect_raw(banks, r, lines, stats):
                 sb = chunks.parse_gbsb(ch[sbk][0])
                 bus = chunks.parse_bus(ch[b'BUS '][0])
                 own = sb['own_guid']
+                buses.setdefault(own, bus)
                 if sec == 'LISTGBSS' and own not in gbus_nest:
                     gbus_nest[own] = sb['nested_guid']
                 for arr in (bus['a1'], bus['a2'], bus['a3']):
@@ -479,6 +483,7 @@ def collect_raw(banks, r, lines, stats):
     for kind in ('modb', 'prop', 'ctrl', 'curv', 'map', 'sefb', 'snab', 'ctro', 'strguid', 'befb', 'gbusnest'):
         for _key, line in sorted(recs[kind], key=lambda kv: kv[0]):
             lines.append(line)
+    return buses, sends
 
 
 def main(argv):
@@ -685,6 +690,10 @@ def main(argv):
                     cond1, cond2, wt if from_playlist else 1.0,
                     gid if from_playlist else 0, ig.hex(),
                     sheet_layer, sheet_loop, cr.clip_gain_db(ig, wig2)))
+                if not from_playlist and not sheet_layer and ig in r.inst_by_guid:
+                    inst = r.inst_by_guid[ig][1]
+                    if inst['u_b0'] or inst['f94']:
+                        lines[-1] += '\t%d\t%.9g' % (inst['u_b0'], inst['f94'])
                 emit_route(lines, ig, parents, mbus_guid)
                 stats['clips'] += 1
                 if sheet_layer:
@@ -758,6 +767,9 @@ def main(argv):
                                seen=seen | {tg}, depth=1,
                                sheet_layer=layer, sheet_loop=loop,
                                mbus_guid=mbus_guid, parents=(ig,) + parents)
+                    if tinfo['timeline'] is not None:
+                        lines.append('SHEETMASTER\t%s\t%d\t%s' % (
+                            top_path, layer, tinfo['evtb']['guids'][4].hex()))
                     emit_sheet_walk(top_path, tinfo, lines, stats,
                                     outer_conds=tuple(all_conds),
                                     seeded=seed2, seen=seen | {tg},
@@ -808,7 +820,7 @@ def main(argv):
 
     lines = []
     stats = collections.Counter()
-    collect_raw(banks, r, lines, stats)  # pass 17: prop_key0 must exist before emit_clips
+    buses, sends = collect_raw(banks, r, lines, stats)
     by_sheet = collections.defaultdict(set)
     for line in lines:
         if line.startswith('CTRO\t'):
@@ -842,7 +854,18 @@ def main(argv):
         if any(slot3) and slot3 in r.ibsb_nested:
             buspath = r.path_by_guid.get(r.ibsb_nested[slot3], '')
         if buspath:
-            lines.append('BUS\t%s\t%s' % (path, buspath))
+            route = ''
+            group = buses.get(r.ibsb_nested[slot3])
+            if group and buspath in ('bus:/music', 'bus:/music_intro_etc', 'bus:/Ui'):
+                route = '\t%.9g' % group['pair_a']
+            elif group and buspath == 'bus:/ambient':
+                target = r.guid_by_path.get('bus:/ambience+reverb')
+                for fx in group['a1']:
+                    send = sends.get(fx)
+                    if send and send['target_guid'] == target and target in buses:
+                        route = '\t%.9g' % (send['f'] + buses[target]['pair_a'])
+                        break
+            lines.append('BUS\t%s\t%s%s' % (path, buspath, route))
             stats['buses'] += 1
         # Pass 7: EVTB GUID slots for modulator attachment (slot 1 is
         # the SNAB GUID on snapshots, zero elsewhere).

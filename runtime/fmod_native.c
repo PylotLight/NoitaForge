@@ -3241,6 +3241,9 @@ int fmod_native_render(float *out, int frames) {
         Obj *inst = v->inst;
         if (v->dead || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue;
         float busf = bus_gain_for(inst->rec);
+        /* A mono UI input is panned to stereo at equal power. */
+        if (v->channels == 1 && inst->rec && inst->rec->bus_path &&
+            !strcmp(inst->rec->bus_path, "bus:/Ui")) busf *= 0.70710678f;
         float gain = inst->volume * MASTER_VOLUME * busf * inst->ahdsr_gain;
         if (inst->clip_gains && inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->clip_gains[v->clip_idx];

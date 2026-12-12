@@ -2845,6 +2845,11 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
                     fprintf(out, "BUS\t%s\t%s", path, bp);
                     if (!strcmp(bp, "bus:/ambient"))
                         fprintf(out, "\t%.9g", ambient_route_db(db, ib->nested));
+                    else if (!strcmp(bp, "bus:/music") || !strcmp(bp, "bus:/music_intro_etc") ||
+                             !strcmp(bp, "bus:/Ui")) {
+                        BusRec *group = find_bus(db, ib->nested);
+                        if (group) fprintf(out, "\t%.9g", group->pair_a);
+                    }
                     fputc('\n', out);
                     stats->buses++;
                 }
