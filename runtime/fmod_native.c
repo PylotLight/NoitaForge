@@ -2029,6 +2029,7 @@ typedef struct Voice {
     int loop_fill;         /* clip window longer than sample: producer
                               loops the sample to fill it (pass 12) */
     float lp[2];         /* snapshot lowpass state (pass 7) */
+    float lp2[2];        /* pass 30: snapshot LP second cascade pole */
     float send_lp[2];    /* linear return pole 1, distributed over contributing voices */
     float send_lp2[2];   /* pass 30: cascaded second pole (LOWPASS_SIMPLE law) */
     int lp_init;
@@ -3538,7 +3539,7 @@ int fmod_native_render(float *out, int frames) {
         }
         if (send == 0) v->send_lp[0] = v->send_lp[1] = v->send_lp2[0] = v->send_lp2[1] = 0;
         float lp_fc = inst->rec ? snap_lp_cutoff(inst->rec->bus_path) : 0.0f;
-        float lp_alpha = lp_fc > 0 ? (float)(1.0 - exp(-2.0 * 3.141592653589793 * lp_fc / 48000.0)) : 0.0f;
+        float lp_alpha = lp_fc > 0 ? lp_simple_alpha(lp_fc) : 0.0f; /* pass 30 measured law */
         if (GAIN_DEBUG_ON == 1 && lp_alpha > 0.0f && lp_alpha < 1e-3f) GAIN_LP_TINY++;
         long off = need_from - src0;
         pthread_mutex_lock(&v->lock);
@@ -3597,11 +3598,13 @@ int fmod_native_render(float *out, int frames) {
             if (v->channels == 1) {
                 if (GAIN_DEBUG_ON == 1 && gain_ei >= 0) GAIN_EV[gain_ei].sumabs += fabsf(x0);
                 if (lp_alpha > 0) {
-                    if (!v->lp_init) { v->lp[0] = v->lp[1] = x0; v->lp_init = 1; }
+                    if (!v->lp_init) { v->lp[0] = v->lp[1] = x0; v->lp2[0] = v->lp2[1] = x0; v->lp_init = 1; }
                     v->lp[0] += lp_alpha * (x0 - v->lp[0]);
                     v->lp[1] = v->lp[0];
-                    dst[i * 2] += v->lp[0];
-                    dst[i * 2 + 1] += v->lp[1];
+                    v->lp2[0] += lp_alpha * (v->lp[0] - v->lp2[0]);
+                    v->lp2[1] = v->lp2[0];
+                    dst[i * 2] += v->lp2[0];
+                    dst[i * 2 + 1] += v->lp2[1];
                 } else {
                     v->lp_init = 0;
                     dst[i * 2] += x0;
@@ -3610,11 +3613,13 @@ int fmod_native_render(float *out, int frames) {
             } else {
                 if (GAIN_DEBUG_ON == 1 && gain_ei >= 0) GAIN_EV[gain_ei].sumabs += fabsf(x0) + fabsf(x1);
                 if (lp_alpha > 0) {
-                    if (!v->lp_init) { v->lp[0] = x0; v->lp[1] = x1; v->lp_init = 1; }
+                    if (!v->lp_init) { v->lp[0] = x0; v->lp[1] = x1; v->lp2[0] = x0; v->lp2[1] = x1; v->lp_init = 1; }
                     v->lp[0] += lp_alpha * (x0 - v->lp[0]);
                     v->lp[1] += lp_alpha * (x1 - v->lp[1]);
-                    dst[i * 2] += v->lp[0];
-                    dst[i * 2 + 1] += v->lp[1];
+                    v->lp2[0] += lp_alpha * (v->lp[0] - v->lp2[0]);
+                    v->lp2[1] += lp_alpha * (v->lp[1] - v->lp2[1]);
+                    dst[i * 2] += v->lp2[0];
+                    dst[i * 2 + 1] += v->lp2[1];
                 } else {
                     v->lp_init = 0;
                     dst[i * 2] += x0;
