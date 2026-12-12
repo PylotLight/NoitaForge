@@ -3130,7 +3130,7 @@ static void mx_mbeq(EqState *eq, float *out, int frames, float *p) {
     }
 }
 
-static void mx_master_stage(float *out, int frames) {
+static void mx_master_stage(float *out, int frames, int reverb_pass) {
     for (SnapActive *s = SNAPS; s; s = s->next) {
         if (!s->inst) continue;
         SnapFxDef *fxs = (SnapFxDef *)s->rec->fxs;
@@ -3138,11 +3138,11 @@ static void mx_master_stage(float *out, int frames) {
         for (int i = 0; i < s->rec->nfxs; i++) {
             SnapFxDef *fx = &fxs[i];
             if (!fx->bus_path) continue;
-            /* bus:/ effects are serial in the master chain; effects on
-             * named return buses (bus:/reverb etc.) add wet in parallel,
-             * fed by the full mix (per-voice send routing is not modelled
-             * - see pass 8 notes). */
+            /* Mix the ambient return after the world reverb returns.
+             * It does not feed them back; individual ambient GBUS sends
+             * are not modelled yet. */
             int parallel = strcmp(fx->bus_path, "bus:/") != 0;
+            if ((parallel && fx->type == MX_REVERB) != reverb_pass) continue;
             float *p = fx->params;
             /* Pass 13: state lives in the per-registration pool, never
              * on the shared SnapFxDef (duplicate registrations of the
@@ -3282,6 +3282,7 @@ static int GAIN_EV_N;
  * the measured attack and release, including the delayed onset. */
 enum { SFX_FRAMES = 48000 };
 static float SFX_BUFFER[SFX_FRAMES * 2]; /* protected by VOICE_LOCK */
+static float AMBIENT_BUFFER[SFX_FRAMES * 2];
 static void mix_sfx(float *out, int frames, float volume) {
     for (int i = 0; i < frames * 2; i += 2) {
         float l = SFX_BUFFER[i], r = SFX_BUFFER[i + 1];
@@ -3313,17 +3314,18 @@ int fmod_native_render(float *out, int frames) {
     int compress = SFX_COMP.threshold2 > 0;
     float sfx_volume = MASTER_VOLUME * WORLD_RETURN_VOLUME;
     int lowpass_paused = LOWPASS_RETURN_PAUSED;
+    int have_ambient = 0;
     if (compress) memset(SFX_BUFFER, 0, sizeof(float) * (size_t)frames * 2);
     long g0 = MIX_FRAMES;
     for (Voice *v = VOICES; v; v = v->next) {
         Obj *inst = v->inst;
         if (v->dead || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue;
         float busf = bus_gain_for(inst->rec);
-        /* A mono UI input is panned to stereo at equal power. */
-        if (v->channels == 1 && inst->rec && inst->rec->bus_path &&
-            !strcmp(inst->rec->bus_path, "bus:/Ui")) busf *= 0.70710678f;
-        int sfx = compress && inst->rec && inst->rec->bus_path &&
-                  !strcmp(inst->rec->bus_path, "bus:/game_sfx");
+        const char *path = inst->rec ? inst->rec->bus_path : NULL;
+        int ambient = path && !strcmp(path, "bus:/ambient");
+        /* Center mono inputs at equal power and preserve stereo beds. */
+        if (v->channels == 1 && path && (ambient || !strcmp(path, "bus:/Ui"))) busf *= 0.70710678f;
+        int sfx = compress && path && !strcmp(path, "bus:/game_sfx");
         float gain = inst->volume * (sfx ? 1 : MASTER_VOLUME) * busf * inst->ahdsr_gain;
         if (inst->clip_gains && inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->clip_gains[v->clip_idx];
@@ -3442,7 +3444,11 @@ int fmod_native_render(float *out, int frames) {
         if (GAIN_DEBUG_ON == 1 && lp_alpha > 0.0f && lp_alpha < 1e-3f) GAIN_LP_TINY++;
         long off = need_from - src0;
         pthread_mutex_lock(&v->lock);
-        float *dst = (sfx ? SFX_BUFFER : out) + off * 2;
+        if (ambient && !have_ambient) {
+            memset(AMBIENT_BUFFER, 0, sizeof(float) * (size_t)frames * 2);
+            have_ambient = 1;
+        }
+        float *dst = (sfx ? SFX_BUFFER : ambient ? AMBIENT_BUFFER : out) + off * 2;
         long capch = v->ring_cap * v->channels;
         /* Pass 8 resampling: fractional source position with linear
          * interpolation. rate_f==1 reproduces the pass-5 1:1 copy. */
@@ -3542,7 +3548,10 @@ int fmod_native_render(float *out, int frames) {
         }
     }
     if (compress) mix_sfx(out, frames, sfx_volume * 1.77827941f); /* +5 dB return */
-    mx_master_stage(out, frames);
+    mx_master_stage(out, frames, 1);
+    if (have_ambient)
+        for (int i = 0; i < frames * 2; i++) out[i] += AMBIENT_BUFFER[i];
+    mx_master_stage(out, frames, 0);
     mx_static_master(out, frames); /* pass 19: bank master chain (bus:/) */
     /* Pass 13 defense in depth: never let a non-finite sample reach
      * the device/dump (a NaN mix is total silence in FMOD terms and
