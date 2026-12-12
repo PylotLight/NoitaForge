@@ -4149,3 +4149,108 @@ banktest err=0. One unrelated quit-path `_purecall` appeared in the
 launcher FMOD+Metal run output; quit action fired and the run is
 otherwise unaffected - noted, not settings-related.
 
+## Pass 33 (2026-12-13, poc/integration): boundary contract, checkpoint, pilot
+
+Astra Pass 31 s2 executed on the identical-call lane. Scratch tooling
+in the pass27 dir: `manifest33.py` (manifest generator),
+`manifest33.tsv` (frozen denominator), `pilot33.py`/`pilot33.tsv`
+(pilot runner/results). Deliberately no Cartesian grid.
+
+### Manifest (frozen denominator: 4,730 planned cells)
+
+Derived from the banktest TSV (966 EVENT rows): 956 events + 10
+snapshots; 794 spatial events (max_dist > 0) - exactly Astra's
+sizing. Tiers: A reachability 956x2 = 1,912; B distance 794x2 =
+1,588 (87.5% of min-to-max interval + just beyond max); C snapshots
+10x2 = 20; D contention 8 sentinels x 32/64/96 x 2 mixes = 48;
+E named controls 8. Base = 3,576. Condition edges: 222 distinct
+(event, conditioned branch, control, lo..hi) tuples over 4 cond
+params (Distance/intensity/send1/size) yield 1,154 predecessor/
+exact/successor cells (Tier X). Automated-control crossing traces
+(2,418 CTRL rows) and per-policy cap+1/cooldown bursts (65 distinct
+admission tuples) are counted axes; their cells are generated
+around reproduced classes, not enumerated in the base manifest.
+
+### Checkpoint controls (mandatory, before expansion)
+
+dualprobe extensions landed first (1fddad0, 3f068b4): distance
+placement, burst instances, snapshot pair mode, steps override,
+planted missing-emission control. Controls against the repaired
+detector:
+
+- Clean rock (realtime): MATCH played 3/3. Clean explosion size 45
+  (NRT): MATCH, LEVEL -0.35 dB - the Pass 30 sheet class stays
+  recovered at the formerly silent mid size.
+- Planted -6 dB (native shadow gain): LEVEL_DIVERGENCE -7.67 dB at
+  equal PLAYED counts. Detected.
+- Planted missing emission (native never started): first attempt
+  FAILED to detect - two detector holes found and repaired:
+  (1) LEVEL reported delta_db=+0.00 when one side was silent
+  (reverse silence masked); now +/-99 dB divergence. (2) Stopping
+  the native shadow after Start is too late because SOUND_PLAYED
+  fires during Start/Update on both sides; the plant now never
+  starts the shadow. After repair: CALLBACK_COUNT_DIVERGENCE
+  (played 1/0) + LEVEL_DIVERGENCE, exit 10. Repairing the detector
+  before expanding coverage did exactly its job.
+
+### Stratified pilot executed (21 identical-call cells)
+
+Tier B: rock at 87.5% (308.75 px) LEVEL -1.59 dB MATCH; beyond max
+(351 px) both RMS exactly 0, MATCH - stock silence past authored
+max confirmed, native agrees. Tier E/X explosion: sizes
+0/5/20/60/100/200 + edges 5.999/6/6.001/69.993/70/70.007 - gating
+edges agree on both engines at every threshold (counts 3/3 -> 2/2
+across size 6; 1/1 -> 2/2 across 70; sizes 60-200 within 1.7 dB).
+Tier D: bursts of 32 (rock/explosion/assassin) and 64 (rock) -
+PLAYED counts exact on both sides (96/96, 192/192, 32/32), LEVEL
+within 2.5 dB. Same-event contention semantics do NOT diverge at
+32/64 on the identical-call lane. Tier C: rock + music_duck
+snapshot MATCH -2.54 dB; ambience(temple=1) + cave snapshot
+DIVERGES: LEVEL +4.22 dB and PLAYED 15/14 from frame 130,048 -
+the ambient-bed class now reproduced on the identical-call lane
+(henceforth callable without live drift). Assassin remeasure:
+NRT deterministic lane pos delta 0 (burst32); realtime lane shows
+growing raw position disagreement (124 ms at step 100, ~478 ms
+near wrap) - a poll-clock harness artifact (updates advance by
+wall cadence in realtime NOSOUND), invalid per s2 lag rule; the
+deterministic lane is clean, so no timeline-rate defect stands.
+
+### Divergence classes found
+
+1. Sheet-layer small-size LEVEL staging (explosion): counts exact,
+   levels off -5.05 dB at size 5, -6.07/-7.41 dB at 6/8, +3.63 dB
+   at 20, inside-contract from 30 up. Fine sweep (sizes
+   0..200): native RMS sits on flat plateaus per layer-set
+   (0.0083 at 4-6, 0.0239 at 10-16, 0.0568 at 70-188) while stock
+   varies continuously (0.012 -> 0.017 -> 0.027 -> 0.037 -> 0.045
+   -> 0.049...). Stock applies a continuous size-driven gain that
+   native does not reproduce; gating/admission are exact, only
+   the gain staging curve is missing. Locus narrowed: explosion
+   sheet clips own only pitch/modb PROPs (no key-0 gain ctrls) and
+   sheet masters own almost no PROP rows in the table at all
+   (layer 6 master: one key-1 PROP), so the continuous gain rides
+   the bus chain (GBUSNEST/CTRO key-0 controllers above the sheet
+   clips) - emitter chain-walk tracing is the next unit, not a
+   blind patch.
+2. Ambient sheet beds: +4.22 dB identical-call with snapshot,
+   matching the Pass 30 temple measurement (+4.23 dB). Same
+   bus/sheet staging family as class 1, larger magnitude.
+3. Non-findings (closed by pilot): beyond-max distance silence,
+   sheet gating edges, same-event burst admission at 32/64,
+   snapshot engage/release over a transient source, assassin
+   timeline rate.
+
+### Step 3 stop rule: tripped, documented
+
+Correction budget spent on measurement, not a blind gain patch:
+the only reproduced classes (1, 2) share the sheet/bus gain-chain
+locus, whose fix requires emitter chain tracing + C/Python parity +
+full catalogue cycle - a dedicated unit beyond this budget, with
+catalogue-wide blast radius (every sheet event). Per Astra s5,
+broad tuning stops here: no shared class is claimed closed on
+held-out cells this pass, no foreground-regression risk taken.
+Next unit when resumed: trace GBUS-chain key-0 ctrls for sheet
+clips in both emitters (explosion sizes 2..30 as the held-out
+witness set; ambience temple bed as second witness), parity exact,
+then frozen rerank.
+
