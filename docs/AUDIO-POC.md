@@ -3091,3 +3091,106 @@ gaps (music build envelopes, snapshot scope, mountain
 loop source, lowpass combine semantics) are genuinely
 owner-gated or content-bound. Further offline churn
 would be guessing, so this lane stops here.
+
+## Pass 22 (2026-12-12, poc/integration): world-start routing
+
+### What the guest starts
+
+The stock cast trace starts liquid_flow, grain_flow, fire_wood and
+fire_gas together at 11564.274. All four get SOUND_PLAYED within
+64 ms. The first intensity write to fire_gas comes 4.343 s later.
+The guest also starts player/air_whoosh with both intensities at zero.
+These are real starts. Rejecting them would break later updates.
+
+Native flattened the child event and lost the enclosing EVIB's bus
+curve. On air_whoosh it read the candidate WAIT's empty route and
+skipped the SPIT instrument that owns the route. The result was a
+full-volume random cape sample even at rest. Carry the enclosing
+routes through both sheet and timeline recursion and use the SPIB
+instrument for scatterer routing. This reproduces a burst offline;
+the owner's exact run was not traced.
+
+No cap, cooldown, failed-spawn retry or permissive lookup is needed
+to reproduce it. The test uses the strict bank table and a single
+successful instance. Stock also plays fast_spinning_object at its
+authored default of 19.4. Do not mute the whole materials bank.
+The explosion sheet test now advances past the preceding instance's
+1 ms cooldown before testing playback. The original back-to-back
+test hit START_FAILED twice in three runs.
+
+### Measuring the faders
+
+Build both audiobench targets as in the source header. The stock
+target now runs Studio synchronously, records the master channel
+group's DSP clock before Start and reads exactly the native frame
+count from WAVWRITER_NRT. Loading advances the mixer too. Searching
+for nearby silence moved a following variant into the current row;
+trimming silence also biased short clips. Regenerate the stock side
+before comparing. Do not reuse bench20.
+
+For the routing probe, walk the offline master channel group's
+children after 30 updates. Read GetVolume, GetDSP in order and
+FMOD_DSP_SEND_LEVEL. Repeat with the event's sends bypassed.
+
+* Suffocating's GBUS pair is -80 dB, but at maximum intensity the
+  group reports 0.630957 (-4 dB), at midpoint 0.08951 and at rest
+  zero. The key-0 curve replaces that fader. Preserve other faders
+  on the path and the static fallback for unbound GBUS controls.
+* At maximum lowpass the assassin movement loop has a zero dry
+  fader and a 0.0891251 send. Suffocating has zero dry and a
+  0.562341 lowpass send. Liquid displacement has zero dry and a
+  unity send. Bypassing the sends silences the sustained output.
+  The old -80 dB drop rule mistook this parallel signal for dry
+  playback. EVENTMBUS now carries the pre-fader a1 IDs. Resolve
+  SEFB, its own PROP/CTRL/CTRO and the 1500 Hz Lowpass Simple return.
+  The native linear filter runs per contributing voice. It does not
+  model a shared return tail or the rest of the return graph.
+* Scope: loops and parameter sheets. Finite timeline-only events
+  still need a dry-only test tap. Stock blindness/create at lowpass
+  0 and 1 gives dry volumes 0.316228 and 0.000464159 but mixed RMS
+  0.05256 and 0.08999. The existing dry attenuation check measures
+  the combined output. Pin both taps before extending this route.
+
+### Offline checks
+
+325 stock/native rows across movement_loop, collision/, materials,
+ambience, menu/main, nuke, button_select, air_whoosh, suffocating,
+underwater, vortex_loop and fx/fx_. All had the expected bucket
+count. No stock row without a PLAYED callback exceeded RMS 0.002.
+Native defaults for fire_gas, fire_wood, grain_flow, liquid_flow and
+air_whoosh went from 0.454, 0.090, 0.158, 0.186 and 0.291 to zero,
+matching stock. All five still sound at midpoint and maximum.
+
+Median native/stock RMS, stock RMS above 0.0001, before to after:
+
+| Family | Default | Max | Mid |
+| --- | --- | --- | --- |
+| animals ending in /movement_loop | 0.96 to 1.04 | 9.08 to 0.79 | 0.53 to 1.06 |
+| collision/ | 0.97 to 1.02 | 0.30 to 1.06 | 1.32 to 1.38 |
+
+Only 7 of 30 animal defaults clear that floor. The old default
+inversion was a slicing artifact. At max, suffocating now measures
+0.141 vs stock 0.172 and liquid_displaced 0.175 vs 0.276. Playlist
+picks vary. These are subset results, not a new full-bank score.
+
+### Remaining probes
+
+1. BEFBUS is an effect-to-path lookup, not an ordered bus chain.
+   It includes event-local PANs. Stock game_sfx has multiband EQ,
+   compression and a unity pre-fader send with a muted dry group.
+   Ambient has a compressor and a -17 dB send, also dry-muted.
+   Menu/main uses ambient. Music (barren/01) has a -15.5 dB fader,
+   lowpass and send. Capture DSP input/output meters on each real
+   group and return with one then two simultaneous sources. Bypass
+   one effect at a time. Applying every matching BEFBUS per voice
+   would duplicate local effects and compress before summing.
+2. Fire_gas is still hot at high intensity. Stock's nested master
+   ramps independently of the outer group. Sample both faders each
+   block during a 0, 0.5, 1, 0 intensity sequence and compare with
+   the nested MBUS MODB envelope before implementing child clocks.
+3. SPIB u_a is 2 on air_whoosh. Over the 11 s bench window the stock
+   cape sample callbacks peak at 6, 10 and 7 overlapping sounds
+   (defaults, max, midpoint). Native active child voices peak at
+   6, 5 and 6. A hard cap of two contradicts stock. Sweep intensity
+   and intensity2 separately, recording DSP-clock gaps and child
+   lifetimes. Count native voices directly: STOPPED can lag reaping.
