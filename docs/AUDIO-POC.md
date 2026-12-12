@@ -5878,3 +5878,134 @@ group-solo stock renders (seek + subgroup isolation),
 (3) explosion gated-layer identification, (4) owner
 blind listen.
 
+## Pass 49 (2026-12-13, poc/integration): group-solo capability, scatter-child products, gated PAN identification
+
+Three ordered units (the Pass 48 named missing
+measurements, built). No code landed; all candidates
+held at gates. Scratch (pass27 dir): soloswalk.c
+(stock subgroup isolation + timeline-seek attempts),
+sendwalk.c, burstwalk.c, distwalk.c (3D-attrs walks),
+mixprobe tracer/mutant hooks (SOLO_GID, SEEKPOS,
+FADELOCAL/NOPITCHGRP/LINFADE/NOFADE from Pass 48).
+
+### Unit 1: potion group-solo renders - capability measured, fade form still blocked
+
+Harness: stock subgroup isolation (channel-volume
+muting and group-volume muting give identical audio;
+stock renders are draw-deterministic within a second)
++ native per-group gain forcing (MIX_SOLO_GID).
+Subgroup traversal order prepends late-spawning
+subgroups: mapping locked by channel rates is
+[sub0=549 (rate 1.587, spawns 295 ms), sub1=548
+(0.870), sub2=550 (0.648)] + direct gid0, verified by
+rate reads (sub at step20 pre-spawn reads 548 at
+445/update) and solo window energies. Timeline-seek
+(capability test): SetTimelinePosition both pre-Start
+and post-Start renders SILENCE in both engines (seek
+does not spawn timeline clips in this SDK/harness) -
+seek-based isolation is not available. Per-group solo
+energies (single-draw caveat; glass candidates span
+10 dB): stock mono-left E: gid549 0.304 (late window
+dominant), gid548 0.0258, gid550 ~0.0004,
+gid0 0.00235. Native solo LEVEL rms: gid548 0.00324,
+gid549 0.00125, gid550 0.00259, gid0 0.00030. Stock
+gid549 is thus LOUDER than native gid549 (~+5-8 dB
+energy, draw-dependent) while native gid548/gid550
+are far hotter than stock solos - the whole-event
++12.8 dB median is a per-group mixture, not a single
+fade-form error, and single-draw solos cannot
+separate fade form from candidate-draw energy
+(10 dB glass spread). NO landing (Pass 48 mutants
+remain the negative controls: clip-local +15.74,
+linear shape +13.78, no-fade +20.56 whole-render).
+Definitive blocker, exact missing capability:
+5-seed group-solo distributions per group in both
+engines (native seed via MIX_SEED hook built; stock
+draws need per-run variation control) plus a
+rate-locked subgroup mapping check per run; stock
+fade values remain unobservable via volume APIs
+(Pass 48) and seek cannot spawn clips (this unit).
+
+### Unit 2: scatter-child subgroup products - table + mapping blocker
+
+Stock burst32 subgroup vols (Pass 48): temple/cave
+0.141254 (-17.0 dB), hills 0.223872 (-13.0 dB), rain
+0.186579 (-14.6 dB). Native parent-rec layer
+products (clin x buslin dB, bank table): hills vol
+matches layer -2 exactly (-13.0 dB; also one
+candidate in layer -1); temple/cave -17.0 dB has NO
+native layer product (nearest -15.0 layer -7,
+-20.5/-21 in layers -8/-1 tails); rain -14.6 dB has
+no exact product (nearest -14.0/-15.0). Native
+scatter children are nested-rec instances (own
+child recs, layer 0 in child rec): burst-lane traces
+capture only parent layer-0 voices (448 = 32x14) in
+the 0.32 s dualprobe window; child staging products
+per biome require SEG-target resolution (child
+event guids -> paths -> clips) which the TSV does
+not carry (STRGUID covers bus strings only).
+Verdict: hills staging product is already exact
+(residual +4.46 is rotation distribution, not
+gain); cave has no -17 dB product anywhere in the
+native layer sets (candidate missing term, unmapped).
+No contained rule across >=3 biomes derivable.
+Blocker named: SEG-target -> child-event ->
+per-biome product table (emitter-side resolution or
+runtime child-rec trace at mature timelines).
+Guards hold: temple +1.64, rain -0.26, gold -0.52.
+
+### Unit 3: explosion gated layer set - sheet-master subgroup PAN identified
+
+Per-layer walks inside the seek window at dist375
+(distwalk, listener/event 3D attrs set): at size8,
+stock PAN Overall Gain reads split exactly two ways:
+0.5 (event PAN 100/650 linear, matches native law)
+and 0.0833333 on the sheet-master subgroup PAN
+(min25/max300, inverse clamped 25/300) through which
+both size8 subgroups route - an extra -15.6 dB at
+375 that native lacks (native applies only the
+event PAN). At size20 the 25/300 PAN subgroup does
+not appear in walked stages (all PAN reads 0.5;
+subgroup vols 0.00424/0.795256/1.03608 differ) -
+the gated routing is size-dependent, explaining the
+Pass 48 size-monotonic extra-attenuation trend
+(-23.6 dB sizes 5/8, -8.69 size20, -4.10 size45 at
+375; PAN component -15.6 dB at small sizes plus
+Distance GBUS curve/layer-cond residue).
+Channel counts and group vols are distance-invariant
+in walks (attenuation lives in PAN Overall Gain,
+not vols). PAN-only global application would break
+held-out sizes 20/45 (predicted -15.6 dB vs actual
+extra -8.69/-4.10): NOT landed. Scoped rule path:
+resolve per-voice sheet-master MBUS PAN
+(BEFBUS type27 on the subgroup guid) in emitter +
+native subgroup rolloff application + replay
+distance held-outs; gated set itself is now
+identified (table above), closing the unit as
+identified-subset + documented implementation path.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1917 unchanged (>=1900 PASS; no audio
+code landed this sprint). Banks 78/78, gated 39/39,
+banktest err=0, emitter parity 30,246 unchanged.
+Extremes: 41 repeatable (unchanged). Live: none
+(no live-affecting change; clone fmod.dll md5
+verified matching owner copy). Replay genuine
+current list: potion_drink (per-group solo mixture
+measured; fade form blocked on seek-spawn
+capability + 5-seed solo distributions), ambience
+cave +4.17 (no -17 dB native product exists; child
+mapping blocker) / hills +4.46 (product exact;
+rotation-distribution residual), explosion
+distance (gated PAN subgroup identified; per-size
+routing), snow borderline median (+3.11 dB @100,
+unchanged). Crystal closed Pass 47; demotion v3
+Pass 46 stands. Blind A/B: outstanding 0/4.
+Preview label stays. Remaining: (1) potion
+5-seed group-solo distributions + rate-locked
+mapping, (2) ambience SEG-target child product
+table, (3) explosion sheet-master PAN emitter+
+native implementation with replay-dist held-outs,
+(4) owner blind listen.
+
