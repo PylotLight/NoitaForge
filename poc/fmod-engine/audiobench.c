@@ -14,7 +14,7 @@
  * metrics (RMS, peak, onset, tail RMS, band ratio, 100 ms envelope
  * buckets, SOUND_PLAYED count + sample names on the native side).
  * FMOD-side segments are sliced from the single WAVWRITER file by
- * silence-run boundaries (40 silent drain updates between events).
+ * the master DSP clock at Start, including intentional silence.
  *
  * Compare:
  *   audiobench compare FMOD.tsv NATIVE.tsv MATRIX.tsv
@@ -57,7 +57,6 @@ static const FmodApi *API = &FMOD_NATIVE_SKELETON;
 #include <fmod_errors.h>
 #endif
 
-#define BENCH_MS_PER_UPDATE 10.6667 /* 512 samples @48kHz */
 #define BENCH_TAIL_MS 1000
 #define BENCH_WIN_MIN_MS 2000
 #define BENCH_WIN_MAX_MS 10000
@@ -71,9 +70,9 @@ typedef struct {
     int played;
     float *buckets; int nbuckets;
     char *names; /* native only: '|'-joined sample names */
-    long upd_count; /* FMOD: cumulative updates at drain start (anchor) */
-    long poll_upd;  /* FMOD: poll updates after Start (load latency) */
-    long seg_upd;   /* FMOD: segment updates rendered after poll */
+    long upd_count; /* cumulative updates at drain start */
+    unsigned long long start_frame; /* WAVWRITER master clock */
+    long frames;
 } Row;
 
 static char *xstrdup(const char *s) { char *p = malloc(strlen(s) + 1); strcpy(p, s); return p; }
@@ -274,15 +273,17 @@ int main(int argc, char **argv) {
     FMOD_RESULT rc = B_Create(&SYS);
     if (rc) { fprintf(stderr, "create %d\n", rc); return 1; }
 #ifndef BENCH_NATIVE
+    FMOD_CHANNELGROUP *master = NULL;
     {
         FMOD_SYSTEM *core = NULL;
         B_GetCore(SYS, &core);
         /* WAVWRITER capture file: "<out>.wav" next to the TSV. */
         static char wavpath[4096];
         snprintf(wavpath, sizeof wavpath, "%s.wav", out_path);
-        (void)FMOD_System_SetOutput(core, FMOD_OUTPUTTYPE_WAVWRITER_NRT);
-        rc = FMOD_Studio_System_Initialize(SYS, 512, FMOD_STUDIO_INIT_NORMAL, FMOD_INIT_NORMAL, (void *)wavpath);
+        if (FMOD_System_SetOutput(core, FMOD_OUTPUTTYPE_WAVWRITER_NRT)) return 1;
+        rc = FMOD_Studio_System_Initialize(SYS, 512, FMOD_STUDIO_INIT_SYNCHRONOUS_UPDATE, FMOD_INIT_NORMAL, (void *)wavpath);
         if (rc) { fprintf(stderr, "init %d\n", rc); return 1; }
+        if (FMOD_System_GetMasterChannelGroup(core, &master)) return 1;
     }
 #else
     rc = B_Init(SYS);
@@ -372,9 +373,6 @@ int main(int argc, char **argv) {
      * renders in memory. FMOD rows are emitted after slicing. */
     Row *rows = calloc(npaths * 3 + 1, sizeof(Row));
     size_t nrows = 0;
-    /* FMOD slicing state */
-    long fmod_seg_start_frame = -1; /* set after warmup by slicing pass */
-    (void)fmod_seg_start_frame;
     long total_updates = 0;
     (void)total_updates;
     for (size_t pi = 0; pi < npaths; pi++) {
@@ -440,28 +438,13 @@ int main(int argc, char **argv) {
                     (void)B_SetParam(inst, pds[k].name, v);
                 }
             }
-            (void)B_Start(inst);
-            long upd_at_start = total_updates; /* FMOD slicer anchor (pass 20) */
+            /* Bank loading also advances the NRT mixer. Count actual DSP
+             * frames instead of estimating the WAV position from updates. */
 #ifndef BENCH_NATIVE
-            /* FMOD sample loading is async: poll (with wall sleeps so
-             * loader threads progress) until the instance leaves
-             * STARTING, max ~2 s. Poll updates precede the segment
-             * window; slicing by silence runs keeps them attached. */
-            for (int pw = 0; pw < 400; pw++) {
-                FMOD_STUDIO_PLAYBACK_STATE ps = FMOD_STUDIO_PLAYBACK_PLAYING;
-                FMOD_Studio_EventInstance_GetPlaybackState(inst, &ps);
-                if (ps != FMOD_STUDIO_PLAYBACK_STARTING) break;
-                (void)B_Update(SYS); total_updates++;
-                usleep(5000);
-            }
-            r->poll_upd = total_updates - upd_at_start;
+            if (FMOD_ChannelGroup_GetDSPClock(master, &r->start_frame, NULL)) return 1;
 #endif
-            (void)upd_at_start; /* native build: recorded for FMOD slicer only */
-            long seg_frames = (long)(win + BENCH_TAIL_MS) * 48;
-            long upd_needed = (long)((win + BENCH_TAIL_MS) / BENCH_MS_PER_UPDATE) + 1;
-            (void)upd_needed;
-            (void)seg_frames;
-            if (snap) { upd_needed = 20; seg_frames = 20 * 512; }
+            if (B_Start(inst)) { fprintf(stderr, "start failed: %s\n", path); return 1; }
+            long seg_frames = snap ? 20 * 512 : (long)(win + BENCH_TAIL_MS) * 48;
 #ifdef BENCH_NATIVE
             float *buf = render_segment_native(seg_frames);
             row_metrics(r, buf, seg_frames, win);
@@ -470,16 +453,22 @@ int main(int argc, char **argv) {
             (void)B_Relin(inst);
             drain_native();
 #else
-            for (long u = 0; u < upd_needed; u++) {
-                (void)B_Update(SYS);
+            r->frames = seg_frames;
+            unsigned long long end = r->start_frame + seg_frames;
+            unsigned long long now = r->start_frame;
+            while (now < end) {
+                unsigned long long prev = now;
+                if (B_Update(SYS) || FMOD_ChannelGroup_GetDSPClock(master, &now, NULL) || now <= prev) {
+                    fprintf(stderr, "offline clock stalled: %s\n", path);
+                    return 1;
+                }
                 total_updates++;
             }
-            r->upd_count = total_updates; /* cumulative at drain start (anchor) */
-            r->seg_upd = upd_needed;
+            r->upd_count = total_updates;
             r->played = CB_PLAYED; /* metrics filled by slicing pass */
             (void)B_Stop(inst);
             (void)B_Relin(inst);
-            /* 40 silent drain updates form the separator silence */
+            /* Drain before the next event */
             for (int u = 0; u < 40; u++) { (void)B_Update(SYS); total_updates++; }
 #endif
 #ifdef BENCH_NATIVE
@@ -494,115 +483,37 @@ int main(int argc, char **argv) {
         free(pds);
     }
 #ifndef BENCH_NATIVE
-    /* FMOD: slice the WAVWRITER file by silence runs. */
+    /* FMOD: read fixed windows directly from WAVWRITER. */
     (void)B_Release(SYS); SYS = NULL;
     {
         static char wavpath[4096];
         snprintf(wavpath, sizeof wavpath, "%s.wav", out_path);
         FILE *wf = fopen(wavpath, "rb");
         if (!wf) { fprintf(stderr, "audiobench: cannot open %s\n", wavpath); return 1; }
-        fseek(wf, 0, SEEK_END);
-        long fsz = ftell(wf);
-        fseek(wf, 68, SEEK_SET); /* FMOD WAVWRITER header is 68 bytes */
-        long nframes = (fsz - 68) / 4;
-        short *pcm = malloc((size_t)(nframes * 2) * sizeof(short));
-        if (fread(pcm, 2, (size_t)nframes * 2, wf) < (size_t)(nframes * 2)) { /* short read ok */ }
+        /* FMOD 2.01 WAVWRITER: 68-byte header, 48 kHz stereo PCM16. */
+        unsigned char hdr[68];
+        if (fread(hdr, 1, sizeof hdr, wf) != sizeof hdr || memcmp(hdr, "RIFF", 4) ||
+            memcmp(hdr + 20, "\x01\0\x02\0\x80\xbb\0\0", 8) || hdr[34] != 16 ||
+            memcmp(hdr + 60, "data", 4)) {
+            fprintf(stderr, "unexpected WAVWRITER format: %s\n", wavpath);
+            return 1;
+        }
+        for (size_t i = 0; i < nrows; i++) {
+            Row *r = &rows[i];
+            size_t ns = (size_t)r->frames * 2;
+            short *pcm = malloc(ns * sizeof *pcm);
+            float *buf = malloc(ns * sizeof *buf);
+            if (!ns || !pcm || !buf || fseek(wf, 68 + (long)r->start_frame * 4, SEEK_SET) ||
+                fread(pcm, sizeof *pcm, ns, wf) != ns) {
+                fprintf(stderr, "missing WAV window: %s variant %d\n", r->path, r->variant);
+                return 1;
+            }
+            for (size_t j = 0; j < ns; j++) buf[j] = pcm[j] / 32768.0f;
+            row_metrics(r, buf, r->frames, win_ms_for(r->len_ms));
+            free(buf);
+            free(pcm);
+        }
         fclose(wf);
-        /* find silence runs >= 1024 frames with |x| <= 1; each run is a
-         * separator: segment k spans [prev run end, this run start). */
-        long *run_starts = NULL, *run_ends = NULL; size_t nb = 0, capb = 0;
-        long run = 0, run_start = 0;
-        for (long i = 0; i < nframes; i++) {
-            int silent = (pcm[i * 2] > -2 && pcm[i * 2] < 2 && pcm[i * 2 + 1] > -2 && pcm[i * 2 + 1] < 2);
-            if (silent) {
-                if (run == 0) run_start = i;
-                run++;
-            } else {
-                if (run >= 1024) {
-                    if (nb == capb) { capb = capb ? capb * 2 : 64; run_starts = realloc(run_starts, capb * sizeof *run_starts); run_ends = realloc(run_ends, capb * sizeof *run_ends); }
-                    run_starts[nb] = run_start;
-                    run_ends[nb] = i;
-                    nb++;
-                }
-                run = 0;
-            }
-        }
-        if (run >= 1024) {
-            if (nb == capb) { capb = capb ? capb * 2 : 64; run_starts = realloc(run_starts, capb * sizeof *run_starts); run_ends = realloc(run_ends, capb * sizeof *run_ends); }
-            run_starts[nb] = run_start;
-            run_ends[nb] = nframes;
-            nb++;
-        }
-        fprintf(stderr, "audiobench-fmod: wav frames=%ld silence runs=%zu rows=%zu\n", nframes, nb, nrows);
-        /* Pass 20 slicer rewrite (recorded-count anchored).
-         * Per-row poll/segment update counts are recorded at
-         * render time, so each row's slice is computed from LOCAL
-         * update deltas (no cumulative quantum drift, no poll
-         * guessing) and snapped to the nearest silence-run start
-         * near the expected boundary. The old cumulative anchor
-         * drifted and picked wrong separators late in the file
-         * (torch_stand_loop sliced as silence), and wrap-gap runs
-         * truncated segments on loop-region events (FMOD loops
-         * them live) - both fixed here. Slice = [Bk - quantum x
-         * (poll+seg updates), Bk), i.e. from just after Start,
-         * matching the native render window incl. silent intros. */
-        double quantum = total_updates > 0 ? (double)nframes / (double)total_updates : 512.0;
-        size_t seg = 0;
-        long anchor = 0; /* frame of previous row boundary */
-        size_t run_idx = 0;
-        while (seg < nrows) {
-            Row *r = &rows[seg];
-            long prev_upd = seg > 0 ? rows[seg - 1].upd_count : 0;
-            double expected = (double)anchor + quantum * (double)(r->upd_count - prev_upd);
-            /* Poll updates render silence while STARTING (audio
-             * onset is at poll exit); the comparable window is the
-             * segment updates only (+2 for the onset block). */
-            double seg_frames_d = quantum * (double)(r->seg_upd + 2);
-            if (seg_frames_d < quantum) seg_frames_d = quantum;
-            double tol = 0.35 * seg_frames_d + 16384;
-            long Bk = (long)llround(expected);
-            size_t best = (size_t)-1;
-            double bestd = 1e30;
-            for (size_t bi = run_idx; bi < nb; bi++) {
-                if ((double)run_starts[bi] > expected + tol) break;
-                double dd = fabs((double)run_starts[bi] - expected);
-                if (dd < bestd) { bestd = dd; best = bi; }
-            }
-            if (best != (size_t)-1 && bestd <= tol) { Bk = run_starts[best]; run_idx = best + 1; }
-            if (Bk < 0) Bk = 0;
-            if (Bk > nframes) Bk = nframes;
-            long s0 = Bk - (long)llround(seg_frames_d);
-            if (s0 < 0) s0 = 0;
-            if (s0 > Bk) s0 = Bk;
-            /* Trim leading silence to first loud frame: FMOD
-             * sample-load latency lands inside the segment (async
-             * loader), while native onset is at Start; compare
-             * onset-aligns buckets, so onset-aligned windows are
-             * the fair RMS/tail comparison. (Long musical intros
-             * trim too - a known bench trait, cf. loading02.) */
-            {
-                long scanned = 0;
-                while (s0 + scanned < Bk) {
-                    long i = s0 + scanned;
-                    if (pcm[i * 2] > -2 && pcm[i * 2] < 2 && pcm[i * 2 + 1] > -2 && pcm[i * 2 + 1] < 2) scanned++;
-                    else break;
-                }
-                s0 += scanned;
-            }
-            long fr = Bk - s0;
-            if (fr > 0) {
-                float *buf = malloc(sizeof(float) * (size_t)fr * 2);
-                for (long i = 0; i < fr * 2; i++) buf[i] = pcm[s0 * 2 + i] / 32768.0f;
-                int win = win_ms_for(r->len_ms);
-                row_metrics(r, buf, fr, win);
-                free(buf);
-            }
-            seg++;
-            anchor = Bk;
-        }
-        fprintf(stderr, "audiobench-fmod: sliced %zu/%zu rows\n", seg, nrows);
-        free(pcm); free(run_starts); free(run_ends);
-        /* rows beyond seg keep zero metrics (verdict: bench slicing) */
     }
 #else
     (void)B_Release(SYS); SYS = NULL;
