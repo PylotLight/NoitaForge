@@ -465,6 +465,7 @@ typedef struct Obj {
     double pos;           /* instance: timeline position in samples */
     long playlist_end;    /* selected one-shot can outlast GetLength */
     int playing, started;
+    int voiced_ever;       /* pass 30: any voice spawned this Start */
     int created_pending;  /* CREATED not yet delivered (fires at the first
                              Update after a callback is set; pass 8) */
     /* pass 7 modulator runtime state */
@@ -635,6 +636,23 @@ static int split_tabs(char *line, char **fields, int maxf) {
         }                                                                         \
     } while (0)
 
+/* Pass 30: registry of automatic (type-1) parameter IDs seen in any
+ * event's PARAM records. Sheet/candidate conditions may reference the
+ * shared Distance parameter (be527d13...) that is not declared on the
+ * host event; stock evaluates those against the live listener
+ * distance, native previously passed them unconditionally. */
+static unsigned int AUTO_IDS[64][2];
+static int N_AUTO_IDS;
+static void auto_param_note(unsigned int id1, unsigned int id2) {
+    for (int i = 0; i < N_AUTO_IDS; i++)
+        if (AUTO_IDS[i][0] == id1 && AUTO_IDS[i][1] == id2) return;
+    if (N_AUTO_IDS < 64) AUTO_IDS[N_AUTO_IDS][0] = id1, AUTO_IDS[N_AUTO_IDS][1] = id2, N_AUTO_IDS++;
+}
+static int auto_param_known(unsigned int id1, unsigned int id2) {
+    for (int i = 0; i < N_AUTO_IDS; i++)
+        if (AUTO_IDS[i][0] == id1 && AUTO_IDS[i][1] == id2) return 1;
+    return 0;
+}
 static void table_parse_stream(FILE *f) {
     int cap = 0, n = 0;
     EventRec *last_rec = NULL; /* pass 17: CLIPBUS attaches to last CLIP */
@@ -686,6 +704,7 @@ static void table_parse_stream(FILE *f) {
             p->defaultvalue = strtof(fld[8], NULL);
             p->type = atoi(fld[9]);
             p->flags = (unsigned int)strtoul(fld[10], NULL, 0);
+            if (p->type == 1) auto_param_note(p->id.data1, p->id.data2); /* pass 30 registry */
             if (nf >= 13) p->seek_up = strtof(fld[11], NULL), p->seek_down = strtof(fld[12], NULL);
         } else if (!strcmp(fld[0], "SEG") && nf >= 6) {
             EventRec *r = rec_find(fld[1]);
@@ -1728,6 +1747,23 @@ typedef struct GlobalParam {
 
 static GlobalParam *GLOBALS;
 static float LISTENER_POS[3];
+/* Condition parameter lookup (pass 30): event-local param by ID first
+ * (values or seek-smoothed finals); else shared automatic Distance
+ * (listener distance) for registered type-1 IDs; else unknown. */
+static int cond_param_value(Obj *inst, EventRec *r, unsigned int id1, unsigned int id2, int use_finals, float *out) {
+    FMOD_STUDIO_PARAMETER_ID id = {id1, id2};
+    int idx = param_index_by_id(r, id);
+    if (idx >= 0 && inst->values) {
+        *out = (use_finals && inst->finals) ? inst->finals[idx] : inst->values[idx];
+        return 1;
+    }
+    if (auto_param_known(id1, id2)) {
+        double dx = inst->pos3d[0] - LISTENER_POS[0], dy = inst->pos3d[1] - LISTENER_POS[1], dz = inst->pos3d[2] - LISTENER_POS[2];
+        *out = (float)sqrt(dx * dx + dy * dy + dz * dz);
+        return 1;
+    }
+    return 0;
+}
 static float MASTER_VOLUME = 1.0f;
 
 static GlobalParam *global_find(unsigned int id1, unsigned int id2, int create) {
@@ -2581,6 +2617,7 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     v->next = VOICES, VOICES = v;
     v->inext = (Voice *)inst->voices, inst->voices = v;
     pthread_mutex_unlock(&VOICE_LOCK);
+    inst->voiced_ever = 1; /* pass 30 */
     return 1;
 }
 
@@ -2609,12 +2646,9 @@ static int voices_start(Obj *inst) {
         int pass = 1;
         for (int k = 0; k < 2 && pass; k++) {
             if (!c->cond[k].present) continue;
-            FMOD_STUDIO_PARAMETER_ID id = {c->cond[k].id1, c->cond[k].id2};
-            int idx = param_index_by_id(r, id);
-            if (idx >= 0 && inst->values) {
-                float val = inst->values[idx];
-                if (val < c->cond[k].lo || val > c->cond[k].hi) pass = 0;
-            }
+            float val;
+            if (cond_param_value(inst, r, c->cond[k].id1, c->cond[k].id2, 0, &val) &&
+                (val < c->cond[k].lo || val > c->cond[k].hi)) pass = 0;
             /* Unknown parameter on this event: gate passes (v1). */
         }
         if (!pass) continue;
@@ -2651,12 +2685,9 @@ static void spawn_timeline_clips(Obj *inst, EventRec *r) {
         int pass = 1;
         for (int k = 0; k < 2 && pass; k++) {
             if (!c->cond[k].present) continue;
-            FMOD_STUDIO_PARAMETER_ID id = {c->cond[k].id1, c->cond[k].id2};
-            int idx = param_index_by_id(r, id);
-            if (idx >= 0 && inst->values) {
-                float val = inst->values[idx];
-                if (val < c->cond[k].lo || val > c->cond[k].hi) pass = 0;
-            }
+            float val;
+            if (cond_param_value(inst, r, c->cond[k].id1, c->cond[k].id2, 0, &val) &&
+                (val < c->cond[k].lo || val > c->cond[k].hi)) pass = 0;
         }
         if (!pass) continue;
         voice_spawn_clip(inst, i, c->pos, m0);
@@ -2679,12 +2710,9 @@ static int conds_pass_finals(Obj *inst, ClipCond conds[2]) {
     EventRec *r = inst->rec;
     for (int k = 0; k < 2; k++) {
         if (!conds[k].present) continue;
-        FMOD_STUDIO_PARAMETER_ID id = {conds[k].id1, conds[k].id2};
-        int idx = param_index_by_id(r, id);
-        if (idx >= 0 && inst->finals) {
-            float v = inst->finals[idx];
-            if (v < conds[k].lo || v > conds[k].hi) return 0;
-        }
+        float v;
+        if (cond_param_value(inst, r, conds[k].id1, conds[k].id2, 1, &v) &&
+            (v < conds[k].lo || v > conds[k].hi)) return 0;
         /* Unknown parameter on this event: gate passes (v1). */
     }
     return 1;
@@ -2880,7 +2908,11 @@ static void sheet_update(Obj *inst, int from_update) {
     }
     /* Sheet-only parents stop themselves when idle (oracle pass 11):
      * no live voice and no loop layer pending retrigger. */
-    if (from_update && r->ntimeline == 0 && inst->started && !inst->releasing) {
+    if (from_update && r->ntimeline == 0 && inst->started && inst->voiced_ever && !inst->releasing) {
+        /* pass 30: never-voiced sheet-only parents stay alive (stock
+         * keeps them while conditions can still enter via seek-smoothed
+         * finals such as Distance; instant auto-stop was the native
+         * explosion-at-size-45 silence) */
         int live = inst->voices != NULL;
         int pending = 0;
         if (!live) {
@@ -4775,6 +4807,7 @@ static int start_gate(Obj *o, int was_playing) {
 
 static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     Obj *o = O(i);
+    o->voiced_ever = 0; /* pass 30: per-Start auto-stop gate */
     build_events(o);
     o->pos = 0;
     o->playlist_end = 0;

@@ -679,14 +679,24 @@ def main(argv):
             _k, candidates, from_playlist = res
             conds = []
             drop = False
-            for c in list(outer_conds) + ([cond] if cond else []):
-                s = cr.cond_str(c, seeded)
+            # pass 30: ancestor conds format unseeded (their scope is
+            # above this nesting level); only the own cond sees seeds
+            for c in list(outer_conds):
+                s = cr.cond_str(c, None)
                 if s == ('drop',):
                     drop = True
                     break
                 if s is None or s == ('static',):
                     continue
                 conds.append(s)
+            if not drop and cond:
+                s = cr.cond_str(cond, seeded)
+                if s == ('drop',):
+                    drop = True
+                elif s is None or s == ('static',):
+                    pass
+                else:
+                    conds.append(s)
             if drop:
                 stats['clip_gated_drop'] += 1
                 continue
@@ -752,8 +762,8 @@ def main(argv):
                     if tpath.startswith('snapshot:/'):
                         conds = []
                         drop = False
-                        for c in all_conds:
-                            s = cr.cond_str(c, seeded)
+                        for ci_, c in enumerate(all_conds):
+                            s = cr.cond_str(c, seeded if (cond and ci_ == len(all_conds) - 1) else None)
                             if s == ('drop',):
                                 drop = True
                                 break
@@ -794,8 +804,9 @@ def main(argv):
                 _k, candidates, from_playlist = res
                 conds = []
                 drop = False
-                for c in all_conds:
-                    s = cr.cond_str(c, seeded)
+                for ci_, c in enumerate(all_conds):
+                    # pass 30: ancestor conds unseeded; sheet cond seeded
+                    s = cr.cond_str(c, seeded if (cond and ci_ == len(all_conds) - 1) else None)
                     if s == ('drop',):
                         drop = True
                         break

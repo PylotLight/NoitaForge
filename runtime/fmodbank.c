@@ -1996,13 +1996,18 @@ static int collect_rec(NfBankDb *db, const Guid ig, int depth, float wmul,
  * cond strings from the cond list, honouring seeded EVIB values
  * statically. Returns 1 when a seeded value fails (clip dropped). */
 static int eval_conds(const Cond *all, int nall, const Seed *seeded, int nseeded,
-                      char condstr[2][160], int *nconds_out) {
+                      char condstr[2][160], int *nconds_out, int nouter) {
+    /* Pass 30: seeded EVIB values belong to the nested scope; ancestor
+     * conds (i < nouter) were formed above this nesting level and must
+     * format as runtime conds, never seeded-dropped (explosion sheet2
+     * seeds size=0 into its target and was dropping its sub-layers). */
     int nconds = 0;
     for (int i = 0; i < nall; i++) {
         float sv = 0;
         int seeded_hit = 0;
-        for (int k = 0; k < nseeded; k++)
-            if (!memcmp(seeded[k].pg, all[i].pg, 16)) { sv = seeded[k].v, seeded_hit = 1; break; }
+        if (i >= nouter)
+            for (int k = 0; k < nseeded; k++)
+                if (!memcmp(seeded[k].pg, all[i].pg, 16)) { sv = seeded[k].v, seeded_hit = 1; break; }
         if (seeded_hit) {
             if (sv < all[i].lo || sv > all[i].hi) return 1;
             continue;
@@ -2300,7 +2305,7 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
             if (ic && nall < 20) { memcpy(all[nall].pg, ic->pg, 16), all[nall].lo = ic->lo, all[nall].hi = ic->hi, nall++; }
             char condstr[2][160];
             int nconds = 0;
-            if (eval_conds(all, nall, seeded, nseeded, condstr, &nconds)) { ec->stats->clip_gated_drop++; free(cands); continue; }
+            if (eval_conds(all, nall, seeded, nseeded, condstr, &nconds, nouter)) { ec->stats->clip_gated_drop++; free(cands); continue; }
             int gid = 0;
             if (from_pl) {
                 ec->stats->playlist_clips++;
@@ -2364,7 +2369,7 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
             if (!res) { ec->stats->sheet_unresolved++; free(cands); continue; }
             char condstr[2][160];
             int nconds = 0;
-            int drop = eval_conds(all, nall, seeded, nseeded, condstr, &nconds);
+            int drop = eval_conds(all, nall, seeded, nseeded, condstr, &nconds, nouter);
             if (res == 2) {
                 const char *tpath = path_of(db, target);
                 if (!strncmp(tpath, "snapshot:/", 10)) {
