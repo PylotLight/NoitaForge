@@ -517,7 +517,7 @@ func stepBuild() {
         let C = ((PIPE + "/../..") as NSString).standardizingPath
         var sdlLines: [String] = []
         for raw in run(["/usr/bin/otool", "-L", bin]).out.split(separator: "\n") {
-            let first = raw.split(separator: " ").first.map(String.init) ?? ""
+            let first = raw.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? ""
             if first.contains("libSDL") { sdlLines.append(first) }
         }
         for l in sdlLines {
