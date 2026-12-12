@@ -325,10 +325,13 @@ struct BackendChoice: View {
     let key: String
     @Binding var sel: String
     let enabled: Bool
+    @Binding var writeFailed: Bool
     var body: some View {
         Button {
+            let prev = sel
             sel = value
-            Backends.write(key, value)
+            writeFailed = !Backends.write(key, value)
+            if writeFailed { sel = prev }
         } label: {
             Text(title)
                 .font(.system(size: 11))
@@ -340,6 +343,7 @@ struct BackendChoice: View {
         .buttonStyle(.plain)
         .foregroundStyle(sel == value ? Color.white : Color.secondary)
         .disabled(!enabled)
+        .help(writeFailed ? "Could not save the choice - reverted" : "")
     }
 }
 
@@ -400,20 +404,42 @@ struct TextAsk: View {
 let nfSettingsURL = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/noitaforge/settings")
 
 enum Backends {
-    static func read() -> [String: String] {
-        var d = [String: String]()
-        guard let s = try? String(contentsOf: nfSettingsURL, encoding: .utf8) else { return d }
-        for line in s.split(separator: "\n") {
-            let kv = line.split(separator: "=", maxSplits: 1)
-            if kv.count == 2 { d[String(kv[0])] = String(kv[1]) }
-        }
-        return d
+    // Pass 32: validated persistence via the shared NFSettings resolver
+    // (allowlisted keys only, last valid wins, atomic replace,
+    // unrelated lines preserved).
+    static func read() -> NFSettings.Parsed {
+        NFSettings.read(home: NSHomeDirectory()).parsed
     }
-    static func write(_ key: String, _ value: String) {
-        var d = read()
-        d[key] = value
-        let body = d.keys.sorted().map { "\($0)=\(d[$0]!)" }.joined(separator: "\n") + "\n"
-        try? body.write(to: nfSettingsURL, atomically: true, encoding: .utf8)
+    @discardableResult
+    static func write(_ key: String, _ value: String) -> Bool {
+        let cur = read()
+        return NFSettings.write(home: NSHomeDirectory(),
+                                audio: key == NFSettings.audioKey ? value : cur.audio,
+                                gl: key == NFSettings.glKey ? value : cur.gl)
+    }
+    @discardableResult
+    static func reset() -> Bool {
+        NFSettings.write(home: NSHomeDirectory(), audio: nil, gl: nil)
+    }
+    static func probeFMOD() -> (ok: Bool, reason: String, dir: String?) {
+        var size = UInt32(0)
+        _ = _NSGetExecutablePath(nil, &size)
+        var buf = [Int8](repeating: 0, count: Int(size))
+        let exePath = _NSGetExecutablePath(&buf, &size) == 0
+            ? URL(fileURLWithPath: String(cString: buf)).resolvingSymlinksInPath().path
+            : CommandLine.arguments[0]
+        let exeDir = (exePath as NSString).deletingLastPathComponent
+        let contents = (exeDir + "/..") as NSString
+        let contentsDir = contents.standardizingPath
+        let helperCandidates = [exeDir + "/fmodprobe",
+                                exeDir + "/../native/fmodprobe",
+                                contentsDir + "/Resources/pipeline/build/native/fmodprobe"]
+        let helper = helperCandidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        let env = ProcessInfo.processInfo.environment
+        let cands = FMODProbe.candidates(explicitDir: env["NOITAFORGE_FMOD"], binDir: exeDir,
+                                         contentsDir: contentsDir, pipelineEnv: env["NOITAFORGE_PIPELINE"])
+        let v = FMODProbe.firstValid(candidates: cands, helperPath: helper)
+        return (v.dir != nil, v.reason, v.dir)
     }
     // The native audio backend merged into the shipped runtime; the launcher
     // passes NOITAFORGE_AUDIO through either way.
@@ -423,6 +449,29 @@ enum Backends {
 final class BackendsModel: ObservableObject {
     @Published var gl = "gl"
     @Published var audio = "native"  // runtime default: NOITAFORGE_AUDIO unset is native
+    @Published var savedAudio: String? = nil
+    @Published var savedGL: String? = nil
+    @Published var fmodOK = false
+    @Published var fmodReason = "not checked"
+    @Published var fmodDir: String? = nil
+    @Published var envAudio: String? = nil
+    @Published var envGL: String? = nil
+    @Published var writeFailed = false
+
+    func refresh() {
+        let env = ProcessInfo.processInfo.environment
+        envAudio = env[NFSettings.audioKey]
+        envGL = env[NFSettings.glKey]
+        let saved = Backends.read()
+        savedAudio = saved.audio
+        savedGL = saved.gl
+        gl = saved.gl ?? "gl"
+        audio = saved.audio ?? "native"
+        let probe = Backends.probeFMOD()
+        fmodOK = probe.ok
+        fmodReason = probe.reason
+        fmodDir = probe.dir
+    }
 }
 
 // Steam Cloud card state. The login runs the SAME flows as the CLI
@@ -981,9 +1030,7 @@ struct ContentView: View {
         .onAppear {
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
-            let b = Backends.read()
-            if let v = b["NOITAFORGE_GL"] { bm.gl = v }
-            if let v = b["NOITAFORGE_AUDIO"] { bm.audio = v }
+            bm.refresh()
             makeWindowGlass()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { makeWindowGlass() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { makeWindowGlass() }
@@ -1073,19 +1120,49 @@ struct ContentView: View {
             .frame(minHeight: 80, maxHeight: min(s.flowH, s.flowCap))
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.regionH = $0 }
             VStack(alignment: .leading, spacing: 6) {
-                Text("Backends").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 8) {
+                    Text("Backends").font(.system(size: 13, weight: .semibold))
+                    Spacer()
+                    Button("Re-check FMOD") { bm.refresh() }
+                        .font(.system(size: 10)).buttonStyle(.plain).foregroundStyle(Color.secondary)
+                    Button("Reset") {
+                        if Backends.reset() { bm.refresh() }
+                    }
+                    .font(.system(size: 10)).buttonStyle(.plain).foregroundStyle(Color.secondary)
+                }
                 HStack(spacing: 8) {
                     Text("Graphics").font(.system(size: 11)).frame(width: 64, alignment: .leading)
-                    BackendChoice(title: "OpenGL (stable)", value: "gl", key: "NOITAFORGE_GL", sel: $bm.gl, enabled: true)
-                    BackendChoice(title: "Metal (experimental)", value: "metal", key: "NOITAFORGE_GL", sel: $bm.gl, enabled: true)
+                    BackendChoice(title: "OpenGL (stable)", value: "gl", key: "NOITAFORGE_GL", sel: $bm.gl, enabled: true, writeFailed: $bm.writeFailed)
+                    BackendChoice(title: "Metal (experimental)", value: "metal", key: "NOITAFORGE_GL", sel: $bm.gl, enabled: true, writeFailed: $bm.writeFailed)
                 }
                 HStack(spacing: 8) {
                     Text("Audio").font(.system(size: 11)).frame(width: 64, alignment: .leading)
-                    BackendChoice(title: "FMOD (library)", value: "fmod", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: true)
-                    BackendChoice(title: "Native (experimental)", value: "native", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: Backends.nativeAudioInBuild)
+                    BackendChoice(title: "FMOD (library)", value: "fmod", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: bm.fmodOK, writeFailed: $bm.writeFailed)
+                    BackendChoice(title: "Native (experimental)", value: "native", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: Backends.nativeAudioInBuild, writeFailed: $bm.writeFailed)
                 }
-                Text(Backends.nativeAudioInBuild ? "" :
-                     "Native audio unlocks with the native-backend merge; FMOD stays the library path.")
+                if let ea = bm.envAudio {
+                    Text("Audio effective: \(ea) (environment override)")
+                        .font(.system(size: 10)).foregroundStyle(Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if bm.savedAudio == "fmod" && !bm.fmodOK {
+                    Text("FMOD unavailable: \(bm.fmodReason). Using Native")
+                        .font(.system(size: 10)).foregroundStyle(Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Open Setup > Sound to install a validated FMOD library pair.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if bm.fmodOK, let d = bm.fmodDir {
+                    Text("FMOD validated: \(d)")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                if let eg = bm.envGL {
+                    Text("Graphics effective: \(eg) (environment override)")
+                        .font(.system(size: 10)).foregroundStyle(Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("Saved choices apply at next launch; quit Noita first. Saved: audio=\(bm.savedAudio ?? "default"), graphics=\(bm.savedGL ?? "default").")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
