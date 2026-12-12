@@ -3655,3 +3655,10 @@ Keep the native renderer. Measure missing cues in matched scenes first,
 then replace lossy event and route representations where the evidence
 requires it. This pass reanalysed the saved renders at `eaf62c2`; no
 runtime change, new game session or listening result.
+
+## Pass 26 (2026-12-12, poc/integration): no-download proof and sweep plan
+
+[Dependency experiments, licence boundary and ordered implementation units](AUDIO-PASS-26.md).
+The default build and a live world start delivered nonzero native output
+without the Mac API. The installer is unnecessary for native play. This
+review supersedes the Pass 25 estimates and graph-first interpretation.
