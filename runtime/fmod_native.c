@@ -3403,6 +3403,7 @@ int fmod_native_voice_info(int idx, char *bankbuf, size_t bankcap, int *fsb, int
 /* ------------------------------------------------------------------ */
 
 #include <AudioUnit/AudioUnit.h>
+#include <CoreAudio/CoreAudio.h> /* integration crisis diag: AudioDeviceID et al. */
 
 typedef AudioComponent (*AUNextFn)(AudioComponent, AudioComponentDescription *);
 typedef OSStatus (*AUCompNewFn)(AudioComponent, AudioUnit *);
@@ -3410,6 +3411,84 @@ typedef OSStatus (*AUSetPropFn)(AudioUnit, AudioUnitPropertyID, AudioUnitScope, 
 typedef OSStatus (*AUGetPropFn)(AudioUnit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement, void *, UInt32 *);
 typedef OSStatus (*AUInitFn)(AudioUnit);
 typedef OSStatus (*AUStartFn)(AudioUnit);
+
+/* Integration crisis diagnostics (owner-reported total silence with
+ * healthy AUHAL pull counters): log which device the unit bound,
+ * the system default output device, and that device's volume, so a
+ * live run localizes routing/volume/format faults immediately. */
+typedef OSStatus (*AOGetPropFn)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32 *, void *);
+typedef OSStatus (*AOAddListenerFn)(AudioObjectID, const AudioObjectPropertyAddress *, AudioObjectPropertyListenerProc, void *);
+/* Integration crisis fix: HALOutput binds its device at creation
+ * and does NOT follow later system-default changes (switching the
+ * default after launch left the unit on a silent virtual device
+ * while every pull counter stayed healthy). Bind explicitly to
+ * the current default at creation, then follow default changes
+ * live via a CoreAudio property listener. */
+static AudioUnit AUH_UNIT;
+static AUSetPropFn AUH_SETPROP;
+static AOGetPropFn AUH_AOGET;
+static void *AUH_CORE;
+static void *auhal_core(void) {
+    if (!AUH_CORE) AUH_CORE = dlopen("/System/Library/Frameworks/CoreAudio.framework/CoreAudio", RTLD_LAZY);
+    return AUH_CORE;
+}
+static AOGetPropFn auhal_ao_get(void) {
+    if (!AUH_AOGET && auhal_core()) AUH_AOGET = (AOGetPropFn)dlsym(AUH_CORE, "AudioObjectGetPropertyData");
+    return AUH_AOGET;
+}
+static AudioDeviceID auhal_default_output_id(void) {
+    AOGetPropFn ao_get = auhal_ao_get();
+    AudioDeviceID def = 0;
+    if (ao_get) {
+        AudioObjectPropertyAddress da = {kAudioHardwarePropertyDefaultOutputDevice,
+                                         kAudioObjectPropertyScopeGlobal, 0};
+        UInt32 ds = sizeof def;
+        ao_get(kAudioObjectSystemObject, &da, 0, NULL, &ds, &def);
+    }
+    return def;
+}
+static OSStatus auhal_default_changed(AudioObjectID obj, UInt32 naddr,
+                                      const AudioObjectPropertyAddress *addrs, void *refcon) {
+    (void)obj; (void)naddr; (void)addrs; (void)refcon;
+    AudioDeviceID def = auhal_default_output_id();
+    if (def && AUH_UNIT && AUH_SETPROP) {
+        OSStatus r = AUH_SETPROP(AUH_UNIT, kAudioOutputUnitProperty_CurrentDevice,
+                                 kAudioUnitScope_Global, 0, &def, sizeof def);
+        fprintf(stderr, "[auhal-diag] default output changed -> id=%u (rebind rc=%d)\n", def, (int)r);
+    }
+    return noErr;
+}
+static void auhal_log_device(AUGetPropFn get_prop, AudioUnit au) {
+    void *ch = dlopen("/System/Library/Frameworks/CoreAudio.framework/CoreAudio", RTLD_LAZY);
+    AOGetPropFn ao_get = ch ? (AOGetPropFn)dlsym(ch, "AudioObjectGetPropertyData") : NULL;
+    AudioDeviceID dev = 0, def = 0;
+    UInt32 dsz = sizeof dev;
+    OSStatus r1 = get_prop ? get_prop(au, kAudioOutputUnitProperty_CurrentDevice,
+                                      kAudioUnitScope_Global, 0, &dev, &dsz) : -1;
+    float vol = -1.0f;
+    char name[128] = "?", defname[128] = "?";
+    if (ao_get) {
+        AudioObjectPropertyAddress da = {kAudioHardwarePropertyDefaultOutputDevice,
+                                         kAudioObjectPropertyScopeGlobal, 0};
+        UInt32 ds = sizeof def;
+        ao_get(kAudioObjectSystemObject, &da, 0, NULL, &ds, &def);
+        AudioObjectPropertyAddress na = {kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, 0};
+        CFStringRef cf = NULL; UInt32 ns = sizeof cf;
+        if (dev && ao_get(dev, &na, 0, NULL, &ns, &cf) == noErr && cf) {
+            CFStringGetCString(cf, name, sizeof name, kCFStringEncodingUTF8); CFRelease(cf); cf = NULL;
+        }
+        ns = sizeof cf;
+        if (def && ao_get(def, &na, 0, NULL, &ns, &cf) == noErr && cf) {
+            CFStringGetCString(cf, defname, sizeof defname, kCFStringEncodingUTF8); CFRelease(cf);
+        }
+        AudioObjectPropertyAddress va = {kAudioDevicePropertyVolumeScalar,
+                                         kAudioObjectPropertyScopeOutput, 0};
+        UInt32 vs = sizeof vol;
+        if (dev) ao_get(dev, &va, 0, NULL, &vs, &vol);
+    }
+    fprintf(stderr, "[auhal-diag] device id=%u name=%s (rc=%d) system-default id=%u name=%s volume=%.3f match=%d\n",
+            dev, name, (int)r1, def, defname, vol, dev == def);
+}
 
 /* Pass 14 device-path counters (NOITAFORGE_NATIVE_AUDIO_DEBUG=1):
  * the mixer WAV dump proves the mix; these prove the device pull. */
@@ -3466,6 +3545,29 @@ static void out_ensure(void) {
     if (comp_new(comp, &au) || !au) { fprintf(stderr, "[noitaforge-native] AUHAL create failed\n"); return; }
     UInt32 enable = 1;
     set_prop(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enable, sizeof enable);
+    /* Integration crisis: optional explicit output device
+     * (NOITAFORGE_NATIVE_AUDIO_DEVICE=<AudioDeviceID>) for routing
+     * diagnostics (e.g. pin to BlackHole for loopback capture). */
+    const char *dev_env = getenv("NOITAFORGE_NATIVE_AUDIO_DEVICE");
+    int pinned = 0;
+    if (dev_env && *dev_env) {
+        AudioDeviceID did = (AudioDeviceID)strtoul(dev_env, NULL, 10);
+        OSStatus dr = set_prop(au, kAudioOutputUnitProperty_CurrentDevice,
+                               kAudioUnitScope_Global, 0, &did, sizeof did);
+        fprintf(stderr, "[noitaforge-native] AUHAL CurrentDevice=%u rc=%d\n", did, (int)dr);
+        pinned = 1;
+    } else {
+        /* Bind explicitly to the current default output device.
+         * HALOutput's implicit bind happens at creation, but an
+         * explicit set makes the captured default authoritative
+         * and immune to stale unit state. */
+        AudioDeviceID def = auhal_default_output_id();
+        if (def) {
+            OSStatus dr = set_prop(au, kAudioOutputUnitProperty_CurrentDevice,
+                                   kAudioUnitScope_Global, 0, &def, sizeof def);
+            fprintf(stderr, "[noitaforge-native] AUHAL bind default id=%u rc=%d\n", def, (int)dr);
+        }
+    }
     AudioStreamBasicDescription fmt;
     memset(&fmt, 0, sizeof fmt);
     fmt.mSampleRate = 48000.0;
@@ -3491,6 +3593,18 @@ static void out_ensure(void) {
     r = start_fn(au);
     if (r) { fprintf(stderr, "[noitaforge-native] AUHAL start failed (%d)\n", (int)r); return; }
     OUT_STATE = 1;
+    AUH_UNIT = au;
+    AUH_SETPROP = set_prop;
+    if (!pinned && auhal_core()) {
+        AOAddListenerFn add_listener = (AOAddListenerFn)dlsym(AUH_CORE, "AudioObjectAddPropertyListener");
+        if (add_listener) {
+            AudioObjectPropertyAddress da = {kAudioHardwarePropertyDefaultOutputDevice,
+                                             kAudioObjectPropertyScopeGlobal, 0};
+            OSStatus lr = add_listener(kAudioObjectSystemObject, &da, auhal_default_changed, NULL);
+            fprintf(stderr, "[auhal-diag] default-device listener rc=%d\n", (int)lr);
+        }
+    }
+    auhal_log_device(get_prop, au);
     fprintf(stderr, "[noitaforge-native] AUHAL output running (48 kHz stereo)\n");
 }
 
