@@ -2312,12 +2312,13 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                         cands[ci2].sample,
                         nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
                         wb, gid, ighex, sheet_layer, sheet_loop, gb); }
-                /* Direct timeline WAITs. Playlist and sheet instruments
-                 * need separate parent/candidate pitch composition. */
-                if (!from_pl && !sheet_layer) {
+                /* A timeline playlist carries group pitch. Only a direct
+                 * waveform owns a PCM offset at this level. */
+                if (!sheet_layer) {
                     InstRec *ir = find_inst(db, clip->guid);
-                    if (ir && (ir->source_frame || ir->semitones))
-                        fprintf(ec->out, "\t%u\t%.9g", ir->source_frame, ir->semitones);
+                    uint32_t offset_frames = ir && !from_pl ? ir->source_frame : 0;
+                    if (ir && (offset_frames || ir->semitones))
+                        fprintf(ec->out, "\t%u\t%.9g", offset_frames, ir->semitones);
                 }
                 fputc('\n', ec->out);
                 emit_clipbus(ec, clip->guid);

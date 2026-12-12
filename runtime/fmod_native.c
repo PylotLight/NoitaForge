@@ -3438,7 +3438,10 @@ int fmod_native_render(float *out, int frames) {
             }
             float pitch_p = (inst->clip_pitch && v->clip_idx < inst->rec->nclips) ? inst->clip_pitch[v->clip_idx] : 1.0f;
             float rate_p = (inst->clip_rate && v->clip_idx < inst->rec->nclips) ? inst->clip_rate[v->clip_idx] : 1.0f;
-            rate_f = (direct ? cl->base_rate : 1.0f) * pitch_p * pitch_tl * (rate_p + rate_add_tl);
+            /* Static MUIT group pitch is separate from the candidate
+             * channel. Randomized group and child draws are still flat. */
+            int static_group = !cl->layer && cl->group && !cl->nmdr1;
+            rate_f = (direct || static_group ? cl->base_rate : 1.0f) * pitch_p * pitch_tl * (rate_p + rate_add_tl);
             if (rate_f < 0.05f) rate_f = 0.05f;
             if (rate_f > 20.0f) rate_f = 20.0f;
         }

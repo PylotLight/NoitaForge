@@ -702,10 +702,11 @@ def main(argv):
                     cond1, cond2, wt if from_playlist else 1.0,
                     gid if from_playlist else 0, ig.hex(),
                     sheet_layer, sheet_loop, cr.clip_gain_db(ig, wig2)))
-                if not from_playlist and not sheet_layer and ig in r.inst_by_guid:
+                if not sheet_layer and ig in r.inst_by_guid:
                     inst = r.inst_by_guid[ig][1]
-                    if inst['u_b0'] or inst['f94']:
-                        lines[-1] += '\t%d\t%.9g' % (inst['u_b0'], inst['f94'])
+                    offset_frames = 0 if from_playlist else inst['u_b0']
+                    if offset_frames or inst['f94']:
+                        lines[-1] += '\t%d\t%.9g' % (offset_frames, inst['f94'])
                 emit_route(lines, ig, parents, mbus_guid)
                 stats['clips'] += 1
                 if sheet_layer:
