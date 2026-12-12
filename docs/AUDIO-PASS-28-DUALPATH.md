@@ -1,0 +1,197 @@
+# Pass 28 addendum: one guest, two audio backends
+
+**Yes. Build a developer-only shadow behind Ember's capture, not a
+replacement for it.** One process removes variation in *submitted calls*.
+It does not synchronize the mixers or tell us what a second guest would
+have requested. Keep sequential runs for that question. Start with
+stock driving the guest and native rendering silently, because a native
+query or callback bug could otherwise suppress the very request we want
+to study. No FMOD dependency in the product.
+
+## Probe at `1a9d96e`
+
+One C process, two real systems, same input, no game or catalogue run.
+Core then Studio loaded with `dlopen`, all **51** `FMOD_API` symbols
+resolved. Both accepted create version `0x20105`, 25 banks, lookup,
+sample load, instance creation, callback registration, parameter write,
+Start and Update. Stock reported 2.01.23, native 2.01.05 as expected.
+Stock used real-time NOSOUND, synchronous Studio updates, 48 kHz stereo;
+native rendered into memory. The comparator ran during playback.
+
+| Observation | Stock / native |
+| --- | --- |
+| `event:/collision/rock`, intensity .8, poll 5 | Requested and final .8/.8, positions 53/73 ms, PLAYED 3/3, three real stock channels vs three native voices. |
+| `event:/animals/assassin/movement_loop`, speed 5 | Final 5/5, initially 1/1 PLAYED. At rendered frame 153,600 the mismatch had lasted ten polls: **1/2**, positions 2,883/119 ms. Still 1/2 after both timelines wrapped (poll 400, 1,226/1,691 ms). |
+| Same loop, `NOSOUND_NRT` control, two fresh processes | Both flagged at **frame 152,064**, PLAYED 1/2, SOUND_STOPPED 0/1. At 204,800 frames both runs showed 765/1,202 ms and still 1/2. |
+
+This is a real callback difference, not an injected fault. It does **not**
+prove audible duplication. Even the stepped control had positions
+961/1,082 ms at poll 100. Check timeline rate, pitch and update phase
+before blaming the wrap. Native's wrap block kills timeline voices and
+calls `spawn_timeline_clips` again. The control supports investigating
+continuation versus retrigger. Rock was a positive admission control,
+not a reproduction of the missing ceiling hit.
+
+**Rebuild locally.** Scratch only:
+`/private/var/folders/3n/1hf4v54s5f15b1h4k6w642qm0000gn/T/opencode/dual28.1m2qix`.
+From integration root, set `D` to that directory:
+
+```console
+API="$(cd ../NoitaForge/build/fmod_api && pwd)"
+G="$HOME/Library/Application Support/noitaforge/game"
+clang -O1 -Iruntime -I"$API/inc" "$D/mirror.c" runtime/fmod_native.c runtime/fmodbank.c runtime/fsb5.c runtime/stb_vorbis.c -lm -framework CoreFoundation -framework CoreAudio -o "$D/mirror"
+"$D/mirror" "$API/lib" "$G/data/audio/Desktop" "$G/fmod.dll" event:/collision/rock intensity .8
+"$D/mirror" "$API/lib" "$G/data/audio/Desktop" "$G/fmod.dll" event:/animals/assassin/movement_loop speed 5
+```
+
+For the control substitute `nrt.c` and output `nrt`, run with
+`NOITAFORGE_NATIVE_DSPCLOCK_RENDER=1`. Temporary files are not durable.
+To recreate: define `FMOD_REAL_HEADERS` only in the driver, populate a
+stock `FmodApi` using `FMOD_API(X)` and `dlsym`, pair with
+`FMOD_NATIVE_SKELETON`. Set native bank/DLL paths, seed 12345, no
+`NOITAFORGE_NATIVE_AUDIO_OUT`. Load strings first; flush stock commands
+and sample loading before the trial. Register separate atomic counters
+for mask `0x6000`, use `SetParameterByName(...,1)` for immediate seek.
+Start and update each. Poll stock master DSP clock every 10 ms, render
+native in 512-frame blocks to its elapsed whole-block count, update both,
+read position and requested/final values, flag ten consecutive unequal
+PLAYED counts. NRT uses 1.5 ms pacing and one stock Update per step.
+Stop, release, update, release systems. The probe tested the backend
+interface, not a patched guest bridge, a stock PCM tap or async game load.
+
+## Intercept once, return once
+
+* `runtime/rt.c:find_host_fn` resolves DLL plus decorated import to
+  `runtime/host.h:HOST` registrations. `runtime/fmod.c` has **7 Core
+  and 43 Studio handlers**. `select_backend` sets global `F` on Studio
+  create. Misleading names: `load_native()` fills `NATIVE` with Mac
+  FMOD; `FMOD_NATIVE_SKELETON` is our engine. `runtime/fmod.h:FMOD_API`
+  is the actual 51-slot boundary, including helper calls, not every SDK
+  function. Core covers version, 3D, buffers, output, software channels,
+  master group and gain; Studio covers system/bank/listener, descriptions,
+  instances, parameters, timeline, callbacks and buses.
+* Prefer typed forwarding wrappers at this boundary, not a second
+  invocation of `HOST` (it writes guest registers and memory). Generate
+  coverage checks from the macro; classify each slot as mirror, compare,
+  translate or primary-only. `Thread_SetAttributes` is stock process
+  setup only. Override shadow output before initialization, never pass
+  through a device or WAV writer pointer. Native `sys_setoutput` is a
+  no-op: suppress AUHAL explicitly, including the wrapper default.
+* Keep primary pointers as keys with kind, generation, Start ordinal and
+  monotonic call ID. Pair system/core/master/bank/bus/description/instance
+  outputs; join event lists by path, not index. Duplicate strings,
+  attributes and IDs at ingress; use separate out buffers. Compare
+  return codes, scalar results and normalized state, never pointer values.
+  Return only primary results. Missing shadow handle = first failure,
+  suppress dependent calls, never substitute primary pointers. Clear
+  maps and `BUSCACHE` at teardown. Cached `getBus` hits bypass `F`; log
+  the hit at the handler too.
+* `wrap`, `Entry`, `SYS_CB`, `event_callback` and `system_callback`
+  belong exclusively to the primary. Only it can `call_guest`. Give
+  shadow its own callback recorder and user-data token. Retain tombstones
+  after Release through DESTROYED and queue drain. Replace `F == ...`
+  identity checks in `pair_backend_name`, trace and callback marshalling
+  with explicit primary identity. Stock sound callback payload is **not**
+  native `FMOD_STUDIO_SOUND_INFO`. Never cast it as such. Avoid recursive
+  mirroring of bridge bookkeeping and callback queries; guest re-entry
+  gets a new sequence with parent ID.
+* One native system only: global tables, `INSTANCES`, `VOICES`,
+  `VOICE_LOCK`, `DSP_SEC`, PRNG, routing and output state. Don't toggle
+  global `F` or run two native worlds. Separate bank loads, decode caches
+  and producer threads consume memory and can change scheduling. Track
+  readiness separately; preload only in controlled replay. Measure RSS,
+  CPU, queue delay and device deadlines against primary alone.
+
+## Live comparison and freeze
+
+Keep the primary synchronous. Copy commands into a bounded ordered queue
+for a single shadow owner; reserve sequence at ingress, record result at
+return. No cross-engine calls while holding bridge/voice locks. Never
+block the mixer or callback on the shadow, file I/O or a debugger.
+Render silent native explicitly against primary DSP frame deltas. For
+native-primary, use silent stock NOSOUND with separate clock anchors or
+NRT on the worker for controlled replay. Studio Update count is not a DSP
+clock. Log both sample rates, frame counters, update IDs and wall time;
+bound catch-up and invalidate dropped or backlogged windows. Native's
+bench clock currently takes the larger of wall and rendered dt.
+
+Extend `NOITAFORGE_AUDIO_PAIR` records with side, call/pair/generation,
+arguments, result, DSP frame and state. Feed existing `scenediff.py`
+with two projected streams plus an exact-ID join. Compare synchronous
+results immediately; compare callbacks and final values at matched
+clock watermarks after both sides advance. Calibrate stock jitter, start
+with two blocks' grace for callbacks and persist level errors across two
+windows. Separate known version/output differences, readiness, random
+draws and clock drift from semantic errors. Freeze the first unexpected
+divergence per instance by pinning **2 s before and 0.5 s after** in
+bounded rings. Export off-thread: first unequal call, last equal state,
+both timelines, affected routes, meter history and replay slice. Freeze
+evidence, not the audio threads.
+
+### What is visible
+
+Resolve extra getters separately from the shipping ABI. At poll 5 the
+probe obtained the stock instance ChannelGroup, walked **four** DSPs
+for rock and **three** for movement, and read type 7 parameter 0 = 0.
+100 warm top-group walks averaged about **0.1 microseconds per walk**
+in the final runs. That tiny loop read one float successfully per walk;
+it excludes discovery, recursion, meters, logging and contention. It is
+not a live-scene cost estimate.
+
+| Stock public API, SDK 2.01.23 | Native comparison |
+| --- | --- |
+| EventInstance GetParameterByID, GetTimelinePosition, Get3DAttributes, GetVolume/GetPitch including final values, GetPlaybackState, IsVirtual | `Obj` target/finals, position, play/release, clip gains and rates; distinguish event pitch from channel rate. |
+| GetChannelGroup, recursively GetGroup/GetChannel, Channel GetCurrentSound, PCM position, frequency, pitch, volume, audibility, virtual state; System GetChannelsPlaying | `Voice` bank/sample, clip owner, source position, loop, spawn/steal reason, actual rendered frames. Count totals separately from instance attribution. |
+| Group GetDSP, DSP GetType/GetParameterInfo and typed float/int/bool reads, bypass, inputs and connection mix, enabled DSP meters; bus volume and group where available | Per-clip controllers, distance, dry/send gain, lowpass coefficient, snapshot/return, `mix_sfx` and master reduction. Add bounded native taps where no getter exists. |
+
+Sample active foreground state at 10 Hz plus lifecycle edges, cache
+topology on creation/change, walk only suspect routes at 2 Hz. Start
+with eight watched instances and a 0.5 ms per-update inspection budget;
+defer the rest and report coverage. Match by pair → source → route →
+effect role/ordinal, normalize dB, semitones and Hz. Compare sends by
+destination **and** owner. Preserve unmatched nodes, not fictitious
+one-to-one matches. Groups may not exist yet, be virtual or expire
+mid-walk. Revalidate, never force bus locks or flush every update.
+Internal scheduler decisions, random seeds, exact detector history and
+private graph memory are not generally exposed. No raw memory scraping.
+
+## Apply, listen, decide
+
+1. **Observe first.** No state transfer in the reference lane. For a
+   frozen defect replay, override one native stage at a time: observed
+   final parameter trajectory, then source choice/offset/rate, then
+   route gain. Bypass the corresponding native calculation exactly once.
+   If matched source commands close the error, investigate selection or
+   scheduling; if not, compare decoded PCM and downstream taps. Never
+   copy opaque objects or feed corrections back to the guest. A closing
+   override is a diagnostic, not a shippable rule.
+2. **Optional listening.** One audible device owner. For instant A/B,
+   copy stock post-master PCM through a dev DSP tap into a preallocated
+   ring, align to native blocks and switch in a single monitor sink with
+   a short crossfade. For split ears downmix each to mono with headroom,
+   stock left/native right, allow swap. This destroys stereo cues; use
+   full stereo A/B for quality. Do not mute upstream buses or sum two
+   device outputs. Without taps select the audible primary at launch.
+
+| Order / AI-agent hours | Exit criterion |
+| --- | --- |
+| Keep sequential paired capture, 0 extra | Independent guest requests expose feedback-dependent omissions; retain this release check. |
+| 1. Narrow shadow, 3-5 | Mirror lookup, create, setters, start, update, stop/release and supporting handles. Rock 3/3 in the probe control; detect loop 1/2 after both wraps. Zero duplicate guest callbacks. |
+| 2. Freeze and diff, 2-4 | Exact first bad call for injected dropped Start, changed parameter and stolen child. No false mismatch on identical traces; no dropped records or new device skips. |
+| 3. Focused graph and attack taps, 3-6 | Identify first unequal source, gain or return at matched contact. Flag a planted 6 dB attenuation despite equal PLAYED counts. |
+| 4. Conditional complete dispatch, 3-6 | All 51 slots classified and tested, no unpaired live handles, bounded queue and <5% p95 game-frame overhead in capture mode. |
+| Optional controlled apply / monitor, 2-4 / 3-6 | Reversible single-stage override / aligned switching without underruns. |
+
+**Recommendation: spend 5-9 hours on 1-2 only initially.** Sequential
+capture is cheaper to maintain and essential for requests that never
+reach the bridge. Shadow wins on exact call identity amid overlapping
+hits, transient parameter changes and pre-steal state; it costs a second
+mixer and continuing wrapper maintenance. For the [Pass 27](AUDIO-PASS-27.md)
+`rock_static_intro_breakable` hall contact, use stock-primary, require
+actual conversion and contact, follow every emitted path, then repeat
+under load. If stock requests rock and native loses a child or the attack,
+freeze that pair. If only native-driven gameplay omits the request,
+compare independent runs back to the preceding query/callback. If both
+admit it but it is buried, fund step 3. If shadow perturbs the scene or
+cannot narrow the first divergence beyond Ember's sequential report,
+stop at offline mirrored replay. No SDK or diagnostic tap in releases.
