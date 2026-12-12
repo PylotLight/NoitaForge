@@ -113,10 +113,15 @@ else
 fi
 
 # envtest needs build/noita/image.bin, which difftest writes, and build/gen_all/gl_gen.c (engine gen-gl via engine build).
-# The launcher's runtime files (engine runtime-list, engine/build.swift's LAUNCHER) minus main.c.
-HLE=$(./build/engine runtime-list | grep -v '^main.c$' | sed 's|^|runtime/|')
+# The launcher's runtime files (engine runtime-list, engine/build.swift's LAUNCHER) minus main.c, minus
+# the Metal backend pieces: envtest exercises the import/HLE layer (rt.c thunks, heap/hle/proc, msvcp120,
+# the gl_gen bridge), not rendering, and glmetal.m/gltrans.c need the Metal frameworks a host test
+# does not link (and carry -Werror issues until the backend lands). The metal symbols the remaining
+# objects still reference (gl_host_fn in gl_gen.c's guard, gl_metal_current in opengl32.c) resolve
+# through tools/gl_metal_stubs.c, inert for this link.
+HLE=$(./build/engine runtime-list | grep -v -e '^main.c$' -e '^glmetal.m$' -e '^gltrans.c$' | sed 's|^|runtime/|')
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime runtime/env_test.c runtime/rt.c -framework OpenGL \
-        $HLE build/gen_all/gl_gen.c -o build/envtest >"$LOG/envtest.log" 2>&1 \
+        $HLE build/gen_all/gl_gen.c tools/gl_metal_stubs.c -o build/envtest >"$LOG/envtest.log" 2>&1 \
         && build/envtest build/noita/image.bin "$NOITAFORGE_GAME_DIR/msvcp120.dll" >>"$LOG/envtest.log" 2>&1; then
     echo "envtest: ok $(grep -c ' ok ' "$LOG/envtest.log") checks"
 else
@@ -136,9 +141,12 @@ else
 fi
 
 # sdltest needs build/gen_all/sdl2_gen.c and sdl2_layout.h, which engine build generates (engine gen-sdl).
+# tools/gl_metal_stubs.c supplies inert definitions for the Metal backend entry points runtime/sdl2.c
+# references: sdltest links neither opengl32.c (gl_backend_metal) nor glmetal.m (the backend), and the
+# test runs with gl_backend_metal = 0, so the stubs are never called.
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime -I build/gen_all $(sdl2-config --cflags) \
         runtime/sdl_test.c runtime/rt.c runtime/heap.c runtime/hle.c runtime/sdl2.c runtime/sdl2_stdlib.c runtime/joblog.c runtime/sched.c runtime/proc.c \
-        build/gen_all/sdl2_gen.c $(sdl2-config --libs) -framework OpenGL -framework CoreVideo -o build/sdltest >"$LOG/sdltest.log" 2>&1 \
+        build/gen_all/sdl2_gen.c tools/gl_metal_stubs.c $(sdl2-config --libs) -framework OpenGL -framework CoreVideo -o build/sdltest >"$LOG/sdltest.log" 2>&1 \
         && build/sdltest >>"$LOG/sdltest.log" 2>&1; then
     echo "sdltest: ok $(grep -c ' ok ' "$LOG/sdltest.log") checks"
 else
@@ -146,8 +154,11 @@ else
 fi
 
 # luatest needs build/luajit/src/libluajit.a, which engine build builds from third_party/luajit.
+# devkit.c is the mod/dev kit's state registry / telemetry ring / dev preload (docs/MOD-KIT.md
+# slice 1a); its registry/ring/preload cases run offline here. The console server itself needs a
+# live game (NOITAFORGE_DEV=1) and is exercised by that run, not by luatest.
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -fexceptions -I runtime -I third_party/luajit/src \
-        runtime/lua_test.c runtime/lua51.c runtime/rt.c runtime/proc.c runtime/heap.c runtime/hle.c build/luajit/src/libluajit.a \
+        runtime/lua_test.c runtime/lua51.c runtime/devkit.c runtime/rt.c runtime/proc.c runtime/heap.c runtime/hle.c build/luajit/src/libluajit.a \
         -o build/luatest >"$LOG/luatest.log" 2>&1 && build/luatest >>"$LOG/luatest.log" 2>&1; then
     echo "luatest: ok $(grep -c ' ok ' "$LOG/luatest.log") checks; $(grep '^jit: [0-9]' "$LOG/luatest.log")"
 else
@@ -155,8 +166,11 @@ else
 fi
 
 # gltest needs build/gen_all/gl_gen.c; it draws into a framebuffer object of a hidden window's GL context.
+# tools/gl_metal_stubs.c supplies the inert gl_host_fn/gl_metal_current definitions that opengl32.c and
+# gl_gen.c reference, same as the envtest and sdltest links.
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime $(sdl2-config --cflags) \
         runtime/gl_test.c runtime/opengl32.c build/gen_all/gl_gen.c runtime/rt.c runtime/heap.c runtime/hle.c \
+        tools/gl_metal_stubs.c \
         $(sdl2-config --libs) -framework OpenGL -o build/gltest >"$LOG/gltest.log" 2>&1 && build/gltest >>"$LOG/gltest.log" 2>&1; then
     echo "gltest: ok $(grep -c ' ok ' "$LOG/gltest.log") checks"
 else

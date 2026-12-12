@@ -6,6 +6,48 @@
 #include "heap.h"
 #include "opengl32.h"
 
+int gl_backend_metal;
+__attribute__((weak)) int gl_metal_current(void);
+
+// GLECTX (NOITAFORGE_GLECTX): cache the per-call GL_CTX query (CGLGetCurrentContext in GL mode,
+// the weak gl_metal_current call in Metal mode). SDL_GL_CreateContext / SDL_GL_DeleteContext
+// (sdl2.c, in both generators' HAND sets) publish the lifecycle answer with gl_ctx_set; until
+// one does, the cache is UNKNOWN and gl_backend_current asks as before, so a context made
+// outside these hostcalls (the host tests) keeps the live answer. The cached flag is a
+// process-wide "a context lives", not per-thread current-ness: sound for the game's single
+// render thread, which is what the opt-in flag exists to acknowledge.
+static int gl_ctx_cache = -1;  // -1 unknown; 0/1 the cached GL_CTX answer (atomic, as rt.c's)
+
+void gl_ctx_set(int on) { __atomic_store_n(&gl_ctx_cache, on, __ATOMIC_RELEASE); }
+
+static int gl_ctx_cache_on(void) {  // NOITAFORGE_GLECTX, read once
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("NOITAFORGE_GLECTX");
+        on = e != NULL;
+    }
+    return on;
+}
+
+int gl_backend_current(void) {
+    if (gl_ctx_cache_on()) {
+        int v = __atomic_load_n(&gl_ctx_cache, __ATOMIC_ACQUIRE);
+        if (v >= 0) return v;
+    }
+    if (gl_backend_metal) {
+        if (!gl_metal_current) {
+            static int p;
+            if (!p) {
+                p = 1;
+                fprintf(stderr, "opengl32: gl_metal_current is NULL (glmetal not linked?)\n");
+            }
+            return 0;
+        }
+        return gl_metal_current();
+    }
+    return CGLGetCurrentContext() != NULL;
+}
+
 void *gl_buf_ptr(GLenum binding, uint32_t p) {
     GLint buf = 0;
     glGetIntegerv(binding, &buf);
@@ -46,12 +88,34 @@ HOST_STDCALL(opengl32, glDeleteSync, 4) {
     __atomic_store_n(&SYNCS[h - 1], NULL, __ATOMIC_RELEASE);
 }
 
+static void shader_dump(uint32_t sh, uint32_t n, const GLchar *const *v, const GLint *lens) {
+    static char dir[4096];
+    static int tried;
+    if (!tried) {
+        const char *e = getenv("NOITAFORGE_SHADER_DIR");
+        tried = 1;
+        if (e && *e) snprintf(dir, sizeof dir, "%s", e);
+    }
+    if (!dir[0]) return;
+    char path[4200];
+    snprintf(path, sizeof path, "%s/shader_%u.glsl", dir, sh);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (uint32_t i = 0; i < n; i++) {
+        if (lens && lens[i] >= 0) fwrite(v[i], 1, (size_t)lens[i], f);
+        else if (v[i]) fputs(v[i], f);
+        fputc('\n', f);
+    }
+    fclose(f);
+}
+
 HOST_STDCALL(opengl32, glShaderSource, 16) {
     if (!GL_CTX) return;
     uint32_t n = ARG(1), strs = ARG(2);
     const GLchar *v[64];
     if (n > 64) n = 64;  // not expected: one shader is a handful of strings
     for (uint32_t i = 0; i < n; i++) v[i] = host_ptr(rd32(strs + 4 * i));
+    shader_dump(ARG(0), n, v, ARG_PTR(3));
     glShaderSource(ARG(0), n, v, ARG_PTR(3));
 }
 

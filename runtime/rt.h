@@ -27,6 +27,8 @@ int rt_traced(const char *dll, const char *name);  // rt_trace, and dll!name pas
 
 void rt_count_imports(const char *path);
 
+void rt_gl_survey(const char *path);
+
 void rt_register_import(const char *dll, const char *name, GuestFn fn);
 
 int rt_has_import(const char *dll, const char *name);

@@ -7,11 +7,15 @@
 
 #include "crash.h"
 #include "host.h"
+#include "glmetal.h"
 #include "joblog.h"
 #include "msvcr120.h"
 #include "proc.h"
 #include "rt.h"
 #include "sched.h"
+#include "opengl32.h"
+
+#include "devkit.h"  // mod/dev kit slice 1a: the console server (no-op unless NOITAFORGE_DEV=1)
 
 enum { EXE_BASE = 0x400000, EXIT_RET = 0x0badf000 };
 extern const uint32_t EXE_ENTRY;  // of the noita.exe build_all.py recompiled (table.c)
@@ -82,6 +86,17 @@ int main(int argc, char **argv) {
     if (rt_trace && strcmp(trace, "1")) rt_trace_filter = trace;
     const char *counts = getenv("NOITAFORGE_COUNT_IMPORTS");
     if (counts && *counts) rt_count_imports(counts);
+    const char *glmode = getenv("NOITAFORGE_GL");
+    if (glmode && !strcmp(glmode, "metal")) {
+        gl_backend_metal = 1;
+        if (!gl_metal_init()) {
+            fprintf(stderr, "[noitaforge] NOITAFORGE_GL=metal failed; falling back to host GL\n");
+            gl_backend_metal = 0;
+        }
+        fprintf(stderr, "[noitaforge] GL backend: metal=%d (asked '%s')\n", gl_backend_metal, glmode);
+    }
+    const char *survey = getenv("NOITAFORGE_GLSURVEY");
+    if (survey && *survey) rt_gl_survey(survey);
     const char *icprof = getenv("NOITAFORGE_ICPROF");
     if (icprof && *icprof) {
         rt_icprof(icprof);
@@ -120,12 +135,14 @@ int main(int argc, char **argv) {
     crt_init(argc, argv);
     if (chdir(dir)) { perror(dir); return 2; }  // the game finds data/ etc. relative to its own directory
     if (rt_trace) fprintf(stderr, "[noitaforge] mapped %s, bound %d import slots, entry %#x\n", path, slots, entry);
+    devkit_server_start();  // devkit A4: the console thread; no-op unless NOITAFORGE_DEV=1
 
     for (int i = 0; i < NDLLS; i++) {  // DllMain(hinstDLL, DLL_PROCESS_ATTACH, lpReserved)
         uint32_t args[] = {DLLS[i].base, DLL_PROCESS_ATTACH, 1};  // non-NULL: a static load
         if (rt_trace) fprintf(stderr, "[noitaforge] %s DllMain\n", DLLS[i].file);
         if (!call_guest(&c, DLLS[i].entry, 3, args)) {
             fprintf(stderr, "%s: DllMain failed\n", DLLS[i].file);
+            devkit_server_stop();
             return 2;
         }
     }
@@ -133,6 +150,7 @@ int main(int argc, char **argv) {
     c.esp -= 4;
     wr32(c.esp, EXIT_RET);
     guest_call(&c, entry);
+    devkit_server_stop();  // clean exit: the server thread joins and dev.sock goes away with it
     fprintf(stderr, "[noitaforge] entry point returned %#x\n", c.eax);
     return (int)c.eax;
 }

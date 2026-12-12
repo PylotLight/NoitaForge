@@ -433,18 +433,34 @@ M(ISteamUserStats, GetNumAchievements, 0) {
     ret_i32(c, NATIVE(USER_STATS, ISteamUserStats, GetNumAchievements, uint32_t)(HOST_OBJ[USER_STATS]));
 }
 
+static bool ugclog_on(void) {  // NOITAFORGE_UGCLOG=1 traces the workshop discovery values
+    static int t = -1;
+    if (t < 0) t = getenv("NOITAFORGE_UGCLOG") != NULL;
+    return t;
+}
 M(ISteamUGC, GetNumSubscribedItems, 0) {
     LIVE(UGC);
-    ret_i32(c, NATIVE(UGC, ISteamUGC, GetNumSubscribedItems, uint32_t)(HOST_OBJ[UGC]));
+    int32_t v = NATIVE(UGC, ISteamUGC, GetNumSubscribedItems, uint32_t)(HOST_OBJ[UGC]);
+    if (ugclog_on()) fprintf(stderr, "[ugc] GetNumSubscribedItems -> %d\n", v);
+    ret_i32(c, v);
 }
 M(ISteamUGC, GetSubscribedItems, 8) {
     LIVE(UGC);
-    ret_i32(c, NATIVE(UGC, ISteamUGC, GetSubscribedItems, uint32_t, uint64_t *, uint32_t)(HOST_OBJ[UGC], ARG_PTR(0),
-                                                                                           ARG(1)));
+    int32_t v = NATIVE(UGC, ISteamUGC, GetSubscribedItems, uint32_t, uint64_t *, uint32_t)(HOST_OBJ[UGC], ARG_PTR(0),
+                                                                                           ARG(1));
+    if (ugclog_on()) {
+        const uint64_t *b = (const uint64_t *)ARG_PTR(0);
+        fprintf(stderr, "[ugc] GetSubscribedItems(cap %u) -> %d", ARG(1), v);
+        for (int i = 0; i < v && i < 8; i++) fprintf(stderr, " id=%llu", (unsigned long long)b[i]);
+        fprintf(stderr, "\n");
+    }
+    ret_i32(c, v);
 }
 M(ISteamUGC, GetItemState, 8) {
     LIVE(UGC);
-    ret_i32(c, NATIVE(UGC, ISteamUGC, GetItemState, uint32_t, uint64_t)(HOST_OBJ[UGC], ARG_I64(0)));
+    int32_t v = NATIVE(UGC, ISteamUGC, GetItemState, uint32_t, uint64_t)(HOST_OBJ[UGC], ARG_I64(0));
+    if (ugclog_on()) fprintf(stderr, "[ugc] GetItemState(%llu) -> %#x\n", (unsigned long long)ARG_I64(0), (unsigned)v);
+    ret_i32(c, v);
 }
 M(ISteamUGC, GetItemInstallInfo, 24) {  // (id, uint64 *size, char *folder, uint32 folder size, uint32 *time)
     LIVE(UGC);
@@ -456,6 +472,8 @@ M(ISteamUGC, GetItemInstallInfo, 24) {  // (id, uint64 *size, char *folder, uint
         fprintf(stderr, "[steam] Workshop folder too long for the game's %u-byte buffer: %s\n", cap, host);
         ok = false;
     }
+    if (ugclog_on()) fprintf(stderr, "[ugc] GetItemInstallInfo(%llu) -> %d folder=%s\n",
+                             (unsigned long long)ARG_I64(0), ok, host);
     ret_i32(c, ok);
 }
 M(ISteamUGC, GetItemDownloadInfo, 16) {

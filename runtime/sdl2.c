@@ -14,9 +14,12 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "glmetal.h"
 #include "heap.h"
 #include "hle.h"
 #include "joblog.h"
+
+__attribute__((weak)) void gl_ctx_set(int);  // GLECTX cache in opengl32.c; stubbed for the test links
 
 enum { HDR = 16, MAGIC = 0x484c4453 /* "SDLH" */ };
 enum { K_OPAQUE, K_SURFACE, K_FORMAT, K_PALETTE };
@@ -663,7 +666,10 @@ HOST_CDECL(SDL2, SDL_GL_SetSwapInterval) {  // int SDL_GL_SetSwapInterval(int in
     }
     int want = (int)ARG(0), r;
     PACE.on = 0;
-    if (want > 0 && !strcmp(mode, "late")) {
+    if (gl_backend_metal) {
+        r = 0;  // pacing is ours; there is no GL swap interval to set
+        if (want > 0 && !strcmp(mode, "late")) pace_start();
+    } else if (want > 0 && !strcmp(mode, "late")) {
         r = SDL_GL_SetSwapInterval(0);
         if (r == 0 && pace_start() < 0) r = SDL_GL_SetSwapInterval(want);
     } else {
@@ -672,6 +678,30 @@ HOST_CDECL(SDL2, SDL_GL_SetSwapInterval) {  // int SDL_GL_SetSwapInterval(int in
     fprintf(stderr, "[vsync] game asked for %d, mode %s: SDL interval %d (r=%d), paced here %s (%.2f ms)\n", want,
             mode, SDL_GL_GetSwapInterval(), r, PACE.on ? "yes" : "no", PACE.period_ms);
     ret_i32(c, (uint32_t)(int32_t)r);
+}
+
+HOST_CDECL(SDL2, SDL_GL_CreateContext) {  // SDL_GLContext SDL_GL_CreateContext(SDL_Window * window)
+    SDL_Window *w = sdl_host(ARG(0));
+    void *ctx = gl_backend_metal ? gl_metal_create_context(SDL_GetWindowTitle(w)) : (void *)SDL_GL_CreateContext(w);
+    if (ctx && gl_ctx_set) gl_ctx_set(1);  // GLECTX: the cache may answer GL_CTX from here (read is flag-gated)
+    fprintf(stderr, "[noitaforge] SDL_GL_CreateContext metal=%d title='%s' ctx=%p\n", gl_backend_metal,
+            SDL_GetWindowTitle(w), ctx);
+    ret_i32(c, ctx ? sdl_handle(ctx) : 0);
+}
+
+HOST_CDECL(SDL2, SDL_GL_DeleteContext) {  // void SDL_GL_DeleteContext(SDL_GLContext context)
+    SDL_GLContext ctx = (SDL_GLContext)sdl_host(ARG(0));
+    if (gl_ctx_set) gl_ctx_set(0);  // GLECTX: gone before the delete, so no GL_CTX reads the cache while it dies
+    if (gl_backend_metal) gl_metal_destroy_context();  // mirrors CreateContext; no generated thunk ever had this
+    else SDL_GL_DeleteContext(ctx);
+}
+
+HOST_CDECL(SDL2, SDL_GL_SetAttribute) {  // int SDL_GL_SetAttribute(SDL_GLattr attr, int value)
+    if (gl_backend_metal) {
+        ret_i32(c, 0);  // no GL attributes apply to the Metal backend
+        return;
+    }
+    ret_i32(c, (uint32_t)SDL_GL_SetAttribute((SDL_GLattr)ARG(0), (int)ARG(1)));
 }
 
 HOST_CDECL(SDL2, SDL_GL_SwapWindow) {  // void SDL_GL_SwapWindow(SDL_Window *window)
@@ -687,7 +717,8 @@ HOST_CDECL(SDL2, SDL_GL_SwapWindow) {  // void SDL_GL_SwapWindow(SDL_Window *win
     SDL_Window *w = sdl_host(ARG(0));
     uint64_t j0 = joblog_on ? joblog_now() : 0;
     if (PACE.on) pace_wait(w);  // inside the timed span: swap_ms includes the wait, as it does SDL's
-    SDL_GL_SwapWindow(w);
+    if (gl_backend_metal) gl_metal_present();
+    else SDL_GL_SwapWindow(w);
     if (joblog_on) joblog_frame(j0, joblog_now());
     if (!timed) return;
     double after = now_ms(CLOCK_MONOTONIC_RAW), after_cpu = now_ms(CLOCK_THREAD_CPUTIME_ID);
