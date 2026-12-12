@@ -5615,3 +5615,154 @@ sheet-staging solo isolation (sheet-window/event-gain
 mutant measurement in the mixprobe lane), (2) owner
 blind listen.
 
+## Pass 47 (2026-12-13, poc/integration): potion/crystal isolation, ambience table, explosion distance grid
+
+Four ordered units. No code landed (all candidates held
+at their gates; scratch probes in pass27 dir: mixprobe
+tracer hooks, sampsolo2 decode levels, expgain walks,
+drawprobe distributions, matrix runners). Catalogue/banks
+unchanged (1917 / 78-78, verified by coordinator at
+sprint start).
+
+### Unit 1: potion_drink staging isolation - locus localized, no contained rule
+
+Witnesses: +16.26 dB whole-render at bench-max (PASS 46
+matrix cell A), distribution median +12.8 dB over 20
+starts (drawprobe, lowpass=1; ranges disjoint: stock
+0.00070-0.00159, native 0.00298-0.00471): systematic, not
+draw variance. Isolation results, each measured this
+unit: (a) decode levels identical (stock FMOD vs native
+fsb5 energy ratio 1.000 on all 8 candidate samples,
+carved-FSB solo renders); (b) native staging traced per
+voice: dry gain is ZERO for all four clip groups
+(busctrl curve -42 dB at lowpass=1 mutes dry by the
+Pass 13 design) and audio rides the pre-fader lowpass
+send only (send=0 mutant silences native entirely);
+(c) stock dry is likewise absent (send-bypassed stock
+render is silent, modulo the routing-send caveat);
+(d) send-path gains traced identical to stock walks
+(pair 0.3548, send level 0.0891251, LP alpha 0.164124 =
+1500 Hz under the 2pi-fc law, FADERs unity, bus volumes
+unity measured in-bus); (e) comp bypass/off no effect
+(both sides, Pass 46). Timeline-window energy split
+(stock WAV vs native WAV): early groups match
+(-5.6..+3.4 dB across 0-150 ms windows) while the late
+group gid549 (timeline pos 14160 frames, 295 ms) shows
+native +20 dB over stock sustained across its window.
+Native send gain for that voice is constant over its
+life (traced), so stock attenuates the late timeline
+group by a timeline-position staging term native does
+not apply to the send path. Spectrum is flat +10 dB
+with HF excess (4-8 kHz +17.5 dB): a gain term plus
+filter-shape residue. Mutants measured and rejected as
+unifying rules: global +5 dB return factor removal
+(potion +10.92 but land_gravel breaks -0.87 -> -5.80),
+send-LP cutoff forcing 750/300 Hz (potion closes only
+at 300 Hz, land breaks -3.49; stock cutoff reads 1500
+Hz at every lowpass value). NO landing per the
+blast-radius rule: the missing term is localized to
+late-timeline MUIT group staging on the send path;
+scoped as the next isolation (per-group timeline gain
+curves from bank data vs the send tap point).
+
+### Unit 2: crystal wet/dry staging - staging correct, distribution-expected
+
+Comp-free (both comps off) whole-render deltas across
+the lowpass sweep (mixprobe, MODE=max + MIX_SET):
+lp0 -3.65, lp0.25 -7.29, lp0.5 -3.53, lp0.75 -2.65,
+lp1 +4.88 dB. Native staging traced per voice and
+matched against stock walks at lp0/0.5/1: dry gain =
+pair 0.211349 at lp0 (send 0), crossfade mid-sweep
+(busctrl 0.866, send_gain 0.0559 at lp0.5), send-only
+at lp1 (sendfp 0.11885); stock walks read identically
+(Group Bus 0.211349, Send Level 0 -> 0.562341, Master
+volume 1 -> 0). Distribution protocol (drawprobe, 20
+starts): lp0 median +0.60 dB (range -10.23..+3.34,
+staging exact), lp1 median +2.84 dB (range
+-5.02..+14.28, wide sheet-draw overlap). Verdict:
+crystal staging is correct in both paths; single-pair
+residuals are draw variance (held-out lp0.25/0.75
+inside the endpoint ranges). lp1 median +2.84 dB is
+named borderline-watch, same class as snow (+3.11).
+No code change. This closes the crystal locus scoped
+since Pass 41/44/45 (comp quantitatively excluded in
+Pass 46; staging now walk-verified).
+
+### Unit 3: ambience biome residuals - per-biome table + blocker
+
+Burst32 whole-render deltas post-v3 (dualprobe,
+current tree): temple +1.64 (runs +0.33..+1.64),
+cave +4.17 (was +7.36 pre-v3), hills +4.46 (was
++15.40), rain -0.26 (neutral guard holds), gold
+burst32 -0.52 (witness exact). Demotion v3 absorbed
+most of the cave/hills residual (rotation
+distribution, not gain staging). Stock subgroup walks
+(single instance, bench biome param): hills shows a
+distinct subgroup at vol 0.223872 (-13 dB); temple
+pattern 0.141 (Pass 39); cave/rain show no distinct
+nonzero subgroup volume outside tails (virtual-group
+volume reads are unreliable at 0 in this lane, same
+anomaly as master-bus reads). Native per-layer
+staging from the bank table (key22 parent-push
+landed Pass 40): scatter layers -12..-1 carry gb
+sums incl. parent f80 with pairs -20.5..0 dB by
+layer. No contained additional rule derivable this
+sprint: mapping layer-to-biome subgroup volumes in
+burst context (real-channel subgroups only) needs
+burstwalk-style measurement beyond single-instance
+walks. Documented blocker; residuals +4.2/+4.5 dB
+named remaining for cave/hills.
+
+### Unit 4: explosion distance grid - documented curve table, no fit rule
+
+Fresh identical-call grid (dualprobe DIST, size param
+state; whole-render LEVEL). Deltas native-stock dB:
+size5: dist0 -3.59, 100 +10.34, 300 +19.99, 375
++20.00, 500 +20.04, 512 +20.05, 650 both silent.
+size8: -3.75, +10.33, +19.85, +19.86, +19.91, +19.90,
+silent. size20: +0.62, +0.20, +4.65, +9.31, +9.32,
++9.32, silent. Dist0 sizes match history (mono
+residual -3.6/-3.75 sizes 5/8, size20 +0.62).
+Pass-41-era code (9ca347f build) reproduces the same
+deltas (+19.18 size8@375): NO regression; the Pass 41
++3.72 dB witness was a different lane/state (windowed
+metric) and is superseded by this grid for the
+whole-render lane. Native attenuation matches its
+linear rolloff law exactly (type 1, min 100 max 650:
+measured -3.9 dB at 300, -6 dB at 512 on size8 =
+(1-x) values); stock attenuates far beyond rolloff
+(-27.5 dB at 300 size5) via Distance-cond layer
+gating and the Distance GBUS curve in the seek
+window. The residual is size-dependent (+20 dB
+sizes 5/8 vs +9.3 dB size20 at 375+), so no contained
+fit rule generalizes: documented curve table stands
+(above), locus = seek-window Distance curve/layer
+interaction on the stock side. Both silent at 650
+(beyond max). No code change.
+
+### Scorecard (Astra s3) and trajectory
+
+Catalogue: 1917 unchanged (>=1900 PASS; no audio code
+landed this sprint). Banks 78/78, gated 39/39,
+banktest err=0, emitter parity 30,246 unchanged.
+Extremes: 41 repeatable (unchanged; no bench-lane
+impact). Live: none this sprint (no live-affecting
+code change; clone game verified untouched, fmod.dll
+md5 matches owner copy). Replay genuine current list:
+potion_drink (late-timeline send-path staging term
+localized to gid549-class groups, Unit 1), ambience
+cave +4.17 / hills +4.46 (Unit 3 blocker; temple
++1.64, rain -0.26, gold -0.52 hold), explosion
+distance curve table (Unit 4; size-dependent, no
+fit rule), snow borderline median (+3.11 dB @100
+trials, unchanged). Crystal CLOSED as
+distribution-expected with correct wet/dry staging
+(Unit 2; lp1 median +2.84 borderline-watch).
+Demotion v3 landed Pass 46 stands. Blind A/B:
+outstanding 0/4. Preview label stays. Remaining:
+(1) potion late-timeline group staging term
+(per-group timeline curves vs send tap), (2) ambience
+per-scatterer subgroup set in burst context,
+(3) explosion Distance seek-window curve interaction,
+(4) owner blind listen.
+
