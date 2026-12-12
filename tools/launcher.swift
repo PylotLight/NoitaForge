@@ -12,7 +12,10 @@ let fm = FileManager.default
 let home = NSHomeDirectory()
 let exeDir = (absoluteExecutablePath() as NSString).deletingLastPathComponent  // .../Contents/MacOS
 let C = ((exeDir + "/..") as NSString).standardizingPath                       // .../Contents
-let BIN = C + "/Resources/pipeline/build/noitaforge"
+var BIN = C + "/Resources/pipeline/build/noitaforge"
+if !fm.isExecutableFile(atPath: BIN), fm.isExecutableFile(atPath: exeDir + "/noitaforge-game") {
+    BIN = exeDir + "/noitaforge-game"  // local bundle: game binary beside the launcher
+}
 let SETUP = C + "/MacOS/Setup"
 let env = ProcessInfo.processInfo.environment
 

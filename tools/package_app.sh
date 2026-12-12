@@ -74,7 +74,7 @@ rm -rf "$TMP"
 mkdir -p "$TMP/Contents/MacOS" "$TMP/Contents/Frameworks" "$TMP/Contents/Resources"
 C="$TMP/Contents"
 if [ $SETUP = 0 ]; then
-cp build/noitaforge "$C/MacOS/noitaforge"
+cp build/noitaforge "$C/MacOS/noitaforge-game"  # distinct name: MacOS/NoitaForge is the launcher (case-insensitive APFS would collide)
 sdl=$(otool -L build/noitaforge | awk '/libSDL2/ {print $1}')
 cp -L "$sdl" "$C/Frameworks/"
 chmod u+w "$C/Frameworks/$(basename "$sdl")"
@@ -82,7 +82,7 @@ codesign --remove-signature "$C/Frameworks/$(basename "$sdl")" 2>/dev/null || tr
 install_name_tool -id "@executable_path/../Frameworks/$(basename "$sdl")" "$C/Frameworks/$(basename "$sdl")"
 codesign -s - -f "$C/Frameworks/$(basename "$sdl")"
 codesign --remove-signature "$C/MacOS/noitaforge" 2>/dev/null || true
-install_name_tool -change "$sdl" "@executable_path/../Frameworks/$(basename "$sdl")" "$C/MacOS/noitaforge"
+install_name_tool -change "$sdl" "@executable_path/../Frameworks/$(basename "$sdl")" "$C/MacOS/noitaforge-game"
 fi
 # A setup app bundles SDL itself (dylibs for the runtime, headers+lib for the wizard's build): the
 # binary it builds on the user's machine gets its SDL paths rewritten to Frameworks by the wizard.
@@ -114,11 +114,9 @@ if strings "$sdl" | grep -q '@loader_path/libSDL3.dylib'; then
     codesign -s - -f "$C/Frameworks/libSDL3.dylib"
 fi
 fmod=no
-# FMOD and Steamworks dylibs are proprietary: never bundled into a distributable --setup-app.
-if [ $SETUP = 0 ] && [ -f build/fmod_api/lib/libfmodstudio.dylib ]; then
-    cp build/fmod_api/lib/libfmod.dylib build/fmod_api/lib/libfmodstudio.dylib "$C/Frameworks/"
-    fmod=yes
-fi
+# FMOD is never bundled, local or distributable: bundles are native-only. The FMOD
+# A/B comparison mode runs via the raw dev binary with NOITAFORGE_FMOD pointing at
+# a locally obtained lib dir, never from inside a shipped bundle.
 steam=no
 if [ $SETUP = 0 ] && [ "$GAME_BUILD" = Steam ] && [ -f build/steam_api/libsteam_api.dylib ]; then
     cp build/steam_api/libsteam_api.dylib "$C/Frameworks/"
@@ -206,7 +204,7 @@ EOF
 
 # install_name_tool invalidated the linker's ad-hoc signatures; Apple silicon won't run unsigned code.
 codesign -s - -f "$C/Frameworks/"*.dylib
-if [ $SETUP = 0 ]; then codesign -s - -f "$C/MacOS/noitaforge"; fi
+if [ $SETUP = 0 ]; then codesign -s - -f "$C/MacOS/noitaforge-game"; fi
 codesign -s - -f "$TMP"
 rm -rf "$APP"
 mv "$TMP" "$APP"
