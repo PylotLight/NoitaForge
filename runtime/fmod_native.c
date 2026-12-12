@@ -101,6 +101,8 @@ typedef struct Clip {
     int group;     /* playlist group id; 0 = standalone */
     int layer;     /* pass 11: 0 = timeline clip, >0 = sheet layer id */
     int sheet_loop; /* pass 11: retrigger on natural end while cond holds */
+    unsigned char sheet_master[16]; /* nested event's own MBUS */
+    void *sheet_env; /* AhdsrDef, if the child has a volume envelope */
     float clip_gain_lin; /* pass 13: INST f80 dB, linear */
     long source_frame;    /* PCM offset within the selected WAIT */
     float base_rate;      /* static pitch in semitones, converted once */
@@ -456,6 +458,7 @@ typedef struct Obj {
     /* pass 7 modulator runtime state */
     double mod_clock;         /* seconds since Start (trigger base) */
     AhdsrState *ahdsr_states; /* MBUS AHDSRs, parallel to rec->ahdsr */
+    AhdsrState *sheet_envs;   /* child master envelopes by clip */
     AhdsrState *snap_states;  /* SNAP AHDSRs, parallel to rec->snap_ahdsr */
     float ahdsr_gain;         /* cached product, updated in Update */
     float busctrl_gain;       /* cached bus-controller gain */
@@ -742,6 +745,12 @@ static void table_parse_stream(FILE *f) {
             if (!r) continue;
             free(r->bus_path);
             r->bus_path = xstrdup(fld[2]);
+        } else if (!strcmp(fld[0], "SHEETMASTER") && nf >= 4) {
+            EventRec *r = rec_find(fld[1]);
+            int layer = atoi(fld[2]);
+            if (!r || layer <= 0) continue;
+            for (int i = 0; i < r->nclips; i++)
+                if (r->clips[i].layer == layer) parse_guid_hex(fld[3], r->clips[i].sheet_master);
         } else if (!strcmp(fld[0], "SHEETSNP") && nf >= 6) {
             /* Pass 11: SHEETSNP eventpath layer cond1 cond2 snappath */
             EventRec *r = rec_find(fld[1]);
@@ -1364,6 +1373,14 @@ static void mod_resolve(void) {
             int n2 = 0, cap2 = 0;
             for (int pi = 0; pi < NPROPS; pi++) {
                 PropRecR *p = &PROPS[pi];
+                if (cl->layer > 0 && !cl->group && !cl->sheet_env && p->key == 0 &&
+                    p->nmodb == 1 && !memcmp(p->owner, cl->sheet_master, 16)) {
+                    ModbRecR *m = modb_by_g1(p->modb[0]);
+                    if (m && !m->type && !m->ua) {
+                        cl->sheet_env = malloc(sizeof(AhdsrDef));
+                        if (cl->sheet_env) ahdsr_build(cl->sheet_env, m, p, 0);
+                    }
+                }
                 if (memcmp(p->owner, cl->iguid, 16)) continue;
                 for (int ki = 0; ki < p->nctrl; ki++) {
                     CtrlRecR *c = ctrl_by_guid(p->ctrl[ki]);
@@ -2653,6 +2670,13 @@ static void sheet_update(Obj *inst, int from_update) {
         if (c->layer <= 0 || c->group > 0) continue;
         int in = conds_pass_finals(inst, c->cond);
         if (in && !inst->sheet_on[i]) {
+            /* The child master starts with the layer, and keeps running
+             * across sample retriggers and parent timeline wraps. */
+            if (c->sheet_env && inst->sheet_envs) {
+                AhdsrState *s = &inst->sheet_envs[i];
+                ahdsr_trigger(s, c->sheet_env, inst->mod_clock);
+                inst->clip_gains[i] *= ahdsr_contrib(s->def, s->cur);
+            }
             /* Only mark the layer on when a voice actually spawned: a failed
              * spawn (cap full of beds, sample load failure) left sheet_on=1
              * with no voice and, for non-loop layers, no respawn path, so the
@@ -3818,6 +3842,10 @@ static void inst_mod_update(Obj *inst, double dt) {
                     cg *= level <= -80 ? 0 : db2lin(level);
                 }
             }
+            if (cl->sheet_env && inst->sheet_envs && inst->sheet_on && inst->sheet_on[ci]) {
+                AhdsrState *s = &inst->sheet_envs[ci];
+                if (s->def) cg *= ahdsr_contrib(s->def, ahdsr_value(s, t));
+            }
             inst->clip_gains[ci] = cg;
         }
     }
@@ -4282,6 +4310,7 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
      * destruction, in instance_destroy). */
     sheet_detach_all(o);
     free(o->sheet_on); o->sheet_on = NULL;
+    free(o->sheet_envs);
     free(o->sheet_snap_st); o->sheet_snap_st = NULL;
     free(o->scat_st); o->scat_st = NULL;
     snap_unregister(o);
@@ -4570,6 +4599,13 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
             o->snap_env *= ahdsr_contrib(&defs[k], o->snap_states[k].cur);
     }
     if (r && r->nclips) {
+        free(o->sheet_envs);
+        o->sheet_envs = NULL;
+        for (int k = 0; k < r->nclips; k++)
+            if (r->clips[k].sheet_env) {
+                o->sheet_envs = calloc(r->nclips, sizeof(AhdsrState));
+                break;
+            }
         free(o->clip_gains);
         free(o->clip_pitch);
         free(o->clip_rate);

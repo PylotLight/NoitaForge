@@ -2367,6 +2367,11 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
                 ParentRoute route = {ig, ec->route};
                 ec->route = &route;
                 if (ttl) emit_clips(ec, top_path, ttl, 0, seed2, ns2, all, nall, seen2, nsn2, 1, layer, loop);
+                if (ttl) {
+                    char mb[33];
+                    guid_hex(tev->guids[4], mb);
+                    fprintf(ec->out, "SHEETMASTER\t%s\t%d\t%s\n", top_path, layer, mb);
+                }
                 emit_sheet_walk(ec, top_path, tev, seed2, ns2, all, nall, seen2, nsn2, layer_box);
                 ec->route = route.outer;
                 free(cands);
