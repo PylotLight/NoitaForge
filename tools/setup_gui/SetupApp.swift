@@ -298,7 +298,24 @@ final class Setup: ObservableObject {
             event("Noita.app missing at \(app) — run setup once more")
             return
         }
-        open("file://" + app)
+        // Pass 32: forward only ORIGINAL process overrides (audio/gl/fmod
+        // keys present in this process's env). Saved settings are NOT
+        // promoted here; the installed Launcher re-reads them fresh and
+        // re-resolves immediately before launching the game.
+        let orig = ProcessInfo.processInfo.environment
+        let overrideKeys = ["NOITAFORGE_AUDIO", "NOITAFORGE_GL", "NOITAFORGE_FMOD"]
+            .filter { orig[$0] != nil }
+        let url = URL(fileURLWithPath: app)
+        if overrideKeys.isEmpty {
+            open("file://" + app)
+        } else {
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.environment = orig   // full original env; overrides ride along
+            NSWorkspace.shared.openApplication(at: url, configuration: cfg) { _, err in
+                if let e = err { self.event("launch failed: \(e.localizedDescription)") }
+            }
+            event("launch Noita.app forwarding overrides: \(overrideKeys.joined(separator: ","))")
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApplication.shared.terminate(nil) }
     }
 

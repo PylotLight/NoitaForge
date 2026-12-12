@@ -77,13 +77,90 @@ run)
     app="$HOME/Applications/Noita.app"
     if [ -d "$app" ] && [ -z "${NOITAFORGE_RAW:-}" ]; then
         echo "noitaforge: launching $app (menu-bar handle \"Noita\"); NOITAFORGE_RAW=1 runs build/noitaforge directly" >&2
-        exec open "$app" --args "$@"
+        # pass 32: forward explicit overrides; the installed launcher
+        # itself reads saved settings fresh at launch
+        open_env=()
+        for kv in NOITAFORGE_AUDIO NOITAFORGE_GL NOITAFORGE_FMOD; do
+            v="${!kv:-}"
+            [ -n "$v" ] && open_env+=(--env "$kv=$v")
+        done
+        if [ "${#open_env[@]}" -gt 0 ]; then
+            exec open "${open_env[@]}" "$app" --args "$@"
+        else
+            exec open "$app" --args "$@"
+        fi
     fi
-    # The raw dev run mirrors the packaged launcher's audio default (tools/launcher.swift):
-    # the native backend mixes but only opens the audio device when asked, so ask unless
-    # the user opted out with NOITAFORGE_AUDIO or set the knob themselves.
+    # Pass 32 raw settings resolver (mirrors tools/settings_resolver.swift
+    # and tools/launcher.swift): original env > saved settings >
+    # defaults (native/gl). Literal key=value parse, no evaluation.
+    nf_settings="$HOME/Library/Application Support/noitaforge/settings"
+    nf_saved_audio=""; nf_saved_gl=""
+    if [ -f "$nf_settings" ]; then
+        while IFS='=' read -r k v || [ -n "$k" ]; do
+            v=$(printf '%s' "$v" | tr -d '\r' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            k=$(printf '%s' "$k" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+            case "$k" in
+                NOITAFORGE_AUDIO)
+                    case "$v" in native|fmod) nf_saved_audio="$v" ;;
+                    *) echo "noitaforge: ignoring invalid saved NOITAFORGE_AUDIO=$v" >&2 ;; esac ;;
+                NOITAFORGE_GL)
+                    case "$v" in gl|metal) nf_saved_gl="$v" ;;
+                    *) echo "noitaforge: ignoring invalid saved NOITAFORGE_GL=$v" >&2 ;; esac ;;
+            esac
+        done < "$nf_settings"
+    fi
+    nf_eff_audio="${NOITAFORGE_AUDIO:-}"
+    nf_audio_src="default"
+    [ -n "${NOITAFORGE_AUDIO:-}" ] && nf_audio_src="environment"
+    if [ -z "${NOITAFORGE_AUDIO:-}" ] && [ -n "$nf_saved_audio" ]; then
+        nf_audio_src="saved"
+        if [ "$nf_saved_audio" = "fmod" ]; then
+            # probe candidate dirs in order; explicit pin means no substitution
+            if [ -n "${NOITAFORGE_FMOD:-}" ]; then
+                nf_dirs="$NOITAFORGE_FMOD"
+            else
+                nf_dirs="$ROOT/build/fmod_api/lib"
+                [ -n "${NOITAFORGE_PIPELINE:-}" ] && nf_dirs="$nf_dirs $NOITAFORGE_PIPELINE/build/fmod_api/lib"
+            fi
+            nf_probe=""; [ -x "$ROOT/build/native/fmodprobe" ] && nf_probe="$ROOT/build/native/fmodprobe"
+            nf_eff_audio="native"; nf_reason="no valid FMOD dir"
+            for d in $nf_dirs; do
+                if [ -n "$nf_probe" ]; then
+                    if "$nf_probe" "$d" >/dev/null 2>&1; then nf_eff_audio="fmod"; nf_fmoddir="$d"; break; fi
+                    nf_reason="probe failed in $d"
+                elif [ -f "$d/libfmod.dylib" ] && [ -f "$d/libfmodstudio.dylib" ] && lipo -archs "$d/libfmod.dylib" 2>/dev/null | grep -qw arm64 && lipo -archs "$d/libfmodstudio.dylib" 2>/dev/null | grep -qw arm64; then
+                    nf_eff_audio="fmod"; nf_fmoddir="$d"; break
+                else
+                    nf_reason="missing/invalid libs in $d"
+                fi
+            done
+            if [ "$nf_eff_audio" = "fmod" ]; then
+                export NOITAFORGE_AUDIO_SOFT=fmod NOITAFORGE_FMOD="$nf_fmoddir"
+                echo "[noitaforge] launch audio: effective=fmod source=saved path=$nf_fmoddir" >&2
+            else
+                echo "[noitaforge] launch audio: FMOD unavailable: $nf_reason. Using Native (source=saved)" >&2
+            fi
+        else
+            nf_eff_audio="native"
+            echo "[noitaforge] launch audio: effective=native source=saved" >&2
+        fi
+    fi
+    [ -z "$nf_eff_audio" ] && nf_eff_audio="native"
+    if [ "$nf_audio_src" = "environment" ]; then
+        echo "[noitaforge] launch audio: effective=$nf_eff_audio source=environment" >&2
+    elif [ "$nf_audio_src" = "default" ]; then
+        echo "[noitaforge] launch audio: effective=native source=default" >&2
+    fi
+    nf_eff_gl="${NOITAFORGE_GL:-$nf_saved_gl}"
+    nf_gl_src="default"
+    [ -n "${NOITAFORGE_GL:-}" ] && nf_gl_src="environment"
+    [ -z "${NOITAFORGE_GL:-}" ] && [ -n "$nf_saved_gl" ] && nf_gl_src="saved"
+    [ -n "$nf_eff_gl" ] && export NOITAFORGE_GL="$nf_eff_gl"
+    echo "[noitaforge] launch gl: effective=${nf_eff_gl:-gl} source=$nf_gl_src" >&2
+    # the native backend mixes but only opens the audio device when asked;
+    # ask for native and for soft FMOD requests (fallback stays audible)
     if [ -z "${NOITAFORGE_NATIVE_AUDIO_OUT:-}" ] &&
-       { [ -z "${NOITAFORGE_AUDIO:-}" ] || [ "$NOITAFORGE_AUDIO" = "native" ]; }; then
+       { [ "$nf_eff_audio" = "native" ] || [ -n "${NOITAFORGE_AUDIO_SOFT:-}" ]; }; then
         export NOITAFORGE_NATIVE_AUDIO_OUT=1
     fi
     "$ROOT/build/noitaforge" "$@"

@@ -159,7 +159,7 @@ if [ $BUNDLE = 1 ]; then
     # The wizard, the launcher and the app's own Inno Setup unpacker are native binaries the
     # bundle runs; ship them with the pipeline (zstd rides beside innoextract at @loader_path).
     mkdir -p "$C/Resources/pipeline/build/native"
-    cp build/native/wizard build/native/Launcher "$C/Resources/pipeline/build/native/"
+    cp build/native/wizard build/native/Launcher build/native/fmodprobe "$C/Resources/pipeline/build/native/"
     [ -x build/native/innoextract ] || bash tools/build_innoextract.sh
     cp build/native/innoextract build/native/libzstd.1.dylib "$C/Resources/pipeline/build/native/"
 fi
