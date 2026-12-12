@@ -38,6 +38,8 @@
  *     silence). Stopping after Start is too late: PLAYED fires
  *     during Start/Update on both sides (checkpoint finding).
  *   NOITAFORGE_DUAL_STEPS=<n> override the poll-step count.
+ *   NOITAFORGE_DUAL_NOPARAM=1 skip Set/GetParameterByName entirely
+ *     (param-less events; pass 37 driver completion).
  *   NOITAFORGE_DUAL_SNAP=<snapshot:/path> also create/start a
  *     snapshot instance on both sides mid-trace (step 25..100),
  *     stop it after (Tier C snapshot cells over a bed/source).
@@ -98,6 +100,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: dualprobe <fmod_lib_dir> <bankdir> <fmod.dll> <event:/path> <param> <value>\n");
         return 2;
     }
+    const char *noparam_env = getenv("NOITAFORGE_DUAL_NOPARAM");
+    int noparam = noparam_env && *noparam_env && strcmp(noparam_env, "0");
     const char *dist_env = getenv("NOITAFORGE_DUAL_DIST");
     float dist_px = dist_env && *dist_env ? (float)atof(dist_env) : -1.0f;
     const char *burst_env = getenv("NOITAFORGE_DUAL_BURST");
@@ -181,7 +185,7 @@ int main(int argc, char **argv) {
         CHECK(a[i]->Studio_EventDescription_LoadSampleData(d[i]));
         CHECK(a[i]->Studio_EventDescription_CreateInstance(d[i], e + i));
         CHECK(a[i]->Studio_EventInstance_SetCallback(e[i], i ? cb1 : cb0, 0x6000));
-        CHECK(a[i]->Studio_EventInstance_SetParameterByName(e[i], argv[5], atof(argv[6]), 1));
+        if (!noparam) CHECK(a[i]->Studio_EventInstance_SetParameterByName(e[i], argv[5], atof(argv[6]), 1));
         if (dist_px >= 0) {
             FMOD_3D_ATTRIBUTES la, pa;
             memset(&la, 0, sizeof la); memset(&pa, 0, sizeof pa);
@@ -195,7 +199,7 @@ int main(int argc, char **argv) {
             for (int k = 0; k < burst_n - 1; k++) {
                 CHECK(a[i]->Studio_EventDescription_CreateInstance(d[i], &burst[i][k]));
                 CHECK(a[i]->Studio_EventInstance_SetCallback(burst[i][k], i ? cb1 : cb0, 0x6000));
-                CHECK(a[i]->Studio_EventInstance_SetParameterByName(burst[i][k], argv[5], atof(argv[6]), 1));
+                if (!noparam) CHECK(a[i]->Studio_EventInstance_SetParameterByName(burst[i][k], argv[5], atof(argv[6]), 1));
                 if (dist_px >= 0) {
                     FMOD_3D_ATTRIBUTES pa;
                     memset(&pa, 0, sizeof pa);
@@ -271,7 +275,8 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 2; i++) {
             CHECK(a[i]->Studio_System_Update(s[i]));
             CHECK(a[i]->Studio_EventInstance_GetTimelinePosition(e[i], pos + i));
-            CHECK(a[i]->Studio_EventInstance_GetParameterByName(e[i], argv[5], val + i, fin + i));
+            if (!noparam) CHECK(a[i]->Studio_EventInstance_GetParameterByName(e[i], argv[5], val + i, fin + i));
+            else val[i] = fin[i] = 0;
         }
         int pd = abs(pos[0] - pos[1]);
         if (step > 5 && pd > max_pos_delta) max_pos_delta = pd;
