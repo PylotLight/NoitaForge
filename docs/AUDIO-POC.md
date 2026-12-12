@@ -3647,3 +3647,11 @@ timeline-playlist fade-only trial on that build changed the gate to
 75/78 (pitch 357/223), so it remains outside the branch under the
 exact four-failure constraint. No live game or save was used.
 Listening in a busy scene remains the owner check.
+
+## Pass 25 (2026-12-12, poc/integration): engineering decision
+
+[Native audio assessment, alternatives and acceptance plan](AUDIO-PASS-25.md).
+Keep the native renderer. Measure missing cues in matched scenes first,
+then replace lossy event and route representations where the evidence
+requires it. This pass reanalysed the saved renders at `eaf62c2`; no
+runtime change, new game session or listening result.
