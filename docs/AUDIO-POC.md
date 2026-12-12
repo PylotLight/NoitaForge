@@ -4384,3 +4384,117 @@ for this class; instrumentation was temporary and reverted
 (tree clean). Moving to boundary replay execution per sprint
 order; the solo-layer isolation unit is first remaining item.
 
+## Pass 36 (2026-12-13, poc/integration): full replay, modb1 oracle, live set
+
+Continuation sprint units 2-4 per Astra Pass 31 s2/s3 (unit 1
+tracing is Pass 35). Scratch: `replay33.py` (manifest runner),
+`replay_merged2.tsv` (final merged results), `omoracle.py` +
+`om/` captures (modb1 validation), `pass36-*.pair.jsonl` +
+`pass36-*.diff.tsv` (live). Checkpoint discipline kept: planted
+-6 dB and planted missing-emission controls re-run at every batch
+start and detected (LEVEL_DIVERGENCE -5.67 dB at equal PLAYED;
+CALLBACK_COUNT_DIVERGENCE played 1/0, exit 10).
+
+Measurement integrity note: the first 4-worker parallel replay
+was DISCARDED after spot re-runs contradicted its records - all
+workers shared one temp WAV/log path (`replay_tmp.*`), corrupting
+LEVEL values across cells. Re-run with per-process temp files;
+the merged results below are the clean run (sequential main-file
+cells C/D/E + X-partial were never contaminated and are preferred
+on merge). Reverse-silence counts from the discarded run
+(326 B cells) collapsed to the clean values below on re-run.
+
+### Replay execution: 4,732 unique cells accounted (4,730 manifest + 2 planted controls)
+
+All manifest cells executed or explicitly accounted; 0 missing.
+
+| Tier | MATCH | LEVEL | CALLBACK | BOTH | HARNESS | SKIP |
+|---|---:|---:|---:|---:|---:|---:|
+| A reachability (1,912) | 547 | 287 | 21 | 20 | 0 | 1,037 |
+| B distance (1,588) | 1,047 | 433 | 58 | 26 | 24 | 0 |
+| C snapshots (20) | 10 | 0 | 1 | 9 | 0 | 0 |
+| D contention (48) | 18 | 6 | 6 | 6 | 12* | 0 |
+| E named (8) | 5 | 2 | 0 | 0 | 0 | 1 |
+| X edges (1,154) | 422 | 555 | 12 | 10 | 155 | 0 |
+
+SKIP = catalogue-covered defaults / Distance-param witnesses
+(driver needs a game param; the frozen bench executes these at
+2,706 keys). HARNESS = dualprobe CHECK on SetParameterByName for
+sheet-internal params not present on the instance (X 155, B 24);
+*D harness: limb_attach bursts re-run clean with its only param
+(lowpass) - counts agree 1/1 at 32/64/96 (cooldown semantics),
+LEVEL -4.72 dB; music/temple/enter (6) has no parameters at all
+and needs a param-less driver mode - unresolved, documented.
+Median |delta|: A 1.87 dB, B 0.00 (beyond-max both-silent mass),
+X 3.82 dB. LEVEL class here is whole-render RMS ratio >3 dB with
+NO audibility gate (per-cell RMS not retained), so it overcounts
+vs the catalogue bench verdicts on equivalent witnesses; treat
+LEVEL cells as leads, not proven audible defects.
+
+Divergence classes (clean run):
+1. Ambient beds (C): all 10 bed cells diverge (+2.88..+8.10 dB,
+   callback divergence mid-trace); all 10 source cells MATCH.
+   Same class as Pass 35 unit 1.
+2. Scatter contention (D gold): PLAYED counts diverge under
+   burst (stock 96/223/308 vs native 74/150/221 at 32/64/96)
+   while LEVEL stays within ~1 dB - native spawns fewer scatter
+   children under pressure. Contained-rule candidate for a
+   future unit (scatter admission under voice pressure).
+3. Ambience burst cap (D): native PLAYED pinned at 64 vs stock
+   193-448, LEVEL -7..-10.6 dB - native hard voice cap vs stock
+   virtualization at burst scale.
+4. Reverse silence: B +99 x21 all movement_loop/lowpass=1 (spot
+   check: native RMS 2.9e-07, inaudible - reclassified
+   MATCH-equivalent); A -99 x2 genuine wet-only reverse silence
+   at lowpass=1 (lantern _destroy stock 0.00555 vs native 0;
+   glass_potion size) - single-event class, documented.
+5. LEVEL leads concentrated in collision/* and explosion sheet
+   events (top: wood 36, wood_plank 34, rock 33 cells across
+   tiers) - consistent with the Pass 35 inside-clip family;
+   needs audibility-gated re-measurement (bench lane) to size.
+
+### Modb1 oracle replacement (d3b627c): banks 78/78
+
+New envelope-domain rate fit in `poc/fmod-engine/nativetest.c`
+(5 ms RMS envelopes, offset search, bar 0.60; range/distinct/
+mean checks unchanged). Validation (scratch `omoracle.py`):
+stock captures fit in composed range (rate 0.522, env corr
+0.717+); gain-ridden correct-rate synthetics PASS envelope fits
+while waveform corr collapses to <=0.48 (old oracle invalidity
+proof); uncomposed [0.8,1.2] mutant fails range, constant-rate
+mutant fails distinctness. In-process: corr 0.605-0.833 across
+12 draws, corr_ok 12/12, distinct 10, mean 0.6425. A buffer
+overflow in the first implementation (static renv undersized)
+was caught by a collateral pitch-sweep failure and fixed before
+landing; the inflated corrs from that run were discarded.
+Gates: banks 78/78, gated 39/39, banktest TSV byte-identical.
+
+### Live set vs calibration floor (aggregate only)
+
+Post-fix build (no audio-runtime changes since Pass 30 other
+than settings plumbing): hall stock-vs-native 99 rows
+(NO_REQUEST 4, EXTRA 3, LOOP_TRUNCATED 13, CALLBACK_COUNT 34,
+LATE 45; no NO_CHILD/STOLEN/BURIED rows) vs Pass 30 floor
+stock/stock 61 and Pass 30 native 76 - same drift order. Busy
+stock-vs-native 2,628 rows vs 3,782 on Pass 30-era captures
+with the identical tool/flags - no regression; classes remain
+drift-dominated (CALLBACK_COUNT/LATE/LOOP_TRUNCATED). Busy
+per-path claims not made, per calibration floor (302 rows
+stock-vs-stock).
+
+### Updated Astra s3 scorecard
+
+Catalogue 1,904 unchanged (no audio runtime landed this sprint;
+bench binaries unaffected by the test-only oracle change).
+Banks gate now PASS (78/78). Replay: 100% accounted but gate
+stays RED (zero-unresolved not met: 155+24 harness, 6 param-less
+D, LIMIT-class caveats above). Extremes/dB: RED (38 raw).
+Live: open (single paired runs, not 3-run matched sets).
+Blind A/B: outstanding (Pass 34 pairs). Preview label stays.
+Remaining in evidence order: (1) solo-layer sheet isolation
+unit (Pass 35 scope), (2) scatter-under-pressure admission,
+(3) ambience virtualization/cap semantics, (4) audibility-gated
+LEVEL reclassification of the 555 X / 433 B leads via bench lane,
+(5) param-less + sheet-internal-param driver modes to close
+harness cells, (6) owner blind listen.
+
