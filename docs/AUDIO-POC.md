@@ -3194,3 +3194,246 @@ picks vary. These are subset results, not a new full-bank score.
    6, 5 and 6. A hard cap of two contradicts stock. Sweep intensity
    and intensity2 separately, recording DSP-clock gaps and child
    lifetimes. Count native voices directly: STOPPED can lag reaping.
+
+## Pass 23 (2026-12-12, poc/integration): loading, pause and short playlists
+
+### The spinning sound during loading
+
+Use `NOITAFORGE_AUDIO_TRACE` in both modes. `[gain-ev]` and `[level]`
+come from the native mixer only. SDL dispatch worked: `12:Return`
+and `52:Escape;61:Escape` produced down, up and guest poll lines.
+The old run armed Return at 50 seconds and ended at mixer second 28.
+The SDL clock starts on the first poll. In the new pair, ordinary
+mouse presses reached the world before the scheduled menu clicks.
+
+Between liquid_flow Start and the first listener update, both guests
+started the same 16 events. There were 32 native and 31 stock PLAYED
+callbacks. The extra callback was a second pass of the spinning loop.
+Native's `fast_spinning_object_high_loop` was audible for four mixer
+seconds, with `[gain-ev]` levels 0.00073 to 0.00193. This is the
+strongest measured candidate for the reported sound.
+
+The guest set `bus:/ambience+reverb` to zero **before** the material
+starts. It held zero for 4.536 s native and 5.108 s stock, then wrote
+0.02, 0.0396, ... as the listener moved and intensities arrived.
+Native used only the named input bus fader. It ignored that return.
+Apply the return volume to game_sfx and ambient, including their wet
+signal. The ambient dry fader is muted: resolve its a1 SEFB (-17 dB)
+and return (+5 dB). The static route is an optional fourth BUS field.
+
+Reproduce with audiobench: after creating the instance, before Start,
+get `bus:/ambience+reverb` and call Bus_SetVolume. Render separate
+runs for 0, 0.5 and 1. The spinner still starts at intensity 19.4.
+
+| Return | Stock default RMS | Native default RMS | Native params max | Native params mid |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 0 | 0 (was 0.02037) | 0 | 0 |
+| 0.5 | 0.01088 | 0.01018 | 0.000825 | 0.00898 |
+| 1 | 0.02177 | 0.02037 | 0.00165 | 0.01796 |
+
+Stock also silenced menu/main, magical, fire_gas and air_whoosh at
+zero. Pause and intro/00 stayed audible. The return alone does not
+reproduce compression or EQ. In the post-fix live run all 56 material
+entries in mixer seconds 5 through 8 had `lvl=0`. The spinner still
+fired twice. Only music/menu/loading03 contributed in those seconds.
+
+### Pause and resume
+
+Both traces show one `event:/ui/game_paused` start per pause and two
+PLAYED callbacks. Walk the stock master channel group's children each
+512 frames. For each channel log GetPitch and GetPosition(PCM):
+
+* `game_paused` starts at 0, pitch 1. Its key-4 timeline curves
+  fade in over 480 frames and out from 20640 to 44640. Treating
+  their values as playback speed bent the note.
+* `crypt_amb_single_13` starts at frame 41856, pitch 1.25992.
+  After 14336 output frames its position is 59918. The two INST
+  fields are the second u32 after the bounded block and the float
+  following gain (+4 semitones). Inventory open independently gives
+  -0.4 semitones and pitch 0.97716. Intro_enable_controls has a
+  15703-frame offset and -10.5 semitones (0.545254).
+
+CLIP now carries optional source frame and semitones for direct
+timeline WAITs. Long trims use the decoder worker. Static pitch and
+per-frame key-4 fades are scoped to direct clips without random rate
+modulation. For playlists and MODB combinations, log the instrument
+group pitch as well as channel pitch before changing composition.
+
+For an isolated check, save each backend's stereo float buffer at
+row_metrics, render native in 512-frame blocks, and maximize left
+channel cross-correlation over lag, normalized by both full-vector
+norms. Pause improved from 0.718 to 0.988 (1024-frame stock lag).
+Inventory open went from 0.728 to 0.991. Resume lag went from -945
+frames to 0. Pause level still differs, about 0.012 vs 0.016 RMS.
+
+### Three nearly silent rows
+
+The timeline region on a standalone playlist is a trigger. Stock
+vine/joint_break has a 77-frame region but its channel was at frame
+15360 after 30 updates. Frozen end and invisibility deactivate have
+4800-frame regions and stock positions above 13000 at that point.
+Let the selected sample outlast the region, retaining GetLength.
+Scope: a single playlist at zero, no loop, sheets or other clips.
+
+These events also use the pre-fader lowpass send. In stock, walk to
+the event Master Bus after two blocks and bypass its sends. At max,
+frozen end fell from 0.01478 to 0.000624 RMS and invisibility from
+0.09445 to 0.00185. The dry fader was 0.000464 and send 0.562341.
+Apply the existing lowpass route to this playlist class.
+
+| Bank and event | Variant | Stock isolated | Native catalogue before | Native isolated after |
+| --- | --- | ---: | ---: | ---: |
+| materials.bank `collision/vine/joint_break` | mid | 0.00554 | 0.00000033 | 0.00634 |
+| misc.bank `game_effect/frozen/game_effect_end` | max | 0.01478 | 0.00000418 | 0.01656 |
+| misc.bank `game_effect/invisibility/deactivate` | max | 0.09445 | 0.00000402 | 0.07140 |
+
+### Fire gas
+
+In the stock NRT walk, set intensity to 0, then 0.5, 1 and 0 at
+blocks 50, 150 and 250. The outer group reached 0, 0.438815,
+0.446684 and 0. The child master kept its own clock: 0.05367 at
+block 50, 0.481085 at 100, 0.189574 at 200 and 300. It also held
+0.189574 across the sample wrap in a 15 s run. These are the
+-6.35556 and -14.44445 dB peak and sustain of the child's MODB.
+
+SHEETMASTER keeps that MBUS identity. Trigger the child envelope on
+layer entry, once across sample retriggers. Only fire_gas has this
+volume envelope among the nested sheet masters inspected. Default
+stays silent. Max RMS went from 0.431 to 0.232, mid from 0.430 to
+0.230. Stock was 0.116 and 0.125. The attack still starts earlier
+than stock.
+
+The remaining level error is largely on the shared game_sfx group.
+At block 400 with one source the 22 kHz Lowpass Simple passed its
+input unchanged. The compressor reduced channel 0 from 0.00958 to
+0.00540 RMS. With two sources the same group reduced 0.01864 to
+0.00770. In 15 s runs at max, bypassing just that compressor moved
+one-source stock RMS from 0.123 to 0.232 and two-source from 0.130
+to 0.318. Bypassing the multiband EQ alone gave 0.125.
+
+Next feed stepped mono and stereo tones through a stock offline
+compressor with the group's settings (-38 dB, 6.4:1, 96/200 ms).
+Log input and output peaks and RMS per block, including right-only
+steps, to pin the detector and linking. Compare the same steps
+through the native master compressor before reusing that algorithm
+on a summed game_sfx buffer ahead of the send.
+
+### The level change blocked by the banks gate
+
+The loudest remaining loading sound is music. The offline group walk
+shows 0.16788 (-15.5 dB) on music_intro_etc and music, matching their
+BUS pair_a. Set only the indicated marker parameter to 1 before Start
+and capture 11 s. Here are RMS readings for the actual live choices:
+
+| Event and marker | Stock | Native | Scratch with named fader |
+| --- | ---: | ---: | ---: |
+| menu/loading04 start4 | 0.01643 | 0.09332 | 0.01740 |
+| menu/loading02 start4 | 0.02272 | 0.13114 | 0.02294 |
+| menu/loading03 start1 | 0.04093 | 0.18362 | 0.04324 |
+
+All three native peaks hit 0.861 before that fader. Ui has the
+opposite issue: group volume 1.77828 (+5 dB), with center pan on
+mono. Pin stereo separately using a direct stereo UI sample. These
+named faders are **not** in this change.
+
+Marker onset needs a paced probe. For loading02/04/03 the native
+fast bench reported 682/1109/853 ms. With 512-frame blocks and a
+10667 microsecond sleep per render this fell to 85/138/96 ms,
+against 115/49/77 ms stock. Log the decoder ring's first ready
+frame after a marker seek before attributing this to missing audio.
+
+The banks test releases the playing loading04 instance after the
+start2 marker check. Release lets it finish. This puts the same long
+track into subsequent pitch, teleport, reverb and echo measurements.
+Applying the music_intro_etc fader alone moved pitch from 204/287 to
+168/281 and the reverb baseline from 0.207478 to 0.046518. Applying
+only the music fader introduced a fifth failure: teleport HF went
+from 1.776 to 1.958 with the loud loading track still present.
+
+First isolate the gate in a separate change. In a scratch copy of
+`nativetest.c`, call Stop(IMMEDIATE) before Release for `li`, `awi`,
+`pi2` and `si3`. This produced 77/1 once, both dry tails zero.
+With the candidate music and UI faders, teleport HF fell from 1.554
+to 0.083 and both tail tests still passed, but pitch went 154/232
+instead of 154/104. Keep the existing seed, log the selected playlist
+and modulation draws, and require no unexpected active voices. On
+the stopped copy, reducing the rate-fit grid step from 0.01 to
+0.00005 gave 12/12 fits (12 distinct, mean 1.02165). At frame
+10000 the old grid could miss by 50 samples. The remaining failure
+was the potion zero-crossing comparison, which compares a mix of
+several different playlist samples. Tap the same selected instrument
+at both ends and compare its PCM advance with stock. Keep the current
+baselines until the isolated checks are repeatable.
+
+For example, the stock `misc/potion_drink` group walk showed three
+PlaylistInstrument pitches: 0.870551, 1.58740 and 0.648420. They
+match MUIT semitones -2.4, +8 and -7.5. `glass_potion_small_02`
+advanced from 1782 to 12480 over blocks 8 to 32 at constant group
+pitch through its key-4 fades. Use those slopes to test MUIT pitch
+and fades separately from the fourth clip's randomized rate.
+
+### Full catalogue
+
+Fresh DSP-clock stock render, native before at 95d8dc1 and after
+at 9185dbb. All three had 2706 event variants with the expected
+bucket count, excluding ten snapshots. No stock row without a
+PLAYED callback exceeded 0.002 RMS. Playlist draws and streaming
+timing vary. Use isolated renders for individual attributions.
+
+| Verdict | Before | After |
+| --- | ---: | ---: |
+| Pass | 1019 | 1260 |
+| Band | 671 | 648 |
+| Envelope | 591 | 366 |
+| Tail | 238 | 239 |
+| Onset | 49 | 55 |
+| Both silent | 104 | 104 |
+| Silent FMOD | 34 | 34 |
+| Silent native / missing event | 0 | 0 |
+
+Presence counts use callbacks. For the 2181 rows with a stock
+callback and RMS above 0.002, native below 0.00001 fell from 3 to
+0. The reverse mismatch (stock below 0.00001, native above 0.002)
+fell from 57 to 48. Eight player jump defaults now match stock
+silence. Peaks at or above 0.8609 fell from 661 to 605 vs 305 stock.
+The following counts are RMS ratios on the same 2181 rows:
+
+| Bank | Rows | Under 1/3 before to after | Over 3x before to after |
+| --- | ---: | ---: | ---: |
+| materials | 125 | 6 to 0 | 12 to 10 |
+| ambience | 2 | 0 to 0 | 2 to 2 |
+| player | 75 | 1 to 1 | 11 to 8 |
+| animals | 853 | 2 to 0 | 53 to 40 |
+| ui | 17 | 0 to 0 | 0 to 0 |
+| music banks | 225 | 0 to 0 | 202 to 199 |
+| projectiles | 617 | 61 to 24 | 88 to 57 |
+| misc | 128 | 19 to 4 | 10 to 9 |
+| All banks | 2181 | 91 to 31 | 410 to 358 |
+
+Five max-parameter rows still measure below 1% of stock. Each is
+audible at other settings. To reproduce, render the event alone,
+walk to its Master Bus after two updates and bypass its sends.
+Values below are stock mixed RMS and RMS with sends bypassed:
+
+| Bank | Event | Mixed | Bypassed |
+| --- | --- | ---: | ---: |
+| player.bank | `player/pet` | 0.03396 | 0.000030 |
+| misc.bank | `game_effect/blindness/create` | 0.08999 | 0.00593 |
+| misc.bank | `game_effect/food_poisoning/create` | 0.04962 | 0.000040 |
+| misc.bank | `game_effect/on_fire/create` | 0.09814 | 0.000594 |
+| misc.bank | `game_effect/on_fire/game_effect_end` | 0.01310 | 0.00396 |
+
+Next capture the dry fader output and lowpass return separately
+from the first block. Compare lowpass alone at 0 and 1 with the
+all-max scenario. The blindness gate currently asserts dry
+attenuation on the combined mix. Keep that assertion on a dry tap
+and add an independent wet measurement before extending the send
+to the remaining finite events. Enabling the route everywhere in a
+scratch build gave 0.111986 and 0.164616 on that check, a fifth
+failure. That broader change was left out.
+
+The default build, gated, banks and banktest results were stable
+before and after the committed changes: 100214 functions, zero
+stubs, 39/39 gated, 74/78 banks and zero bank errors. The same
+four failures were rate fits, potion pitch and the two snapshot
+tails. No test assertions changed.
