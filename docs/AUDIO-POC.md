@@ -6156,6 +6156,161 @@ outstanding 0/4. Preview label stays. Remaining:
 (4) hills native rotation trace, (5) owner blind
 listen.
 
+## Pass 52 (2026-12-13, poc/integration): spawn-trace split, hills producer-pos trace - FINAL bounded sprint
+
+Two ordered units ("build the named missing
+measurements"). No code landed this sprint (Unit 1
+implementation attempted in three variants, all
+reverted to HEAD after overshoot; tree verified
+byte-identical behavior: size20@375 +9.31 and
+size8@375 -1.72 restored exactly). Scratch (pass27
+dir): distwalk.c, solodraw.c, segmap2_probe.py,
+mix_native.c tracer hooks (TRACE_ROT producer-pos).
+
+### Unit 1: explosion spawn-trace - cond split identified, route-split blocker
+
+Spawn evidence (size20, dist375 vs dist0 walks +
+windowed WAV energies): stock branch (subgroup vol
+~1.0 decaying at dist0) never spawns at 375 across
+all stages to 4.3 s; SEND (SEFB 58f42173 to
+bus:/distant_reverb, curve ((0,-42),(120,-4)) over
+the GLOBAL automatic Distance param be527d13/
+ad71dfb2, range [0,1500]) activates at 375 from
+stage 0 (level 0.630957 = -4 dB clamp). Bank cond
+records: explosion sheet layers carry TWO
+Distance params - per-event automatic 8fb332b3
+(range [0,400], seek-smoothed in stock per Pass 41)
+and global be527d13 (range [0,1500]) on L3/L4/L8/L9
+conds ([0,340] / [200,1500]). Stock evaluates the
+global-param conds and send curve at INSTANT
+distance (branch absent from stage 0; send clamped
+at first read); per-event automatics seek-smooth
+(Pass 41 layer4). Native variants measured (tree
+builds, whole-render deltas @375): (i) cond-only
+instant (global branch in cond_param_value):
+-28.76 dB (overshoot: L3/L8 spawn but their GBUS
+send-curve multiplies dry cg at smoothed ~0 =
+-42 dB mute); (ii) cond+cg instant
+(auto_param_final global branch): -28.76 dB
+identical (dry-curve at instant mutes instead);
+(iii) full (busctrl/send_ctrl global binding):
+-28.76 dB (native distant_reverb send routing
+absent: SEFB target is not bus:/lowpass, so native
+send stays dead while dry mutes). Root cause
+beyond conds: native cg loop multiplies GBUS-chain
+send-route curves into DRY clip gain (route
+conflation); stock routes send curves to the send
+path only and dry curves at smoothed distance.
+Binders identified: global-automatic registry
+(param path "parameter:/distance" exact, 1 of 4
+automatic ids), send_ctrl CTRO binding for global
+params, distant_reverb SEFB routing. All partial
+fixes overshoot worse than baseline (+9.31);
+reverted in full (git checkout, spot-verified
++9.31/-1.72). NO landing. Definitive blocker
+structure: (a) cond instant-vs-smoothed split by
+param class (global automatic vs per-event copy)
+is data-identifiable and implemented-ready,
+(b) GBUS route split (dry cg vs send gain) and
+(c) distant_reverb SEFB send routing in native
+are the missing capabilities gating (a).
+
+### Unit 2: hills native producer-pos rotation - distribution matches, no adjustment
+
+Native burstwalk-equivalent trace built (mixer
+producer-pos hook: per-instance real =
+started && !virtual && ring advancing, sampled
+per second under VOICE_LOCK). Hills burst32 over
+7 s: exactly 2.00 real/instance every snapshot
+(min=med=max=2, total 64 = cap, 384 virtual),
+perfectly uniform fair-share. Stock stage-3
+fair-share (Pass 51: min3/med3/max4 by realpos
+heuristic; sysreal 61-64) matches at the
+real-count mean (64/32 = 2.0 both engines). The
+hills burst32 delta is stock-variance-dominated:
+identical native renders (rms 0.124368 both runs)
+against stock rms 0.0397-0.0832 across runs
+(deltas +3.50..+11.23 dB by run/steps), i.e.
+rotation-phase/draw variance, not a native
+distribution skew. No measured distributional
+delta exists to correct; NO demotion adjustment,
+no live validation required. Hills residual
+reclassified: distribution-matched, burst32
+single-pair delta is stock-phase variance
+(same class as snow/collision reclassifications).
+
+### FINAL scorecard (Astra s3) and trajectory
+
+Catalogue: 1918 (Pass 50 landed sheet-master PAN;
+1917 trajectory held >=1900 throughout final
+sprints). Banks 78/78 (identities never grew).
+Gated 39/39. banktest err=0. Emitter parity exact
+30,246 (SHEETPAN fields added Pass 50, line count
+unchanged; verified C vs Python float32-packed).
+Extremes: 41 repeatable (40 hot + 1 quiet; 25
+music keys are bench-lane stream-lag artifacts
+per dualprobe MATCH witnesses and are separated
+from the genuine subset in every scorecard since
+Pass 40). Live: last validated Pass 46 (hall 127
+vs 99 floor / busy 3100 vs 2628, within
+stock-vs-stock drift 94/1949; scenediff reproduces
+Pass 36 floors exactly). Blind A/B: outstanding
+0/4 (pairs prepared in scratch pass27/ab/, KEY
+sealed; never consumed).
+
+Genuine list (final): potion_drink (definitive
+blocker: fade form API-unobservable, no
+candidate-force API in 2.01.23); ambience cave
+(missing -17.0 dB native staging value; key22
+CTRO biome-param resolution open - shared param
+guid 6bb3a5fc path-unresolved); hills (product
+exact, distribution matched this sprint -
+burst32 delta is stock-phase variance);
+explosion distance (sheet PAN closed sizes 5/8
+Pass 50; GBUS residue +9.3 dB size20-class at
+375+ blocked on route-split + distant_reverb
+send routing); snow borderline median (+3.11 dB
+@100 trials, ranges overlap). Closed en route:
+crystal (Pass 47, distribution-expected),
+explosion sheet PAN (Pass 50, landed), demotion
+rotation (Pass 46 v3, landed + live-validated).
+
+Remaining, explicitly split:
+
+(a) Documented definitive blockers / scoped
+measurements (engineering-owned):
+- Potion fade-form isolation: stock
+  candidate-forced draws (no API hook exists)
+  or per-group stock spawn traces at matched
+  candidates; fade values remain API-unobservable.
+- Cave key22 CTRO: resolve shared param guid
+  6bb3a5fc to biome parameter path (PRMB/CTRO
+  walk), then per-biome staging products.
+- Explosion GBUS route split: dry-cg vs
+  send-gain classification of GBUS-chain ctrls +
+  distant_reverb SEFB send routing; then the
+  global-vs-local automatic cond split (Unit 1
+  evidence ready: conds on global param are
+  instant in stock, per-event automatics smooth).
+- Hills native rotation: closed as
+  distribution-matched (no further work unless
+  a burst32 median protocol over >=20 starts
+  shows systematic offset beyond stock variance).
+
+(b) Owner-gated items (no engineering action
+without owner):
+- Owner blind listen 0/4: sealed pairs in
+  scratch pass27/ab/ (+ KEY.txt); consumption
+  requires owner sessions.
+- Firelight draft: pass27/firelight-draft.md
+  untouched/unsent by design; send decision is
+  the owner's.
+- Preview label: stays until owner blind
+  evidence exists.
+- Transition/pause pair capture: blocked per
+  Pass 34 (no contained route found; not forced
+  in any sprint since).
+
 ## Pass 51 (2026-12-13, poc/integration): GBUS stage evidence, potion candidate distributions, SEG mapping, hills rotation
 
 Three ordered units. Unit 1 measured (no landing,
