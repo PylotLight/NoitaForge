@@ -190,6 +190,10 @@ typedef struct EventRec {
     void *bus_obj;  /* cached named-bus Obj once resolved (pass 6) */
     /* Pass 7 modulator graph (resolved at table load, see mod_resolve). */
     unsigned char mbus_guid[16];  /* EVTB slot 4 */
+    unsigned char (*pre_fx)[16];  /* MBUS a1, before the event fader */
+    int npre_fx;
+    float send_level, send_alpha;
+    void *send_ctrl;             /* CtrlDef on the lowpass SEFB */
     unsigned char snab_guid[16];  /* EVTB slot 1 (snapshots) */
     void *ahdsr;                  /* AhdsrDef[] on the MBUS (key 0) */
     int nahdsr;
@@ -451,6 +455,7 @@ typedef struct Obj {
     AhdsrState *snap_states;  /* SNAP AHDSRs, parallel to rec->snap_ahdsr */
     float ahdsr_gain;         /* cached product, updated in Update */
     float busctrl_gain;       /* cached bus-controller gain */
+    float send_gain;          /* pre-fader lowpass send */
     float snap_env;           /* cached snapshot envelope factor */
     float *clip_gains;        /* per-clip parameter-curve gains */
     float *clip_pitch;        /* per-clip pitch factors (pass 8, key 4) */
@@ -795,6 +800,11 @@ static void table_parse_stream(FILE *f) {
             if (!r) continue;
             parse_guid_hex(fld[2], r->snab_guid);
             parse_guid_hex(fld[4], r->mbus_guid);
+            if (nf > 5) {
+                r->pre_fx = calloc((size_t)(nf - 5), sizeof *r->pre_fx);
+                if (r->pre_fx)
+                    for (int k = 5; k < nf; k++) parse_guid_hex(fld[k], r->pre_fx[r->npre_fx++]);
+            }
         } else if (!strcmp(fld[0], "MODB") && nf >= 7) {
             static int capmodb = 0;
             if (NMODBS >= capmodb) { capmodb = capmodb ? capmodb * 2 : 256; MODBS = realloc(MODBS, capmodb * sizeof *MODBS); }
@@ -1101,6 +1111,42 @@ static int ctrl_param_index(EventRec *r, CurvRecR *curv) {
     return -1;
 }
 
+/* The lowpass crossfade is two independent curves: the MBUS dry
+ * fader and a pre-fader send. The return has one Lowpass Simple.
+ * Resolve by GUID, not by the event parameter's display name. */
+static void resolve_lowpass_send(EventRec *r) {
+    for (int i = 0; i < r->npre_fx; i++) {
+        SefbRecR *sf = sefb_by_guid(r->pre_fx[i]);
+        const char *path = sf ? strguid_path(sf->target) : NULL;
+        if (!path || strcmp(path, "bus:/lowpass")) continue;
+        for (int k = 0; k < NBEFBBUS; k++) {
+            BefbBusR *fx = &BEFBBUS[k];
+            if (fx->type == 20 && fx->nvals && !strcmp(path, fx->bus_path)) {
+                r->send_alpha = (float)(1.0 - exp(-2.0 * 3.141592653589793 * fx->vals[0] / 48000.0));
+                break;
+            }
+        }
+        if (r->send_alpha <= 0) return;
+        r->send_level = sf->f <= -80 ? 0 : db2lin(sf->f);
+        for (int j = 0; j < NPROPS; j++) {
+            PropRecR *p = &PROPS[j];
+            if (p->key || p->nctrl != 1 || memcmp(p->owner, sf->guid, 16)) continue;
+            CtrlRecR *c = ctrl_by_guid(p->ctrl[0]);
+            CurvRecR *cv = c ? curv_by_guid(c->curve) : NULL;
+            int idx = ctrl_param_index(r, cv);
+            if (idx < 0) continue;
+            CtrlDef *d = calloc(1, sizeof *d);
+            if (!d) return;
+            d->param_idx = idx;
+            d->curv = cv;
+            d->map = map_by_guid(p->map);
+            r->send_ctrl = d;
+            break;
+        }
+        return;
+    }
+}
+
 static int guid_seen(unsigned char (*seen)[16], int n, const unsigned char g[16]) {
     for (int i = 0; i < n; i++)
         if (!memcmp(seen[i], g, 16)) return 1;
@@ -1172,6 +1218,10 @@ static void mod_resolve(void) {
         /* MBUS/GBUS-owned AHDSRs + bus controllers (pass 8: GBUS owners
          * nested under the slot-4 MBUS resolve here too) */
         if (!zero_mb) {
+            /* Roll out the return on loop and parameter-sheet routes.
+             * Finite timeline-only events still use the dry path; see
+             * AUDIO-POC pass 22 for the conflicting one-shot oracle. */
+            if (r->loop_len || r->nsheet_total) resolve_lowpass_send(r);
             for (int pi = 0; pi < NPROPS; pi++) {
                 PropRecR *p = &PROPS[pi];
                 if (!owner_is_event_bus(p->owner, r)) continue;
@@ -1435,20 +1485,9 @@ static float ahdsr_contrib(AhdsrDef *d, float v) {
 static float ctrl_contrib_db(CtrlDef *d, float v, int drop80) {
     float db = d->map ? map_inv(d->map, v) : v;
     float db0 = d->map ? map_inv(d->map, 0.0f) : 0.0f;
-    /* Pass 13 (bench-found): in the dispatcher's mode-1 branch,
-     * contributions at/below -80 dB after inverse mapping are
-     * DROPPED (constant 0x100eec9c, pass 7 pin), not applied as a
-     * mute. The bat/damage bus curve ends exactly at map_inv(-42)
-     * = -80 dB at param max: FMOD plays it at unity gain, native
-     * previously silenced it (219 bench rows).
-     * Pass 19: the drop applies to the event-global MBUS-owned bus
-     * controllers only (the drop80=1 call site). Instrument clip ctrls
-     * and per-clip GBUS chain ctrls keep the full
-     * -80 dB: stock ambience at defaults is silent because its
-     * clip curves start at -42 (map_inv -80 stands), while native
-     * dropping them played every layer at unity (world-start
-     * summing past clipping, bench ambience var0 0.119 vs FMOD
-     * 1.2e-05). */
+    /* Retain the pass 13 MBUS fallback only without a resolved return.
+     * With a send, -42 maps to a muted dry fader: the audible signal
+     * at that endpoint comes from the independent pre-fader path. */
     if (drop80 && db - db0 <= -80.0f) return 0.0f;
     return db - db0;
 }
@@ -1832,6 +1871,7 @@ typedef struct Voice {
     int loop_fill;         /* clip window longer than sample: producer
                               loops the sample to fill it (pass 12) */
     float lp[2];         /* snapshot lowpass state (pass 7) */
+    float send_lp[2];    /* linear return, distributed over contributing voices */
     int lp_init;
 } Voice;
 
@@ -3144,9 +3184,7 @@ int fmod_native_render(float *out, int frames) {
         Obj *inst = v->inst;
         if (v->dead || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue;
         float busf = bus_gain_for(inst->rec);
-        float gain = inst->volume * MASTER_VOLUME * busf *
-                     (inst->rec ? inst->rec->bus_gain_lin : 1.0f) *
-                     inst->ahdsr_gain * inst->busctrl_gain;
+        float gain = inst->volume * MASTER_VOLUME * busf * inst->ahdsr_gain;
         if (inst->clip_gains && inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->clip_gains[v->clip_idx];
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
@@ -3166,6 +3204,9 @@ int fmod_native_render(float *out, int frames) {
             else if (d > inst->rec->min_dist && inst->rec->max_dist > inst->rec->min_dist)
                 gain *= (float)(1.0 - (d - inst->rec->min_dist) / (inst->rec->max_dist - inst->rec->min_dist));
         }
+        float send = gain * inst->send_gain;
+        float alpha = inst->rec ? inst->rec->send_alpha : 0.0f;
+        gain *= (inst->rec ? inst->rec->bus_gain_lin : 1.0f) * inst->busctrl_gain;
         int gain_ei = -1;
         if (GAIN_DEBUG_ON != 0) {
             if (GAIN_DEBUG_ON < 0) GAIN_DEBUG_ON = getenv("NOITAFORGE_NATIVE_DEBUG_GAIN") ? 1 : 0;
@@ -3226,7 +3267,9 @@ int fmod_native_render(float *out, int frames) {
                 if (cds[ci2].param_idx >= 0) continue;
                 float cvv = curv_eval_t(cds[ci2].curv, tpos);
                 if (cds[ci2].key == 0) {
-                    gain *= db2lin(ctrl_contrib_db(&cds[ci2], cvv, 0));
+                    float factor = db2lin(ctrl_contrib_db(&cds[ci2], cvv, 0));
+                    gain *= factor;
+                    send *= factor;
                 } else if (cds[ci2].key == 4) {
                     pitch_tl *= cvv;
                 } else if (cds[ci2].key == 1) {
@@ -3239,6 +3282,7 @@ int fmod_native_render(float *out, int frames) {
             if (rate_f < 0.05f) rate_f = 0.05f;
             if (rate_f > 20.0f) rate_f = 20.0f;
         }
+        if (send == 0) v->send_lp[0] = v->send_lp[1] = 0;
         float lp_fc = inst->rec ? snap_lp_cutoff(inst->rec->bus_path) : 0.0f;
         float lp_alpha = lp_fc > 0 ? (float)(1.0 - exp(-2.0 * 3.141592653589793 * lp_fc / 48000.0)) : 0.0f;
         if (GAIN_DEBUG_ON == 1 && lp_alpha > 0.0f && lp_alpha < 1e-3f) GAIN_LP_TINY++;
@@ -3268,8 +3312,14 @@ int fmod_native_render(float *out, int frames) {
                 smp0 += (float)((s1p[0] - smp0) * frac);
                 if (v->channels == 2) smp1 += (float)((s1p[1] - smp1) * frac);
             }
+            float x0 = smp0 * gain, x1 = smp1 * gain;
+            if (send > 0) {
+                v->send_lp[0] += alpha * (smp0 * send - v->send_lp[0]);
+                v->send_lp[1] += alpha * (smp1 * send - v->send_lp[1]);
+                x0 += v->send_lp[0];
+                x1 += v->send_lp[1];
+            }
             if (v->channels == 1) {
-                float x0 = smp0 * gain;
                 if (GAIN_DEBUG_ON == 1 && gain_ei >= 0) GAIN_EV[gain_ei].sumabs += fabsf(x0);
                 if (lp_alpha > 0) {
                     if (!v->lp_init) { v->lp[0] = v->lp[1] = x0; v->lp_init = 1; }
@@ -3283,7 +3333,6 @@ int fmod_native_render(float *out, int frames) {
                     dst[i * 2 + 1] += x0;
                 }
             } else {
-                float x0 = smp0 * gain, x1 = smp1 * gain;
                 if (GAIN_DEBUG_ON == 1 && gain_ei >= 0) GAIN_EV[gain_ei].sumabs += fabsf(x0) + fabsf(x1);
                 if (lp_alpha > 0) {
                     if (!v->lp_init) { v->lp[0] = x0; v->lp[1] = x1; v->lp_init = 1; }
@@ -3684,7 +3733,7 @@ static void inst_mod_update(Obj *inst, double dt) {
         } else {
             v = curv_eval_t(bcds[i].curv, (long)inst->pos);
         }
-        float contrib = ctrl_contrib_db(&bcds[i], v, 1);
+        float contrib = ctrl_contrib_db(&bcds[i], v, !r->send_ctrl);
         if (getenv("NOITAFORGE_NATIVE_DEBUG_CTRL") && inst->rec && inst->rec->path &&
             strstr(inst->rec->path, "ambience")) {
             static int dbg_seen;
@@ -3697,7 +3746,15 @@ static void inst_mod_update(Obj *inst, double dt) {
         }
         db += contrib;
     }
-    inst->busctrl_gain = db2lin(db);
+    inst->busctrl_gain = db <= -80 ? 0 : db2lin(db);
+    inst->send_gain = r->send_level;
+    if (r->send_ctrl) {
+        CtrlDef *d = r->send_ctrl;
+        float fv = 0;
+        param_get(inst, d->param_idx, NULL, &fv);
+        float level = ctrl_contrib_db(d, curv_eval_f(d->curv, fv), 0);
+        inst->send_gain = level <= -80 ? 0 : db2lin(level);
+    }
     if (inst->clip_gains) {
         for (int ci = 0; ci < r->nclips; ci++) {
             Clip *cl = &r->clips[ci];
@@ -3715,7 +3772,8 @@ static void inst_mod_update(Obj *inst, double dt) {
                     if (bcds2[k].param_idx < 0) continue;
                     float fv = 0;
                     param_get(inst, bcds2[k].param_idx, NULL, &fv);
-                    cg *= db2lin(ctrl_contrib_db(&bcds2[k], curv_eval_f(bcds2[k].curv, fv), 0));
+                    float level = ctrl_contrib_db(&bcds2[k], curv_eval_f(bcds2[k].curv, fv), 0);
+                    cg *= level <= -80 ? 0 : db2lin(level);
                 }
             }
             inst->clip_gains[ci] = cg;

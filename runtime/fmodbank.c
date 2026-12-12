@@ -1867,6 +1867,7 @@ typedef struct {
     int sheet_layer_box; /* pass 13: per-event sheet layer counter */
     Guid mbus; /* pass 17: current event MBUS guid (CLIPBUS chain end) */
     const ParentRoute *route;
+    const Evtb *top;
 } EmitCtx;
 
 static void guid_hex(const Guid g, char hex[33]) {
@@ -2048,9 +2049,32 @@ static int clip_chain_ctrls(NfBankDb *db, const Guid ig, const Guid mbus, Guid *
     return n;
 }
 
+/* Studio's channel-group volume follows key 0 instead of pair_a when
+ * automated. Exclude only that fader, not the whole nested bus chain. */
+static int automated_volume(NfBankDb *db, const Guid owner, const Evtb *top) {
+    for (int i = 0; i < db->nprop; i++) {
+        PropRec *p = &db->prop[i];
+        if (p->key || !p->nctrl || memcmp(p->owner, owner, 16)) continue;
+        /* MBUS also evaluates timeline curves. The flattened clip path
+         * only evaluates GBUS inputs on the top event's sheets. Keep
+         * the static fallback for unbound or timeline-only controls. */
+        if (!top) return 1;
+        for (int j = 0; j < top->nsheets; j++) {
+            Pmlb *pm = find_pmlb(db, top->sheets[j]);
+            if (!pm) continue;
+            for (int k = 0; k < pm->nctro; k++)
+                for (int ci = 0; ci < p->nctrl; ci++)
+                    if (!memcmp(pm->ctro[k], p->ctrl[ci], 16)) return 1;
+        }
+    }
+    return 0;
+}
+
 /* Pass 20: summed GBUS pair_a (dB) over the same chain walk as
  * clip_chain_ctrls (MBUS pair rides EVENT busgain, excluded). */
-static float clip_chain_pair_db(NfBankDb *db, const Guid ig, const Guid mbus) {
+static float clip_chain_pair_db(EmitCtx *ec, const Guid ig) {
+    NfBankDb *db = ec->db;
+    const unsigned char *mbus = ec->mbus;
     InstRec *ir = find_inst(db, ig);
     if (!ir) return 0.0f;
     int mzero = 1;
@@ -2072,7 +2096,10 @@ static float clip_chain_pair_db(NfBankDb *db, const Guid ig, const Guid mbus) {
         SbRec *sb = find_sb(db, cur);
         if (!sb) break;
         for (int j = 0; j < db->nbus; j++)
-            if (!memcmp(db->bus[j].own, cur, 16)) { total += db->bus[j].pair_a; break; }
+            if (!memcmp(db->bus[j].own, cur, 16)) {
+                if (!automated_volume(db, cur, ec->top)) total += db->bus[j].pair_a;
+                break;
+            }
         if (!memcmp(sb->nested, mbus, 16)) break;
         memcpy(cur, sb->nested, 16);
     }
@@ -2082,10 +2109,10 @@ static float clip_chain_pair_db(NfBankDb *db, const Guid ig, const Guid mbus) {
 static void emit_clipbus(EmitCtx *ec, const Guid ig) {
     Guid out[16];
     int n = clip_chain_ctrls(ec->db, ig, ec->mbus, out, 16);
-    float pdb = clip_chain_pair_db(ec->db, ig, ec->mbus);
+    float pdb = clip_chain_pair_db(ec, ig);
     for (const ParentRoute *r = ec->route; r; r = r->outer) {
         n += clip_chain_ctrls(ec->db, r->instrument, ec->mbus, out + n, 16 - n);
-        pdb += clip_chain_pair_db(ec->db, r->instrument, ec->mbus);
+        pdb += clip_chain_pair_db(ec, r->instrument);
     }
     if (n) {
         fputs("CLIPBUS\t", ec->out);
@@ -2690,6 +2717,7 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
  * was confounded; bench-grouped native/FMOD ratios scale with
  * pair_a exactly as a gain predicts). See gen_native_table.py. */
 static float bus_gain_db(NfBankDb *db, Evtb *e) {
+    if (automated_volume(db, e->guids[4], NULL)) return 0.0f;
     for (int i = 0; i < db->nbus; i++)
         if (!memcmp(db->bus[i].own, e->guids[4], 16)) return db->bus[i].pair_a;
     return 0.0f;
@@ -2702,7 +2730,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
     memset(stats, 0, sizeof *stats);
     stats->paramid_checked = db->paramid_checked;
     stats->paramid_ok = db->paramid_ok;
-    EmitCtx ec = {db, out, stats, 0, 0, 0, {0}, NULL};
+    EmitCtx ec = {.db = db, .out = out, .stats = stats};
     fprintf(out, "# noitaforge native resolver table (generated, do not commit)\n");
     /* stable order: sort pointers by (path, original index) */
     StrEnt **order = malloc(sizeof *order * (db->nstrings ? db->nstrings : 1));
@@ -2787,9 +2815,20 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
             guid_hex(e->guids[1], s1);
             guid_hex(e->guids[3], s3);
             guid_hex(e->guids[4], s4);
-            fprintf(out, "EVENTMBUS\t%s\t%s\t%s\t%s\n", path, s1, s3, s4);
+            fprintf(out, "EVENTMBUS\t%s\t%s\t%s\t%s", path, s1, s3, s4);
+            /* a1 is before the event fader. Keep its effect IDs so the
+             * runtime can resolve sends even when the dry route is muted. */
+            if (bus) for (int i = 0; i < bus->n1; i++) {
+                char fx[33];
+                guid_hex(bus->a1[i], fx);
+                fprintf(out, "\t%s", fx);
+            }
+            fputc('\n', out);
             stats->eventmbus++;
         }
+        ec.top = e;
+        memcpy(ec.mbus, e->guids[4], 16);
+        ec.scat_idx = ec.sheet_layer_box = 0;
         if (tl) {
             for (int i = 0; i < tl->nbeats; i++) {
                 fmt_f(b1, sizeof b1, tl->beats[i].tempo);
@@ -2804,9 +2843,6 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
                 stats->markers++;
             }
             Guid seen[1] = {{0}};
-            ec.scat_idx = 0;
-            ec.sheet_layer_box = 0;
-            memcpy(ec.mbus, e->guids[4], 16);
             emit_clips(&ec, path, tl, 0, NULL, 0, NULL, 0, seen, 0, 0, 0, 0);
         }
         {   /* pass 11: PMLB parameter-sheet layers */

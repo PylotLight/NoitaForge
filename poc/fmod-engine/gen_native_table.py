@@ -59,7 +59,7 @@ from game banks). One line per record, tab-separated fields:
   NSEG\teventpath\ttargetguidhex\tupper\tlower\tpos_samples\ttempo
       (nested timeline tempo segments; needed because unnamed internal
       nested targets like intro/00's have no EVENT/SEG records)
-  EVENTMBUS\teventpath\tslot1hex\tslot3hex\tslot4hex (pass 7: EVTB
+  EVENTMBUS\teventpath\tslot1hex\tslot3hex\tslot4hex[\ta1fxhex...] (pass 7: EVTB
       slot 1 = SNAB GUID for snapshots, slot 3 = IBSB, slot 4 = MBUS;
       keys MODB/PROP attachment resolution in the runtime)
   MODB\tg1hex\tg2hex\tua\ttype\tuc\tfloats (pass 7; type 0 carries
@@ -550,7 +550,8 @@ def main(argv):
             seen.add(cur)
             gb = r.gbus_by_guid.get(cur)
             if gb:
-                total += gb[1].get('pair_a', 0.0)
+                if not bound_ctrls.intersection(prop_key0.get(cur, ())):
+                    total += gb[1].get('pair_a', 0.0)
                 parent = gb[0]
                 if parent == mbus_guid:
                     break
@@ -561,7 +562,7 @@ def main(argv):
             # EVENT busgain instead. The C walk continues via SbRec
             # parents; both stop at the event MBUS.
             mb = r.mbus_by_guid.get(cur)
-            if mb is not None and cur != mbus_guid:
+            if mb is not None and cur != mbus_guid and not bound_ctrls.intersection(prop_key0.get(cur, ())):
                 total += mb.get('pair_a', 0.0)
             break
         return total
@@ -799,17 +800,26 @@ def main(argv):
     # ratios scale with pair_a exactly as a gain predicts - see
     # GBUSPAIR note in collect_raw).
     def bus_gain_db(info):
-        _b = r.mbus_by_guid.get(info['evtb']['guids'][4])
+        owner = info['evtb']['guids'][4]
+        if prop_key0.get(owner):
+            return 0.0
+        _b = r.mbus_by_guid.get(owner)
         return _b['pair_a'] if _b else 0.0
 
     lines = []
     stats = collections.Counter()
     collect_raw(banks, r, lines, stats)  # pass 17: prop_key0 must exist before emit_clips
+    by_sheet = collections.defaultdict(set)
+    for line in lines:
+        if line.startswith('CTRO\t'):
+            _, sheet, _, ctrl = line.split('\t')
+            by_sheet[bytes.fromhex(sheet)].add(bytes.fromhex(ctrl))
     for guid, path in sorted(r.path_by_guid.items(), key=lambda kv: kv[1]):
         info = r.event_info(path)
         if info is None:
             continue
         bn = bank_of.get(guid, '?')
+        bound_ctrls = set().union(*(by_sheet[s] for s in info['evtb']['param_sheets']))
         lines.append('EVENT\t%s\t%s\t%d\t%r\t%r\t%d\t%d\t%d\t%r\t%r' % (
             bn, path, info['length_ms'], info['min_dist'], info['max_dist'],
             1 if info['snapshot'] else 0, info['evtb']['u50'],
@@ -836,9 +846,11 @@ def main(argv):
             stats['buses'] += 1
         # Pass 7: EVTB GUID slots for modulator attachment (slot 1 is
         # the SNAB GUID on snapshots, zero elsewhere).
-        lines.append('EVENTMBUS\t%s\t%s\t%s\t%s' % (
+        a1 = r.mbus_by_guid.get(info['evtb']['guids'][4], {}).get('a1', ())
+        lines.append('EVENTMBUS\t%s\t%s\t%s\t%s%s' % (
             path, info['evtb']['guids'][1].hex(),
-            info['evtb']['guids'][3].hex(), info['evtb']['guids'][4].hex()))
+            info['evtb']['guids'][3].hex(), info['evtb']['guids'][4].hex(),
+            ''.join('\t' + g.hex() for g in a1)))
         stats['eventmbus'] += 1
         tl = info['timeline']
         if tl:
