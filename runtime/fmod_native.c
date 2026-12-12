@@ -3452,7 +3452,7 @@ int fmod_native_render(float *out, int frames) {
                     gain *= factor;
                     send *= factor;
                 } else if (cds[ci2].key == 4) {
-                    if (direct) {
+                    if (direct || (!cl->layer && cl->group)) { /* pass 28: playlist fades */
                         fades = cds;
                         nfade_ctrls = cl->nctrls;
                     } else pitch_tl *= cvv;
