@@ -3441,7 +3441,11 @@ int fmod_native_render(float *out, int frames) {
             gain *= rolloff_gain(inst->rec->min_dist, inst->rec->max_dist, inst->rec->rolloff, d);
         }
         float send = lowpass_paused ? 0 : gain * inst->send_gain;
-        if (sfx && v->channels == 1) gain *= 0.70710678f;
+        /* Pass 37: mono game_sfx dry feeds are NOT equal-power attenuated.
+         * Stock duplication is equal-gain (dualprobe witnesses: explosion
+         * sizes 5/8 improve -5.07->-2.26 / -7.43->-4.42 dB with the factor
+         * removed, stereo sizes unchanged; solo-layer unit). The ambient/Ui
+         * busf factor above (3422) is a separate measured path, untouched. */
         float alpha = inst->rec ? inst->rec->send_alpha : 0.0f;
         gain *= (inst->rec ? inst->rec->bus_gain_lin : 1.0f) * inst->busctrl_gain;
         int gain_ei = -1;
