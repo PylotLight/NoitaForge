@@ -880,8 +880,14 @@ int main(int argc, char **argv) {
         bl = get_event("event:/game_effect/blindness/create", &rc);
         CHECK(rc == 0 && bl, "blindness/create rc=%d", rc);
         if (bl) {
-            double rms_hi = 0, rms_lo = 0;
-            for (int pass = 0; pass < 2; pass++) {
+            /* Pause the return for both dry fader measurements. In stock
+             * lowpass=1 mutes dry but the combined mix is louder than at
+             * zero. Re-enable the return and check that independently. */
+            FMOD_STUDIO_BUS *lp = NULL;
+            API->Studio_System_GetBus(SYS, "bus:/lowpass", &lp);
+            double rms_hi = 0, rms_lo = 0, rms_mix = 0;
+            for (int pass = 0; pass < 3; pass++) {
+                if (lp) API->Studio_Bus_SetPaused(lp, pass < 2);
                 FMOD_STUDIO_EVENTINSTANCE *bi2 = NULL;
                 API->Studio_EventDescription_CreateInstance(bl, &bi2);
                 API->Studio_EventInstance_SetParameterByName(bi2, "lowpass", pass ? 1.0f : 0.0f, 1);
@@ -893,14 +899,15 @@ int main(int argc, char **argv) {
                 double acc = 0;
                 for (int i2 = 0; i2 < 4800 * 2; i2++) acc += (double)buf[i2] * buf[i2];
                 free(buf);
-                if (pass) rms_hi = sqrt(acc / (4800 * 2));
+                if (pass == 2) rms_mix = sqrt(acc / (4800 * 2));
+                else if (pass) rms_hi = sqrt(acc / (4800 * 2));
                 else rms_lo = sqrt(acc / (4800 * 2));
                 API->Studio_EventInstance_Stop(bi2, 1);
                 API->Studio_EventInstance_Release(bi2);
             }
-            printf("busctrl rms lowpass0=%g lowpass1=%g\n", rms_lo, rms_hi);
-            CHECK(rms_lo > 0.002 && rms_hi < rms_lo * 0.05,
-                  "busctrl rms_lo=%g rms_hi=%g", rms_lo, rms_hi);
+            printf("busctrl rms lowpass0=%g lowpass1=%g mixed=%g\n", rms_lo, rms_hi, rms_mix);
+            CHECK(lp && rms_lo > 0.002 && rms_hi < rms_lo * 0.05 && rms_mix > rms_lo,
+                  "busctrl rms_lo=%g rms_hi=%g mixed=%g", rms_lo, rms_hi, rms_mix);
         }
     }
 

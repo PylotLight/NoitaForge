@@ -561,6 +561,7 @@ static float snap_send_gain(const char *bus_path);
  * return. The guest holds it at zero through loading, then fades it in.
  * Publish the fader to the render thread without a second bus lookup. */
 static _Atomic float WORLD_RETURN_VOLUME = 1.0f;
+static _Atomic int LOWPASS_RETURN_PAUSED;
 
 /* Event -> named bus gain: the volume of the bus the event routes to
  * (EVTB slot-3 IBSB chain, pass 6), 0 when that bus is paused, 1 when
@@ -1265,9 +1266,8 @@ static void mod_resolve(void) {
         /* MBUS/GBUS-owned AHDSRs + bus controllers (pass 8: GBUS owners
          * nested under the slot-4 MBUS resolve here too) */
         if (!zero_mb) {
-            /* Stock also routes standalone playlist tails through the
-             * pre-fader send. Other finite timelines still need dry taps. */
-            if (r->loop_len || r->nsheet_total || r->single_playlist) resolve_lowpass_send(r);
+            /* Pre-fader routing is independent of the timeline lifetime. */
+            resolve_lowpass_send(r);
             for (int pi = 0; pi < NPROPS; pi++) {
                 PropRecR *p = &PROPS[pi];
                 if (!owner_is_event_bus(p->owner, r)) continue;
@@ -3288,6 +3288,7 @@ int fmod_native_render(float *out, int frames) {
     pthread_mutex_lock(&VOICE_LOCK);
     int compress = SFX_COMP.threshold2 > 0;
     float sfx_volume = MASTER_VOLUME * WORLD_RETURN_VOLUME;
+    int lowpass_paused = LOWPASS_RETURN_PAUSED;
     if (compress) memset(SFX_BUFFER, 0, sizeof(float) * (size_t)frames * 2);
     long g0 = MIX_FRAMES;
     for (Voice *v = VOICES; v; v = v->next) {
@@ -3319,7 +3320,7 @@ int fmod_native_render(float *out, int frames) {
             else if (d > inst->rec->min_dist && inst->rec->max_dist > inst->rec->min_dist)
                 gain *= (float)(1.0 - (d - inst->rec->min_dist) / (inst->rec->max_dist - inst->rec->min_dist));
         }
-        float send = gain * inst->send_gain;
+        float send = lowpass_paused ? 0 : gain * inst->send_gain;
         if (sfx && v->channels == 1) gain *= 0.70710678f;
         float alpha = inst->rec ? inst->rec->send_alpha : 0.0f;
         gain *= (inst->rec ? inst->rec->bus_gain_lin : 1.0f) * inst->busctrl_gain;
@@ -4800,6 +4801,7 @@ static FMOD_RESULT bus_setpaused(FMOD_STUDIO_BUS *b, FMOD_BOOL p) {
     Obj *o = O(b);
     if (o->paused == (int)p) return FM_OK;
     o->paused = p;
+    if (!strcasecmp(o->name, "bus:/lowpass")) LOWPASS_RETURN_PAUSED = p;
     return FM_OK;
 }
 static FMOD_RESULT bus_setvolume(FMOD_STUDIO_BUS *b, float v) {
