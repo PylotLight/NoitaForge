@@ -1085,6 +1085,11 @@ int main(int argc, char **argv) {
      * size=150 (ignore-seek) puts [20,188] + [70,200] in range, so
      * the render is audible where a timeline-only backend is silent. */
     if (boom) {
+        /* The preceding Start uses this same description. Advance past
+         * its 1 ms EVTB cooldown before testing the sheet, even on a
+         * warm sample cache. The gated suite tests rejection separately. */
+        usleep(2000);
+        API->Studio_System_Update(SYS);
         FMOD_STUDIO_EVENTINSTANCE *xi = NULL;
         API->Studio_EventDescription_CreateInstance(boom, &xi);
         cb_reset(xi);
