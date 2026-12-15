@@ -7002,3 +7002,18 @@ explosion GBUS residue, snow borderline. Blind
 listen 0/4 untouched. Settings lane (Ember-B,
 poc/engine-settings) untouched by this unit.
 
+Corrigendum (PR #1 re-review, comment 7726443099):
+banktest outfile guard basename bug fixed - the
+basename is now preserved in its own buffer before
+the parent dir is cut (bare filenames previously
+aliased the parent buffer and lost the name), and
+every canonicalization failure refuses the run
+(fail closed). Verified: nonexistent bare fmod.dll
+in scratch cwd refused with no file created; bare
+existing fmod.dll refused, md5 unchanged
+(1008e387f52b506a59d4fd3eec375323 before/after);
+bare benign name allowed with byte-identical TSV
+(sha256 219e1426..., err=0); absolute DLL path and
+new-file-inside-BANKDIR refusals unchanged. Banks
+spot-check 78/78, gated 39/39 (fresh harness).
+
