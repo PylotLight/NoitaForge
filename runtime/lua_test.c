@@ -366,7 +366,14 @@ static int engines_trust(CPU *c) {
             bad = 1;
         // inside the registered ModSettingsGui: authorized (passes the
         // trust gate; outcome depends on helper availability in this env)
-        const char *r = run(c, L, "return ModSettingsGui(nil)");
+        const char *r = run(c, L, "old_gui = ModSettingsGui return ModSettingsGui(nil)");
+        if (!strcmp(r, "false/untrusted settings context")) bad = 1;
+        // same-state reload re-registers: prior ref released, the old
+        // callback function no longer authorizes, the new one does
+        if (load_settings_file(c, L, path)) bad = 1;
+        if (strcmp(run(c, L, "return tostring(engines_trust_ok)"), "true")) bad = 1;
+        if (strcmp(run(c, L, "return old_gui(nil)"), "false/untrusted settings context")) bad = 1;
+        r = run(c, L, "return ModSettingsGui(nil)");
         if (!strcmp(r, "false/untrusted settings context")) bad = 1;
         // close revokes before teardown; a fresh state starts unauthorized
         LUA(c, "lua_close", L);

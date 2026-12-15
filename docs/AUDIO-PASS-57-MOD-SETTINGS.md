@@ -228,3 +228,7 @@ above is pre-existing packaging behavior, unchanged.
   stand as documented; no wizard changes were needed for this fix, so
   the four-case save matrix was not rerun (wizard binary unchanged
   since the verified matrix).
+- Closing cleanup: same-state re-registration now unrefs the prior
+  ModSettingsGui registry ref before capturing the new one (no ref leak
+  on reload; luatest reload case asserts the old callback no longer
+  authorizes while the new one does).
