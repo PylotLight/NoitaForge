@@ -190,3 +190,41 @@ above is pre-existing packaging behavior, unchanged.
   activation did not hold); substitutes are the compile-verified Swift
   write path, the CLI wizard fresh-install matrix, in-game writes
   through the same helper, and the offline concurrency tests.
+
+## Final re-check fixes (Astra follow-up on 005ab04)
+
+- **H4 registration authority (host-owned anchor):** registration is no
+  longer callback-self-asserted. The bridge's luaL_loadbuffer(x)
+  wrappers record an anchor only when the host loads a chunk whose
+  canonical name equals the deployed settings.lua path AND whose bytes
+  equal the deployed file on disk; the anchor is that chunk function's
+  registry identity. `noitaforge_engines_trust` (still called at the end
+  of the deployed settings.lua) now requires the calling frame to BE
+  the anchored chunk function, in the anchored state, in addition to
+  the canonical-path check and the ModSettingsGui capture. A forged
+  exact-label loadstring chunk, an evil copy in another mod dir, a
+  dofile re-execution elsewhere, and direct calls from any other chunk
+  all fail registration; authorization at write time is unchanged
+  (captured ModSettingsGui identity live on the stack, lua_close
+  revokes anchor and capture before teardown). Evidence: luatest trust
+  lifecycle extended with the forgery case (85 ok: anchored, registered,
+  direct rejected, in-callback authorized, revoke on close, fresh-state
+  rejected, evil-copy rejected, forged-label registration and callback
+  rejected); live logs show the anchor record, our registration,
+  trustprobe and evil-copy registration rejections, evil-copy GUI
+  rejection, and legitimate main-menu and pause-menu writes both
+  succeeding under the anchored design. Residual trust boundary,
+  stated precisely: any code executing inside the host-loaded deployed
+  chunk (i.e. the deployed file itself, or code it chooses to call) is
+  inside the boundary; a mod that can get the host loader to
+  loadbuffer the deployed path with deployed bytes in a state it
+  controls could register that state's ModSettingsGui, but that load
+  is the game's own settings loading of our file, so the resulting
+  callback is our deployed UI. The sandbox settings state also lacks
+  loadstring in this build, closing the live forgery vector outright;
+  the luatest forgery case covers the mechanism where loadstring
+  exists.
+- Wizard, helper-deadline and banktest items from the previous round
+  stand as documented; no wizard changes were needed for this fix, so
+  the four-case save matrix was not rerun (wizard binary unchanged
+  since the verified matrix).
