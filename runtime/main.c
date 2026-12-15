@@ -92,8 +92,13 @@ int main(int argc, char **argv) {
         if (!gl_metal_init()) {
             fprintf(stderr, "[noitaforge] NOITAFORGE_GL=metal failed; falling back to host GL\n");
             gl_backend_metal = 0;
+            nf_engines_publish_graphics(0, 1, "metal init failed");
+        } else {
+            nf_engines_publish_graphics(1, 1, "");
         }
         fprintf(stderr, "[noitaforge] GL backend: metal=%d (asked '%s')\n", gl_backend_metal, glmode);
+    } else {
+        nf_engines_publish_graphics(0, 0, "");
     }
     const char *survey = getenv("NOITAFORGE_GLSURVEY");
     if (survey && *survey) rt_gl_survey(survey);

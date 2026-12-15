@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "glmetal.h"
+#include "rt.h"
 #include "heap.h"
 #include "hle.h"
 #include "joblog.h"
@@ -540,12 +541,18 @@ static int fps_on(void) {
     return on;
 }
 
+static const char *nf_src_word(int src, const char *fallback) {
+    if (fallback && *fallback) return "fallback";
+    return src == 1 ? "env" : src == 2 ? "saved" : "default";
+}
+
 static void count_frame(SDL_Window *w, double work, double cpu) {
     static int frames;
     static uint64_t last, t0;
     static double worst, work_sum, cpu_sum;
     static char title[256];
-    if (!fps_on()) return;
+    static uint64_t last_title_us;
+    (void)last_title_us;
     uint64_t now = SDL_GetPerformanceCounter(), hz = SDL_GetPerformanceFrequency();
     if (!last) {
         last = t0 = now;
@@ -558,18 +565,30 @@ static void count_frame(SDL_Window *w, double work, double cpu) {
     double span = (double)(now - t0) / hz;
     if (span < 1) return;
     double fps = frames / span;
-    char tel[256];
-    lua_telemetry(tel, sizeof tel);
-    fprintf(stderr, "[fps] %.1f fps, frame avg %.2f ms, worst %.2f ms, main work %.2f ms, cpu %.2f ms%s%s\n", fps,
-            span * 1000 / frames, worst, work_sum / frames, cpu_sum / frames, tel[0] ? ", " : "", tel);
+    if (fps_on()) {
+        char tel[256];
+        lua_telemetry(tel, sizeof tel);
+        fprintf(stderr, "[fps] %.1f fps, frame avg %.2f ms, worst %.2f ms, main work %.2f ms, cpu %.2f ms%s%s\n", fps,
+                span * 1000 / frames, worst, work_sum / frames, cpu_sum / frames, tel[0] ? ", " : "", tel);
+    }
     if (w) {
         const char *cur = SDL_GetWindowTitle(w);
         if (!title[0] || strncmp(cur, title, strlen(title))) {  // the game's own title, before our suffix
             const char *bar = strstr(cur, " | ");
             snprintf(title, sizeof title, "%.*s", bar ? (int)(bar - cur) : (int)strlen(cur), cur);
         }
-        char buf[320];
-        snprintf(buf, sizeof buf, "%s | %.0f fps, worst %.1f ms", title, fps, worst);
+        const NfEnginesStatus *st = nf_engines_read();
+        const char *an = st->audio == 2 ? "FMOD" : st->audio == 1 ? "NATIVE" : "STUB";
+        const char *gn = st->gfx_metal ? "METAL" : "GL";
+        char buf[384];
+        if (fps_on())
+            snprintf(buf, sizeof buf, "%s | A:%s(%s) G:%s(%s) | %.0f fps, worst %.1f ms", title,
+                     an, nf_src_word(st->audio_source, st->audio_fallback),
+                     gn, nf_src_word(st->gfx_source, st->gfx_fallback), fps, worst);
+        else
+            snprintf(buf, sizeof buf, "%s | A:%s(%s) G:%s(%s)", title,
+                     an, nf_src_word(st->audio_source, st->audio_fallback),
+                     gn, nf_src_word(st->gfx_source, st->gfx_fallback));
         SDL_SetWindowTitle(w, buf);
     }
     t0 = now, frames = 0, worst = work_sum = cpu_sum = 0;

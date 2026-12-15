@@ -42,3 +42,25 @@ uint32_t rt_module_base(const char *dll);
 uint32_t rt_export(uint32_t base, const char *name);
 
 int rt_bind_imports(uint32_t base);
+
+/* Pass 52 (Pass 56 contract): shared effective-engine status for the
+ * window-title readout and future in-game settings rows. Publishers
+ * record the ACTUAL backend in effect (after fallback); readers get
+ * an immutable snapshot. Requests queue only (no persistence yet). */
+typedef struct {
+    int audio;          /* 0 stub, 1 native, 2 fmod */
+    int audio_source;   /* 0 default, 1 env override, 2 saved (soft) */
+    char audio_fallback[64];
+    int gfx_metal;      /* 1 metal, 0 host GL */
+    int gfx_source;     /* 0 default, 1 env override */
+    char gfx_fallback[64];
+    int published;
+} NfEnginesStatus;
+
+void nf_engines_publish_audio(int backend, int source, const char *fallback_reason);
+void nf_engines_publish_graphics(int metal, int source, const char *fallback_reason);
+const NfEnginesStatus *nf_engines_read(void);
+void nf_engines_open(void);
+int nf_engines_request(const char *key, const char *value);
+const char *nf_engines_pending_key(void);
+const char *nf_engines_pending_value(void);

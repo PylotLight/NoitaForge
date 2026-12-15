@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "fmod.h"
+#include "rt.h"
 #include "hle.h"
 #include "host.h"
 #include "proc.h"
@@ -438,9 +439,10 @@ static void select_backend(void) {
         fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=%s: expected fmod, stub or native\n", mode);
         mode = NULL;
     }
-    if (mode && !strcmp(mode, "stub")) { F = &FMOD_STUB; return; }
+    if (mode && !strcmp(mode, "stub")) { F = &FMOD_STUB; nf_engines_publish_audio(0, 1, ""); return; }
     if (mode && !strcmp(mode, "native")) {
         F = &FMOD_NATIVE_SKELETON;
+        nf_engines_publish_audio(1, 1, "");
         fprintf(stderr, "[noitaforge] audio: native backend active (resolver table%s)\n",
                 getenv("NOITAFORGE_NATIVE_TABLE") ? "" : " absent: permissive");
         return;
@@ -457,6 +459,7 @@ static void select_backend(void) {
             if (!err) {
                 NATIVE = tmp;
                 F = &NATIVE;
+                nf_engines_publish_audio(2, 2, "");
                 fprintf(stderr, "[noitaforge] audio: FMOD backend active (saved selection)%s\n",
                         getenv("NOITAFORGE_FMOD") ? " ($NOITAFORGE_FMOD)" : "");
                 for (int t = FM_THREAD_TYPE_STUDIO_UPDATE; t <= FM_THREAD_TYPE_STUDIO_LOAD_SAMPLE; t++)
@@ -465,6 +468,7 @@ static void select_backend(void) {
             }
             fprintf(stderr, "[noitaforge] saved FMOD unavailable (%s): using native backend\n", err);
             F = &FMOD_NATIVE_SKELETON;
+            nf_engines_publish_audio(1, 2, err);
             return;
         }
     }
@@ -472,6 +476,7 @@ static void select_backend(void) {
         /* Default backend (pass 10): the native skeleton replaces
          * FMOD out of the box; NOITAFORGE_AUDIO=fmod stays opt-in. */
         F = &FMOD_NATIVE_SKELETON;
+        nf_engines_publish_audio(1, 0, "");
         fprintf(stderr, "[noitaforge] audio: native backend active (default; NOITAFORGE_AUDIO=fmod for FMOD)%s\n",
                 getenv("NOITAFORGE_NATIVE_TABLE") ? "" : " (resolver table absent: permissive unless banks load)");
         return;
@@ -479,6 +484,7 @@ static void select_backend(void) {
     const char *err = load_native();
     if (!err) {
         F = &NATIVE;
+        nf_engines_publish_audio(2, 1, "");
         fprintf(stderr, "[noitaforge] audio: native FMOD backend active%s\n",
                 getenv("NOITAFORGE_FMOD") ? " ($NOITAFORGE_FMOD)" : "");
         for (int t = FM_THREAD_TYPE_STUDIO_UPDATE; t <= FM_THREAD_TYPE_STUDIO_LOAD_SAMPLE; t++)
@@ -488,6 +494,7 @@ static void select_backend(void) {
     if (mode) { fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=fmod: %s\n", err); exit(2); }
     fprintf(stderr, "[noitaforge] no FMOD (%s; run the setup wizard's sound step): audio is silent\n", err);
     F = &FMOD_STUB;
+    nf_engines_publish_audio(0, 0, err);
 }
 
 static CPU *callback_cpu(void) {
