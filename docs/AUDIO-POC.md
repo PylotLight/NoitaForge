@@ -6532,6 +6532,143 @@ preview label) plus scoped measurements (mixed-
 pressure identical-call, deferral schedule,
 potion candidate forcing, cave key22 CTRO).
 
+## Pass 55 (2026-12-15, poc/integration): potion fade form measured native-identical, cave biome mapping resolved, no further landing
+
+Final bounded audio sprint (coordinator endgame
+instruction: potion pilot verdict + A3 probes as
+budgeted, then stop; settings lane handed off in
+Pass 54). No code landed this section (Unit 1
+variants reverted; tree at HEAD behavior verified).
+
+### Unit 1 (Pass 56 A3-1): explosion spawn-trace - cond split identified, route-split blocker (reverted variants)
+
+Spawn evidence (size20 walks + windowed WAVs):
+stock branch (subgroup vol ~1.0 decaying at dist0)
+never spawns at dist375 (all stages to 4.3 s);
+SEND (SEFB 58f42173 -> bus:/distant_reverb, curve
+((0,-42),(120,-4)) over GLOBAL automatic Distance
+param be527d13/ad71dfb2 range [0,1500]) active at
+375 from stage 0 (0.630957 clamp). Bank cond
+records identify the split: per-event automatic
+Distance (8fb332b3, [0,400]) seek-smooths in stock
+(Pass 41); global-param conds/curves read INSTANT.
+Native variants measured (whole-render @375):
+cond-only instant -28.76 dB, cond+cg instant
+-28.76 dB, full binding -28.76 dB (all vs +9.31
+baseline size20; size8 -1.72 unaffected in all).
+Root cause of overshoot, traced: GBUS-chain curves
+multiply into dry clip gain in native cg loop
+(send-route curve at smoothed ~0 mutes dry at
+-42 dB; instant dry curve mutes at 375), and the
+distant_reverb SEFB send route does not exist in
+native (send dead while dry mutes). ALL variants
+reverted (`git checkout`, baselines spot-verified
++9.31/-1.72 exact). Scoped implementation path
+recorded: (a) route-split GBUS evaluation (dry
+curves smoothed-local, send curves instant-global,
+conds instant-global), (b) distant_reverb SEFB
+send routing, (c) held-out replay-dist validation.
+Metering (Pass 56 A3) presupposes (a)/(b); not run.
+
+### Unit 2 (Pass 56 A1 pilot): potion fade form - measured native-identical, no rule to land
+
+Fade-point instrumentation (fadeprobe2: rate-locked
+solo subgroup isolation + FMOD_Channel(Group)_
+GetFadePoints over timeline): stock subgroup fade
+envelopes match native event-eval application
+EXACTLY at measured points on all three playlist
+groups: gid549 CG 0.0596 @362 ms vs clin x
+event-eval prediction 0.0591; gid550 CG 0.2824 vs
+0.282; gid548 CG peak 2.255 @245 ms vs
+clin x fadeprod predicted 2.255. Channel fade
+points likewise match (gid0 0.0397 approx clin x
+fade-out). Fade form = event-timeline exp-shape
+evaluation at clin scale - byte-identical semantics
+to native curv_eval_t application. The Pass 50
+solo-energy ratios (+9.78/+12.35/-8.38 dB) are
+therefore NOT fade-form errors: they decompose
+into candidate-draw pools (glass 10 dB spread;
+same-candidate gid548 +9.78 dB remains as a
+staging-scale residual downstream of CG - pair/
+send/LP return gain audit scoped) and the Pass 50
+leak-exclusion slice artifact (stock solo slices
+excluded attack windows). Full-event median stays
++12.8 dB; no fade rule exists to land (native
+already applies the measured form). Pilot closes
+as: form identified (native-identical), residual
+locus = send-path staging downstream of group
+fade, black-box ID reserve not triggered.
+
+### Unit 3 (Pass 56 A3 cave): biome mapping resolved, cave term not in searched sites
+
+CTRO resolution works: scatterer key22 ctrl ->
+CTRO param guid -> spooky id pair (native
+nf_guid_to_param_id) -> ambience PARAM name.
+Authoritative mapping: temple L-1 (parent -13.0),
+snowcastle L-2 (-10.0), rainforest L-3 (0.0),
+vault L-4 (-3.0), cave L-5 (0.0), fungicave L-6
+(-15.0), desert L-7 (-10.5), snowcave L-8 (-20.5),
+excavationsite L-9 (0.0), hills L-10 (-10.5),
+crypt L-11 (-3.0), wandcave L-12 (-8.0). No
+scatterer keys to the rain param (rainforest/
+wind layers carry rain biome sound). Corrections
+to Pass 49: hills is L-10 (parent -10.5; stock
+subgroup -13.0 = parent + pair -2.5 unexplained),
+not L-2 (snowcastle; its -13.0 product match was
+coincidental). Cave L-5: parent 0.0, pair 0.0, but
+stock subgroup vol -17.0 dB - no native staging
+value; searched sites with no key0 term found:
+event MBUS busctrls, GBUS chain busctrls
+(a41aa354...), scatterer instrument PROPs (key22
+only). Candidate remaining: subgroup FADER curve
+on the scatterer channel group (not in searched
+records) - scoped next measurement (subgroup
+FADER automation read via DSP params in burst
+walks, as Pass 51 walk reads). No contained rule;
+guards unchanged (temple +1.64, rain -0.26,
+gold -0.52; no code change).
+
+### Final scorecard (Astra s3, closing)
+
+Catalogue 1901 (fresh oracle; frozen-oracle
+standing 1918 pre-consolidation-loss - both
+reported, gate >=1900 holds). Banks 78/78,
+gated 39/39, banktest err=0, parity exact 30,246,
+extremes 41 (25 music bench-lane artifacts
+separated). Landed this cycle: demotion v3
+(Pass 46), sheet-master PAN (Pass 50), playlist
+anti-repeat (Pass 53), title status readout
+(Pass 54). Live: last validated Pass 46 within
+drift; diagnosis captures Pass 53 (hall x4).
+Blind listen 0/4 (sealed pairs in scratch;
+never consumed). Genuine final list: potion
+(fade form native-identical; residual send-path
+staging downstream of CG, scoped), cave (missing
+-17.0 dB subgroup staging; biome mapping now
+resolved), hills (distribution-matched; burst32
+delta is stock-phase variance), explosion
+distance (GBUS route-split + distant_reverb
+routing scoped with negative controls recorded),
+snow borderline (+3.11 dB @100, unchanged).
+
+Remaining split (final):
+(a) Documented blockers / scoped engineering:
+potion send-path gain audit per group with
+full-window matched-candidate solos; cave
+subgroup FADER curve hunt (burst-walk DSP reads);
+explosion GBUS route split + distant_reverb send
+implementation with replay-dist held-outs;
+mixed-pressure identical-call test (Pass 53
+scoped); deferral restart-schedule test (Pass 53
+scoped).
+(b) Owner-gated: blind listen 0/4 (sealed pairs),
+Firelight send decision (draft untouched,
+deferred by owner), preview label (stays), Mod
+Settings fallback implementation (UI lane,
+handoff tarball b3-handoff.tar.gz in scratch
+pass27 - do not merge poc/engine-settings;
+coordinator merges UI branch + final PR).
+
 ## Pass 54 (2026-12-15, poc/integration): fade-point queries work, slider writes identical, title readout landed, native-tab NO-GO
 
 Queued Pass 56 sequence (AUDIO-PASS-56 §§1-3) executed
