@@ -2,7 +2,7 @@
 
 ## Guest memory map
 
-The guest address space is one 4 GB host mapping at a fixed host address (`MEM`, a constant: `MEM_HOST_BASE` in `cpu.h`, mapped by `rt_init`); guest address `a` is at `MEM + a`.
+The guest address space is one 4 GB host mapping at a fixed host address (`MEM` in `cpu.h`, default `MEM_HOST_BASE_DEFAULT`, mapped by `rt_init`); guest address `a` is at `MEM + a`. `NOITAFORGE_GUEST_BASE` may override the mapping address for sanitizer test builds only (ThreadSanitizer remaps fixed mmap hints); unset, behavior is unchanged.
 
 | Range | What | Defined in |
 |---|---|---|

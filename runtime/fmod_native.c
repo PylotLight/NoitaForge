@@ -62,6 +62,7 @@
 #include <dlfcn.h>
 #include <math.h>
 #include <os/lock.h>
+#include <stdarg.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,11 +102,26 @@ typedef struct Clip {
     int group;     /* playlist group id; 0 = standalone */
     int layer;     /* pass 11: 0 = timeline clip, >0 = sheet layer id */
     int sheet_loop; /* pass 11: retrigger on natural end while cond holds */
+    unsigned char sheet_master[16]; /* nested event's own MBUS */
+    float sp_min, sp_max; int sp_rolloff, has_sp; /* pass 50: sheet-master MBUS PAN */
+    void *sheet_env; /* AhdsrDef, if the child has a volume envelope */
+    float clip_gain_lin; /* pass 13: INST f80 dB, linear */
+    long source_frame;    /* PCM offset within the selected WAIT */
+    float base_rate;      /* static pitch in semitones, converted once */
+    float busgain_lin;   /* pass 20: GBUS pair_a chain sum, linear */
     unsigned char iguid[16]; /* instrument GUID (pass 7 PROP owner key) */
     void *ctrls;             /* ClipCtrlDef list (pass 7, opaque here) */
     int nctrls;
     void *mdr1;              /* ClipModb1Def list (pass 8, opaque here) */
     int nmdr1;
+    unsigned char (*chain)[16]; /* pass 17: GBUS-chain busctrl GUIDs (CLIPBUS) */
+    int nchain, capchain;
+    void *busctrls;          /* BusCtrlDef[] resolved from chain (pass 17) */
+    int nbusctrls;
+    unsigned char (*sheetgain)[16]; /* pass 37: sheet window curve ctrl GUIDs */
+    int nsheetgain, capsheetgain;
+    void *sheetgains;        /* BusCtrlDef[] resolved from sheetgain */
+    int nsheetgains;
 } Clip;
 
 typedef struct NestedClip {
@@ -117,7 +133,7 @@ typedef struct NestedClip {
 } NestedClip;
 
 typedef struct Seg { int upper, lower; long pos; double tempo; } Seg;
-typedef struct Marker { long pos; char *name; } Marker;
+typedef struct Marker { long pos; char *name; long aux; int priority; float lo, hi; } Marker;
 typedef struct UserProp { char *name; int type; float f; char *s; } UserProp;
 
 /* Pass 11 SPIB scatterer (SCATDEF): spawns a weighted-random child
@@ -148,12 +164,14 @@ typedef struct {
 typedef struct EventRec {
     char *bank, *path;
     int length_ms, snapshot;
+    long loop_begin, loop_len; /* pass 19: timeline loop region (0 = none) */
     float min_dist, max_dist;
     SheetSnapDef *sheet_snaps; /* pass 11 */
     int nsheet_snaps, capsheet_snaps;
     ScatterDef *scats; /* pass 11 */
     int nscats, capscats;
     int ntimeline;    /* pass 11: layer==0 clip count (post-parse) */
+    int playlist_shot; /* coincident timeline MUITs, no loop or other layers */
     int nsheet_total; /* pass 11: layer clips + sheet_snaps */
     /* EVTB start gating (oracle-pinned, pass 10): max_instances (u50)
      * caps concurrent playing instances of this description;
@@ -164,6 +182,8 @@ typedef struct EventRec {
     int max_instances;
     int steal_mode;
     float cooldown;
+    int rolloff; /* pass 28: PAN 3D rolloff type (EVENT fld 11; 1=linear default) */
+    float bus_gain_lin; /* pass 13: MBUS+GBUS pair_a chain, linear */
     double last_start_dsp; /* DSP_SEC of the last accepted Start */
     int has_last_start;
     Param *params;
@@ -180,8 +200,14 @@ typedef struct EventRec {
     int nnested, capnested;
     char *bus_path; /* named bus (BUS line, pass 6); NULL when none */
     void *bus_obj;  /* cached named-bus Obj once resolved (pass 6) */
+    float route_gain; /* named output route, before guest volume */
+    unsigned char route_send[16]; /* SEFB, distinct from its return bus */
     /* Pass 7 modulator graph (resolved at table load, see mod_resolve). */
     unsigned char mbus_guid[16];  /* EVTB slot 4 */
+    unsigned char (*pre_fx)[16];  /* MBUS a1, before the event fader */
+    int npre_fx;
+    float send_level, send_alpha;
+    void *send_ctrl;             /* CtrlDef on the lowpass SEFB */
     unsigned char snab_guid[16];  /* EVTB slot 1 (snapshots) */
     void *ahdsr;                  /* AhdsrDef[] on the MBUS (key 0) */
     int nahdsr;
@@ -203,6 +229,9 @@ typedef struct EventRec {
 
 typedef struct { float x, y; } MapKnotR;
 typedef struct { unsigned char guid[16]; MapKnotR *knots; int nknots, cap; } MapRecR;
+typedef struct { unsigned int id1, id2; float def; float seekup, seekdn; } ParamDefaultR;
+static ParamDefaultR *PARAM_DEFAULTS;
+static int NPARAM_DEFAULTS;
 typedef struct { unsigned int w0; float y, tan; unsigned int w3; } CurvKnotR;
 typedef struct { unsigned char guid[16]; CurvKnotR *knots; int nknots, cap; } CurvRecR;
 typedef struct { unsigned char guid[16], target[16], curve[16]; unsigned int prop; } CtrlRecR;
@@ -229,6 +258,11 @@ typedef struct {
 typedef struct { unsigned char guid[16]; unsigned char param[16]; } CtroRecR;
 typedef struct { unsigned char guid[16]; char *path; } StrGuidR;
 typedef struct { unsigned char guid[16]; unsigned int type; char *bus_path; float vals[24]; int nvals; } BefbBusR;
+/* Pass 19: static master-bus (bus:/) effect chain in bank order
+ * (MCHAIN records). Stock applies it after every voice; native
+ * previously skipped it entirely (static chains unimplemented). */
+typedef struct { unsigned int type; float vals[24]; int nvals; } MasterFxR;
+static MasterFxR *MASTERFX; static int NMASTERFX;
 typedef struct { unsigned char gbus[16], nested[16]; } GbusNestR; /* GBUS own -> parent (pass 8) */
 
 static MapRecR *MAPS; static int NMAPS;
@@ -241,6 +275,14 @@ static SnabRecR *SNABS; static int NSNABS;
 static CtroRecR *CTROS; static int NCTROS;
 static StrGuidR *STRGUIDS; static int NSTRGUIDS;
 static BefbBusR *BEFBBUS; static int NBEFBBUS;
+/* The game_sfx group sends its post-compressor sum to ambience+reverb.
+ * Event lowpass sends enter the return separately. */
+typedef struct {
+    float threshold2, exponent, attack, release, makeup;
+} CompSettings;
+typedef struct { float power, envelope; } CompState;
+static CompSettings SFX_COMP;
+static CompState SFX_STATE;
 static GbusNestR *GBUSNESTS; static int NGBUSNESTS;
 static int MOD_RESOLVED;
 
@@ -261,6 +303,7 @@ typedef struct {
     MapRecR *map;
     CurvRecR *curv;
     int param_idx;             /* >=0: parameter finalvalue input; -1: timeline samples */
+    unsigned int gid1, gid2;   /* pass 38: CTRO param id when param_idx == -2 (global fallback) */
 } CtrlDef;
 typedef CtrlDef BusCtrlDef;
 typedef CtrlDef ClipCtrlDef;
@@ -280,7 +323,7 @@ typedef struct {
 } ClipModb1Def;
 
 /* Snapshot sends resolved per snapshot event. */
-typedef struct { char *bus_path; float gain; } SnapSendDef;
+typedef struct { char *bus_path; float gain; SefbRecR *send; } SnapSendDef;
 typedef struct { char *bus_path; float cutoff; } SnapLpDef;
 /* Snapshot DSP effect (pass 8): BEFB base params (PMEF) overlaid with the
  * snapshot's u>=1000 parameter entries (index = u-1000). */
@@ -425,19 +468,25 @@ typedef struct Obj {
     float *values;        /* instance: parameter target values parallel to rec->params */
     float *finals;        /* instance: seek-smoothed finalvalues, same layout */
     float pos3d[3];       /* instance: last Set3DAttributes position */
+    float auto_final[8];  /* pass 41: seek-smoothed automatic-param finals by AUTO_IDS slot */
+    int auto_init;
     void *voices;         /* instance: Voice list head (opaque, see below) */
     TlEv *events;         /* instance: precomputed beat/marker sequence */
     int nevents, next_ev;
     double pos;           /* instance: timeline position in samples */
+    long playlist_end;    /* selected one-shot can outlast GetLength */
     int playing, started;
+    int voiced_ever;       /* pass 30: any voice spawned this Start */
     int created_pending;  /* CREATED not yet delivered (fires at the first
                              Update after a callback is set; pass 8) */
     /* pass 7 modulator runtime state */
     double mod_clock;         /* seconds since Start (trigger base) */
     AhdsrState *ahdsr_states; /* MBUS AHDSRs, parallel to rec->ahdsr */
+    AhdsrState *sheet_envs;   /* child master envelopes by clip */
     AhdsrState *snap_states;  /* SNAP AHDSRs, parallel to rec->snap_ahdsr */
     float ahdsr_gain;         /* cached product, updated in Update */
     float busctrl_gain;       /* cached bus-controller gain */
+    float send_gain;          /* pre-fader lowpass send */
     float snap_env;           /* cached snapshot envelope factor */
     float *clip_gains;        /* per-clip parameter-curve gains */
     float *clip_pitch;        /* per-clip pitch factors (pass 8, key 4) */
@@ -449,6 +498,8 @@ typedef struct Obj {
                                  rec->sheet_snaps */
     void *scat_st;            /* pass 11: ScatterState[] parallel to rec->scats */
     int releasing;            /* stop-with-fadeout in progress */
+    int released;             /* pass 17: Release called; destroy deferred
+                                 until voices end naturally (stock semantics) */
     long start_seq;           /* Start order stamp (steal-oldest victim) */
     int sf_fired;             /* START_FAILED fired for the current Start */
     struct Obj *sys_next; /* instance registry link */
@@ -521,7 +572,13 @@ static Obj *bus_find(const char *path) {
     return found;
 }
 
-static float snap_send_gain(const char *bus_path);
+static float snap_send_gain(const EventRec *r);
+
+/* game_sfx and ambient reach the master through the ambience+reverb
+ * return. The guest holds it at zero through loading, then fades it in.
+ * Publish the fader to the render thread without a second bus lookup. */
+static _Atomic float WORLD_RETURN_VOLUME = 1.0f;
+static _Atomic int LOWPASS_RETURN_PAUSED;
 
 /* Event -> named bus gain: the volume of the bus the event routes to
  * (EVTB slot-3 IBSB chain, pass 6), 0 when that bus is paused, 1 when
@@ -535,8 +592,11 @@ static float bus_gain_for(EventRec *r) {
         if (b) r->bus_obj = b;
     }
     g = b ? (b->paused ? 0.0f : b->volume) : 1.0f;
+    if ((!strcmp(r->bus_path, "bus:/game_sfx") && !SFX_COMP.threshold2) ||
+        !strcmp(r->bus_path, "bus:/ambient"))
+        g *= WORLD_RETURN_VOLUME;
     /* Pass 7: active snapshot sends to this bus (dB gains x envelope). */
-    return g * snap_send_gain(r->bus_path);
+    return g * r->route_gain * snap_send_gain(r);
 }
 
 #define O(p) ((Obj *)(p))
@@ -587,8 +647,79 @@ static int split_tabs(char *line, char **fields, int maxf) {
         }                                                                         \
     } while (0)
 
+/* Pass 30: registry of automatic (type-1) parameter IDs seen in any
+ * event's PARAM records. Sheet/candidate conditions may reference the
+ * shared Distance parameter (be527d13...) that is not declared on the
+ * host event; stock evaluates those against the live listener
+ * distance, native previously passed them unconditionally. */
+static float LISTENER_POS[3]; /* tentative; defined with storage below passes */
+static unsigned int AUTO_IDS[64][2];
+static int N_AUTO_IDS;
+static void auto_param_note(unsigned int id1, unsigned int id2) {
+    for (int i = 0; i < N_AUTO_IDS; i++)
+        if (AUTO_IDS[i][0] == id1 && AUTO_IDS[i][1] == id2) return;
+    if (N_AUTO_IDS < 64) AUTO_IDS[N_AUTO_IDS][0] = id1, AUTO_IDS[N_AUTO_IDS][1] = id2, N_AUTO_IDS++;
+}
+static int auto_param_known(unsigned int id1, unsigned int id2) {
+    for (int i = 0; i < N_AUTO_IDS; i++)
+        if (AUTO_IDS[i][0] == id1 && AUTO_IDS[i][1] == id2) return 1;
+    return 0;
+}
+
+static int auto_param_slot(unsigned int id1, unsigned int id2) {
+    for (int i = 0; i < N_AUTO_IDS; i++)
+        if (AUTO_IDS[i][0] == id1 && AUTO_IDS[i][1] == id2) return i;
+    return -1;
+}
+
+/* Pass 41: seek-smoothed automatic-param final for an instance.
+ * Stock automatic params (Distance) seek from their bank default
+ * toward the listener distance per update (seekup/seekdn from the
+ * param record), so cond/busctrl evaluation at spawn sees the
+ * smoothed value, not the instant distance. Falls back to instant
+ * distance when no slot/default is available. */
+static float auto_param_instant(Obj *inst) {
+    double dx = inst->pos3d[0] - LISTENER_POS[0], dy = inst->pos3d[1] - LISTENER_POS[1], dz = inst->pos3d[2] - LISTENER_POS[2];
+    return (float)sqrt(dx * dx + dy * dy + dz * dz);
+}
+static void auto_params_init(Obj *inst) {
+    if (inst->auto_init) return;
+    inst->auto_init = 1;
+    int n = N_AUTO_IDS < 8 ? N_AUTO_IDS : 8;
+    for (int i = 0; i < n; i++) {
+        float d = 0.0f;
+        for (int k = 0; k < NPARAM_DEFAULTS; k++)
+            if (PARAM_DEFAULTS[k].id1 == AUTO_IDS[i][0] && PARAM_DEFAULTS[k].id2 == AUTO_IDS[i][1]) { d = PARAM_DEFAULTS[k].def; break; }
+        inst->auto_final[i] = d;
+    }
+}
+static float auto_param_final(Obj *inst, unsigned int id1, unsigned int id2) {
+    if (!inst) return 0.0f;
+    int slot = auto_param_slot(id1, id2);
+    if (slot < 0 || slot >= 8) return auto_param_instant(inst);
+    auto_params_init(inst);
+    return inst->auto_final[slot];
+}
+static void auto_params_step(Obj *inst, double dt) {
+    auto_params_init(inst);
+    float target = auto_param_instant(inst);
+    int n = N_AUTO_IDS < 8 ? N_AUTO_IDS : 8;
+    for (int i = 0; i < n; i++) {
+        float up = 0.0f, dn = 0.0f;
+        for (int k = 0; k < NPARAM_DEFAULTS; k++)
+            if (PARAM_DEFAULTS[k].id1 == AUTO_IDS[i][0] && PARAM_DEFAULTS[k].id2 == AUTO_IDS[i][1]) {
+                up = PARAM_DEFAULTS[k].seekup; dn = PARAM_DEFAULTS[k].seekdn; break;
+            }
+        float cur = inst->auto_final[i];
+        float nc = cur;
+        if (target > cur) nc = (up > 0.0f && cur + up * (float)dt < target) ? cur + up * (float)dt : target;
+        else if (target < cur) nc = (dn > 0.0f && cur - dn * (float)dt > target) ? cur - dn * (float)dt : target;
+        inst->auto_final[i] = nc;
+    }
+}
 static void table_parse_stream(FILE *f) {
     int cap = 0, n = 0;
+    EventRec *last_rec = NULL; /* pass 17: CLIPBUS attaches to last CLIP */
     char *line = NULL;
     size_t capline = 0;
     ssize_t len;
@@ -612,12 +743,15 @@ static void table_parse_stream(FILE *f) {
             r->max_instances = 2147483647;
             r->steal_mode = 2;
             r->cooldown = 0.0f;
+            r->bus_gain_lin = 1.0f;
             if (nf >= 10) {
                 r->max_instances = (int)strtol(fld[7], NULL, 0);
                 r->steal_mode = atoi(fld[8]);
                 r->cooldown = strtof(fld[9], NULL);
                 if (r->max_instances <= 0) r->max_instances = 2147483647;
             }
+            if (nf >= 11) r->bus_gain_lin = db2lin(strtof(fld[10], NULL));
+            r->rolloff = nf >= 12 ? atoi(fld[11]) : 1; /* pass 28 */
             NRECS = n; /* publish now: PARAM/SEG lines below attach by path */
         } else if (!strcmp(fld[0], "PARAM") && nf >= 11) {
             EventRec *r = rec_find(fld[1]);
@@ -634,6 +768,21 @@ static void table_parse_stream(FILE *f) {
             p->defaultvalue = strtof(fld[8], NULL);
             p->type = atoi(fld[9]);
             p->flags = (unsigned int)strtoul(fld[10], NULL, 0);
+            if (p->type == 1) auto_param_note(p->id.data1, p->id.data2); /* pass 30 registry */
+            { /* pass 38: first-wins global default registry (by param id) */
+                int seen_def = 0;
+                for (int di = 0; di < NPARAM_DEFAULTS; di++)
+                    if (PARAM_DEFAULTS[di].id1 == p->id.data1 && PARAM_DEFAULTS[di].id2 == p->id.data2) seen_def = 1;
+                if (!seen_def) {
+                    PARAM_DEFAULTS = realloc(PARAM_DEFAULTS, (NPARAM_DEFAULTS + 1) * sizeof *PARAM_DEFAULTS);
+                    PARAM_DEFAULTS[NPARAM_DEFAULTS].id1 = p->id.data1;
+                    PARAM_DEFAULTS[NPARAM_DEFAULTS].id2 = p->id.data2;
+                    PARAM_DEFAULTS[NPARAM_DEFAULTS].def = p->defaultvalue;
+                    PARAM_DEFAULTS[NPARAM_DEFAULTS].seekup = nf >= 13 ? strtof(fld[11], NULL) : 0.0f;
+                    PARAM_DEFAULTS[NPARAM_DEFAULTS].seekdn = nf >= 13 ? strtof(fld[12], NULL) : 0.0f;
+                    NPARAM_DEFAULTS++;
+                }
+            }
             if (nf >= 13) p->seek_up = strtof(fld[11], NULL), p->seek_down = strtof(fld[12], NULL);
         } else if (!strcmp(fld[0], "SEG") && nf >= 6) {
             EventRec *r = rec_find(fld[1]);
@@ -651,6 +800,10 @@ static void table_parse_stream(FILE *f) {
             Marker *m = &r->markers[r->nmarkers++];
             m->pos = atol(fld[2]);
             m->name = xstrdup(fld[3]);
+            m->aux = nf >= 5 ? atol(fld[4]) : 0;
+            m->priority = nf >= 8 ? atoi(fld[5]) : 0;
+            m->lo = nf >= 8 ? strtof(fld[6], NULL) : 0;
+            m->hi = nf >= 8 ? strtof(fld[7], NULL) : 0;
         } else if (!strcmp(fld[0], "CLIP") && nf >= 9) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
@@ -665,9 +818,15 @@ static void table_parse_stream(FILE *f) {
             c->weight = 1.0f;
             if (nf >= 11) c->weight = strtof(fld[9], NULL), c->group = atoi(fld[10]);
             /* Pass 11: sheet layer id + retrigger flag (absent = 0). */
+            c->clip_gain_lin = 1.0f;
+            c->busgain_lin = 1.0f; /* pass 20: GBUS pair sum resolved later */
             if (nf >= 13) c->layer = atoi(fld[12]);
             if (nf >= 14) c->sheet_loop = atoi(fld[13]);
+            if (nf >= 15) c->clip_gain_lin = db2lin(strtof(fld[14], NULL));
+            c->source_frame = nf >= 16 ? atol(fld[15]) : 0;
+            c->base_rate = nf >= 17 ? exp2f(strtof(fld[16], NULL) / 12.0f) : 1.0f;
             if (nf >= 12) parse_guid_hex(fld[11], c->iguid);
+            last_rec = r;
             for (int k = 0; k < 2; k++) {
                 const char *cs = fld[7 + k];
                 if (cs[0] == '-' && !cs[1]) continue;
@@ -676,11 +835,53 @@ static void table_parse_stream(FILE *f) {
                 if (sscanf(cs, "%x,%x,%f,%f", &i1, &i2, &lo, &hi) == 4)
                     c->cond[k].id1 = i1, c->cond[k].id2 = i2, c->cond[k].lo = lo, c->cond[k].hi = hi, c->cond[k].present = 1;
             }
+        } else if (!strcmp(fld[0], "CLIPBUS") && nf >= 2 && last_rec && last_rec->nclips > 0) {
+            /* Pass 17: per-clip GBUS-chain busctrl GUIDs, attached to
+             * the immediately preceding CLIP. */
+            Clip *c = &last_rec->clips[last_rec->nclips - 1];
+            char *p = fld[1];
+            while (p && *p) {
+                char *comma = strchr(p, ',');
+                char tmp[33];
+                size_t tl = comma ? (size_t)(comma - p) : strlen(p);
+                if (tl > 32) tl = 32;
+                memcpy(tmp, p, tl), tmp[tl] = 0;
+                GROW(c->chain, c->nchain, c->capchain);
+                parse_guid_hex(tmp, c->chain[c->nchain++]);
+                p = comma ? comma + 1 : NULL;
+            }
+        } else if (!strcmp(fld[0], "CLIPPAIR") && nf >= 2 && last_rec && last_rec->nclips > 0) {
+            /* Pass 20: per-clip GBUS pair_a chain sum (dB), attached
+             * to the immediately preceding CLIP like CLIPBUS. */
+            Clip *c = &last_rec->clips[last_rec->nclips - 1];
+            c->busgain_lin = db2lin(strtof(fld[1], NULL));
+        } else if (!strcmp(fld[0], "SHEETGAIN") && nf >= 2 && last_rec && last_rec->nclips > 0) {
+            /* Pass 37: sheet-layer window curve ctrl GUID for preceding CLIP. */
+            Clip *c = &last_rec->clips[last_rec->nclips - 1];
+            GROW(c->sheetgain, c->nsheetgain, c->capsheetgain);
+            parse_guid_hex(fld[1], c->sheetgain[c->nsheetgain++]);
         } else if (!strcmp(fld[0], "BUS") && nf >= 3) {
             EventRec *r = rec_find(fld[1]);
             if (!r) continue;
             free(r->bus_path);
             r->bus_path = xstrdup(fld[2]);
+            r->route_gain = nf >= 4 ? db2lin(strtof(fld[3], NULL)) : 1.0f;
+            if (nf >= 5) parse_guid_hex(fld[4], r->route_send);
+        } else if (!strcmp(fld[0], "SHEETMASTER") && nf >= 4) {
+            EventRec *r = rec_find(fld[1]);
+            int layer = atoi(fld[2]);
+            if (!r || layer <= 0) continue;
+            for (int i = 0; i < r->nclips; i++)
+                if (r->clips[i].layer == layer) {
+                    parse_guid_hex(fld[3], r->clips[i].sheet_master);
+                    /* Pass 50: trailing sheet-master PAN (min max rolloff). */
+                    if (nf >= 7) {
+                        r->clips[i].sp_min = strtof(fld[4], NULL);
+                        r->clips[i].sp_max = strtof(fld[5], NULL);
+                        r->clips[i].sp_rolloff = atoi(fld[6]);
+                        r->clips[i].has_sp = 1;
+                    }
+                }
         } else if (!strcmp(fld[0], "SHEETSNP") && nf >= 6) {
             /* Pass 11: SHEETSNP eventpath layer cond1 cond2 snappath */
             EventRec *r = rec_find(fld[1]);
@@ -752,6 +953,11 @@ static void table_parse_stream(FILE *f) {
             if (!r) continue;
             parse_guid_hex(fld[2], r->snab_guid);
             parse_guid_hex(fld[4], r->mbus_guid);
+            if (nf > 5) {
+                r->pre_fx = calloc((size_t)(nf - 5), sizeof *r->pre_fx);
+                if (r->pre_fx)
+                    for (int k = 5; k < nf; k++) parse_guid_hex(fld[k], r->pre_fx[r->npre_fx++]);
+            }
         } else if (!strcmp(fld[0], "MODB") && nf >= 7) {
             static int capmodb = 0;
             if (NMODBS >= capmodb) { capmodb = capmodb ? capmodb * 2 : 256; MODBS = realloc(MODBS, capmodb * sizeof *MODBS); }
@@ -885,6 +1091,14 @@ static void table_parse_stream(FILE *f) {
             b->type = (unsigned int)strtoul(fld[2], NULL, 0);
             b->bus_path = xstrdup(fld[3]);
             for (int vi = 4; vi < nf && b->nvals < 24; vi++) b->vals[b->nvals++] = strtof(fld[vi], NULL);
+        } else if (!strcmp(fld[0], "MCHAIN") && nf >= 3) {
+            /* MCHAIN seq type vals... (bank order; append order = seq) */
+            static int capmc = 0;
+            if (NMASTERFX >= capmc) { capmc = capmc ? capmc * 2 : 16; MASTERFX = realloc(MASTERFX, capmc * sizeof *MASTERFX); }
+            MasterFxR *m = &MASTERFX[NMASTERFX++];
+            memset(m, 0, sizeof *m);
+            m->type = (unsigned int)strtoul(fld[2], NULL, 0);
+            for (int vi = 3; vi < nf && m->nvals < 24; vi++) m->vals[m->nvals++] = strtof(fld[vi], NULL);
         } else if (!strcmp(fld[0], "GBUSNEST") && nf >= 3) {
             static int capgn = 0;
             if (NGBUSNESTS >= capgn) { capgn = capgn ? capgn * 2 : 256; GBUSNESTS = realloc(GBUSNESTS, capgn * sizeof *GBUSNESTS); }
@@ -1050,6 +1264,52 @@ static int ctrl_param_index(EventRec *r, CurvRecR *curv) {
     return -1;
 }
 
+/* Pass 30: FMOD LOWPASS_SIMPLE measured law (stock probe, tone
+ * bursts at fc 500/1500/4000): two cascaded RC one-poles,
+ * a = 2*pi*fc / (2*pi*fc + fs), response matching within 0.3% at
+ * fc=4000 and 2.6% at gain floors. The previous single exponential
+ * pole (1-exp(-2*pi*fc/fs)) left the 163/164 max-lowpass catalogue
+ * rows with excess HF (median band ratio 2.84). */
+static float lp_simple_alpha(float fc) {
+    double w = 2.0 * 3.141592653589793 * (double)fc;
+    return (float)(w / (w + 48000.0));
+}
+/* The lowpass crossfade is two independent curves: the MBUS dry
+ * fader and a pre-fader send. The return has one Lowpass Simple.
+ * Resolve by GUID, not by the event parameter's display name. */
+static void resolve_lowpass_send(EventRec *r) {
+    for (int i = 0; i < r->npre_fx; i++) {
+        SefbRecR *sf = sefb_by_guid(r->pre_fx[i]);
+        const char *path = sf ? strguid_path(sf->target) : NULL;
+        if (!path || strcmp(path, "bus:/lowpass")) continue;
+        for (int k = 0; k < NBEFBBUS; k++) {
+            BefbBusR *fx = &BEFBBUS[k];
+            if (fx->type == 20 && fx->nvals && !strcmp(path, fx->bus_path)) {
+                r->send_alpha = lp_simple_alpha(fx->vals[0]);
+                break;
+            }
+        }
+        if (r->send_alpha <= 0) return;
+        r->send_level = sf->f <= -80 ? 0 : db2lin(sf->f);
+        for (int j = 0; j < NPROPS; j++) {
+            PropRecR *p = &PROPS[j];
+            if (p->key || p->nctrl != 1 || memcmp(p->owner, sf->guid, 16)) continue;
+            CtrlRecR *c = ctrl_by_guid(p->ctrl[0]);
+            CurvRecR *cv = c ? curv_by_guid(c->curve) : NULL;
+            int idx = ctrl_param_index(r, cv);
+            if (idx < 0) continue;
+            CtrlDef *d = calloc(1, sizeof *d);
+            if (!d) return;
+            d->param_idx = idx;
+            d->curv = cv;
+            d->map = map_by_guid(p->map);
+            r->send_ctrl = d;
+            break;
+        }
+        return;
+    }
+}
+
 static int guid_seen(unsigned char (*seen)[16], int n, const unsigned char g[16]) {
     for (int i = 0; i < n; i++)
         if (!memcmp(seen[i], g, 16)) return 1;
@@ -1066,9 +1326,27 @@ static int owner_is_event_bus(const unsigned char owner[16], EventRec *r) {
     return 0;
 }
 
+static CompSettings comp_settings(const float *p) {
+    return (CompSettings){
+        .threshold2 = db2lin(2 * p[0]),
+        .exponent = 0.5f * (1 / p[1] - 1),
+        .attack = -expm1f(-3.14159265f / (48 * p[2])),
+        .release = -expm1f(-3.14159265f / (48 * p[3])),
+        .makeup = db2lin(p[4])
+    };
+}
+
 static void mod_resolve(void) {
     if (MOD_RESOLVED || !NRECS) return;
     MOD_RESOLVED = 1;
+    for (int i = 0; i < NBEFBBUS; i++) {
+        BefbBusR *fx = &BEFBBUS[i];
+        if (fx->type != 18 || fx->nvals < 7 || strcmp(fx->bus_path, "bus:/game_sfx")) continue;
+        const float *p = fx->vals;
+        if (p[1] <= 1 || p[2] <= 0 || p[3] <= 0 || p[5] || !p[6]) continue;
+        SFX_COMP = comp_settings(p);
+        break;
+    }
     /* Pass 11: per-record timeline/sheet clip counts. */
     for (int ri = 0; ri < NRECS; ri++) {
         EventRec *r = &RECS[ri];
@@ -1078,7 +1356,32 @@ static void mod_resolve(void) {
             else if (r->clips[ci].layer == 0) tl++;
             /* layer<0: scatterer candidates, counted separately */
         r->ntimeline = tl;
+        /* Full-span snapshot instruments on audible timelines have the
+         * owner's lifetime. Reuse the hidden snapshot registration and
+         * teardown used by unconditional parameter-sheet layers. Short
+         * snapshot-only timelines need separate scheduling. */
+        for (int j = 0; tl && j < r->nnested; j++) {
+            NestedClip *nc = &r->nested[j];
+            if (nc->pos || (nc->len + 24L) / 48 < r->length_ms ||
+                strncmp(nc->target_path, "snapshot:/", 10)) continue;
+            GROW(r->sheet_snaps, r->nsheet_snaps, r->capsheet_snaps);
+            SheetSnapDef *sd = &r->sheet_snaps[r->nsheet_snaps++];
+            memset(sd, 0, sizeof *sd);
+            sd->snap_path = nc->target_path;
+            sh++;
+        }
         r->nsheet_total = sh;
+        /* Pass 19: timeline loop region = empty-name marker with aux>0. */
+        for (int mi = 0; mi < r->nmarkers; mi++)
+            if (!r->markers[mi].name[0] && r->markers[mi].aux > 0) {
+                r->loop_begin = r->markers[mi].pos;
+                r->loop_len = r->markers[mi].aux;
+                break;
+            }
+        r->playlist_shot = tl && tl == r->nclips && !sh && !r->loop_len;
+        for (int ci = 0; ci < tl && r->playlist_shot; ci++)
+            if (r->clips[ci].pos != r->clips[0].pos || !r->clips[ci].group)
+                r->playlist_shot = 0;
     }
     /* Pass 11: resolve each scatterer's key22 spawn-rate controller
      * (SPIB PROP key 22 -> CTRL -> CURV -> CTRO parameter). The
@@ -1114,6 +1417,8 @@ static void mod_resolve(void) {
         /* MBUS/GBUS-owned AHDSRs + bus controllers (pass 8: GBUS owners
          * nested under the slot-4 MBUS resolve here too) */
         if (!zero_mb) {
+            /* Pre-fader routing is independent of the timeline lifetime. */
+            resolve_lowpass_send(r);
             for (int pi = 0; pi < NPROPS; pi++) {
                 PropRecR *p = &PROPS[pi];
                 if (!owner_is_event_bus(p->owner, r)) continue;
@@ -1126,7 +1431,9 @@ static void mod_resolve(void) {
                     r->ahdsr = realloc(r->ahdsr, (r->nahdsr + 1) * sizeof(AhdsrDef));
                     ahdsr_build(&((AhdsrDef *)r->ahdsr)[r->nahdsr++], m, p, 0);
                 }
-                for (int ci = 0; ci < p->nctrl; ci++) {
+                /* Pass 17: only MBUS-owned key-0 ctrls are event-global;
+                 * GBUS-owned ctrls attach per-clip via CLIPBUS chains. */
+                for (int ci = 0; !memcmp(p->owner, r->mbus_guid, 16) && ci < p->nctrl; ci++) {
                     CtrlRecR *c = ctrl_by_guid(p->ctrl[ci]);
                     if (!c) continue;
                     CurvRecR *cv = curv_by_guid(c->curve);
@@ -1179,6 +1486,7 @@ static void mod_resolve(void) {
                         r->sends = realloc(r->sends, (r->nsends + 1) * sizeof(SnapSendDef));
                         SnapSendDef *sd = &((SnapSendDef *)r->sends)[r->nsends++];
                         sd->bus_path = xstrdup(bp);
+                        sd->send = sf;
                         /* entry.f is a direct dB send level (oracle:
                          * music_duck -50 renders at -50.4 dB, not the
                          * -80 MAP-inverse clamp - pass 8). All bank send
@@ -1238,6 +1546,14 @@ static void mod_resolve(void) {
             int n2 = 0, cap2 = 0;
             for (int pi = 0; pi < NPROPS; pi++) {
                 PropRecR *p = &PROPS[pi];
+                if (cl->layer > 0 && !cl->group && !cl->sheet_env && p->key == 0 &&
+                    p->nmodb == 1 && !memcmp(p->owner, cl->sheet_master, 16)) {
+                    ModbRecR *m = modb_by_g1(p->modb[0]);
+                    if (m && !m->type && !m->ua) {
+                        cl->sheet_env = malloc(sizeof(AhdsrDef));
+                        if (cl->sheet_env) ahdsr_build(cl->sheet_env, m, p, 0);
+                    }
+                }
                 if (memcmp(p->owner, cl->iguid, 16)) continue;
                 for (int ki = 0; ki < p->nctrl; ki++) {
                     CtrlRecR *c = ctrl_by_guid(p->ctrl[ki]);
@@ -1256,6 +1572,11 @@ static void mod_resolve(void) {
                     d->map = map_by_guid(p->map);
                     d->curv = cv;
                     d->param_idx = ctrl_param_index(r, cv);
+                    /* Pass 38: global-param curves (CTRO-bound, not local)
+                     * evaluate at the global value in the cg loop. */
+                    if (d->param_idx < 0)
+                        for (int k = 0; k < NCTROS; k++)
+                            if (!memcmp(CTROS[k].guid, cv->guid, 16)) { d->param_idx = -2; nf_guid_to_param_id(CTROS[k].param, &d->gid1, &d->gid2); break; }
                 }
                 /* Pass 8: MODB type-1 rate modulators on this instrument. */
                 if (p->key == 1) {
@@ -1276,6 +1597,75 @@ static void mod_resolve(void) {
                         md->map = map_by_guid(p->map);
                     }
                 }
+            }
+            /* Pass 43: sheet-master rate modulators. The sheet instrument's
+             * key1 type-1 MODB (owner = master MBUS) draws the nested
+             * instance rate in stock (explosion layer6: sample77 renders
+             * at rate ~0.72, corr 0.884 vs native 1.0). Attach it to sheet
+             * clips of that master (deduped via seen2 against own mods). */
+            if (cl->layer > 0) {
+                for (int pi = 0; pi < NPROPS; pi++) {
+                    PropRecR *p = &PROPS[pi];
+                    if (p->key != 1) continue;
+                    for (int ki = 0; ki < p->nmodb; ki++) {
+                        ModbRecR *m = modb_by_g1(p->modb[ki]);
+                        if (!m || m->type != 1 || m->ua != 1) continue;
+                        if (memcmp(m->g2, cl->sheet_master, 16)) continue;
+                        if (guid_seen(seen2, n2, m->g1)) continue;
+                        if (n2 >= cap2) { cap2 = cap2 ? cap2 * 2 : 8; seen2 = realloc(seen2, cap2 * sizeof *seen2); }
+                        memcpy(seen2[n2++], m->g1, 16);
+                        cl->mdr1 = realloc(cl->mdr1, (cl->nmdr1 + 1) * sizeof(ClipModb1Def));
+                        ClipModb1Def *md = &((ClipModb1Def *)cl->mdr1)[cl->nmdr1++];
+                        memset(md, 0, sizeof *md);
+                        md->value = m->nfloats ? m->floats[0] : 0.0f;
+                        md->uc = m->uc;
+                        md->key = p->key;
+                        md->combine = p->h1;
+                        md->mode = p->h2;
+                        md->map = map_by_guid(p->map);
+                    }
+                }
+            }
+            /* Pass 17: per-clip GBUS-chain bus controllers (CLIPBUS). */
+            for (int gi = 0; gi < cl->nchain; gi++) {
+                CtrlRecR *c = ctrl_by_guid(cl->chain[gi]);
+                if (!c) continue;
+                CurvRecR *cv = curv_by_guid(c->curve);
+                if (!cv) continue;
+                if (guid_seen(seen2, n2, c->guid)) continue;
+                if (n2 >= cap2) { cap2 = cap2 ? cap2 * 2 : 8; seen2 = realloc(seen2, cap2 * sizeof *seen2); }
+                memcpy(seen2[n2++], c->guid, 16);
+                PropRecR *gp = NULL;
+                for (int pi2 = 0; pi2 < NPROPS; pi2++)
+                    if (!memcmp(PROPS[pi2].owner, c->target, 16) && PROPS[pi2].key == 0) { gp = &PROPS[pi2]; break; }
+                cl->busctrls = realloc(cl->busctrls, (cl->nbusctrls + 1) * sizeof(BusCtrlDef));
+                BusCtrlDef *d = &((BusCtrlDef *)cl->busctrls)[cl->nbusctrls++];
+                memset(d, 0, sizeof *d);
+                d->key = 0;
+                d->combine = gp ? gp->h1 : 2;
+                d->mode = gp ? gp->h2 : 1;
+                d->map = gp ? map_by_guid(gp->map) : NULL;
+                d->curv = cv;
+                d->param_idx = ctrl_param_index(r, cv);
+                /* A parameter belonging to a different event is not
+                 * a timeline. Its static fallback is in CLIPPAIR. */
+                if (d->param_idx < 0)
+                    for (int k = 0; k < NCTROS; k++)
+                        if (!memcmp(CTROS[k].guid, cv->guid, 16)) { d->param_idx = -2; nf_guid_to_param_id(CTROS[k].param, &d->gid1, &d->gid2); break; }
+            }
+            /* Pass 37: resolve SHEETGAIN window curves (linear multipliers
+             * over the sheet parameter, applied in the cg product below). */
+            for (int gi = 0; gi < cl->nsheetgain; gi++) {
+                CtrlRecR *c = ctrl_by_guid(cl->sheetgain[gi]);
+                if (!c) continue;
+                CurvRecR *cv = curv_by_guid(c->curve);
+                if (!cv) continue;
+                cl->sheetgains = realloc(cl->sheetgains, (cl->nsheetgains + 1) * sizeof(BusCtrlDef));
+                BusCtrlDef *d = &((BusCtrlDef *)cl->sheetgains)[cl->nsheetgains++];
+                memset(d, 0, sizeof *d);
+                d->key = 0;
+                d->curv = cv;
+                d->param_idx = ctrl_param_index(r, cv);
             }
             free(seen2);
         }
@@ -1350,9 +1740,13 @@ static float ahdsr_contrib(AhdsrDef *d, float v) {
     }
     return v * d->scale;
 }
-static float ctrl_contrib_db(CtrlDef *d, float v) {
+static float ctrl_contrib_db(CtrlDef *d, float v, int drop80) {
     float db = d->map ? map_inv(d->map, v) : v;
     float db0 = d->map ? map_inv(d->map, 0.0f) : 0.0f;
+    /* Retain the pass 13 MBUS fallback only without a resolved return.
+     * With a send, -42 maps to a muted dry fader: the audible signal
+     * at that endpoint comes from the independent pre-fader path. */
+    if (drop80 && db - db0 <= -80.0f) return 0.0f;
     return db - db0;
 }
 
@@ -1361,37 +1755,93 @@ typedef struct SnapActive {
     EventRec *rec;
     Obj *inst;
     struct SnapActive *next;
+    void **fx_states; /* pass 13: per-registration DSP state pool */
+    int nfx_states;
 } SnapActive;
+static void snap_active_dispose(SnapActive *s);
 static SnapActive *SNAPS;
+static pthread_mutex_t VOICE_LOCK = PTHREAD_MUTEX_INITIALIZER;
 static void snap_register(Obj *inst) {
     if (!inst->rec || !inst->rec->snapshot) return;
+    /* The render thread walks SNAPS under VOICE_LOCK (mx_master_stage,
+     * snap_send_gain, snap_lp_cutoff), so the writers must take the same
+     * lock: a free here racing a render walk is a use-after-free (garbage
+     * gains, silenced output, or worse). No caller holds a voice lock at
+     * these call sites: sheet_update drops VOICE_LOCK before its snapshot
+     * section, and ei_start/ei_stop/ei_release run unlocked on the guest
+     * thread. */
+    pthread_mutex_lock(&VOICE_LOCK);
+    /* Pass 16: re-Start must not stack duplicate registrations for
+     * the same instance (master-stage FX would apply N times). */
+    {
+        SnapActive **link = &SNAPS;
+        while (*link) {
+            if ((*link)->inst == inst) {
+                SnapActive *dead = *link;
+                *link = dead->next;
+                snap_active_dispose(dead);
+                free(dead);
+            } else {
+                link = &(*link)->next;
+            }
+        }
+    }
+    if (getenv("NOITAFORGE_NATIVE_DEBUG_SNAP"))
+        fprintf(stderr, "[snap] register %s env=%.4g sends=%d lps=%d fxs=%d\n",
+                inst->name, (double)inst->snap_env,
+                inst->rec->nsends, inst->rec->nlps, inst->rec->nfxs);
     SnapActive *s = malloc(sizeof *s);
     s->rec = inst->rec;
     s->inst = inst;
+    s->fx_states = NULL;
+    s->nfx_states = 0;
     s->next = SNAPS;
     SNAPS = s;
+    pthread_mutex_unlock(&VOICE_LOCK);
 }
 static void snap_unregister(Obj *inst) {
+    pthread_mutex_lock(&VOICE_LOCK);
     SnapActive **link = &SNAPS;
     while (*link) {
         if ((*link)->inst == inst) {
+            if (getenv("NOITAFORGE_NATIVE_DEBUG_SNAP"))
+                fprintf(stderr, "[snap] unregister %s\n", inst->name);
             SnapActive *dead = *link;
             *link = dead->next;
+            snap_active_dispose(dead);
             free(dead);
+            pthread_mutex_unlock(&VOICE_LOCK);
             return;
         }
         link = &(*link)->next;
     }
+    pthread_mutex_unlock(&VOICE_LOCK);
 }
-static float snap_send_gain(const char *bus_path) {
+static float snap_send_gain(const EventRec *r) {
+    const char *bus_path = r->bus_path;
     if (!bus_path) return 1.0f;
     float g = 1.0f;
     for (SnapActive *s = SNAPS; s; s = s->next) {
         float env = s->inst ? s->inst->snap_env : 1.0f;
+        if (env < 0.0f) env = 0.0f;
+        if (env > 1.0f) env = 1.0f;
         SnapSendDef *sends = (SnapSendDef *)s->rec->sends;
         for (int i = 0; i < s->rec->nsends; i++)
-            if (!strcmp(sends[i].bus_path, bus_path))
-                g *= sends[i].gain * env;
+            if (sends[i].send ? !memcmp(sends[i].send->guid, r->route_send, 16) :
+                                !strcmp(sends[i].bus_path, bus_path))
+                /* Pass 15: snapshot sends are bus-volume OVERRIDES
+                 * blended by the snapshot envelope: dry stays unity
+                 * at env=0, full override at env=1. The previous
+                 * gain*env form zeroed every bus a registered-but-
+                 * inactive snapshot pointed at (owner listen:
+                 * fx_underwater/drugged registered at intensity~0
+                 * ducked the whole world mix by ~140 dB for 9 s). */
+                g *= (1.0f - env) + sends[i].gain * env;
+    }
+    if (g < 0.99f && getenv("NOITAFORGE_NATIVE_DEBUG_SNAP")) {
+        static unsigned long long snap_dbg_calls;
+        if ((__sync_fetch_and_add(&snap_dbg_calls, 1) % 200000) == 0)
+            fprintf(stderr, "[snap] send_gain %s factor=%.6g\n", bus_path, (double)g);
     }
     return g;
 }
@@ -1405,6 +1855,11 @@ static float snap_lp_cutoff(const char *bus_path) {
             if ((!strcmp(lps[i].bus_path, bus_path) || !strcmp(lps[i].bus_path, "bus:/")) &&
                 lps[i].cutoff > 0 && (!best || lps[i].cutoff < best))
                 best = lps[i].cutoff;
+    }
+    if (best > 0.0f && getenv("NOITAFORGE_NATIVE_DEBUG_SNAP")) {
+        static unsigned long long snap_dbg_calls;
+        if ((__sync_fetch_and_add(&snap_dbg_calls, 1) % 200000) == 0)
+            fprintf(stderr, "[snap] lp_cutoff %s fc=%.6g\n", bus_path, (double)best);
     }
     return best;
 }
@@ -1431,6 +1886,23 @@ typedef struct GlobalParam {
 
 static GlobalParam *GLOBALS;
 static float LISTENER_POS[3];
+/* Condition parameter lookup (pass 30): event-local param by ID first
+ * (values or seek-smoothed finals); else shared automatic Distance
+ * (listener distance) for registered type-1 IDs; else unknown. */
+static int cond_param_value(Obj *inst, EventRec *r, unsigned int id1, unsigned int id2, int use_finals, float *out) {
+    FMOD_STUDIO_PARAMETER_ID id = {id1, id2};
+    int idx = param_index_by_id(r, id);
+    if (idx >= 0 && inst->values) {
+        *out = (use_finals && inst->finals) ? inst->finals[idx] : inst->values[idx];
+        return 1;
+    }
+    if (auto_param_known(id1, id2)) {
+        /* Pass 41: seek-smoothed automatic final (stock behaviour). */
+        *out = auto_param_final(inst, id1, id2);
+        return 1;
+    }
+    return 0;
+}
 static float MASTER_VOLUME = 1.0f;
 
 static GlobalParam *global_find(unsigned int id1, unsigned int id2, int create) {
@@ -1443,6 +1915,16 @@ static GlobalParam *global_find(unsigned int id1, unsigned int id2, int create) 
 }
 
 static int is_global(Param *p) { return (p->flags & 0x04) != 0; }
+
+/* Pass 38: value of a global (non-event-local) parameter by id: live
+ * global final if the guest set it, else the bank PRMB default. */
+static float global_param_final(unsigned int id1, unsigned int id2) {
+    GlobalParam *g = global_find(id1, id2, 0);
+    if (g) return g->final;
+    for (int i = 0; i < NPARAM_DEFAULTS; i++)
+        if (PARAM_DEFAULTS[i].id1 == id1 && PARAM_DEFAULTS[i].id2 == id2) return PARAM_DEFAULTS[i].def;
+    return 0.0f;
+}
 static int is_automatic(Param *p) { return p->type == 1; }
 
 static int param_index_by_id(EventRec *r, FMOD_STUDIO_PARAMETER_ID id);
@@ -1502,6 +1984,26 @@ static FMOD_RESULT studio_release(FMOD_STUDIO_SYSTEM *s) {
  * {bar, beat, position(ms), tempo, signature upper, signature lower}. */
 typedef struct { int bar, beat, position; float tempo; int upper, lower; } BeatProps;
 
+/* Pass 28 paired-capture admission log (env NOITAFORGE_AUDIO_PAIR,
+ * stderr lines prefixed [pair-native]; off = one getenv check, no
+ * output). The bridge JSONL in runtime/fmod.c proves liveness at the
+ * API boundary; these lines explain native-only admission decisions
+ * (gate block, no-child start, voice spawn failure, 3D attenuation). */
+static int pair_native_on(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("NOITAFORGE_AUDIO_PAIR") != NULL;
+    return on;
+}
+static void pair_nativef(const char *fmt, ...) {
+    if (!pair_native_on()) return;
+    va_list ap;
+    va_start(ap, fmt);
+    fputs("[pair-native] ", stderr);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+static int GATE_REASON; /* 1 cooldown, 2 cap mode 0: last start_gate block */
 static void fire(Obj *inst, unsigned int type, void *params) {
     if (inst->cb && (inst->mask & type)) inst->cb(type, (FMOD_STUDIO_EVENTINSTANCE *)inst, params);
 }
@@ -1653,6 +2155,9 @@ typedef struct Voice {
     long ring_cap; /* frames */
     long ring_write, ring_read;
     int eof, stop, dead;
+    int virtual;          /* pass 37: admitted over cap, silent until promoted */
+    int promoting;        /* pass 60: reap-claimed promotion in flight (publish flag) */
+    int demoted;          /* pass 46 v3: was real, demoted (state kept, seeks on re-promotion) */
     pthread_mutex_t lock;
     pthread_cond_t cond;
     /* resync (backward seek, pass 6): the producer reopens the decoder
@@ -1672,12 +2177,17 @@ typedef struct Voice {
     float last_rate;         /* last render consumption factor */
     char *sound_name;      /* FSB sample name for FMOD_STUDIO_SOUND_INFO */
     int loop;              /* sample carries a loop chunk */
+    long src_frames;       /* decoded sample length, frames (pass 12) */
+    int loop_fill;         /* clip window longer than sample: producer
+                              loops the sample to fill it (pass 12) */
     float lp[2];         /* snapshot lowpass state (pass 7) */
+    float lp2[2];        /* pass 30: snapshot LP second cascade pole */
+    float send_lp[2];    /* linear return pole 1, distributed over contributing voices */
+    float send_lp2[2];   /* pass 30: cascaded second pole (LOWPASS_SIMPLE law) */
     int lp_init;
 } Voice;
 
 static Voice *VOICES;
-static pthread_mutex_t VOICE_LOCK = PTHREAD_MUTEX_INITIALIZER;
 static long MIX_FRAMES;
 static long RENDERED_FRAMES; /* frames actually handed out by the device callback */
 static int OUT_STATE;        /* 0 unprobed, 1 device on, -1 failed/disabled */
@@ -1794,6 +2304,44 @@ static void *voice_producer(void *arg) {
         if (stop) break;
         int r = fsb5_decoder_read(v->dec, buf, 2048);
         if (r <= 0) {
+            /* Pass 12 loop-fill: a clip window longer than its sample
+             * loops the sample to fill (stock behaviour for the 991
+             * loop-bed clips; previously the producer idled at EOF
+             * and the bed went silent after one pass). The ring write
+             * position is monotonic, so the restart appends after the
+             * previous pass. Stops looping once the mix clock passes
+             * the window end (reap then owns the voice lifetime). */
+            int do_loop = 0;
+            if (v->loop_fill) {
+                pthread_mutex_lock(&v->lock);
+                int idle = v->stop || v->resync_pending;
+                pthread_mutex_unlock(&v->lock);
+                if (!idle) {
+                    pthread_mutex_lock(&VOICE_LOCK);
+                    long mf2 = MIX_FRAMES;
+                    pthread_mutex_unlock(&VOICE_LOCK);
+                    do_loop = mf2 < v->mix0 + v->start_pos + v->len;
+                }
+            }
+            if (getenv("NOITAFORGE_NATIVE_DEBUG_PROD"))
+                fprintf(stderr, "[prod] eof bank=%s fsb=%d sample=%d loop_fill=%d do_loop=%d len=%ld src_frames=%ld err0\n",
+                        v->bankname ? v->bankname : "?", v->fsb, v->sample, v->loop_fill, do_loop, v->len, v->src_frames);
+            if (do_loop) {
+                if (v->dec) fsb5_decoder_close(v->dec);
+                v->dec = NULL;
+                Fsb5Bank *b = v->bankname ? bank_lookup(v->bankname) : NULL;
+                char err[128] = {0};
+                if (b) v->dec = fsb5_decoder_open(b, v->fsb, v->sample, v->dllpath, err, sizeof err);
+                if (getenv("NOITAFORGE_NATIVE_DEBUG_PROD"))
+                    fprintf(stderr, "[prod] reopen dec=%p err=%s\n", (void *)v->dec, err);
+                if (v->dec) {
+                    pthread_mutex_lock(&v->lock);
+                    v->eof = 0;
+                    pthread_mutex_unlock(&v->lock);
+                    continue;
+                }
+                /* reopen failed: fall through to EOF idle */
+            }
             pthread_mutex_lock(&v->lock);
             v->eof = 1;
             pthread_cond_broadcast(&v->cond);
@@ -1901,29 +2449,75 @@ static float sheet_prng_float(void) {
     return (float)(x >> 8) / 16777216.0f;
 }
 
-/* Mark one chosen clip index per playlist group in chosen[]. */
+/* Pass 52: stock playlist picks never repeat the previous candidate
+ * (adjacent-equal fraction exactly 0 over 600 drew pairs in the
+ * drawprobeN identical-call lane, vs iid-native 0.19-0.28): exclude
+ * the last pick per (event, group) - system-level state, matching
+ * stock cross-instance behavior in sequential-start probes. */
+typedef struct { EventRec *r; int group; int last; } LastPickR;
+static LastPickR LASTPICKS[1024];
+static int NLASTPICKS;
+static int lastpick_get(EventRec *r, int g) {
+    for (int i = 0; i < NLASTPICKS; i++)
+        if (LASTPICKS[i].r == r && LASTPICKS[i].group == g) return LASTPICKS[i].last;
+    return -1;
+}
+static void lastpick_set(EventRec *r, int g, int idx) {
+    for (int i = 0; i < NLASTPICKS; i++)
+        if (LASTPICKS[i].r == r && LASTPICKS[i].group == g) { LASTPICKS[i].last = idx; return; }
+    if (NLASTPICKS < 1024) {
+        LASTPICKS[NLASTPICKS].r = r, LASTPICKS[NLASTPICKS].group = g, LASTPICKS[NLASTPICKS].last = idx;
+        NLASTPICKS++;
+    } else {
+        /* PR #1 review: ring-evict oldest slot instead of silently
+         * dropping history for late groups (which re-enabled repeats). */
+        static int evict = 0;
+        int slot = evict++ % 1024;
+        LASTPICKS[slot].r = r, LASTPICKS[slot].group = g, LASTPICKS[slot].last = idx;
+    }
+}
+
+/* Mark one chosen clip index per playlist group in chosen[].
+ * PR #1 review fix: ONE draw per group over the full layer-0 pool
+ * (the previous loop reprocessed a winner with a shrinking pool,
+ * starving earlier candidates). Last-pick history is NOT written
+ * here: callers record it only for groups that actually spawn. */
 static void playlist_pick(EventRec *r, char *chosen) {
     for (int i = 0; i < r->nclips; i++) {
         if (r->clips[i].layer != 0) continue; /* pass 11: sheet/scatter picks isolated */
-        if (r->clips[i].group <= 0 || chosen[i] == 2) continue;
+        if (r->clips[i].group <= 0 || chosen[i] == 2 || chosen[i] == 3) continue;
         int g = r->clips[i].group;
+        int last = lastpick_get(r, g);
+        int ncand = 0;
+        for (int j = 0; j < r->nclips; j++)
+            if (r->clips[j].layer == 0 && r->clips[j].group == g && r->clips[j].weight > 0) ncand++;
         double total = 0;
-        for (int j = i; j < r->nclips; j++)
-            if (r->clips[j].group == g && r->clips[j].weight > 0) total += r->clips[j].weight;
+        for (int j = 0; j < r->nclips; j++)
+            if (r->clips[j].layer == 0 && r->clips[j].group == g && r->clips[j].weight > 0 && !(ncand > 1 && j == last)) total += r->clips[j].weight;
         double pick = total > 0 ? prng_float() * total : 0;
         int sel = -1;
-        for (int j = i; j < r->nclips; j++) {
-            if (r->clips[j].group != g) continue;
+        for (int j = 0; j < r->nclips; j++) {
+            if (r->clips[j].layer != 0 || r->clips[j].group != g) continue;
             chosen[j] = 2; /* decided */
             if (sel < 0) {
-                double w = r->clips[j].weight > 0 ? r->clips[j].weight : 0;
+                double w = (r->clips[j].weight > 0 && !(ncand > 1 && j == last)) ? r->clips[j].weight : 0;
                 if (pick < w) sel = j;
                 else pick -= w;
             }
         }
-        if (sel < 0) sel = i; /* all-zero weights: first candidate */
-        chosen[sel] = 1;
+        if (sel < 0) {
+            /* all-zero weights (or only the excluded candidate has weight):
+             * first candidate that is not the last pick, else first. */
+            sel = i;
+            if (ncand > 1 && sel == last) {
+                for (int j = 0; j < r->nclips; j++)
+                    if (r->clips[j].layer == 0 && r->clips[j].group == g && j != last) { sel = j; break; }
+            }
+        }
+        chosen[sel] = 3; /* decided-winner sentinel (outer loop must not reprocess) */
     }
+    for (int i = 0; i < r->nclips; i++)
+        if (chosen[i] == 3) chosen[i] = 1;
 }
 
 /* Voice cap (pass 6): producer threads are the scarce resource.
@@ -1947,13 +2541,28 @@ static int voice_count_locked(void) {
     return n;
 }
 
-/* The oldest live non-looping voice: the VOICES list is newest-first, so
- * the last match scanning from the head is the oldest. NULL when every
- * live voice loops (never steal those). VOICE_LOCK held. */
+/* Real (producer-backed) voices only: virtual voices do not consume the
+ * scarce producer-thread slots the cap protects. */
+static int voice_real_count_locked(void) {
+    int n = 0;
+    for (Voice *v = VOICES; v; v = v->next)
+        if (!v->dead && (!v->virtual || v->promoting)) n++; /* pass 60: claimed promotion holds its cap slot */
+    return n;
+}
+
+/* The oldest live stealable voice: the VOICES list is newest-first, so
+ * the last match scanning from the head is the oldest. A voice is stealable
+ * only when it is neither a looping-sample voice nor a loop_fill bed. No
+ * sample in Noita's banks carries an FSB5 LOOP chunk (0/2164, loopscan
+ * probe), so v->loop alone protects nothing; the continuous ambience/music
+ * beds are the loop_fill flag (clip window > sample frames, producer loops
+ * it). Beds are the oldest voices, so without this they were stolen FIRST
+ * under churn and vanished mid-session. NULL when every live voice is a
+ * bed/loop: the caller skips the clip, as before pass 9a. VOICE_LOCK held. */
 static Voice *voice_oldest_finite_locked(void) {
     Voice *victim = NULL;
     for (Voice *v = VOICES; v; v = v->next)
-        if (!v->dead && !v->loop) victim = v;
+        if (!v->dead && !v->loop && !v->loop_fill) victim = v;
     return victim;
 }
 
@@ -2009,9 +2618,14 @@ static void fire_sound_played_crossed(Obj *inst) {
     for (int ci = 0; ci < inst->rec->nclips; ci++) {
         Voice *v = voice_for_clip(inst, ci);
         if (v && !v->played_fired && inst->pos >= (double)v->start_pos) {
-            if (inst->pos >= (double)(v->start_pos + v->len)) {
-                /* Window already passed (forward seek / marker start):
-                 * the clip never sounds, no callbacks (pass 8). */
+            if (inst->pos >= (double)(v->start_pos + v->len) && !v->src_init) {
+                /* Window already passed without rendering (forward
+                 * seek / marker start): the clip never sounds, no
+                 * callbacks (pass 8). Pass 20: if the voice did
+                 * render samples (coarse Update steps can jump over
+                 * short windows), stock fires PLAYED+STOPPED - the
+                 * src_init test distinguishes seek-skip from a
+                 * sounded-but-straddled window. */
                 v->played_fired = v->stopped_fired = 1;
                 continue;
             }
@@ -2048,28 +2662,137 @@ static void voices_fire_stopped_pending(Obj *inst) {
  * timeline clips pass (clip->pos, batch MIX_FRAMES); sheet spawns
  * pass (current instance pos, MIX_FRAMES - pos) so the sample starts
  * at the spawn instant. Returns 1 when a voice was created. */
+/* Pass 18: Vorbis setup harvest needs the game's PE fmod.dll. The
+ * explicit env wins; fall back to $NOITAFORGE_GAME_DIR/fmod.dll, then
+ * the bank dir's game root (<game>/data/audio/Desktop -> <game>).
+ * Without any of these, Vorbis voices fail to spawn silently while
+ * PCM voices (menu/ambience beds) still decode - the owner-exact-env
+ * regression (his config sets GAME_DIR but not the DLL env). */
+static const char *fm_dll_resolved(void) {
+    static char buf[1024];
+    static int logged;  // announce once: a missing dll must be visible, not silent
+    const char *e = getenv("NOITAFORGE_NATIVE_FMOD_DLL");
+    if (e && *e) {
+        if (!logged) { logged = 1; fprintf(stderr, "[noitaforge-native] fmod.dll=%s (env)\n", e); }
+        return e;
+    }
+    const char *g = getenv("NOITAFORGE_GAME_DIR");
+    if (g && *g) {
+        snprintf(buf, sizeof buf, "%s/fmod.dll", g);
+        FILE *f = fopen(buf, "rb");
+        if (f) {
+            fclose(f);
+            if (!logged) { logged = 1; fprintf(stderr, "[noitaforge-native] fmod.dll=%s (game dir)\n", buf); }
+            return buf;
+        }
+    }
+    if (BANK_DIR[0]) {
+        const char *suf = "/data/audio/Desktop";
+        size_t bl = strlen(BANK_DIR), sl = strlen(suf);
+        if (bl > sl && !strcmp(BANK_DIR + bl - sl, suf)) {
+            snprintf(buf, sizeof buf, "%.*s/fmod.dll", (int)(bl - sl), BANK_DIR);
+            FILE *f = fopen(buf, "rb");
+            if (f) {
+                fclose(f);
+                if (!logged) { logged = 1; fprintf(stderr, "[noitaforge-native] fmod.dll=%s (bank dir)\n", buf); }
+                return buf;
+            }
+        }
+    }
+    if (!logged) {
+        logged = 1;
+        fprintf(stderr, "[noitaforge-native] fmod.dll unresolved: Vorbis voices will not decode "
+                        "(set NOITAFORGE_GAME_DIR or NOITAFORGE_NATIVE_FMOD_DLL)\n");
+    }
+    return e;
+}
+
 static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
     EventRec *r = inst->rec;
     Clip *c = &r->clips[i];
-    const char *dll = getenv("NOITAFORGE_NATIVE_FMOD_DLL");
+    const char *dll = fm_dll_resolved();
     Fsb5Bank *bank = bank_lookup(c->bank);
-    if (!bank) return 0;
+    if (!bank) { pair_nativef("op=voice_fail reason=bank path=%s clip=%d sample=%d bank=%s", r->path ? r->path : "?", i, c->sample, c->bank); return 0; }
     Fsb5SampleInfo info;
-    if (fsb5_sample_info(bank, c->fsb, c->sample, &info)) return 0;
-    if (!info.frames || info.channels < 1 || info.channels > 2) return 0;
+    if (fsb5_sample_info(bank, c->fsb, c->sample, &info)) { pair_nativef("op=voice_fail reason=sample_info path=%s clip=%d sample=%d", r->path ? r->path : "?", i, c->sample); return 0; }
+    if (!info.frames || info.channels < 1 || info.channels > 2) { pair_nativef("op=voice_fail reason=empty_sample path=%s clip=%d sample=%d frames=%u ch=%d", r->path ? r->path : "?", i, c->sample, info.frames, info.channels); return 0; }
+    if (c->source_frame < 0 || c->source_frame >= (long)info.frames) { pair_nativef("op=voice_fail reason=source_range path=%s clip=%d sample=%d src=%ld frames=%u", r->path ? r->path : "?", i, c->sample, c->source_frame, info.frames); return 0; }
     char err[128] = {0};
     Fsb5Decoder *dec = fsb5_decoder_open(bank, c->fsb, c->sample, dll, err, sizeof err);
-    if (!dec) return 0;
+    if (!dec) { pair_nativef("op=voice_fail reason=decode path=%s clip=%d sample=%d err=%s", r->path ? r->path : "?", i, c->sample, err); return 0; }
     /* Cap stealing (pass 9a): only once the new voice is known to be
      * creatable, so a clip whose sample fails to load never steals. */
+    int virt = 0;
     {
         pthread_mutex_lock(&VOICE_LOCK);
-        if (voice_count_locked() >= voice_cap()) {
+        if (voice_real_count_locked() >= voice_cap()) {
             Voice *victim = voice_oldest_finite_locked();
             if (!victim) {
+                /* Pass 37 virtualization (stock rule measured: ambience
+                 * burst32 shows stock 192 channels / 36 real, PLAYED
+                 * firing for virtuals). A looping bed clip that cannot
+                 * steal a slot is admitted as a virtual voice: no
+                 * producer thread, silent, promoted when a real slot
+                 * frees (voices_reap). Finite clips keep skip/steal. */
+                int cand_bed = (!r->playlist_shot && c->len > (long)info.frames - c->source_frame) ||
+                               (info.loop_end > info.loop_begin && info.loop_end > 0);
+                if (!cand_bed) {
+                    pthread_mutex_unlock(&VOICE_LOCK);
+                    pair_nativef("op=voice_fail reason=cap_all_beds path=%s clip=%d sample=%d", r->path ? r->path : "?", i, c->sample);
+                    fsb5_decoder_close(dec);
+                    return 0; /* every live voice loops: skip, as before */
+                }
+                /* Pass 46 v3 rotation (measured stock rule): demote a
+                 * real bed from the instance holding the most real
+                 * voices (fair share; stock distributes 62-64 real
+                 * across all live bed instances age-proportionally).
+                 * The demoted voice keeps decoder/ring/src_pos state
+                 * and advances silently; re-promotion resync-seeks. */
+                {
+                    /* Pass 46 v3 victim rule: quietest real bed first
+                     * (gain product cg x clip_gain x busgain). Off-biome
+                     * beds (gain ~0) demote before audible beds, matching
+                     * stock's spread of real channels across instances. */
+                    Voice *dbest = NULL;
+                    float bgaing = 0.0f;
+                    for (Voice *v2 = VOICES; v2; v2 = v2->next) {
+                        if (v2->dead || v2->virtual) continue;
+                        if (!(v2->loop_fill || v2->loop)) continue;
+                        float g = 1.0f;
+                        Obj *oi = v2->inst;
+                        if (oi && oi->rec && v2->clip_idx >= 0 && v2->clip_idx < oi->rec->nclips) {
+                            Clip *cc = &oi->rec->clips[v2->clip_idx];
+                            g = cc->clip_gain_lin * cc->busgain_lin;
+                            if (oi->clip_gains) g *= oi->clip_gains[v2->clip_idx];
+                        }
+                        if (!dbest || g <= bgaing) { dbest = v2; bgaing = g; }
+                    }
+                    if (dbest) {
+                        dbest->virtual = 1;
+                        dbest->demoted = 1;
+                        dbest->promoting = 1; /* pass 60: transition claim held across the join below (reap must not claim mid-demote) */
+                        pthread_mutex_lock(&dbest->lock);
+                        dbest->stop = 1;
+                        pthread_cond_broadcast(&dbest->cond);
+                        pthread_mutex_unlock(&dbest->lock);
+                        pthread_mutex_unlock(&VOICE_LOCK);
+                        if (dbest->started) pthread_join(dbest->th, NULL);
+                        /* Pass 61: finalize the demotion transition under
+                         * the same locks render/reap read it with
+                         * (VOICE_LOCK outer, voice lock inner). */
+                        pthread_mutex_lock(&VOICE_LOCK);
+                        pthread_mutex_lock(&dbest->lock);
+                        dbest->started = 0;
+                        dbest->stop = 0;
+                        dbest->promoting = 0;
+                        pthread_mutex_unlock(&dbest->lock);
+                        pthread_mutex_unlock(&VOICE_LOCK);
+                        goto capdone;
+                    }
+                }
+                virt = 1;
                 pthread_mutex_unlock(&VOICE_LOCK);
-                fsb5_decoder_close(dec);
-                return 0; /* every live voice loops: skip, as before */
+                goto capdone;
             }
             Voice **link = &VOICES;
             while (*link && *link != victim) link = &(*link)->next;
@@ -2094,33 +2817,83 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
             pthread_mutex_unlock(&VOICE_LOCK);
         }
     }
+capdone:;
     Voice *v = calloc(1, sizeof *v);
     v->inst = inst;
     v->clip_idx = i;
     v->start_pos = start_pos;
     v->len = c->len > 0 ? c->len : (long)info.frames;
+    /* A playlist region triggers the selected sample. Parallel MUITs
+     * have independent tails: stock spore_pod/create advances both
+     * channels beyond their 1632 and 1440 frame trigger regions. */
+    if (r->playlist_shot) v->len = (long)info.frames;
     v->mix0 = mix0;
     v->channels = info.channels;
     v->dec = dec;
     v->bankname = xstrdup(c->bank);
     v->sound_name = xstrdup(info.name[0] ? info.name : "");
     v->loop = info.loop_end > info.loop_begin && info.loop_end > 0;
+    v->src_frames = (long)info.frames;
+    /* Pass 12: clips whose timeline window exceeds the sample loop
+     * the sample to fill (991 timeline clips game-wide are loop beds
+     * with len >> frames; stock loops them, native idled at EOF). */
+    /* The first pass starts at the authored offset. For example,
+     * digger_loop plays the last 4800 frames, then wraps to PCM 0. */
+    /* A long MUIT trigger is not a loop bed. In player/damage the
+     * short layer stops while the parallel one continues. */
+    v->loop_fill = !r->playlist_shot && c->len > (long)info.frames - c->source_frame;
     v->fsb = c->fsb;
     v->sample = c->sample;
     v->dllpath = dll ? xstrdup(dll) : NULL;
-    v->ring_cap = 48000L * 2;
-    v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)info.channels);
     pthread_mutex_init(&v->lock, NULL);
     pthread_cond_init(&v->cond, NULL);
+    if (virt) {
+        v->virtual = 1;
+        goto linked;
+    }
+    v->ring_cap = 48000L * 2;
+    v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)info.channels);
+    /* Pass 15: synchronous first-fill. A clip whose mix window ends
+     * inside the first render blocks after spawn (short one-shots at
+     * small timeline positions) was lost whenever the async producer
+     * thread had not decoded yet: the mixer underrun-breaks and the
+     * window passes forever (bench: 51 events played-but-silent).
+     * Decode one producer quantum here, before the thread starts and
+     * before the voice is linked; the producer continues from the
+     * decoder position this leaves behind. */
+    if (c->source_frame > 48000) {
+        /* Long music trims must not decode seconds on the game thread. */
+        v->resync_pending = 1;
+        v->resync_skip = c->source_frame;
+    } else {
+        float prebuf[2048 * 2];
+        for (long left = c->source_frame; left > 0;) {
+            int got = fsb5_decoder_read(dec, prebuf, left > 2048 ? 2048 : (int)left);
+            if (got <= 0) break;
+            left -= got;
+        }
+        int r0 = fsb5_decoder_read(dec, prebuf, 2048);
+        if (r0 > 0) {
+            for (int i2 = 0; i2 < r0 * v->channels; i2++)
+                v->ring[i2] = prebuf[i2];
+            v->ring_write = r0;
+        } else {
+            v->eof = 1;
+        }
+    }
     if (pthread_create(&v->th, NULL, voice_producer, v)) {
         fsb5_decoder_close(dec), free(v->ring), free(v->bankname), free(v->sound_name), free(v->dllpath), free(v);
         return 0;
     }
     v->started = 1;
+linked:
+    if (r->playlist_shot && inst->playlist_end < start_pos + v->len)
+        inst->playlist_end = start_pos + v->len;
     pthread_mutex_lock(&VOICE_LOCK);
     v->next = VOICES, VOICES = v;
     v->inext = (Voice *)inst->voices, inst->voices = v;
     pthread_mutex_unlock(&VOICE_LOCK);
+    inst->voiced_ever = 1; /* pass 30 */
     return 1;
 }
 
@@ -2149,19 +2922,58 @@ static int voices_start(Obj *inst) {
         int pass = 1;
         for (int k = 0; k < 2 && pass; k++) {
             if (!c->cond[k].present) continue;
-            FMOD_STUDIO_PARAMETER_ID id = {c->cond[k].id1, c->cond[k].id2};
-            int idx = param_index_by_id(r, id);
-            if (idx >= 0 && inst->values) {
-                float val = inst->values[idx];
-                if (val < c->cond[k].lo || val > c->cond[k].hi) pass = 0;
-            }
+            float val;
+            if (cond_param_value(inst, r, c->cond[k].id1, c->cond[k].id2, 0, &val) &&
+                (val < c->cond[k].lo || val > c->cond[k].hi)) pass = 0;
             /* Unknown parameter on this event: gate passes (v1). */
         }
         if (!pass) continue;
-        voiced += voice_spawn_clip(inst, i, c->pos, m0);
+        {
+            int sunk = voice_spawn_clip(inst, i, c->pos, m0);
+            voiced += sunk;
+            if (sunk && c->group > 0) lastpick_set(r, c->group, i);
+        }
     }
     free(chosen);
     return voiced;
+}
+
+/* Pass 19: respawn timeline (layer-0) clips at a loop-region wrap.
+ * Previous iteration's layer-0 voices are killed by the caller;
+ * sheet/scatter voices are untouched. mix0 aligns windows to the
+ * wrapped playhead. */
+static void spawn_timeline_clips(Obj *inst, EventRec *r) {
+    char *chosen = calloc(r->nclips, 1);
+    for (int i = 0; i < r->nclips; i++)
+        if (r->clips[i].group <= 0) chosen[i] = 1;
+    playlist_pick(r, chosen);
+    pthread_mutex_lock(&VOICE_LOCK);
+    long m0 = MIX_FRAMES - (long)inst->pos;
+    pthread_mutex_unlock(&VOICE_LOCK);
+    for (int i = 0; i < r->nclips; i++) {
+        if (r->clips[i].layer != 0 || chosen[i] != 1) continue;
+        /* Pass 28: a retained continuous voice (loop wrap) owns its
+         * clip/group site; do not spawn a second voice beside it. */
+        if (voice_for_clip(inst, i)) continue;
+        if (r->clips[i].group > 0) {
+            int group_live = 0;
+            for (int j = 0; j < r->nclips; j++)
+                if (r->clips[j].group == r->clips[i].group && voice_for_clip(inst, j)) { group_live = 1; break; }
+            if (group_live) continue;
+        }
+        Clip *c = &r->clips[i];
+        int pass = 1;
+        for (int k = 0; k < 2 && pass; k++) {
+            if (!c->cond[k].present) continue;
+            float val;
+            if (cond_param_value(inst, r, c->cond[k].id1, c->cond[k].id2, 0, &val) &&
+                (val < c->cond[k].lo || val > c->cond[k].hi)) pass = 0;
+        }
+        if (!pass) continue;
+        if (voice_spawn_clip(inst, i, c->pos, m0) && c->group > 0)
+            lastpick_set(r, c->group, i);
+    }
+    free(chosen);
 }
 
 /* Pass 11: PMLB parameter-sheet layers. Stock evaluates each sheet
@@ -2179,12 +2991,9 @@ static int conds_pass_finals(Obj *inst, ClipCond conds[2]) {
     EventRec *r = inst->rec;
     for (int k = 0; k < 2; k++) {
         if (!conds[k].present) continue;
-        FMOD_STUDIO_PARAMETER_ID id = {conds[k].id1, conds[k].id2};
-        int idx = param_index_by_id(r, id);
-        if (idx >= 0 && inst->finals) {
-            float v = inst->finals[idx];
-            if (v < conds[k].lo || v > conds[k].hi) return 0;
-        }
+        float v;
+        if (cond_param_value(inst, r, conds[k].id1, conds[k].id2, 1, &v) &&
+            (v < conds[k].lo || v > conds[k].hi)) return 0;
         /* Unknown parameter on this event: gate passes (v1). */
     }
     return 1;
@@ -2233,14 +3042,28 @@ static void sheet_detach_all(Obj *inst) {
 
 static int sheet_group_pick(Obj *inst, int gid) {
     EventRec *r = inst->rec;
+    int last = lastpick_get(r, gid);
+    int ncand = 0;
     double total = 0;
     for (int j = 0; j < r->nclips; j++) {
         Clip *c = &r->clips[j];
         if (c->layer <= 0 || c->group != gid) continue;
         if (!conds_pass_finals(inst, c->cond)) continue;
-        total += c->weight > 0 ? c->weight : 0;
+        if (c->weight > 0) ncand++;
+    }
+    for (int j = 0; j < r->nclips; j++) {
+        Clip *c = &r->clips[j];
+        if (c->layer <= 0 || c->group != gid) continue;
+        if (!conds_pass_finals(inst, c->cond)) continue;
+        if (c->weight > 0 && !(ncand > 1 && j == last)) total += c->weight;
     }
     if (total <= 0) {
+        for (int j = 0; j < r->nclips; j++) {
+            Clip *c = &r->clips[j];
+            if (c->layer > 0 && c->group == gid && conds_pass_finals(inst, c->cond) &&
+                !(ncand > 1 && j == last))
+                return j;
+        }
         for (int j = 0; j < r->nclips; j++) {
             Clip *c = &r->clips[j];
             if (c->layer > 0 && c->group == gid && conds_pass_finals(inst, c->cond))
@@ -2253,7 +3076,7 @@ static int sheet_group_pick(Obj *inst, int gid) {
         Clip *c = &r->clips[j];
         if (c->layer <= 0 || c->group != gid) continue;
         if (!conds_pass_finals(inst, c->cond)) continue;
-        double w = c->weight > 0 ? c->weight : 0;
+        double w = (c->weight > 0 && !(ncand > 1 && j == last)) ? c->weight : 0;
         if (pick < w) return j;
         pick -= w;
     }
@@ -2275,8 +3098,20 @@ static void sheet_update(Obj *inst, int from_update) {
         if (c->layer <= 0 || c->group > 0) continue;
         int in = conds_pass_finals(inst, c->cond);
         if (in && !inst->sheet_on[i]) {
-            voice_spawn_clip(inst, i, spos, mf - spos);
-            inst->sheet_on[i] = 1;
+            /* The child master starts with the layer, and keeps running
+             * across sample retriggers and parent timeline wraps. */
+            if (c->sheet_env && inst->sheet_envs) {
+                AhdsrState *s = &inst->sheet_envs[i];
+                ahdsr_trigger(s, c->sheet_env, inst->mod_clock);
+                inst->clip_gains[i] *= ahdsr_contrib(s->def, s->cur);
+            }
+            /* Only mark the layer on when a voice actually spawned: a failed
+             * spawn (cap full of beds, sample load failure) left sheet_on=1
+             * with no voice and, for non-loop layers, no respawn path, so the
+             * layer stayed silent until the condition toggled. Retry next
+             * update instead. */
+            if (voice_spawn_clip(inst, i, spos, mf - spos))
+                inst->sheet_on[i] = 1;
         } else if (in && inst->sheet_on[i] && c->sheet_loop && !voice_for_clip(inst, i)) {
             voice_spawn_clip(inst, i, spos, mf - spos); /* retrigger */
         } else if (!in && inst->sheet_on[i]) {
@@ -2307,19 +3142,37 @@ static void sheet_update(Obj *inst, int from_update) {
         if (active < 0) {
             int pick = sheet_group_pick(inst, gid);
             if (pick >= 0) {
-                voice_spawn_clip(inst, pick, spos, mf - spos);
-                inst->sheet_on[pick] = 1;
+                if (voice_spawn_clip(inst, pick, spos, mf - spos)) {
+                    inst->sheet_on[pick] = 1;
+                    lastpick_set(r, gid, pick);
+                }
             }
         }
     }
-    /* Snapshot sheet layers. */
+    /* Snapshot sheet layers. Pass 13: layers targeting the SAME
+     * snapshot on this owner share ONE registration (stock snapshot
+     * activation is per-snapshot, not per-sheet-instrument: the
+     * ambience event has 9 cave sheets; registering cave 9x chained
+     * 9 series reverbs on the mix and blew up). The leader slot (first
+     * layer for the rec) owns the registration; group active = OR of
+     * member conditions. */
     SheetSnapState *sts = (SheetSnapState *)inst->sheet_snap_st;
     for (int si = 0; si < r->nsheet_snaps; si++) {
         SheetSnapDef *sd = &r->sheet_snaps[si];
         if (!sd->snap_rec) sd->snap_rec = rec_find(sd->snap_path);
         if (!sd->snap_rec) continue;
         SheetSnapState *st = &sts[si];
+        int leader = 1;
+        for (int j = 0; j < si; j++)
+            if (r->sheet_snaps[j].snap_rec == sd->snap_rec) { leader = 0; break; }
+        if (!leader) {
+            if (st->active) sheet_snap_deactivate(st);
+            continue;
+        }
         int in = conds_pass_finals(inst, sd->cond);
+        for (int j = si + 1; j < r->nsheet_snaps && !in; j++)
+            if (r->sheet_snaps[j].snap_rec == sd->snap_rec)
+                in = conds_pass_finals(inst, r->sheet_snaps[j].cond);
         if (in && !st->active) {
             Obj *hid = obj_new(K_INSTANCE, sd->snap_path);
             hid->rec = sd->snap_rec;
@@ -2352,7 +3205,11 @@ static void sheet_update(Obj *inst, int from_update) {
     }
     /* Sheet-only parents stop themselves when idle (oracle pass 11):
      * no live voice and no loop layer pending retrigger. */
-    if (from_update && r->ntimeline == 0 && inst->started && !inst->releasing) {
+    if (from_update && r->ntimeline == 0 && inst->started && inst->voiced_ever && !inst->releasing) {
+        /* pass 30: never-voiced sheet-only parents stay alive (stock
+         * keeps them while conditions can still enter via seek-smoothed
+         * finals such as Distance; instant auto-stop was the native
+         * explosion-at-size-45 silence) */
         int live = inst->voices != NULL;
         int pending = 0;
         if (!live) {
@@ -2397,6 +3254,12 @@ static void scatter_update(Obj *inst, int initial) {
             continue;
         }
         if (!initial && DSP_SEC < sts[si].next_spawn) continue;
+        /* Pass 28 scatter cadence: deadlines accumulate from the prior
+         * deadline (not from now), with catch-up when a coarse Update
+         * (bench 4096-frame blocks = 85 ms) spans several expiries of a
+         * 46-72 ms scatterer. Each expiry draws its own probability
+         * gate and interval; a long stall resyncs instead of bursting. */
+        for (int expiry = 0; expiry < 16; expiry++) {
         /* Key22 spawn-rate factor (pass 11): curve(driver finalvalue)
          * clamped [0,1] scales the probability; absent = 1. */
         float factor = 1.0f;
@@ -2411,10 +3274,14 @@ static void scatter_update(Obj *inst, int initial) {
         } else if (!initial && peff < 100.0f && sheet_prng_float() * 100.0f >= peff) {
             /* probability gate closed this expiry */
         } else {
+            int scat_last = lastpick_get(r, -sd->idx);
+            int scat_ncand = 0;
+            for (int j = 0; j < r->nclips; j++)
+                if (r->clips[j].layer == -sd->idx && r->clips[j].weight > 0) scat_ncand++;
             double total = 0;
             for (int j = 0; j < r->nclips; j++) {
                 Clip *c = &r->clips[j];
-                if (c->layer == -sd->idx && c->weight > 0) total += c->weight;
+                if (c->layer == -sd->idx && c->weight > 0 && !(scat_ncand > 1 && j == scat_last)) total += c->weight;
             }
             int pick = -1;
             if (total > 0) {
@@ -2422,19 +3289,161 @@ static void scatter_update(Obj *inst, int initial) {
                 for (int j = 0; j < r->nclips; j++) {
                     Clip *c = &r->clips[j];
                     if (c->layer != -sd->idx || c->weight <= 0) continue;
+                    if (scat_ncand > 1 && j == scat_last) continue;
                     if (want < c->weight) { pick = j; break; }
                     want -= c->weight;
                 }
             }
             if (pick < 0)
                 for (int j = 0; j < r->nclips; j++)
+                    if (r->clips[j].layer == -sd->idx && !(scat_ncand > 1 && j == scat_last)) { pick = j; break; }
+            if (pick < 0)
+                for (int j = 0; j < r->nclips; j++)
                     if (r->clips[j].layer == -sd->idx) { pick = j; break; }
-            if (pick >= 0)
-                voice_spawn_clip(inst, pick, spos, mf - spos);
+            if (pick >= 0 && voice_spawn_clip(inst, pick, spos, mf - spos))
+                lastpick_set(r, -sd->idx, pick);
         }
         double span = sd->maxint > sd->minint ? (double)(sd->maxint - sd->minint) : 0.0;
-        sts[si].next_spawn = DSP_SEC + (double)sd->minint + span * sheet_prng_float();
+        double iv = (double)sd->minint + span * sheet_prng_float();
+        if (initial) sts[si].next_spawn = DSP_SEC + iv;
+        else sts[si].next_spawn += iv;
+        if (initial || DSP_SEC < sts[si].next_spawn) break;
+        if (sts[si].next_spawn <= DSP_SEC - 1.0) { sts[si].next_spawn = DSP_SEC + iv; break; }
+        }
     }
+}
+
+/* Pass 37: start a claimed virtual voice's producer (ring + prefill +
+ * thread), mirroring the spawn-time first-fill.
+ * Pass 60: returns 1 on published success, 0 on failure (virtual stays
+ * set; reap clears the promoting claim and retries next reap). The
+ * voice is claimed via v->promoting (reap-set under VOICE_LOCK) and
+ * stays virtual during seek/prime: render skips a claimed voice
+ * entirely (no consumption, no advance; pass 61) instead of reading
+ * stale ring audio or the unpublished prime. src_base is rebased
+ * to the frozen src_pos under the voice lock so ring slot 0 is the
+ * just-primed frame (the backward-seek rebase at ei_setpos). virtual
+ * clears only after the ring is primed and the producer exists. */
+static int voice_promote(Voice *v) {
+    if (v->demoted) {
+        /* Pass 46 v3: reopen decoder and seek to the silently-advanced
+         * source position (loop beds wrap), reset ring, restart producer.
+         * On failure stay virtual/demoted for the next reap retry. */
+        Obj *inst2 = v->inst;
+        if (!inst2 || !inst2->rec || v->clip_idx < 0 || v->clip_idx >= inst2->rec->nclips) return 0;
+        Clip *c = &inst2->rec->clips[v->clip_idx];
+        pthread_mutex_lock(&v->lock);
+        long spos0 = (long)floor(v->src_pos);
+        v->src_base = spos0;
+        v->ring_read = 0;
+        v->ring_write = 0;
+        v->eof = 0;
+        pthread_mutex_unlock(&v->lock);
+        if (v->dec) { fsb5_decoder_close(v->dec); v->dec = NULL; }
+        Fsb5Bank *b = v->bankname ? bank_lookup(v->bankname) : NULL;
+        char err2[128] = {0};
+        if (b) v->dec = fsb5_decoder_open(b, v->fsb, v->sample, v->dllpath, err2, sizeof err2);
+        if (!v->dec) return 0;
+        long skip = c->source_frame + spos0;
+        if (v->loop_fill && v->src_frames > 0) skip = c->source_frame + (spos0 % v->src_frames);
+        float prebuf[2048 * 2];
+        int bad = 0;
+        for (long left = skip; left > 0;) {
+            int got = fsb5_decoder_read(v->dec, prebuf, left > 2048 ? 2048 : (int)left);
+            if (got <= 0) { bad = 1; break; }
+            left -= got;
+        }
+        if (bad) return 0;
+        int r0 = fsb5_decoder_read(v->dec, prebuf, 2048);
+        pthread_mutex_lock(&v->lock);
+        if (r0 > 0) {
+            for (int i2 = 0; i2 < r0 * v->channels; i2++)
+                v->ring[i2] = prebuf[i2];
+            v->ring_write = r0;
+        } else {
+            v->eof = 1;
+        }
+        pthread_mutex_unlock(&v->lock);
+        if (pthread_create(&v->th, NULL, voice_producer, v)) {
+            pthread_mutex_lock(&v->lock);
+            v->ring_write = 0;
+            pthread_mutex_unlock(&v->lock);
+            return 0;
+        }
+        pthread_mutex_lock(&VOICE_LOCK);
+        pthread_mutex_lock(&v->lock);
+        v->started = 1;
+        v->demoted = 0;
+        v->virtual = 0; /* publish only now: primed + producer running */
+        pthread_mutex_unlock(&v->lock);
+        pthread_mutex_unlock(&VOICE_LOCK);
+        return 1;
+    }
+    Obj *inst = v->inst;
+    if (!inst || !inst->rec || v->clip_idx < 0 || v->clip_idx >= inst->rec->nclips) return 0;
+    Clip *c = &inst->rec->clips[v->clip_idx];
+    if (!v->ring) {
+        v->ring_cap = 48000L * 2;
+        v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)v->channels);
+        if (!v->ring) return 0; /* virtual stays set: retry next reap */
+    }
+    /* Fresh decoder per attempt so a failed first attempt retries
+     * cleanly (position never depends on the spawn-time decoder). */
+    if (v->dec) { fsb5_decoder_close(v->dec); v->dec = NULL; }
+    { Fsb5Bank *b = v->bankname ? bank_lookup(v->bankname) : NULL;
+      char err3[128] = {0};
+      if (b) v->dec = fsb5_decoder_open(b, v->fsb, v->sample, v->dllpath, err3, sizeof err3); }
+    if (!v->dec) return 0;
+    Fsb5Decoder *dec = v->dec;
+    /* Freeze + rebase like the demoted path: the prime starts at the
+     * silently-advanced position, so resumed content is unchanged
+     * but the underrun stall against the old ring origin is gone. */
+    pthread_mutex_lock(&v->lock);
+    long spos1 = v->src_init ? (long)floor(v->src_pos) : 0;
+    v->src_base = spos1;
+    v->ring_read = 0;
+    v->ring_write = 0;
+    v->eof = 0;
+    pthread_mutex_unlock(&v->lock);
+    long skip1 = c->source_frame + spos1;
+    if (v->loop_fill && v->src_frames > 0) skip1 = c->source_frame + (spos1 % v->src_frames);
+    if (c->source_frame > 48000) {
+        pthread_mutex_lock(&v->lock);
+        v->resync_pending = 1;
+        v->resync_skip = skip1;
+        pthread_mutex_unlock(&v->lock);
+    } else {
+        float prebuf[2048 * 2];
+        for (long left = skip1; left > 0;) {
+            int got = fsb5_decoder_read(dec, prebuf, left > 2048 ? 2048 : (int)left);
+            if (got <= 0) break;
+            left -= got;
+        }
+        int r0 = fsb5_decoder_read(dec, prebuf, 2048);
+        pthread_mutex_lock(&v->lock);
+        if (r0 > 0) {
+            for (int i2 = 0; i2 < r0 * v->channels; i2++)
+                v->ring[i2] = prebuf[i2];
+            v->ring_write = r0;
+        } else {
+            v->eof = 1;
+        }
+        pthread_mutex_unlock(&v->lock);
+    }
+    if (pthread_create(&v->th, NULL, voice_producer, v)) {
+        pthread_mutex_lock(&v->lock);
+        v->ring_write = 0;
+        v->resync_pending = 0;
+        pthread_mutex_unlock(&v->lock);
+        return 0; /* virtual stays set: retry next reap */
+    }
+    pthread_mutex_lock(&VOICE_LOCK);
+    pthread_mutex_lock(&v->lock);
+    v->started = 1;
+    v->virtual = 0; /* publish only now: primed + producer running */
+    pthread_mutex_unlock(&v->lock);
+    pthread_mutex_unlock(&VOICE_LOCK);
+    return 1;
 }
 
 static void voices_reap(void) {
@@ -2444,8 +3453,13 @@ static void voices_reap(void) {
     Voice **link = &VOICES;
     while (*link) {
         Voice *v = *link;
-        int finished = v->dead;
-        if (!finished) {
+        int finished = v->dead && !v->promoting; /* pass 60: never destroy mid-promotion */
+        if (!finished && v->virtual && !v->promoting) {
+            /* Pass 37: a virtual voice ends with its timeline window
+             * (PLAYED/STOPPED already fire by instance position). */
+            if (v->inst && v->inst->pos >= (double)(v->start_pos + v->len)) finished = 1;
+        }
+        if (!finished && !v->promoting) {
             pthread_mutex_lock(&v->lock);
             finished = v->eof && (mf >= v->mix0 + v->start_pos + v->len);
             pthread_mutex_unlock(&v->lock);
@@ -2466,6 +3480,24 @@ static void voices_reap(void) {
         dead = v->next;
         voice_destroy(v);
     }
+    /* Pass 37: promote oldest virtual voices into freed real slots.
+     * Pass 60: claim via promoting (virtual stays set until the voice
+     * is primed and its producer runs; see voice_promote). */
+    for (;;) {
+        Voice *cand = NULL;
+        pthread_mutex_lock(&VOICE_LOCK);
+        if (voice_real_count_locked() >= voice_cap()) { pthread_mutex_unlock(&VOICE_LOCK); break; }
+        for (Voice *v = VOICES; v; v = v->next)
+            if (!v->dead && v->virtual && !v->promoting) cand = v; /* list is newest-first: last match is oldest */
+        if (!cand) { pthread_mutex_unlock(&VOICE_LOCK); break; }
+        cand->promoting = 1; /* claim under lock; promotion runs unlocked */
+        pthread_mutex_unlock(&VOICE_LOCK);
+        int ok = voice_promote(cand);
+        pthread_mutex_lock(&VOICE_LOCK);
+        cand->promoting = 0;
+        pthread_mutex_unlock(&VOICE_LOCK);
+        if (!ok) break; /* promote failed: retry next reap (no spin) */
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2477,8 +3509,9 @@ static void voices_reap(void) {
 /* these apply as a stage on the summed mix per render block, with     */
 /* persistent state. Wet paths scale by the owning snapshot's          */
 /* envelope (snap_env); EQ gains apply unscaled. This is the           */
-/* snapshot-driven half of the bus effect chains; static bank chains   */
-/* (PAN aside from min/max, bus EQ/compression) remain unimplemented   */
+/* snapshot-driven half of the bus effect chains; the static master   */
+/* chain (bus:/) applies in mx_static_master below; per-bus static     */
+/* chains (PAN aside from min/max, bus EQ) remain unimplemented.       */
 /* (see docs/AUDIO-POC.md pass 8). Approximations: reverb early/late   */
 /* delays and HF shelf params are ignored (Schroeder combs only);      */
 /* flange depth <1 reads as depth*10 ms.                              */
@@ -2486,23 +3519,25 @@ static void voices_reap(void) {
 
 enum { MX_REVERB = 19, MX_ECHO = 6, MX_FLANGE = 8, MX_CHORUS = 14, MX_MBEQ = 36 };
 
-typedef struct { float buf[2][4][2048]; int idx[4]; float fs[2][4]; } RevState;
-typedef struct { float buf[2][2][1024]; int idx[2]; } ApState;
-static RevState REV;
-static ApState RAP;
-static float *ECHO_BUF; static long ECHO_CAP, ECHO_IDX;
+/* Pass 13: DSP state is PER-EFFECT (SnapFxDef.state), never shared:
+ * the previous process-global REV/RAP/ECHO/EQST state let chained
+ * snapshot reverbs fight over one feedback buffer set, resonant
+ * blowup to Inf/NaN in ~2 s at ambience-max, and the poisoned
+ * state then NaN'd every subsequent mix in the process. */
+typedef struct { float buf[2][4][2048]; int idx[4]; float fs[2][4]; float apbuf[2][2][1024]; int apidx[2]; } RevState;
+typedef struct { float *buf; long cap, idx; } EchoState;
+typedef struct { float x1, x2, y1, y2; } BqState;
+typedef struct { BqState bq[5][2][4]; } EqState;
 typedef struct { float *buf; long cap, idx; double phase; } ModDlyState;
 static ModDlyState FLNG, CHOR;
-typedef struct { float x1, x2, y1, y2; } BqState;
-static BqState EQST[5][2][4];
 
-static float rev_allpass(int ch, int ap, float in, float fb) {
-    long ix = RAP.idx[ap];
-    float out = -in + RAP.buf[ch][ap][ix];
-    RAP.buf[ch][ap][ix] = in + out * fb;
+static float rev_allpass(RevState *st, int ch, int ap, float in, float fb) {
+    long ix = st->apidx[ap];
+    float out = -in + st->apbuf[ch][ap][ix];
+    st->apbuf[ch][ap][ix] = in + out * fb;
     return out;
 }
-static void mx_reverb(float *out, int frames, float *p, float env, int parallel) {
+static void mx_reverb(RevState *st, float *out, int frames, float *p, float env, int parallel) {
     static const int combd[4] = {1215, 1293, 1391, 1476}; /* 44.1k primes scaled */
     float decay_s = p[0] > 10.0f ? p[0] * 0.001f : 2.0f;
     float damp = 0.5f - 0.004f * p[6]; /* density % -> comb damping */
@@ -2510,7 +3545,7 @@ static void mx_reverb(float *out, int frames, float *p, float env, int parallel)
     if (damp > 0.9f) damp = 0.9f;
     float wet = db2lin(p[11]) * env, dry = db2lin(p[12]);
     for (int i = 0; i < frames; i++) {
-        int base = REV.idx[0];
+        int base = st->idx[0];
         for (int ch = 0; ch < 2; ch++) {
             float in = out[i * 2 + ch];
             float w = 0;
@@ -2519,42 +3554,43 @@ static void mx_reverb(float *out, int frames, float *p, float env, int parallel)
                  * eats roughly another third of the decay (measured
                  * pass 8: RT60 ~0.84 s at exponent 3.0 for 1.5 s nominal) */
                 float fb = powf(10.0f, -2.0f * (combd[c] / 48000.0f) / decay_s);
+                if (!(fb < 0.92f)) fb = 0.92f; /* stability margin; also catches inf/nan decay */
                 int rd = (base - combd[c]) & 2047;
-                float co = REV.buf[ch][c][rd];
-                float f = co * (1.0f - damp) + REV.fs[ch][c] * damp;
-                REV.fs[ch][c] = f;
-                REV.buf[ch][c][base] = in + f * fb;
+                float co = st->buf[ch][c][rd];
+                float f = co * (1.0f - damp) + st->fs[ch][c] * damp;
+                st->fs[ch][c] = f;
+                st->buf[ch][c][base] = in + f * fb;
                 w += co;
             }
             w *= 0.25f;
-            w = rev_allpass(ch, 0, w, 0.5f);
-            w = rev_allpass(ch, 1, w, 0.5f);
+            w = rev_allpass(st, ch, 0, w, 0.5f);
+            w = rev_allpass(st, ch, 1, w, 0.5f);
             out[i * 2 + ch] = parallel ? in + w * wet : in * dry + w * wet;
         }
-        REV.idx[0] = (base + 1) & 2047;
-        RAP.idx[0] = (RAP.idx[0] + 1) & 1023;
-        RAP.idx[1] = RAP.idx[0];
+        st->idx[0] = (base + 1) & 2047;
+        st->apidx[0] = (st->apidx[0] + 1) & 1023;
+        st->apidx[1] = st->apidx[0];
     }
 }
-static void mx_echo(float *out, int frames, float *p, float env, int parallel) {
-    if (!ECHO_BUF) { ECHO_CAP = 96000; ECHO_BUF = calloc((size_t)ECHO_CAP * 2, sizeof(float)); }
+static void mx_echo(EchoState *st, float *out, int frames, float *p, float env, int parallel) {
+    if (!st->buf) { st->cap = 96000; st->buf = calloc((size_t)st->cap * 2, sizeof(float)); }
     long dframes = (long)(p[0] * 48.0f);
     if (dframes < 1) dframes = 1;
-    if (dframes > ECHO_CAP) dframes = ECHO_CAP;
+    if (dframes > st->cap) dframes = st->cap;
     float fb = fabsf(p[1]) > 1.0f ? p[1] * 0.01f : p[1];
     if (fb > 0.95f) fb = 0.95f;
     if (fb < -0.95f) fb = -0.95f;
     float dry = db2lin(p[2]), wet = db2lin(p[3]) * env;
     for (int i = 0; i < frames; i++) {
-        long rd = (ECHO_IDX - dframes) % ECHO_CAP;
-        if (rd < 0) rd += ECHO_CAP;
+        long rd = (st->idx - dframes) % st->cap;
+        if (rd < 0) rd += st->cap;
         for (int ch = 0; ch < 2; ch++) {
             float in = out[i * 2 + ch];
-            float d = ECHO_BUF[rd * 2 + ch];
-            ECHO_BUF[ECHO_IDX * 2 + ch] = in + d * fb;
+            float d = st->buf[rd * 2 + ch];
+            st->buf[st->idx * 2 + ch] = in + d * fb;
             out[i * 2 + ch] = parallel ? in + d * wet : in * dry + d * wet;
         }
-        ECHO_IDX = (ECHO_IDX + 1) % ECHO_CAP;
+        st->idx = (st->idx + 1) % st->cap;
     }
 }
 static void mx_moddly(ModDlyState *s, float *out, int frames, float mixfrac, float depth_ms, float rate_hz, float env, int parallel) {
@@ -2586,7 +3622,7 @@ static void biquad(float *out1, BqState *s, float x, float b0, float b1, float b
     s->y2 = s->y1; s->y1 = y;
     *out1 = y;
 }
-static void mx_mbeq(float *out, int frames, float *p) {
+static void mx_mbeq(EqState *eq, float *out, int frames, float *p) {
     for (int i = 0; i < frames; i++) {
         for (int ch = 0; ch < 2; ch++) {
             float x = out[i * 2 + ch];
@@ -2637,15 +3673,16 @@ static void mx_mbeq(float *out, int frames, float *p) {
                 } else {
                     continue;
                 }
+                if (a0 == 0.0f || !isfinite(a0)) continue;
                 for (int st = 0; st < stages; st++)
-                    biquad(&x, &EQST[band][ch][st], x, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
+                    biquad(&x, &eq->bq[band][ch][st], x, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0);
             }
             out[i * 2 + ch] = x;
         }
     }
 }
 
-static void mx_master_stage(float *out, int frames) {
+static void mx_master_stage(float *out, int frames, int reverb_pass) {
     for (SnapActive *s = SNAPS; s; s = s->next) {
         if (!s->inst) continue;
         SnapFxDef *fxs = (SnapFxDef *)s->rec->fxs;
@@ -2653,21 +3690,161 @@ static void mx_master_stage(float *out, int frames) {
         for (int i = 0; i < s->rec->nfxs; i++) {
             SnapFxDef *fx = &fxs[i];
             if (!fx->bus_path) continue;
-            /* bus:/ effects are serial in the master chain; effects on
-             * named return buses (bus:/reverb etc.) add wet in parallel,
-             * fed by the full mix (per-voice send routing is not modelled
-             * - see pass 8 notes). */
+            /* Mix the ambient return after the world reverb returns.
+             * It does not feed them back; individual ambient GBUS sends
+             * are not modelled yet. */
             int parallel = strcmp(fx->bus_path, "bus:/") != 0;
+            if ((parallel && fx->type == MX_REVERB) != reverb_pass) continue;
             float *p = fx->params;
-            if (fx->type == MX_REVERB && fx->nparams > 12) mx_reverb(out, frames, p, env, parallel);
-            else if (fx->type == MX_ECHO && fx->nparams > 3) mx_echo(out, frames, p, env, parallel);
+            /* Pass 13: state lives in the per-registration pool, never
+             * on the shared SnapFxDef (duplicate registrations of the
+             * same snapshot must not share feedback buffers). */
+            void **state_slot = NULL;
+            if (s->rec->nfxs > 0) {
+                if (!s->fx_states) {
+                    s->fx_states = calloc((size_t)s->rec->nfxs, sizeof(void *));
+                    s->nfx_states = s->rec->nfxs;
+                }
+                if (i < s->nfx_states) state_slot = &s->fx_states[i];
+            }
+            if (fx->type == MX_REVERB && fx->nparams > 12) {
+                if (state_slot && !*state_slot) *state_slot = calloc(1, sizeof(RevState));
+                if (state_slot) mx_reverb((RevState *)*state_slot, out, frames, p, env, parallel);
+            }
+            else if (fx->type == MX_ECHO && fx->nparams > 3) {
+                if (state_slot && !*state_slot) *state_slot = calloc(1, sizeof(EchoState));
+                if (state_slot) mx_echo((EchoState *)*state_slot, out, frames, p, env, parallel);
+            }
             else if (fx->type == MX_FLANGE && fx->nparams > 2)
                 mx_moddly(&FLNG, out, frames, p[0] * 0.01f, p[1] < 1.0f ? p[1] * 10.0f : p[1], p[2], env, parallel);
             else if (fx->type == MX_CHORUS && fx->nparams > 2)
                 mx_moddly(&CHOR, out, frames, p[0] * 0.01f, p[2], p[1], env, parallel);
-            else if (fx->type == MX_MBEQ && fx->nparams > 19 && !parallel) mx_mbeq(out, frames, p);
+            else if (fx->type == MX_MBEQ && fx->nparams > 19 && !parallel) {
+                if (state_slot && !*state_slot) *state_slot = calloc(1, sizeof(EqState));
+                if (state_slot) mx_mbeq((EqState *)*state_slot, out, frames, p);
+            }
             /* other types: resolved but not applied (documented scope) */
         }
+    }
+}
+
+/* Two stages of power smoothing approximate the delayed attack and
+ * release measured with stock steps. The master detects each channel
+ * independently; the linked SFX group supplies summed stereo power. */
+static float comp_gain(CompState *s, const CompSettings *c, float x) {
+    if (!isfinite(x)) return 0;
+    s->power += (x - s->power) * (x > s->power ? c->attack : c->release);
+    s->envelope += (s->power - s->envelope) * (s->power > s->envelope ? c->attack : c->release);
+    if (s->power < 1e-30f) s->power = 0;
+    if (s->envelope < 1e-30f) s->envelope = 0;
+    if (s->envelope <= c->threshold2) return c->makeup;
+    return c->makeup * powf(s->envelope / c->threshold2, c->exponent);
+}
+
+/* Active master chain: 17 kHz lowpass, +10 dB, -5 dB compressor,
+ * +8 dB, -1.3 dB limiter. The -14 dB compressor is bypassed. */
+enum { MX2_FADER = 7, MX2_LIMITER = 11, MX2_COMPRESSOR = 18, MX2_LOWPASS_SIMPLE = 20 };
+typedef struct { float lp[16][2]; float lp2[16][2]; CompState comp[16][2]; float lim_gain[16][2]; } MasterState; /* pass 30: lp2 second cascade pole */
+static MasterState MAST;
+static void mx_static_master(float *out, int frames) {
+    for (int fi = 0; fi < NMASTERFX; fi++) {
+        MasterFxR *fx = &MASTERFX[fi];
+        float *p = fx->vals;
+        int slot = fi < 16 ? fi : 15;
+        if (fx->type == MX2_LOWPASS_SIMPLE && fx->nvals >= 1) {
+            float a = lp_simple_alpha(p[0]);
+            if (a < 0.0f) a = 0.0f;
+            if (a > 1.0f) a = 1.0f;
+            for (int i = 0; i < frames; i++)
+                for (int ch = 0; ch < 2; ch++) {
+                    float x = out[i * 2 + ch];
+                    float y = MAST.lp[slot][ch] + a * (x - MAST.lp[slot][ch]);
+                    MAST.lp[slot][ch] = y;
+                    float y2 = MAST.lp2[slot][ch] + a * (y - MAST.lp2[slot][ch]);
+                    MAST.lp2[slot][ch] = y2;
+                    out[i * 2 + ch] = y2;
+                }
+        } else if (fx->type == MX2_FADER && fx->nvals >= 1) {
+            float g = db2lin(p[0]); /* gain, dB */
+            for (long i = 0; i < (long)frames * 2; i++) out[i] *= g;
+        } else if (fx->type == MX2_COMPRESSOR && fx->nvals >= 5) {
+            if (p[1] <= 1 || p[2] <= 0 || p[3] <= 0) continue;
+            CompSettings c = comp_settings(p);
+            for (int i = 0; i < frames; i++)
+                for (int ch = 0; ch < 2; ch++) {
+                    float x = out[i * 2 + ch];
+                    out[i * 2 + ch] = x * comp_gain(&MAST.comp[slot][ch], &c, x * x);
+                }
+        } else if (fx->type == MX2_LIMITER && fx->nvals >= 3) {
+            float rel_a = (float)exp(-1.0 / ((p[0] * 0.001) * 48000.0));
+            float ceil_lin = db2lin(p[1]);
+            float pregain = db2lin(p[2]); /* maximizer gain (0 = none) */
+            int linked = fx->nvals >= 4 && p[3] > 0.5f;
+            for (int i = 0; i < frames; i++) {
+                float pk0 = fabsf(out[i * 2]) * pregain;
+                float pk1 = fabsf(out[i * 2 + 1]) * pregain;
+                float pk = linked ? (pk0 > pk1 ? pk0 : pk1) : 0.0f;
+                for (int ch = 0; ch < 2; ch++) {
+                    float pkh = linked ? pk : (ch ? pk1 : pk0);
+                    float want = 1.0f;
+                    if (pkh > ceil_lin && pkh > 0.0f) want = ceil_lin / pkh;
+                    float g = MAST.lim_gain[slot][ch];
+                    if (want < g) g = want; /* instant attack */
+                    else g += (1.0f - rel_a) * (want - g);
+                    if (!(g > 0.0f) || !isfinite(g)) g = 1.0f;
+                    MAST.lim_gain[slot][ch] = g;
+                    out[i * 2 + ch] *= pregain * g;
+                }
+            }
+        }
+        /* other master types (loudness meter etc.): no audio effect */
+    }
+}
+
+static void snap_active_dispose(SnapActive *s) {
+    if (!s || !s->fx_states) return;
+    SnapFxDef *fxs = (SnapFxDef *)s->rec->fxs;
+    for (int i = 0; i < s->nfx_states && i < s->rec->nfxs; i++) {
+        void *st = s->fx_states[i];
+        if (!st) continue;
+        if (fxs && fxs[i].type == MX_ECHO) free(((EchoState *)st)->buf);
+        free(st);
+    }
+    free(s->fx_states);
+    s->fx_states = NULL;
+    s->nfx_states = 0;
+}
+
+static void wav_dump(const float *out, int frames);
+
+/* Pass 16 gain telemetry (NOITAFORGE_NATIVE_DEBUG_GAIN=1): per-second
+ * minima of the voice gain chain, to identify which factor collapses
+ * during live-only silence that offline repro cannot reproduce. */
+static int GAIN_DEBUG_ON = -1;
+static long GAIN_LAST_SEC = -1;
+static float GAIN_MIN_TOT = 1e30f, GAIN_MIN_BUSCTRL = 1e30f, GAIN_MIN_BUSF = 1e30f, GAIN_MIN_SNAPF = 1e30f;
+static int GAIN_VOICES, GAIN_LP_TINY;
+static char GAIN_MIN_SNAPBUS[64];
+static struct { EventRec *rec; float minbus; int voices; double sumabs; } GAIN_EV[256];
+static double LVL_ACC;
+static float LVL_PEAK;
+static long LVL_LAST_SEC = -1;
+static int GAIN_EV_N;
+
+/* Linked detector: stock's opposite-polarity step and equal dual-mono
+ * step have the same reduction. Two smoothed power stages approximate
+ * the measured attack and release, including the delayed onset. */
+enum { SFX_FRAMES = 48000 };
+static float SFX_BUFFER[SFX_FRAMES * 2]; /* protected by VOICE_LOCK */
+static float AMBIENT_BUFFER[SFX_FRAMES * 2];
+static void mix_sfx(float *out, int frames, float volume) {
+    for (int i = 0; i < frames * 2; i += 2) {
+        float l = SFX_BUFFER[i], r = SFX_BUFFER[i + 1];
+        float x = l * l + r * r;
+        if (!isfinite(x)) continue;
+        float gain = volume * comp_gain(&SFX_STATE, &SFX_COMP, x);
+        out[i] += gain * l;
+        out[i + 1] += gain * r;
     }
 }
 
@@ -2676,55 +3853,183 @@ static void mx_master_stage(float *out, int frames) {
  * harnesses call this directly; the AUHAL callback calls it from the
  * render thread. Returns frames mixed.
  */
+static float rolloff_gain(float mind, float maxd, int rolloff, double d); /* pass 28, def. near inst_gain_estimate */
 int fmod_native_render(float *out, int frames) {
     if (!out || frames <= 0) return 0;
+    if (frames > SFX_FRAMES) {
+        for (int done = 0; done < frames; ) {
+            int n = frames - done > SFX_FRAMES ? SFX_FRAMES : frames - done;
+            fmod_native_render(out + 2L * done, n);
+            done += n;
+        }
+        return frames;
+    }
     memset(out, 0, sizeof(float) * (size_t)frames * 2);
     pthread_mutex_lock(&VOICE_LOCK);
+    int compress = SFX_COMP.threshold2 > 0;
+    float sfx_volume = MASTER_VOLUME * WORLD_RETURN_VOLUME;
+    int lowpass_paused = LOWPASS_RETURN_PAUSED;
+    int have_ambient = 0;
+    if (compress) memset(SFX_BUFFER, 0, sizeof(float) * (size_t)frames * 2);
     long g0 = MIX_FRAMES;
     for (Voice *v = VOICES; v; v = v->next) {
         Obj *inst = v->inst;
-        if (v->dead || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue;
-        float gain = inst->volume * MASTER_VOLUME * bus_gain_for(inst->rec) *
-                     inst->ahdsr_gain * inst->busctrl_gain;
+        if (v->dead || !inst || (!inst->playing && !inst->releasing) || inst->paused) continue; /* pass 37: virtuals silent; pass 46: advance below */
+        float busf = bus_gain_for(inst->rec);
+        const char *path = inst->rec ? inst->rec->bus_path : NULL;
+        int ambient = path && !strcmp(path, "bus:/ambient");
+        /* Center mono inputs at equal power and preserve stereo beds. */
+        if (v->channels == 1 && path && (ambient || !strcmp(path, "bus:/Ui"))) busf *= 0.70710678f;
+        int sfx = compress && path && !strcmp(path, "bus:/game_sfx");
+        float gain = inst->volume * (sfx ? 1 : MASTER_VOLUME) * busf * inst->ahdsr_gain;
         if (inst->clip_gains && inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
             gain *= inst->clip_gains[v->clip_idx];
+        if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
+            gain *= inst->rec->clips[v->clip_idx].clip_gain_lin;
+        if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips)
+            gain *= inst->rec->clips[v->clip_idx].busgain_lin; /* pass 20: GBUS pair chain */
+        /* Pass 19: 3D distance attenuation. Pass 28: the rolloff curve
+         * is per-event (PAN type): stock probes show the old linear
+         * assumption was up to +12 dB hot at mid distances for the 486
+         * inverse-tapered events (collision/rock family) while the
+         * isolated bench at the origin cannot see any curve. */
+        {
+            int has_sp = inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips &&
+                         inst->rec->clips[v->clip_idx].has_sp;
+            if (inst->rec && (inst->rec->max_dist > 0.0f || has_sp)) {
+                double dx = inst->pos3d[0] - LISTENER_POS[0];
+                double dy = inst->pos3d[1] - LISTENER_POS[1];
+                double dz = inst->pos3d[2] - LISTENER_POS[2];
+                double d = sqrt(dx * dx + dy * dy + dz * dz);
+                gain *= rolloff_gain(inst->rec->min_dist, inst->rec->max_dist, inst->rec->rolloff, d);
+                /* Pass 50: sheet-master MBUS PAN stage (subgroup rolloff). */
+                if (has_sp) {
+                    Clip *spc = &inst->rec->clips[v->clip_idx];
+                    gain *= rolloff_gain(spc->sp_min, spc->sp_max, spc->sp_rolloff, d);
+                }
+            }
+        }
+        float send = lowpass_paused ? 0 : gain * inst->send_gain;
+        /* Pass 37: mono game_sfx dry feeds are NOT equal-power attenuated.
+         * Stock duplication is equal-gain (dualprobe witnesses: explosion
+         * sizes 5/8 improve -5.07->-2.26 / -7.43->-4.42 dB with the factor
+         * removed, stereo sizes unchanged; solo-layer unit). The ambient/Ui
+         * busf factor above (3422) is a separate measured path, untouched. */
+        float alpha = inst->rec ? inst->rec->send_alpha : 0.0f;
+        gain *= (inst->rec ? inst->rec->bus_gain_lin : 1.0f) * inst->busctrl_gain;
+        int gain_ei = -1;
+        if (GAIN_DEBUG_ON != 0) {
+            if (GAIN_DEBUG_ON < 0) GAIN_DEBUG_ON = getenv("NOITAFORGE_NATIVE_DEBUG_GAIN") ? 1 : 0;
+            if (GAIN_DEBUG_ON) {
+                GAIN_VOICES++;
+                if (gain < GAIN_MIN_TOT) GAIN_MIN_TOT = gain;
+                if (inst->busctrl_gain < GAIN_MIN_BUSCTRL) GAIN_MIN_BUSCTRL = inst->busctrl_gain;
+                if (busf < GAIN_MIN_BUSF) GAIN_MIN_BUSF = busf;
+                if (inst->rec && inst->rec->bus_path) {
+                    float sf = snap_send_gain(inst->rec);
+                    if (sf < GAIN_MIN_SNAPF) {
+                        GAIN_MIN_SNAPF = sf;
+                        snprintf(GAIN_MIN_SNAPBUS, sizeof GAIN_MIN_SNAPBUS, "%s", inst->rec->bus_path);
+                    }
+                }
+                if (inst->rec) {
+                    int ei = -1;
+                    for (int k = 0; k < GAIN_EV_N; k++)
+                        if (GAIN_EV[k].rec == inst->rec) { ei = k; break; }
+                    if (ei < 0 && GAIN_EV_N < 256) {
+                        ei = GAIN_EV_N++;
+                        GAIN_EV[ei].rec = inst->rec;
+                        GAIN_EV[ei].minbus = 1e30f;
+                        GAIN_EV[ei].voices = 0;
+                        GAIN_EV[ei].sumabs = 0;
+                    }
+                    if (ei >= 0) {
+                        GAIN_EV[ei].voices++;
+                        gain_ei = ei;
+                        if (inst->busctrl_gain < GAIN_EV[ei].minbus) GAIN_EV[ei].minbus = inst->busctrl_gain;
+                    }
+                }
+            }
+        }
         long win0 = v->mix0 + v->start_pos;
         long src0 = g0 - win0;
         long need_from = src0 < 0 ? 0 : src0;
         long need_to = src0 + frames > v->len ? v->len : src0 + frames;
-        if (need_to <= need_from) continue;
-        /* Pass 7+8: timeline-position clip controllers. Key 0 scales gain;
-         * key 4 (pitch, multiply) and key 1 (rate, add-relative) feed the
-         * resampling factor together with the parameter/modulator factors
-         * computed in inst_mod_update. */
+        /* Pass 19: window skip must key on source position, not the
+         * mix clock. When the producer lags (load, or offline fast
+         * renders), spos freezes on underrun while g0 advances; the
+         * g0-based skip then discards the voice forever even though
+         * unplayed samples remain (mountain/enter sustain died at
+         * ~2.2 s this way). Late audio plays at block start instead. */
+        if (v->src_init && v->src_pos >= (double)v->len) continue;
+        if (!v->src_init && need_to <= need_from) continue;
+        if (need_to <= need_from && src0 + frames <= 0) continue; /* window entirely in a future block */
+        /* On direct WAITs a random rate draw modulates the authored
+         * pitch, it does not replace it. Key-4 timeline fades change
+         * amplitude independently of PCM advance. */
+        ClipCtrlDef *fades = NULL;
+        int nfade_ctrls = 0;
         float rate_f = 1.0f;
         if (inst->rec && v->clip_idx >= 0 && v->clip_idx < inst->rec->nclips) {
             Clip *cl = &inst->rec->clips[v->clip_idx];
             ClipCtrlDef *cds = (ClipCtrlDef *)cl->ctrls;
+            int direct = !cl->layer && !cl->group;
             float pitch_tl = 1.0f, rate_add_tl = 0.0f;
             long tpos = v->start_pos + need_from;
+            BusCtrlDef *bus = cl->busctrls;
+            for (int k = 0; k < cl->nbusctrls; k++) {
+                if (bus[k].param_idx != -1) continue;
+                float level = ctrl_contrib_db(&bus[k], curv_eval_t(bus[k].curv, tpos), 0);
+                float factor = level <= -80 ? 0 : db2lin(level);
+                gain *= factor;
+                send *= factor;
+            }
             for (int ci2 = 0; ci2 < cl->nctrls; ci2++) {
                 if (cds[ci2].param_idx >= 0) continue;
                 float cvv = curv_eval_t(cds[ci2].curv, tpos);
                 if (cds[ci2].key == 0) {
-                    gain *= db2lin(ctrl_contrib_db(&cds[ci2], cvv));
+                    float factor = db2lin(ctrl_contrib_db(&cds[ci2], cvv, 0));
+                    gain *= factor;
+                    send *= factor;
                 } else if (cds[ci2].key == 4) {
-                    pitch_tl *= cvv;
+                    if (direct || (!cl->layer && cl->group)) { /* pass 28: playlist fades */
+                        fades = cds;
+                        nfade_ctrls = cl->nctrls;
+                    } else pitch_tl *= cvv;
                 } else if (cds[ci2].key == 1) {
                     rate_add_tl += cvv - (cds[ci2].map ? map_fwd(cds[ci2].map, 0.0f) : 0.0f);
                 }
             }
             float pitch_p = (inst->clip_pitch && v->clip_idx < inst->rec->nclips) ? inst->clip_pitch[v->clip_idx] : 1.0f;
             float rate_p = (inst->clip_rate && v->clip_idx < inst->rec->nclips) ? inst->clip_rate[v->clip_idx] : 1.0f;
-            rate_f = pitch_p * pitch_tl * (rate_p + rate_add_tl);
+            /* Pass 30: WAIT/MUIT base pitch composes multiplicatively
+             * with modulator draws for timeline clips (stock envelope
+             * fits on open_mouth: base -8 st x draw[0.8,1.2] centered
+             * ~0.63, not draw alone). Sheet layers keep their own path. */
+            rate_f = (!cl->layer ? cl->base_rate : 1.0f) * pitch_p * pitch_tl * (rate_p + rate_add_tl);
             if (rate_f < 0.05f) rate_f = 0.05f;
             if (rate_f > 20.0f) rate_f = 20.0f;
         }
+        if (send == 0) v->send_lp[0] = v->send_lp[1] = v->send_lp2[0] = v->send_lp2[1] = 0;
         float lp_fc = inst->rec ? snap_lp_cutoff(inst->rec->bus_path) : 0.0f;
-        float lp_alpha = lp_fc > 0 ? (float)(1.0 - exp(-2.0 * 3.141592653589793 * lp_fc / 48000.0)) : 0.0f;
+        float lp_alpha = lp_fc > 0 ? lp_simple_alpha(lp_fc) : 0.0f; /* pass 30 measured law */
+        if (GAIN_DEBUG_ON == 1 && lp_alpha > 0.0f && lp_alpha < 1e-3f) GAIN_LP_TINY++;
         long off = need_from - src0;
         pthread_mutex_lock(&v->lock);
-        float *dst = out + off * 2;
+        if (ambient && !have_ambient) {
+            memset(AMBIENT_BUFFER, 0, sizeof(float) * (size_t)frames * 2);
+            have_ambient = 1;
+        }
+        /* Pass 61: a claimed transitioning voice (promoting, or being
+         * demoted under the claim) is frozen entirely - no ring reads,
+         * no position advance - until its transition publishes. The
+         * ring may still hold stale audio (demote-join) or a fresh
+         * prime (promote, pre-thread); neither may be consumed. */
+        if (v->virtual && v->promoting) {
+            pthread_mutex_unlock(&v->lock);
+            continue;
+        }
+        float *dst = (sfx ? SFX_BUFFER : ambient ? AMBIENT_BUFFER : out) + off * 2;
         long capch = v->ring_cap * v->channels;
         /* Pass 8 resampling: fractional source position with linear
          * interpolation. rate_f==1 reproduces the pass-5 1:1 copy. */
@@ -2732,6 +4037,14 @@ int fmod_native_render(float *out, int frames) {
         v->last_rate = rate_f;
         double spos = v->src_pos;
         long out_n = need_to - need_from;
+        if (out_n <= 0) out_n = frames; /* behind: play late audio this block */
+        if (v->src_pos + (double)out_n > (double)v->len) out_n = (long)((double)v->len - v->src_pos);
+        if (out_n < 0) out_n = 0;
+        if (v->virtual) { /* pass 46 v3: silent advance at group gain 0 (claimed voices already skipped above, pass 61) */
+            v->src_pos = spos + (double)out_n * rate_f;
+            pthread_mutex_unlock(&v->lock);
+            continue;
+        }
         for (long i = 0; i < out_n; i++) {
             long base = (long)floor(spos);
             long idx = base - v->src_base;
@@ -2745,27 +4058,55 @@ int fmod_native_render(float *out, int frames) {
                 smp0 += (float)((s1p[0] - smp0) * frac);
                 if (v->channels == 2) smp1 += (float)((s1p[1] - smp1) * frac);
             }
+            for (int k = 0; k < nfade_ctrls; k++) {
+                if (fades[k].key != 4 || fades[k].param_idx >= 0) continue;
+                float fade = curv_eval_t(fades[k].curv, v->start_pos + need_from + i);
+                smp0 *= fade;
+                smp1 *= fade;
+            }
+            float x0 = smp0 * gain, x1 = smp1 * gain;
+            if (send > 0) {
+                v->send_lp[0] += alpha * (smp0 * send - v->send_lp[0]);
+                v->send_lp[1] += alpha * (smp1 * send - v->send_lp[1]);
+                v->send_lp2[0] += alpha * (v->send_lp[0] - v->send_lp2[0]);
+                v->send_lp2[1] += alpha * (v->send_lp[1] - v->send_lp2[1]);
+                if (sfx) {
+                    /* Pass 30: the lowpass return feeds bus:/game_sfx in
+                     * stock (pausing game_sfx silences the wet signal in
+                     * the oracle), so wet enters the pre-compressor sum
+                     * like dry instead of bypassing comp+makeup. */
+                    SFX_BUFFER[(off + i) * 2] += v->send_lp2[0];
+                    SFX_BUFFER[(off + i) * 2 + 1] += v->send_lp2[v->channels == 1 ? 0 : 1];
+                } else {
+                    x0 += v->send_lp2[0];
+                    x1 += v->send_lp2[1];
+                }
+            }
             if (v->channels == 1) {
-                float x0 = smp0 * gain;
+                if (GAIN_DEBUG_ON == 1 && gain_ei >= 0) GAIN_EV[gain_ei].sumabs += fabsf(x0);
                 if (lp_alpha > 0) {
-                    if (!v->lp_init) { v->lp[0] = v->lp[1] = x0; v->lp_init = 1; }
+                    if (!v->lp_init) { v->lp[0] = v->lp[1] = x0; v->lp2[0] = v->lp2[1] = x0; v->lp_init = 1; }
                     v->lp[0] += lp_alpha * (x0 - v->lp[0]);
                     v->lp[1] = v->lp[0];
-                    dst[i * 2] += v->lp[0];
-                    dst[i * 2 + 1] += v->lp[1];
+                    v->lp2[0] += lp_alpha * (v->lp[0] - v->lp2[0]);
+                    v->lp2[1] = v->lp2[0];
+                    dst[i * 2] += v->lp2[0];
+                    dst[i * 2 + 1] += v->lp2[1];
                 } else {
                     v->lp_init = 0;
                     dst[i * 2] += x0;
                     dst[i * 2 + 1] += x0;
                 }
             } else {
-                float x0 = smp0 * gain, x1 = smp1 * gain;
+                if (GAIN_DEBUG_ON == 1 && gain_ei >= 0) GAIN_EV[gain_ei].sumabs += fabsf(x0) + fabsf(x1);
                 if (lp_alpha > 0) {
-                    if (!v->lp_init) { v->lp[0] = x0; v->lp[1] = x1; v->lp_init = 1; }
+                    if (!v->lp_init) { v->lp[0] = x0; v->lp[1] = x1; v->lp2[0] = x0; v->lp2[1] = x1; v->lp_init = 1; }
                     v->lp[0] += lp_alpha * (x0 - v->lp[0]);
                     v->lp[1] += lp_alpha * (x1 - v->lp[1]);
-                    dst[i * 2] += v->lp[0];
-                    dst[i * 2 + 1] += v->lp[1];
+                    v->lp2[0] += lp_alpha * (v->lp[0] - v->lp2[0]);
+                    v->lp2[1] += lp_alpha * (v->lp[1] - v->lp2[1]);
+                    dst[i * 2] += v->lp2[0];
+                    dst[i * 2 + 1] += v->lp2[1];
                 } else {
                     v->lp_init = 0;
                     dst[i * 2] += x0;
@@ -2780,10 +4121,111 @@ int fmod_native_render(float *out, int frames) {
         pthread_cond_broadcast(&v->cond);
         pthread_mutex_unlock(&v->lock);
     }
-    mx_master_stage(out, frames);
+    if (GAIN_DEBUG_ON == 1) {
+        long sec = (g0 + frames) / 48000;
+        if (sec != GAIN_LAST_SEC) {
+            GAIN_LAST_SEC = sec;
+            int nsnaps = 0;
+            for (SnapActive *sa = SNAPS; sa; sa = sa->next) nsnaps++;
+            fprintf(stderr, "[gain] sec=%ld voices=%d min_total=%.6g min_busctrl=%.6g min_busf=%.6g min_snapf=%.6g(%s) lp_tiny=%d master=%.4g snaps=%d\n",
+                    sec, GAIN_VOICES, (double)GAIN_MIN_TOT, (double)GAIN_MIN_BUSCTRL,
+                    (double)GAIN_MIN_BUSF, (double)GAIN_MIN_SNAPF, GAIN_MIN_SNAPBUS,
+                    GAIN_LP_TINY, (double)MASTER_VOLUME, nsnaps);
+            for (int k = 0; k < GAIN_EV_N; k++)
+                if (GAIN_EV[k].voices > 0)
+                    fprintf(stderr, "[gain-ev] sec=%ld %s voices=%d min_busctrl=%.6g lvl=%.6g\n",
+                            sec, GAIN_EV[k].rec->path ? GAIN_EV[k].rec->path : "?",
+                            GAIN_EV[k].voices, (double)GAIN_EV[k].minbus,
+                            GAIN_EV[k].voices ? GAIN_EV[k].sumabs / ((double)GAIN_EV[k].voices * 512.0) : 0.0);
+            GAIN_EV_N = 0;
+            GAIN_MIN_TOT = GAIN_MIN_BUSCTRL = GAIN_MIN_BUSF = GAIN_MIN_SNAPF = 1e30f;
+            GAIN_VOICES = GAIN_LP_TINY = 0;
+            GAIN_MIN_SNAPBUS[0] = 0;
+        }
+    }
+    if (compress) mix_sfx(out, frames, sfx_volume * 1.77827941f); /* +5 dB return */
+    mx_master_stage(out, frames, 1);
+    if (have_ambient)
+        for (int i = 0; i < frames * 2; i++) out[i] += AMBIENT_BUFFER[i];
+    mx_master_stage(out, frames, 0);
+    mx_static_master(out, frames); /* pass 19: bank master chain (bus:/) */
+    /* Pass 13 defense in depth: never let a non-finite sample reach
+     * the device/dump (a NaN mix is total silence in FMOD terms and
+     * poisons downstream state). */
+    for (long i = 0; i < (long)frames * 2; i++) {
+        if (!isfinite(out[i])) out[i] = 0.0f;
+        if (GAIN_DEBUG_ON == 1) {
+            LVL_ACC += (double)out[i] * out[i];
+            float a = fabsf(out[i]);
+            if (a > LVL_PEAK) LVL_PEAK = a;
+        }
+    }
+    if (GAIN_DEBUG_ON == 1) {
+        long sec = (MIX_FRAMES + frames) / 48000;
+        if (sec != LVL_LAST_SEC) {
+            LVL_LAST_SEC = sec;
+            fprintf(stderr, "[level] sec=%ld rms=%.6g peak=%.6g\n", sec,
+                    sqrt(LVL_ACC / (48000.0 * 2.0)), (double)LVL_PEAK);
+            LVL_ACC = 0;
+            LVL_PEAK = 0;
+        }
+    }
     MIX_FRAMES += frames;
     pthread_mutex_unlock(&VOICE_LOCK);
+    wav_dump(out, frames);
     return frames;
+}
+
+/* NOITAFORGE_NATIVE_AUDIO_WAV=<path>: dump the mixed output as a
+ * float32 WAV (owner audibility gate, audio3): trace callbacks prove
+ * events started, this proves they SOUNDED. Header sizes are patched
+ * after every block so a killed process still leaves a readable file. */
+static pthread_mutex_t WAV_LOCK = PTHREAD_MUTEX_INITIALIZER;
+static FILE *WAVF;
+static uint64_t WAV_FRAMES;
+static void wav_dump(const float *out, int frames) {
+    const char *path = getenv("NOITAFORGE_NATIVE_AUDIO_WAV");
+    if (!path || !*path) return;
+    pthread_mutex_lock(&WAV_LOCK);
+    if (!WAVF) {
+        WAVF = fopen(path, WAV_FRAMES ? "r+b" : "wb"); /* pass 18: reopen appends after fd death */
+        if (!WAVF) { pthread_mutex_unlock(&WAV_LOCK); return; }
+        unsigned char hdr[44] = {0};
+        memcpy(hdr, "RIFF", 4);
+        memcpy(hdr + 8, "WAVE", 4);
+        memcpy(hdr + 12, "fmt ", 4);
+        uint32_t v32;
+        uint16_t v16;
+        v32 = 16; memcpy(hdr + 16, &v32, 4);
+        v16 = 3; memcpy(hdr + 20, &v16, 2);   /* IEEE float */
+        v16 = 2; memcpy(hdr + 22, &v16, 2);   /* channels */
+        v32 = 48000; memcpy(hdr + 24, &v32, 4);
+        v32 = 48000 * 2 * 4; memcpy(hdr + 28, &v32, 4);
+        v16 = 2 * 4; memcpy(hdr + 32, &v16, 2);
+        v16 = 32; memcpy(hdr + 34, &v16, 2);
+        memcpy(hdr + 36, "data", 4);
+        fwrite(hdr, 1, 44, WAVF);
+    }
+    fseek(WAVF, 0, SEEK_END);
+    if (fwrite(out, sizeof(float), (size_t)frames * 2, WAVF) != (size_t)frames * 2 ||
+        fflush(WAVF) != 0 || ferror(WAVF)) {
+        /* Pass 18: the fd can die under us in a live session (guest
+         * file-API translations closing host descriptors killed both
+         * writers in the pass-17 listen). Drop and reopen next block
+         * instead of losing the rest of the recording silently. */
+        fclose(WAVF);
+        WAVF = NULL;
+        fprintf(stderr, "[noitaforge-native] wav dump write failed, will reopen\n");
+        pthread_mutex_unlock(&WAV_LOCK);
+        return;
+    }
+    WAV_FRAMES += (uint64_t)frames;
+    uint32_t bytes = (uint32_t)(WAV_FRAMES * 2 * 4);
+    uint32_t riff = bytes + 36;
+    fseek(WAVF, 4, SEEK_SET); fwrite(&riff, 4, 1, WAVF);
+    fseek(WAVF, 40, SEEK_SET); fwrite(&bytes, 4, 1, WAVF);
+    fflush(WAVF);
+    pthread_mutex_unlock(&WAV_LOCK);
 }
 
 long fmod_native_mix_frames(void) {
@@ -2821,6 +4263,7 @@ int fmod_native_voice_info(int idx, char *bankbuf, size_t bankcap, int *fsb, int
 /* ------------------------------------------------------------------ */
 
 #include <AudioUnit/AudioUnit.h>
+#include <CoreAudio/CoreAudio.h> /* integration crisis diag: AudioDeviceID et al. */
 
 typedef AudioComponent (*AUNextFn)(AudioComponent, AudioComponentDescription *);
 typedef OSStatus (*AUCompNewFn)(AudioComponent, AudioUnit *);
@@ -2829,11 +4272,107 @@ typedef OSStatus (*AUGetPropFn)(AudioUnit, AudioUnitPropertyID, AudioUnitScope, 
 typedef OSStatus (*AUInitFn)(AudioUnit);
 typedef OSStatus (*AUStartFn)(AudioUnit);
 
+/* Integration crisis diagnostics (owner-reported total silence with
+ * healthy AUHAL pull counters): log which device the unit bound,
+ * the system default output device, and that device's volume, so a
+ * live run localizes routing/volume/format faults immediately. */
+typedef OSStatus (*AOGetPropFn)(AudioObjectID, const AudioObjectPropertyAddress *, UInt32, const void *, UInt32 *, void *);
+typedef OSStatus (*AOAddListenerFn)(AudioObjectID, const AudioObjectPropertyAddress *, AudioObjectPropertyListenerProc, void *);
+/* Integration crisis fix: HALOutput binds its device at creation
+ * and does NOT follow later system-default changes (switching the
+ * default after launch left the unit on a silent virtual device
+ * while every pull counter stayed healthy). Bind explicitly to
+ * the current default at creation, then follow default changes
+ * live via a CoreAudio property listener. */
+static AudioUnit AUH_UNIT;
+static AUSetPropFn AUH_SETPROP;
+static AOGetPropFn AUH_AOGET;
+static void *AUH_CORE;
+static void *auhal_core(void) {
+    if (!AUH_CORE) AUH_CORE = dlopen("/System/Library/Frameworks/CoreAudio.framework/CoreAudio", RTLD_LAZY);
+    return AUH_CORE;
+}
+static AOGetPropFn auhal_ao_get(void) {
+    if (!AUH_AOGET && auhal_core()) AUH_AOGET = (AOGetPropFn)dlsym(AUH_CORE, "AudioObjectGetPropertyData");
+    return AUH_AOGET;
+}
+static AudioDeviceID auhal_default_output_id(void) {
+    AOGetPropFn ao_get = auhal_ao_get();
+    AudioDeviceID def = 0;
+    if (ao_get) {
+        AudioObjectPropertyAddress da = {kAudioHardwarePropertyDefaultOutputDevice,
+                                         kAudioObjectPropertyScopeGlobal, 0};
+        UInt32 ds = sizeof def;
+        ao_get(kAudioObjectSystemObject, &da, 0, NULL, &ds, &def);
+    }
+    return def;
+}
+static OSStatus auhal_default_changed(AudioObjectID obj, UInt32 naddr,
+                                      const AudioObjectPropertyAddress *addrs, void *refcon) {
+    (void)obj; (void)naddr; (void)addrs; (void)refcon;
+    AudioDeviceID def = auhal_default_output_id();
+    if (def && AUH_UNIT && AUH_SETPROP) {
+        OSStatus r = AUH_SETPROP(AUH_UNIT, kAudioOutputUnitProperty_CurrentDevice,
+                                 kAudioUnitScope_Global, 0, &def, sizeof def);
+        fprintf(stderr, "[auhal-diag] default output changed -> id=%u (rebind rc=%d)\n", def, (int)r);
+    }
+    return noErr;
+}
+static void auhal_log_device(AUGetPropFn get_prop, AudioUnit au) {
+    void *ch = dlopen("/System/Library/Frameworks/CoreAudio.framework/CoreAudio", RTLD_LAZY);
+    AOGetPropFn ao_get = ch ? (AOGetPropFn)dlsym(ch, "AudioObjectGetPropertyData") : NULL;
+    AudioDeviceID dev = 0, def = 0;
+    UInt32 dsz = sizeof dev;
+    OSStatus r1 = get_prop ? get_prop(au, kAudioOutputUnitProperty_CurrentDevice,
+                                      kAudioUnitScope_Global, 0, &dev, &dsz) : -1;
+    float vol = -1.0f;
+    char name[128] = "?", defname[128] = "?";
+    if (ao_get) {
+        AudioObjectPropertyAddress da = {kAudioHardwarePropertyDefaultOutputDevice,
+                                         kAudioObjectPropertyScopeGlobal, 0};
+        UInt32 ds = sizeof def;
+        ao_get(kAudioObjectSystemObject, &da, 0, NULL, &ds, &def);
+        AudioObjectPropertyAddress na = {kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, 0};
+        CFStringRef cf = NULL; UInt32 ns = sizeof cf;
+        if (dev && ao_get(dev, &na, 0, NULL, &ns, &cf) == noErr && cf) {
+            CFStringGetCString(cf, name, sizeof name, kCFStringEncodingUTF8); CFRelease(cf); cf = NULL;
+        }
+        ns = sizeof cf;
+        if (def && ao_get(def, &na, 0, NULL, &ns, &cf) == noErr && cf) {
+            CFStringGetCString(cf, defname, sizeof defname, kCFStringEncodingUTF8); CFRelease(cf);
+        }
+        AudioObjectPropertyAddress va = {kAudioDevicePropertyVolumeScalar,
+                                         kAudioObjectPropertyScopeOutput, 0};
+        UInt32 vs = sizeof vol;
+        if (dev) ao_get(dev, &va, 0, NULL, &vs, &vol);
+    }
+    fprintf(stderr, "[auhal-diag] device id=%u name=%s (rc=%d) system-default id=%u name=%s volume=%.3f match=%d\n",
+            dev, name, (int)r1, def, defname, vol, dev == def);
+}
+
+/* Pass 14 device-path counters (NOITAFORGE_NATIVE_AUDIO_DEBUG=1):
+ * the mixer WAV dump proves the mix; these prove the device pull. */
+static unsigned long long AU_CB_COUNT, AU_FRAMES_PULLED, AU_FRAMES_NONZERO, AU_FRAMES_SKIPPED;
 static OSStatus auhal_render(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts,
                              UInt32 bus, UInt32 frames, AudioBufferList *io) {
     (void)ref, (void)flags, (void)ts, (void)bus;
-    if (io && io->mNumberBuffers >= 1 && io->mBuffers[0].mData && io->mBuffers[0].mDataByteSize >= frames * 8)
-        fmod_native_render((float *)io->mBuffers[0].mData, (int)frames);
+    unsigned long long cb = __sync_fetch_and_add(&AU_CB_COUNT, 1) + 1;
+    if (io && io->mNumberBuffers >= 1 && io->mBuffers[0].mData && io->mBuffers[0].mDataByteSize >= frames * 8) {
+        float *dst = (float *)io->mBuffers[0].mData;
+        fmod_native_render(dst, (int)frames);
+        if (getenv("NOITAFORGE_NATIVE_AUDIO_DEBUG")) {
+            __sync_fetch_and_add(&AU_FRAMES_PULLED, frames);
+            unsigned nz = 0;
+            for (UInt32 i = 0; i < frames; i++)
+                if (dst[i * 2] != 0.0f || dst[i * 2 + 1] != 0.0f) nz++;
+            __sync_fetch_and_add(&AU_FRAMES_NONZERO, nz);
+            if ((cb % 480) == 0)
+                fprintf(stderr, "[auhal] callbacks=%llu pulled=%llu nonzero=%llu skipped=%llu\n",
+                        cb, AU_FRAMES_PULLED, AU_FRAMES_NONZERO, AU_FRAMES_SKIPPED);
+        }
+    } else {
+        __sync_fetch_and_add(&AU_FRAMES_SKIPPED, frames);
+    }
     __sync_fetch_and_add(&RENDERED_FRAMES, frames);
     return noErr;
 }
@@ -2866,6 +4405,17 @@ static void out_ensure(void) {
     if (comp_new(comp, &au) || !au) { fprintf(stderr, "[noitaforge-native] AUHAL create failed\n"); return; }
     UInt32 enable = 1;
     set_prop(au, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &enable, sizeof enable);
+    /* Always the system default output device, never a pinned one: bind
+     * explicitly at creation (HALOutput's implicit bind happens there, but
+     * the explicit set makes the captured default authoritative and immune
+     * to stale unit state). The property listener below keeps following the
+     * default for the session's lifetime. */
+    AudioDeviceID def = auhal_default_output_id();
+    if (def) {
+        OSStatus dr = set_prop(au, kAudioOutputUnitProperty_CurrentDevice,
+                               kAudioUnitScope_Global, 0, &def, sizeof def);
+        fprintf(stderr, "[noitaforge-native] AUHAL bind default id=%u rc=%d\n", def, (int)dr);
+    }
     AudioStreamBasicDescription fmt;
     memset(&fmt, 0, sizeof fmt);
     fmt.mSampleRate = 48000.0;
@@ -2891,6 +4441,18 @@ static void out_ensure(void) {
     r = start_fn(au);
     if (r) { fprintf(stderr, "[noitaforge-native] AUHAL start failed (%d)\n", (int)r); return; }
     OUT_STATE = 1;
+    AUH_UNIT = au;
+    AUH_SETPROP = set_prop;
+    if (auhal_core()) {
+        AOAddListenerFn add_listener = (AOAddListenerFn)dlsym(AUH_CORE, "AudioObjectAddPropertyListener");
+        if (add_listener) {
+            AudioObjectPropertyAddress da = {kAudioHardwarePropertyDefaultOutputDevice,
+                                             kAudioObjectPropertyScopeGlobal, 0};
+            OSStatus lr = add_listener(kAudioObjectSystemObject, &da, auhal_default_changed, NULL);
+            fprintf(stderr, "[auhal-diag] default-device listener rc=%d\n", (int)lr);
+        }
+    }
+    auhal_log_device(get_prop, au);
     fprintf(stderr, "[noitaforge-native] AUHAL output running (48 kHz stereo)\n");
 }
 
@@ -2909,6 +4471,7 @@ static void inst_mod_update(Obj *inst, double dt) {
     EventRec *r = inst->rec;
     if (!r) return;
     if (inst->paused || (!inst->playing && !inst->releasing)) return;
+    auto_params_step(inst, dt); /* pass 41: seek-smoothed automatic finals */
     inst->mod_clock += dt;
     double t = inst->mod_clock;
     float g = 1.0f;
@@ -2933,26 +4496,83 @@ static void inst_mod_update(Obj *inst, double dt) {
     for (int i = 0; i < r->nbusctrls; i++) {
         if (bcds[i].key != 0) continue; /* key-0 volume controllers only */
         float v;
+        float fv_dbg = -999.0f;
         if (bcds[i].param_idx >= 0) {
             float fv = 0;
             param_get(inst, bcds[i].param_idx, NULL, &fv);
+            fv_dbg = fv;
             v = curv_eval_f(bcds[i].curv, fv);
         } else {
             v = curv_eval_t(bcds[i].curv, (long)inst->pos);
         }
-        db += ctrl_contrib_db(&bcds[i], v);
+        float contrib = ctrl_contrib_db(&bcds[i], v, !r->send_ctrl);
+        if (getenv("NOITAFORGE_NATIVE_DEBUG_CTRL") && inst->rec && inst->rec->path &&
+            strstr(inst->rec->path, "ambience")) {
+            static int dbg_seen;
+            if (dbg_seen < 40) {
+                dbg_seen++;
+                fprintf(stderr, "[ctrl] %s i=%d pidx=%d fv=%.6g pos=%ld v=%.6g contrib=%.6g\n",
+                        inst->rec->path, i, bcds[i].param_idx, (double)fv_dbg, (long)inst->pos,
+                        (double)v, (double)contrib);
+            }
+        }
+        db += contrib;
     }
-    inst->busctrl_gain = db2lin(db);
+    inst->busctrl_gain = db <= -80 ? 0 : db2lin(db);
+    inst->send_gain = r->send_level;
+    if (r->send_ctrl) {
+        CtrlDef *d = r->send_ctrl;
+        float fv = 0;
+        param_get(inst, d->param_idx, NULL, &fv);
+        float level = ctrl_contrib_db(d, curv_eval_f(d->curv, fv), 0);
+        inst->send_gain = level <= -80 ? 0 : db2lin(level);
+    }
     if (inst->clip_gains) {
         for (int ci = 0; ci < r->nclips; ci++) {
             Clip *cl = &r->clips[ci];
             ClipCtrlDef *cds = (ClipCtrlDef *)cl->ctrls;
             float cg = 1.0f;
             for (int k = 0; k < cl->nctrls; k++) {
-                if (cds[k].key != 0 || cds[k].param_idx < 0) continue;
+                if (cds[k].key != 0 || cds[k].param_idx == -1) continue;
                 float fv = 0;
-                param_get(inst, cds[k].param_idx, NULL, &fv);
-                cg *= db2lin(ctrl_contrib_db(&cds[k], curv_eval_f(cds[k].curv, fv)));
+                if (cds[k].param_idx >= 0) param_get(inst, cds[k].param_idx, NULL, &fv);
+                else if (cds[k].param_idx == -2) {
+                    if (auto_param_known(cds[k].gid1, cds[k].gid2)) fv = auto_param_final(inst, cds[k].gid1, cds[k].gid2);
+                    else fv = global_param_final(cds[k].gid1, cds[k].gid2);
+                }
+                else continue; /* -1: timeline-input, handled in fade path */
+                cg *= db2lin(ctrl_contrib_db(&cds[k], curv_eval_f(cds[k].curv, fv), 0));
+            }
+            {
+                ClipCtrlDef *bcds2 = (ClipCtrlDef *)cl->busctrls;
+                for (int k = 0; k < cl->nbusctrls; k++) {
+                    if (bcds2[k].param_idx == -1) continue;
+                    float fv = 0;
+                    if (bcds2[k].param_idx >= 0) param_get(inst, bcds2[k].param_idx, NULL, &fv);
+                    else if (bcds2[k].param_idx == -2) {
+                        if (auto_param_known(bcds2[k].gid1, bcds2[k].gid2)) fv = auto_param_final(inst, bcds2[k].gid1, bcds2[k].gid2);
+                        else fv = global_param_final(bcds2[k].gid1, bcds2[k].gid2);
+                    }
+                    else continue;
+                    float level = ctrl_contrib_db(&bcds2[k], curv_eval_f(bcds2[k].curv, fv), 0);
+                    cg *= level <= -80 ? 0 : db2lin(level);
+                }
+            }
+            /* Pass 37: sheet-layer window curves multiply linearly (stock
+             * master volumes follow these curves exactly; measured). */
+            {
+                BusCtrlDef *sgd = (BusCtrlDef *)cl->sheetgains;
+                for (int k = 0; k < cl->nsheetgains; k++) {
+                    if (sgd[k].param_idx < 0) continue;
+                    float fv = 0;
+                    param_get(inst, sgd[k].param_idx, NULL, &fv);
+                    float w = curv_eval_f(sgd[k].curv, fv);
+                    cg *= w > 0.0f ? w : 0.0f;
+                }
+            }
+            if (cl->sheet_env && inst->sheet_envs && inst->sheet_on && inst->sheet_on[ci]) {
+                AhdsrState *s = &inst->sheet_envs[ci];
+                if (s->def) cg *= ahdsr_contrib(s->def, ahdsr_value(s, t));
             }
             inst->clip_gains[ci] = cg;
         }
@@ -3014,6 +4634,9 @@ static void inst_mod_update(Obj *inst, double dt) {
     }
 }
 
+static void instance_destroy(Obj *o); /* pass 17 deferred release reap */
+static int instance_voices_done(Obj *o);
+
 static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
     (void)s;
     long long now = now_ns();
@@ -3021,6 +4644,20 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
     if (dt < 0) dt = 0;
     if (dt > 0.5) dt = 0.5;
     LAST_NS = now;
+    /* Pass 13 bench mode: offline harnesses render far faster than
+     * realtime, so wall dt would freeze DSP-time semantics
+     * (cooldowns, seek smoothing, scatterer timers). With the knob
+     * set, dt follows rendered mix frames instead (the FMOD NRT
+     * model). Live runs never set it (wall == mix rate there). */
+    if (getenv("NOITAFORGE_NATIVE_DSPCLOCK_RENDER")) {
+        pthread_mutex_lock(&VOICE_LOCK);
+        long mf = MIX_FRAMES;
+        pthread_mutex_unlock(&VOICE_LOCK);
+        static long last_mf;
+        double rdt = (double)(mf - last_mf) / 48000.0;
+        last_mf = mf;
+        if (rdt > dt) dt = rdt;
+    }
     DSP_SEC += dt;
     for (Obj *inst = INSTANCES; inst; inst = inst->sys_next) {
         /* Seek smoothing + automatic parameters (oracle-measured). */
@@ -3052,6 +4689,52 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
         }
         if (!inst->playing || inst->paused) continue;
         if (!inst->releasing) inst->pos += dt * 48000.0;
+        /* Pass 19: timeline loop region wrap (stock FMOD loops the
+         * region; beats/markers refire, timeline clips respawn). */
+        if (!inst->releasing && inst->rec && inst->rec->loop_len > 0 &&
+            inst->pos >= (double)(inst->rec->loop_begin + inst->rec->loop_len)) {
+            EventRec *lr = inst->rec;
+            inst->pos -= (double)lr->loop_len;
+            inst->next_ev = 0;
+            while (inst->next_ev < inst->nevents && inst->events[inst->next_ev].pos < (double)lr->loop_begin) inst->next_ev++;
+            /* Pass 28 loop lifecycle: voices whose clip entered at or
+             * before the loop point survive the wrap with a single
+             * PLAYED identity - stock does not retrigger continuous
+             * beds (exact-fill sample loops dominate the 1->2 callback
+             * diffs). Sample-loop voices keep phase; consumed windows
+             * restart the sample (backward-seek pattern); still-sounding
+             * windows just shift. True re-entry (clip starts inside the
+             * region) still kills+respawns. */
+            for (int ci = 0; ci < lr->nclips; ci++) {
+                if (lr->clips[ci].layer != 0) continue;
+                Voice *v = voice_for_clip(inst, ci);
+                if (v && lr->clips[ci].pos <= lr->loop_begin) {
+                    int consumed = !(v->loop_fill || v->loop) &&
+                        (!v->src_init || v->src_pos >= (double)v->len - 8192.0);
+                    pthread_mutex_lock(&VOICE_LOCK);
+                    pthread_mutex_lock(&v->lock);
+                    v->mix0 += lr->loop_len;
+                    v->len += lr->loop_len;
+                    if (consumed) {
+                        v->src_base = 0;
+                        v->src_pos = 0;
+                        v->src_init = 1;
+                        v->resync_skip = lr->clips[ci].source_frame;
+                        v->resync_pending = 1;
+                        v->resync_gen++;
+                        v->ring_write = 0;
+                        v->ring_read = 0;
+                        v->eof = 0;
+                        pthread_cond_broadcast(&v->cond);
+                    }
+                    pthread_mutex_unlock(&v->lock);
+                    pthread_mutex_unlock(&VOICE_LOCK);
+                } else {
+                    voice_kill_clip(inst, ci);
+                }
+            }
+            spawn_timeline_clips(inst, lr);
+        }
         while (inst->next_ev < inst->nevents && inst->events[inst->next_ev].pos <= inst->pos) {
             TlEv *e = &inst->events[inst->next_ev++];
             if (e->is_beat == 1) {
@@ -3075,7 +4758,19 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
         sheet_update(inst, 1); /* pass 11 sheet transitions + auto-stop */
         scatter_update(inst, 0); /* pass 11 scatterer spawns */
         EventRec *r = inst->rec;
-        if (r && inst->playing && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0) {
+        /* Pass 38: sheet voices outlive a short event timeline in stock
+         * (glass_potion: 5 ms length, 374 ms sheet clip - native stopped
+         * the instance and silenced the still-sounding voice). Defer the
+         * timeline-end stop while any voice window extends past the
+         * render clock, mirroring the playlist_end exemption. */
+        int voices_live = 0;
+        if (r && inst->playing && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0 &&
+            inst->pos >= inst->playlist_end) {
+            for (Voice *v = inst->voices; v; v = v->inext)
+                if (!v->dead && inst->pos < (double)(v->start_pos + v->len)) voices_live = 1;
+        }
+        if (r && inst->playing && r->length_ms > 0 && inst->pos >= r->length_ms * 48.0 &&
+            inst->pos >= inst->playlist_end && !voices_live) {
             voices_fire_stopped_pending(inst);
             inst->pos = r->length_ms * 48.0;
             inst->playing = 0;
@@ -3089,6 +4784,16 @@ static FMOD_RESULT studio_update(FMOD_STUDIO_SYSTEM *s) {
         memset(&tmp, 0, sizeof tmp);
         tmp.seek_up = g->seek_up, tmp.seek_down = g->seek_down;
         g->final = seek_step(g->final, g->value, &tmp, dt);
+    }
+    /* Pass 17: destroy released instances whose voice windows have
+     * all passed (separate pass: destruction frees the Obj). */
+    {
+        Obj *inst = INSTANCES;
+        while (inst) {
+            Obj *next = inst->sys_next;
+            if (inst->released && instance_voices_done(inst)) instance_destroy(inst);
+            inst = next;
+        }
     }
     voices_reap();
     return FM_OK;
@@ -3321,16 +5026,26 @@ static FMOD_RESULT desc_loadsampledata(FMOD_STUDIO_EVENTDESCRIPTION *d) { (void)
 /* ------------------------------------------------------------------ */
 
 static FMOD_BOOL ei_isvalid(FMOD_STUDIO_EVENTINSTANCE *i) { return i != NULL; }
-static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
-    Obj *o = O(i);
-    /* Stock FMOD fires SOUND_STOPPED per sounding clip on release
-     * mid-playback (oracle probe, pass 8), before DESTROYED. */
+/* Pass 17: deferred destruction for released instances. Stock FMOD
+ * Release does NOT halt audio: sounds play to their natural end and
+ * the instance is destroyed (DESTROYED) once the last voice ends.
+ * The skeleton previously killed voices and freed the instance in
+ * ei_release itself, which silenced the guest's standard
+ * start+release same-frame one-shot pattern entirely (owner listen:
+ * median start->release 0 ms on every family). Destruction now runs
+ * from the studio_update reap pass when all voice windows passed. */
+static int instance_voices_done(Obj *o) {
+    pthread_mutex_lock(&VOICE_LOCK);
+    long mf = MIX_FRAMES;
+    int done = 1;
+    for (Voice *v = (Voice *)o->voices; v; v = v->inext)
+        if (mf < v->mix0 + v->start_pos + v->len) { done = 0; break; }
+    pthread_mutex_unlock(&VOICE_LOCK);
+    return done;
+}
+
+static void instance_destroy(Obj *o) {
     voices_fire_stopped_pending(o);
-    sheet_detach_all(o);
-    free(o->sheet_on);
-    free(o->sheet_snap_st);
-    free(o->scat_st);
-    snap_unregister(o);
     /* Pass 10: a START_FAILED instance released before its first
      * Update still owes the guest its CREATED (stock sequence for a
      * failed start is CREATED, START_FAILED, DESTROYED; counts, not
@@ -3339,12 +5054,6 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
         o->created_pending = 0;
         fire(o, FM_EVENT_CALLBACK_CREATED, NULL);
     }
-    free(o->ahdsr_states);
-    free(o->snap_states);
-    free(o->clip_gains);
-    free(o->clip_pitch);
-    free(o->clip_rate);
-    free(o->modb1_out);
     voices_kill_instance(o, 1);
     voices_reap(); /* join producer threads now, not at next Update */
     fire(o, FM_EVENT_CALLBACK_DESTROYED, NULL);
@@ -3353,10 +5062,31 @@ static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
         while (*link && *link != o) link = &(*link)->sys_next;
         if (*link) *link = o->sys_next;
     }
+    free(o->ahdsr_states);
+    free(o->snap_states);
+    free(o->clip_gains);
+    free(o->clip_pitch);
+    free(o->clip_rate);
+    free(o->modb1_out);
     free(o->values);
     free(o->finals);
     free(o->events);
     free(o);
+}
+
+static FMOD_RESULT ei_release(FMOD_STUDIO_EVENTINSTANCE *i) {
+    Obj *o = O(i);
+    if (o->released) return FM_OK;
+    o->released = 1;
+    /* Stop new sheet/scatter/snapshot spawning; sounding voices keep
+     * playing to their natural ends (mixer state freed only at
+     * destruction, in instance_destroy). */
+    sheet_detach_all(o);
+    free(o->sheet_on); o->sheet_on = NULL;
+    free(o->sheet_envs);
+    free(o->sheet_snap_st); o->sheet_snap_st = NULL;
+    free(o->scat_st); o->scat_st = NULL;
+    snap_unregister(o);
     return FM_OK;
 }
 static FMOD_RESULT ei_getuserdata(FMOD_STUDIO_EVENTINSTANCE *i, void **u) { *u = O(i)->user; return FM_OK; }
@@ -3395,7 +5125,8 @@ static FMOD_RESULT ei_settimelineposition(FMOD_STUDIO_EVENTINSTANCE *i, int p) {
             v->src_base = skip;
             v->src_pos = (double)skip;
             v->src_init = 1;
-            v->resync_skip = skip;
+            v->resync_skip = skip + o->rec->clips[v->clip_idx].source_frame;
+            if (v->loop_fill && v->src_frames > 0) v->resync_skip %= v->src_frames;
             v->resync_pending = 1;
             v->resync_gen++;
             v->ring_write = 0;
@@ -3525,6 +5256,31 @@ static void stop_instance_immediate(Obj *o) {
     if (o->started) fire(o, FM_EVENT_CALLBACK_STOPPED, NULL);
 }
 
+/* Pass 28: per-event PAN 3D rolloff gain. Stock curves measured with
+ * WAVWRITER_NRT probes (docs/AUDIO-POC.md Pass 28): type 0 linear-squared
+ * (1-x)^2 and type 1 linear are exact; type 2 inverse is min/d with the
+ * distance clamped at max (no zeroing); type 3 inverse-tapered is min/d
+ * with a quadratic taper over the last quarter of the normalized range
+ * (fitted onset x=0.75, power 2: <=18% residual on the clean collision
+ * family). Type 4 (custom) has no events in the shipped banks (census:
+ * tapered 486, squared 243, linear 50, inverse 15, custom 0); linear is
+ * the fallback. System_Set3DSettings distancefactor does not affect
+ * Studio events (probe: factor 0.01..100 identical), so none is applied. */
+static float rolloff_gain(float mind, float maxd, int rolloff, double d) {
+    if (maxd <= 0.0f || d <= (double)mind) return 1.0f;
+    if (rolloff == 2) { /* inverse: distance clamped at max, never zeroed */
+        double dc = d > (double)maxd ? (double)maxd : d;
+        return mind > 0.0f ? (float)((double)mind / dc) : 1.0f;
+    }
+    if (d >= (double)maxd) return 0.0f;
+    double x = (d - (double)mind) / ((double)maxd - (double)mind);
+    if (rolloff == 0) return (float)((1.0 - x) * (1.0 - x)); /* linear-squared */
+    if (rolloff == 3 && mind > 0.0f) { /* inverse-tapered */
+        double taper = x <= 0.75 ? 1.0 : ((1.0 - x) / 0.25) * ((1.0 - x) / 0.25);
+        return (float)((double)mind / d * taper);
+    }
+    return (float)(1.0 - x); /* linear (and custom fallback) */
+}
 static float inst_gain_estimate(Obj *o) {
     EventRec *r = o->rec;
     float att = 1.0f;
@@ -3533,9 +5289,7 @@ static float inst_gain_estimate(Obj *o) {
         double dy = o->pos3d[1] - LISTENER_POS[1];
         double dz = o->pos3d[2] - LISTENER_POS[2];
         double d = sqrt(dx * dx + dy * dy + dz * dz);
-        if (d >= r->max_dist) att = 0.0f;
-        else if (d > r->min_dist && r->max_dist > r->min_dist)
-            att = (float)(1.0 - (d - r->min_dist) / (r->max_dist - r->min_dist));
+        att = rolloff_gain(r->min_dist, r->max_dist, r->rolloff, d);
     }
     return o->volume * att;
 }
@@ -3545,8 +5299,10 @@ static int start_gate(Obj *o, int was_playing) {
     EventRec *r = o->rec;
     if (!r || was_playing) return 0;
     if (r->cooldown > 0.0f && r->has_last_start &&
-        DSP_SEC - r->last_start_dsp < (double)r->cooldown)
+        DSP_SEC - r->last_start_dsp < (double)r->cooldown) {
+        GATE_REASON = 1;
         return 1;
+    }
     if (r->max_instances < 2147483647 && r->steal_mode != 1) {
         for (;;) {
             int count = 0;
@@ -3565,7 +5321,7 @@ static int start_gate(Obj *o, int was_playing) {
                 }
             }
             if (count < r->max_instances || !victim) break;
-            if (r->steal_mode == 0) return 1;
+            if (r->steal_mode == 0) { GATE_REASON = 2; return 1; }
             stop_instance_immediate(victim);
             if (r->steal_mode != 2 && r->steal_mode != 3) break;
         }
@@ -3577,9 +5333,11 @@ static int start_gate(Obj *o, int was_playing) {
 
 static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     Obj *o = O(i);
+    o->voiced_ever = 0; /* pass 30: per-Start auto-stop gate */
     build_events(o);
     o->pos = 0;
-    /* Marker-named parameter at maximum before Start sets the initial
+    o->playlist_end = 0;
+    /* First matching TRNB in track order before Start sets the initial
      * timeline position (oracle probe pass 8: start2=1 -> start at the
      * start2 marker, marker fires on the first update; post-start sets
      * do not seek). Resync the callback cursor so events before the
@@ -3587,13 +5345,19 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
     {
         EventRec *r0 = o->rec;
         long initpos = 0;
+        int priority = 0;
         if (r0 && o->values) {
             for (int k = 0; k < r0->nmarkers; k++) {
-                if (!r0->markers[k].name[0]) continue;
-                int idx = param_index_by_name(r0, r0->markers[k].name);
-                if (idx >= 0 && o->values[idx] >= r0->params[idx].maximum &&
-                    r0->params[idx].maximum > r0->params[idx].minimum)
-                    initpos = r0->markers[k].pos;
+                Marker *m = &r0->markers[k];
+                if (!m->name[0] || (priority && (!m->priority || m->priority >= priority))) continue;
+                int idx = param_index_by_name(r0, m->name);
+                if (idx < 0) continue;
+                if (m->priority) {
+                    if (o->values[idx] < m->lo || o->values[idx] > m->hi) continue;
+                    priority = m->priority;
+                } else if (o->values[idx] < r0->params[idx].maximum ||
+                           r0->params[idx].maximum <= r0->params[idx].minimum) continue;
+                initpos = m->pos;
             }
         }
         if (initpos > 0) {
@@ -3606,7 +5370,9 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
      * exclusive (no STARTING/STARTED, no voices, no snapshot). */
     {
         int was_playing = o->playing;
+        GATE_REASON = 0;
         if (start_gate(o, was_playing)) {
+            pair_nativef("op=start_blocked reason=%s path=%s max_inst=%d steal=%d cooldown=%g", GATE_REASON == 1 ? "cooldown" : GATE_REASON == 2 ? "cap" : "gate", o->rec && o->rec->path ? o->rec->path : "?", o->rec ? o->rec->max_instances : -1, o->rec ? o->rec->steal_mode : -1, o->rec ? (double)o->rec->cooldown : 0.0);
             o->playing = 0;
             o->sf_fired = 1;
             fire(o, FM_EVENT_CALLBACK_START_FAILED, NULL);
@@ -3641,6 +5407,13 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
             o->snap_env *= ahdsr_contrib(&defs[k], o->snap_states[k].cur);
     }
     if (r && r->nclips) {
+        free(o->sheet_envs);
+        o->sheet_envs = NULL;
+        for (int k = 0; k < r->nclips; k++)
+            if (r->clips[k].sheet_env) {
+                o->sheet_envs = calloc(r->nclips, sizeof(AhdsrState));
+                break;
+            }
         free(o->clip_gains);
         free(o->clip_pitch);
         free(o->clip_rate);
@@ -3664,6 +5437,16 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
             }
         }
     }
+    /* Pass 20: initial-finalvalue semantics. Stock FMOD evaluates
+     * param-driven gains from the values set before Start (seek
+     * smoothing applies to changes while playing); native finals
+     * still held defaults, so the first render block(s) played at
+     * unity clip/busctrl gains (ambience var0 burst: bench native
+     * renders 4096-frame blocks before the first Update). Snap
+     * finals to values and evaluate gains once at Start. */
+    if (o->rec && o->values && o->finals)
+        for (int k = 0; k < o->rec->nparams; k++) o->finals[k] = o->values[k];
+    inst_mod_update(o, 0.0);
     /* Pass 11: fresh sheet-layer state per Start (previous hidden
      * snapshot registrations are detached first). */
     if (r && r->nsheet_total) {
@@ -3719,7 +5502,16 @@ static FMOD_RESULT ei_start(FMOD_STUDIO_EVENTINSTANCE *i) {
      * "(or no clips)" half and "after the create/started checks"
      * ordering are contradicted by the probes above; the stock-verified
      * exclusive semantics are implemented instead. */
+    if (pair_native_on() && r && r->max_dist > 0.0f) {
+        double dx = o->pos3d[0] - LISTENER_POS[0], dy = o->pos3d[1] - LISTENER_POS[1], dz = o->pos3d[2] - LISTENER_POS[2];
+        double d = sqrt(dx * dx + dy * dy + dz * dz);
+        float att = rolloff_gain(r->min_dist, r->max_dist, r->rolloff, d);
+        pair_nativef("op=start_3d path=%s dist=%g att=%g min=%g max=%g pos=%g,%g,%g listener=%g,%g,%g voiced=%d", r->path ? r->path : "?", d, (double)att, (double)r->min_dist, (double)r->max_dist, (double)o->pos3d[0], (double)o->pos3d[1], (double)o->pos3d[2], (double)LISTENER_POS[0], (double)LISTENER_POS[1], (double)LISTENER_POS[2], voiced);
+    }
     if (nclips > 0 && voiced == 0) {
+        int sheet_pass = 0;
+        if (r) for (int k = 0; k < r->nclips; k++) if (conds_pass_finals(o, r->clips[k].cond)) sheet_pass++;
+        pair_nativef("op=start_no_child path=%s nclips=%d ntimeline=%d sheet_pass=%d", r ? (r->path ? r->path : "?") : "?", r ? r->nclips : 0, nclips, sheet_pass);
         o->playing = 0;
         o->sf_fired = 1;
         fire(o, FM_EVENT_CALLBACK_START_FAILED, NULL);
@@ -3758,12 +5550,14 @@ static FMOD_RESULT bus_setpaused(FMOD_STUDIO_BUS *b, FMOD_BOOL p) {
     Obj *o = O(b);
     if (o->paused == (int)p) return FM_OK;
     o->paused = p;
+    if (!strcasecmp(o->name, "bus:/lowpass")) LOWPASS_RETURN_PAUSED = p;
     return FM_OK;
 }
 static FMOD_RESULT bus_setvolume(FMOD_STUDIO_BUS *b, float v) {
     Obj *o = O(b);
     if (o->volume == v) return FM_OK;
     o->volume = v;
+    if (!strcasecmp(o->name, "bus:/ambience+reverb")) WORLD_RETURN_VOLUME = v;
     return FM_OK;
 }
 

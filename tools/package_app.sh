@@ -74,7 +74,7 @@ rm -rf "$TMP"
 mkdir -p "$TMP/Contents/MacOS" "$TMP/Contents/Frameworks" "$TMP/Contents/Resources"
 C="$TMP/Contents"
 if [ $SETUP = 0 ]; then
-cp build/noitaforge "$C/MacOS/noitaforge"
+cp build/noitaforge "$C/MacOS/noitaforge-game"  # distinct name: MacOS/NoitaForge is the launcher (case-insensitive APFS would collide)
 sdl=$(otool -L build/noitaforge | awk '/libSDL2/ {print $1}')
 cp -L "$sdl" "$C/Frameworks/"
 chmod u+w "$C/Frameworks/$(basename "$sdl")"
@@ -82,7 +82,7 @@ codesign --remove-signature "$C/Frameworks/$(basename "$sdl")" 2>/dev/null || tr
 install_name_tool -id "@executable_path/../Frameworks/$(basename "$sdl")" "$C/Frameworks/$(basename "$sdl")"
 codesign -s - -f "$C/Frameworks/$(basename "$sdl")"
 codesign --remove-signature "$C/MacOS/noitaforge" 2>/dev/null || true
-install_name_tool -change "$sdl" "@executable_path/../Frameworks/$(basename "$sdl")" "$C/MacOS/noitaforge"
+install_name_tool -change "$sdl" "@executable_path/../Frameworks/$(basename "$sdl")" "$C/MacOS/noitaforge-game"
 fi
 # A setup app bundles SDL itself (dylibs for the runtime, headers+lib for the wizard's build): the
 # binary it builds on the user's machine gets its SDL paths rewritten to Frameworks by the wizard.
@@ -114,11 +114,9 @@ if strings "$sdl" | grep -q '@loader_path/libSDL3.dylib'; then
     codesign -s - -f "$C/Frameworks/libSDL3.dylib"
 fi
 fmod=no
-# FMOD and Steamworks dylibs are proprietary: never bundled into a distributable --setup-app.
-if [ $SETUP = 0 ] && [ -f build/fmod_api/lib/libfmodstudio.dylib ]; then
-    cp build/fmod_api/lib/libfmod.dylib build/fmod_api/lib/libfmodstudio.dylib "$C/Frameworks/"
-    fmod=yes
-fi
+# FMOD is never bundled, local or distributable: bundles are native-only. The FMOD
+# A/B comparison mode runs via the raw dev binary with NOITAFORGE_FMOD pointing at
+# a locally obtained lib dir, never from inside a shipped bundle.
 steam=no
 if [ $SETUP = 0 ] && [ "$GAME_BUILD" = Steam ] && [ -f build/steam_api/libsteam_api.dylib ]; then
     cp build/steam_api/libsteam_api.dylib "$C/Frameworks/"
@@ -139,6 +137,13 @@ fi
 [ -x build/native/Launcher ] || bash tools/build_setup_gui.sh
 cp build/native/Launcher "$C/MacOS/NoitaForge"
 chmod +x "$C/MacOS/NoitaForge"
+# A local bundle without the bundled pipeline still needs the Mod Settings
+# helpers beside the game binary (the Lua bridge looks in the exe dir first).
+# Both are our own C binaries: bundles stay native-only, zero FMOD dylibs.
+if [ $SETUP = 0 ] && [ $BUNDLE = 0 ]; then
+    [ -x build/native/fmodprobe ] && [ -x build/native/engines_write ] || bash tools/build_setup_gui.sh
+    cp build/native/fmodprobe build/native/engines_write "$C/MacOS/"
+fi
 if [ $SETUP = 0 ]; then printf '%s' "$SRC" >"$C/Resources/baked-game-dir"; fi
 [ -z "$FPS" ] || printf 'NOITAFORGE_FPS=1\n' >"$C/Resources/baked-env"
 # The icon ships from assets/NoitaForge.icns (tools/make_icon.sh); a bundle without it just
@@ -161,7 +166,8 @@ if [ $BUNDLE = 1 ]; then
     # The wizard, the launcher and the app's own Inno Setup unpacker are native binaries the
     # bundle runs; ship them with the pipeline (zstd rides beside innoextract at @loader_path).
     mkdir -p "$C/Resources/pipeline/build/native"
-    cp build/native/wizard build/native/Launcher "$C/Resources/pipeline/build/native/"
+    [ -x build/native/engines_write ] || bash tools/build_setup_gui.sh
+    cp build/native/wizard build/native/Launcher build/native/fmodprobe build/native/engines_write "$C/Resources/pipeline/build/native/"
     [ -x build/native/innoextract ] || bash tools/build_innoextract.sh
     cp build/native/innoextract build/native/libzstd.1.dylib "$C/Resources/pipeline/build/native/"
 fi
@@ -206,7 +212,7 @@ EOF
 
 # install_name_tool invalidated the linker's ad-hoc signatures; Apple silicon won't run unsigned code.
 codesign -s - -f "$C/Frameworks/"*.dylib
-if [ $SETUP = 0 ]; then codesign -s - -f "$C/MacOS/noitaforge"; fi
+if [ $SETUP = 0 ]; then codesign -s - -f "$C/MacOS/noitaforge-game"; fi
 codesign -s - -f "$TMP"
 rm -rf "$APP"
 mv "$TMP" "$APP"
@@ -226,6 +232,31 @@ if [ $TELEMETRY = 1 ]; then
 </Mods>#' "$SAVE"
     fi
     echo "telemetry: mods/noitaforge_telemetry in $SRC, enabled in the app's save"
+fi
+# The engines settings mod (Pass 56 B3 fallback surface): Options > Mod
+# Settings > NoitaForge > Engines, on local bundles with a real install.
+# (A --setup-app bundle has no install on the packaging machine; the mod
+# rides in the bundled pipeline tools/ instead. Title readout remains the
+# fallback when the mod is unavailable/disabled.)
+if [ $SETUP = 0 ]; then
+rsync -a --delete tools/noitaforge_engines/ "$SRC/mods/noitaforge_engines/"
+# Opt-out preserved (PR review H3): an explicitly disabled entry stays
+# disabled; a missing save is reported loudly below, never silently
+# skipped or force-enabled.
+if [ ! -f "$SAVE" ]; then
+    echo "engines: mod installed in $SRC/mods/noitaforge_engines but NOT enabled: no save at $SAVE yet."
+    echo "engines: start the game once, then re-run packaging (or enable NoitaForge Engines in the Mods menu)."
+elif grep -q 'enabled="0" name="noitaforge_engines"' "$SAVE"; then
+    echo "engines: mod installed in $SRC/mods/noitaforge_engines; left DISABLED as set in your save (enable in the Mods menu)"
+elif grep -q 'name="noitaforge_engines"' "$SAVE"; then
+    sed -i '' -E 's/<Mod enabled="[01]" name="noitaforge_engines"/<Mod enabled="1" name="noitaforge_engines"/' "$SAVE"
+    echo "engines: mods/noitaforge_engines in $SRC, enabled in the app's save"
+else
+    sed -i '' 's#</Mods>#  <Mod enabled="1" name="noitaforge_engines" settings_fold_open="0" workshop_item_id="0" >\
+  </Mod>\
+</Mods>#' "$SAVE"
+    echo "engines: mods/noitaforge_engines in $SRC, enabled in the app's save"
+fi
 fi
 # The benchmark mods pin the seed (perfbench also floods the world): tools/perfbench.sh enables its mod only
 # while it runs, but a killed run can leave it on; seedprint stays on until tools/determinism.sh remove.

@@ -11,3 +11,14 @@
 extern void (*rt_crash_hook)(const char *what, CPU *c, uint32_t caller);
 
 void crash_init(void);  // signal handlers; the launcher's main() calls it before any guest code
+
+// Bounded rotation of the report directory: keep at most max_files crash-*.txt
+// reports and max_bytes in total, evicting oldest first (mtime, then name).
+// Other files, and directories with report-like names, are never touched.
+// Runs only from crash_init()/the honest-exit path -- never from the signal
+// handler, where opendir/readdir/malloc are not async-signal-safe; the next
+// launch's crash_init bounds what a signal death left behind (one file per
+// crash, and the handler re-raises, so at most one new file per process).
+// NOITAFORGE_CRASH_KEEP_FILES / NOITAFORGE_CRASH_KEEP_BYTES override the caps.
+enum { CRASH_KEEP_FILES = 20, CRASH_KEEP_BYTES = 4 << 20 };
+void crash_rotate_dir(const char *dir, int max_files, int64_t max_bytes);

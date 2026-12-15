@@ -3,9 +3,9 @@ import Foundation
 let LAUNCHER = ["main.c", "heap.c", "proc.c", "crash.c", "msvcr120.c", "msvcr120_stdio.c", "msvcr120_string.c", "kernel32.c",
                 "kernel32_file.c", "undname.c", "msvcr120_concrt.c", "sync.c", "hle.c", "msvcr120_math.c",
                 "shlwapi.c", "shell32.c", "galaxy.c", "steam.c", "wininet.c", "ws2_32.c", "user32.c", "fmod.c",
-                "fmod_stub.c", "fmod_native.c", "fmodbank.c", "fsb5.c", "stb_vorbis.c", "opengl32.c", "thread.c", "sdl2_stdlib.c", "joblog.c", "sched.c"]
+                "fmod_stub.c", "fmod_native.c", "fmodbank.c", "fsb5.c", "stb_vorbis.c", "opengl32.c", "glmetal.m", "gltrans.c", "thread.c", "sdl2_stdlib.c", "joblog.c", "sched.c", "engine_settings.c"]
 let SDL_FILES = ["sdl2.c"]  // runtime files of the SDL2 bridge (launcher only; host SDL2's flags)
-let LUA_FILES = ["lua51.c"]  // the LuaJIT bridge (launcher only; LUA_CFLAGS, LUAJIT_LIB)
+let LUA_FILES = ["lua51.c", "devkit.c"]  // the LuaJIT bridge + mod/dev kit (launcher only; LUA_CFLAGS, LUAJIT_LIB)
 let CHUNKS = 128
 
 let LIFT_VERSION = 2
@@ -299,7 +299,7 @@ func engineBuild(_ args: [String]) {
     let luaCFlags = ["-I", luaSrc + "/src", "-fexceptions"]
     var srcs = chunkSrcs
     srcs += [genDir + "/table.c", genDir + "/sdl2_gen.c", genDir + "/gl_gen.c"]
-    srcs += (["rt.c"] + (noHarness ? [] : ["harness.c", "bench.c"])).map { root + "/runtime/" + $0 }
+    srcs += (["rt.c"] + (noHarness ? [] : ["harness.c", "bench.c", "bench_store.c", "benchrun.c", "tsangate.c"])).map { root + "/runtime/" + $0 }
     srcs += LAUNCHER.map { root + "/runtime/" + $0 }
     srcs += SDL_FILES.map { root + "/runtime/" + $0 }
     srcs += LUA_FILES.map { root + "/runtime/" + $0 }
@@ -400,7 +400,7 @@ func engineBuild(_ args: [String]) {
     bprog(90, "luajit", "building")
     let luaLib = buildLuajit()
     let launcherNames = LAUNCHER + SDL_FILES + LUA_FILES + ["sdl2_gen.c", "gl_gen.c"]
-    let onlyStems = Set(["harness", "bench"] + launcherNames.map { stemOf($0) })
+    let onlyStems = Set(["harness", "bench", "benchrun", "bench_store", "tsangate"] + launcherNames.map { stemOf($0) })
     let common = srcs.filter { !onlyStems.contains(stemOf($0)) }.map { objOf($0, flagsKey: flagsKeyFor($0)) }
     var link = ["clang"] + Array(pgoFlags.prefix(1))
     if lto != "off" {
@@ -410,6 +410,8 @@ func engineBuild(_ args: [String]) {
     if order { link += ["-Wl,-order_file,\(pOrder)"] }
     let exe = root + "/build/harness_all"
     let bench = root + "/build/bench"
+    let benchrun = root + "/build/benchrun"
+    let tsangate = root + "/build/tsangate"
     let launcher = root + "/build/noitaforge"
     let objByStem = Dictionary(srcs.map { (stemOf($0), objOf($0, flagsKey: flagsKeyFor($0))) }, uniquingKeysWith: { $1 })
     if !noHarness {
@@ -419,17 +421,44 @@ func engineBuild(_ args: [String]) {
         bprog(95, "link", "bench")
         let r2 = runProc(link + common + [objByStem["bench"]!, "-o", bench])
         guard r2.code == 0 else { fail("link bench failed:\n" + String(r2.err.suffix(2000))) }
+        bprog(96, "link", "benchrun")
+        let r4 = runProc(link + common + [objByStem["benchrun"]!, objByStem["bench_store"]!, "-o", benchrun])
+        guard r4.code == 0 else { fail("link benchrun failed:\n" + String(r4.err.suffix(2000))) }
+        bprog(97, "link", "tsangate")
+        let r5 = runProc(link + [objByStem["tsangate"]!, "-o", tsangate])
+        guard r5.code == 0 else { fail("link tsangate failed:\n" + String(r5.err.suffix(2000))) }
     }
     bprog(98, "link", "noitaforge")
     let launcherObjs = launcherNames.map { objByStem[stemOf($0)]! }
     let r3 = runProc(link + common + launcherObjs + [luaLib] + sdlConfig("--libs")
-        + ["-framework", "OpenGL", "-framework", "CoreVideo", "-o", launcher])
+        + ["-framework", "OpenGL", "-framework", "CoreVideo", "-framework", "Metal", "-framework", "QuartzCore",
+           "-framework", "AppKit", "-o", launcher])
     guard r3.code == 0 else { fail("link noitaforge failed:\n" + String(r3.err.suffix(2000))) }
-    for target in [launcher, exe, bench] where FileManager.default.fileExists(atPath: target) {
+    for target in [launcher, exe, bench, benchrun, tsangate] where FileManager.default.fileExists(atPath: target) {
         let sg = runProc(["codesign", "-s", "-", "-f", target])
         guard sg.code == 0 else { fail("codesign \(target) failed:\n" + String(sg.err.suffix(500))) }
     }
     let t3 = Date()
+
+    // devkit: the Swift console client (MOD-KIT.md A4), a target beside the launcher. Recompile
+    // only on source change, the build_setup_gui.sh policy for the wizard (no -O on purpose --
+    // a swiftc literal-pooling bug once dropped GUI button literals; the client has no hot path).
+    let devkitSrc = root + "/tools/devkit.swift"
+    let devkit = root + "/build/devkit"
+    if FileManager.default.fileExists(atPath: devkitSrc) {
+        let devkitSha = fileSha8(devkitSrc) ?? "?"
+        let stamp = devkit + ".sha256"
+        let stamped = ((try? String(contentsOfFile: stamp, encoding: .utf8)) ?? "").trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if !FileManager.default.fileExists(atPath: devkit) || stamped != devkitSha {
+            bprog(99, "devkit", "compiling")
+            let r = runProc(["xcrun", "swiftc", devkitSrc, "-o", devkit])
+            guard r.code == 0 else { fail("swiftc devkit failed:\n" + String(r.err.suffix(2000))) }
+            let sg = runProc(["codesign", "-s", "-", "-f", devkit])
+            guard sg.code == 0 else { fail("codesign devkit failed:\n" + String(sg.err.suffix(500))) }
+            try? devkitSha.write(toFile: stamp, atomically: true, encoding: .utf8)
+        }
+    }
 
     let srcBytes = chunkSrcs.reduce(0) { $0 + ((try? FileManager.default.attributesOfItem(atPath: $1)[.size] as? Int) ?? 0) }
     let exeSize = (try? FileManager.default.attributesOfItem(atPath: launcher)[.size] as? Int)

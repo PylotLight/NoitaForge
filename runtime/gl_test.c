@@ -66,6 +66,11 @@ int main(void) {
     SDL_GLContext ctx = win ? SDL_GL_CreateContext(win) : NULL;
     if (!ctx) { printf("no GL context: %s\n", SDL_GetError()); return 1; }
 
+    // GLECTX: publishing the live context keeps every gate open. Off-mode the setters are
+    // inert and CGL answers; on-mode gl_backend_current reads the cache back.
+    gl_ctx_set(1);
+    CHECK("glectx: cached ctx keeps glClear open", (GL(glClear, GL_COLOR_BUFFER_BIT), popped), 8);
+
     uint32_t ver = GL(glGetString, GL_VERSION);
     CHECK("glGetString(VERSION): guest 2.1 string", ver && !strncmp((char *)P(ver), "2.1", 3), 1);
     CHECK("glGetString cached", GL(glGetString, GL_VERSION), ver);

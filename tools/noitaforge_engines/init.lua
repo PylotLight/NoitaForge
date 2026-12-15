@@ -1,0 +1,2 @@
+-- NoitaForge Engines: all settings UI lives in settings.lua, which the
+-- game loads for Options > Mod Settings. Nothing to initialise here.

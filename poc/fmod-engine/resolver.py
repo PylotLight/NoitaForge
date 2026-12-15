@@ -56,6 +56,7 @@ class Resolver:
         self.inst_by_track = collections.defaultdict(list)
         self.mbus_by_guid = {}     # MBSB guid -> BUS dict (EVTB slot 4)
         self.ibsb_nested = {}      # IBSB guid -> nested GUID (named parent bus)
+        self.gbus_by_guid = {}     # GBSB guid -> (nested guid, BUS dict) (pass 13)
         self.befb_by_guid = {}     # BEFB guid -> (effect type, PMEF values)
         self.tracks_by_tl = collections.defaultdict(list)  # TLNB guid -> [TRNB]
         for path in bank_paths:
@@ -98,6 +99,7 @@ class Resolver:
             self.prmb_by_guid.setdefault(prm['guid'], prm)
         for sec, lt, kind in (('LISTWAIS', b'WAIT', 'WAIT'),
                               ('LISTMUIS', b'MUIT', 'MUIT'),
+                              ('LISTSPIS', b'SPIT', 'SPIT'),
                               ('LISTEVIS', b'EVIT', 'EVIT')):
             for ch in _lists(data, bank, sec, lt):
                 inst = chunks.parse_inst(ch[b'INST'][0])
@@ -105,6 +107,8 @@ class Resolver:
                     guid = chunks.parse_evib(ch[b'EVIB'][0])['own_guid']
                 elif kind == 'WAIT':
                     guid = ch[b'WAIB'][0][:16]
+                elif kind == 'SPIT':
+                    guid = ch[b'SPIB'][0][:16]
                 else:
                     guid = ch[b'MUIB'][0][:16]
                 self.inst_by_guid.setdefault(guid, (kind, inst))
@@ -116,6 +120,11 @@ class Resolver:
         for ch in _lists(data, bank, 'LISTIBSS', b'IBUS'):
             sb = chunks.parse_gbsb(ch[b'IBSB'][0])
             self.ibsb_nested.setdefault(sb['own_guid'], sb['nested_guid'])
+        for ch in _lists(data, bank, 'LISTGBSS', b'GBUS'):
+            sb = chunks.parse_gbsb(ch[b'GBSB'][0])
+            self.gbus_by_guid.setdefault(
+                sb['own_guid'],
+                (sb['nested_guid'], chunks.parse_bus(ch[b'BUS '][0])))
         for ch in _lists(data, bank, 'LISTBEFX', b'BEFF'):
             be = chunks.parse_befb(ch[b'BEFB'][0])
             pm = chunks.parse_pmef(ch[b'PMEF'][0])
@@ -186,6 +195,7 @@ class Resolver:
         # the oracle reports the second; every other event has at most
         # one). No PAN on the bus means the oracle reports (0, 0).
         min_dist, max_dist = 0.0, 0.0
+        rolloff = 1
         bus = self.mbus_by_guid.get(e['guids'][4])
         if bus is not None:
             for arr in ('a1', 'a2', 'a3'):
@@ -193,11 +203,17 @@ class Resolver:
                     fx = self.befb_by_guid.get(eguid)
                     if fx is not None and fx[0] == 27 and len(fx[1]) >= 14:
                         min_dist, max_dist = fx[1][12], fx[1][13]
+                        # FMOD_DSP_PAN_3D_ROLLOFF (PMEF idx 11): 0 linear-squared,
+                        # 1 linear, 2 inverse, 3 inverse-tapered, 4 custom.
+                        try:
+                            rolloff = int(fx[1][11])
+                        except (TypeError, ValueError):
+                            pass
         return {
             'path': path, 'guid': eg, 'evtb': e, 'timeline': tl,
             'snapshot': bool(path) and path.startswith('snapshot:/'),
             'length_ms': length_ms, 'params': params, 'clips': clips,
-            'min_dist': min_dist, 'max_dist': max_dist,
+            'min_dist': min_dist, 'max_dist': max_dist, 'rolloff': rolloff,
         }
 
 

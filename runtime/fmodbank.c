@@ -278,7 +278,7 @@ typedef struct {
     char *bank;
 } Evtb;
 typedef struct { Guid guid; uint32_t pos, len; } TlClip;
-typedef struct { uint32_t pos; char *name; unsigned nlen; } TlMarker;
+typedef struct { uint32_t pos; char *name; unsigned nlen; uint32_t aux; Guid guid; } TlMarker;
 typedef struct { uint32_t upper, lower, pos; float tempo; } TlBeat;
 typedef struct {
     Guid own;
@@ -287,7 +287,7 @@ typedef struct {
     TlMarker *markers; int nmarkers, capmarkers;
     TlBeat *beats; int nbeats, capbeats;
 } Tl;
-typedef struct { Guid tl; uint32_t ub; } TrackEnd;
+typedef struct { Guid tl, marker; uint32_t ub; int gated; float lo, hi; } TrackEnd;
 typedef struct {
     Guid own, param;
     Guid *insts; int ninsts, capinsts;
@@ -300,7 +300,13 @@ typedef struct {
     float f[6];
 } Prmb;
 typedef struct { Guid pg; float lo, hi; int has; } InstCond;
-typedef struct { Guid guid, track; InstCond cond; } InstRec;
+typedef struct {
+    Guid guid, track;
+    InstCond cond;
+    float f80, semitones;
+    uint32_t source_frame;
+    Guid nested;
+} InstRec;
 typedef struct { uint32_t key; Guid pg; float v; } EvibParam;
 typedef struct {
     Guid own, target;
@@ -310,12 +316,13 @@ typedef struct { Guid ig, wg; char *bank; } WaitWg;
 typedef struct { Guid ig; float w; } PlItem;
 typedef struct { Guid own; PlItem *items; int nitems, capitems; char *bank; } Playlist;
 typedef struct { Guid wg; char *bank; int fsb, sample; } WavLoc;
-typedef struct { Guid own; Guid *a1; int n1, cap1; Guid *a2; int n2, cap2; Guid *a3; int n3, cap3; } BusRec;
+typedef struct { Guid own; Guid *a1; int n1, cap1; Guid *a2; int n2, cap2; Guid *a3; int n3, cap3; float pair_a, pair_b; } BusRec;
 enum { SB_GB = 0, SB_MB, SB_RB, SB_IB };
 typedef struct { Guid own; int kind; Guid nested; } SbRec;
 typedef struct {
     Guid own;
     uint32_t type;
+    uint8_t bypass;
     double *vals; int nvals, capvals;
 } BefbRec;
 typedef struct { Guid guid, target, curve; uint32_t prop; } CtrlRec;
@@ -670,11 +677,13 @@ static int parse_tlnb(Cur *c, Tl *t) {
             Guid g; cur_guid(c, g);
             uint32_t pos = cur_u32(c);
             unsigned nl; char *nm = cur_str(c, &nl);
-            (void)cur_u32(c);
+            uint32_t aux = cur_u32(c); /* pass 19: loop-region length */
             GROW(t->markers, t->nmarkers, t->capmarkers);
+            memcpy(t->markers[t->nmarkers].guid, g, 16);
             t->markers[t->nmarkers].pos = pos;
             t->markers[t->nmarkers].name = nm;
             t->markers[t->nmarkers].nlen = nl;
+            t->markers[t->nmarkers].aux = aux;
             t->nmarkers++;
             arr_elem_end(&a);
         }
@@ -696,15 +705,21 @@ static int parse_tlnb(Cur *c, Tl *t) {
     return cur_done(c);
 }
 
-static int parse_trnb(Cur *c, uint32_t *ub_out) {
-    Guid own, marker;
+static int parse_trnb(Cur *c, TrackEnd *track) {
+    Guid own;
     cur_guid(c, own);
-    cur_guid(c, marker);
+    cur_guid(c, track->marker);
     (void)cur_u32(c);
-    uint32_t ub = cur_u32(c);
-    if (cur_tagged(c, NULL, 0, NULL)) return -1;
+    track->ub = cur_u32(c);
+    TagEnt tail[2];
+    int n = 0;
+    if (cur_tagged(c, tail, 2, &n)) return -1;
+    if (n == 2 && tail[0].tag == 17 && tail[1].tag == 0x5020) {
+        track->gated = 1;
+        track->lo = tail[1].f0;
+        track->hi = tail[1].f1;
+    }
     (void)cur_u32(c); (void)cur_u32(c); (void)cur_f32(c); (void)cur_u32(c);
-    if (ub_out) *ub_out = ub;
     return cur_done(c);
 }
 
@@ -731,7 +746,7 @@ static int parse_prmb(Cur *c, Prmb *p) {
 static int parse_inst(Cur *c, InstRec *r) {
     memset(r, 0, sizeof *r);
     cur_guid(c, r->track);
-    (void)cur_f32(c); (void)cur_f32(c);
+    r->f80 = cur_f32(c); r->semitones = cur_f32(c);
     (void)cur_u32(c); (void)cur_u32(c);
     (void)cur_f32(c); (void)cur_f32(c); (void)cur_f32(c); (void)cur_f32(c);
     (void)cur_u32(c); (void)cur_u32(c);
@@ -741,11 +756,12 @@ static int parse_inst(Cur *c, InstRec *r) {
         uint16_t bound = cur_u16(c);
         const uint8_t *start = c->p;
         Guid ng; cur_guid(c, ng);
+        memcpy(r->nested, ng, 16); /* pass 17: GBUS chain resolution at emit */
         (void)cur_u32(c); (void)cur_u32(c);
         if (start + bound > c->end) { c->err = 1; return -1; }
         c->p = start + bound;
     }
-    (void)cur_u32(c); (void)cur_u32(c); (void)cur_f32(c); (void)cur_f32(c);
+    (void)cur_u32(c); r->source_frame = cur_u32(c); (void)cur_f32(c); (void)cur_f32(c);
     TagEnt tail[16];
     int ntail = 0;
     if (cur_tagged(c, tail, 16, &ntail)) return -1;
@@ -824,7 +840,7 @@ static int parse_bus_body(Cur *c, BusRec *b) {
     {   /* bounded float pair */
         uint16_t bound = cur_u16(c);
         const uint8_t *start = c->p;
-        (void)cur_f32(c); (void)cur_f32(c);
+        b->pair_a = cur_f32(c); b->pair_b = cur_f32(c);
         if (start + bound > c->end) { c->err = 1; return -1; }
         c->p = start + bound;
     }
@@ -836,10 +852,10 @@ static int parse_bus_body(Cur *c, BusRec *b) {
     return cur_done(c);
 }
 
-static int parse_befb(Cur *c, Guid own, uint32_t *type) {
+static int parse_befb(Cur *c, Guid own, uint32_t *type, uint8_t *bypass) {
     cur_guid(c, own);
     *type = cur_u32(c);
-    (void)cur_u8(c);
+    *bypass = cur_u8(c);
     return cur_done(c);
 }
 
@@ -1132,13 +1148,12 @@ static int item_tlnb(PCtx *pc, size_t off, uint32_t sz) {
                     const ChEnt *tb = &tran.ch[k];
                     if (!memcmp(tb->cid, "TRNB", 4)) {
                         Cur c = chunk_cur(pc->m, tb->off, tb->sz);
-                        uint32_t ub = 0;
-                        if (parse_trnb(&c, &ub)) { note_err(pc, &pc->counts->trnb); continue; }
+                        TrackEnd track = {0};
+                        if (parse_trnb(&c, &track)) { note_err(pc, &pc->counts->trnb); continue; }
                         note_ok(pc, &pc->counts->trnb);
                         GROW(pc->db->tracks, pc->db->ntracks, pc->db->captracks);
-                        TrackEnd *x = &pc->db->tracks[pc->db->ntracks++];
-                        memcpy(x->tl, tlg, 16);
-                        x->ub = ub;
+                        memcpy(track.tl, tlg, 16);
+                        pc->db->tracks[pc->db->ntracks++] = track;
                     } else if (!memcmp(tb->cid, "TRTL", 4)) {
                         if (tb->sz != 0) note_err(pc, &pc->counts->trtl);
                         else note_ok(pc, &pc->counts->trtl);
@@ -1247,6 +1262,7 @@ static int item_playlist(PCtx *pc, size_t off, uint32_t sz, int is_spit) {
     memset(own, 0, 16);
     if (hb && hb->sz >= 16) memcpy(own, pc->m->base + hb->off + 8, 16);
     if (is_spit) {
+        handle_inst_item(pc, &l, own, &pc->counts->inst_spit);
         const ChEnt *sb = ch_find(&l, "SPIB");
         if (sb) {
             Cur c = chunk_cur(pc->m, sb->off, sb->sz);
@@ -1390,10 +1406,11 @@ static int item_beff(PCtx *pc, size_t off, uint32_t sz) {
     Guid own;
     memset(own, 0, 16);
     uint32_t type = 0;
+    uint8_t bypass = 0;
     int have = 0;
     if (bb) {
         Cur c = chunk_cur(pc->m, bb->off, bb->sz);
-        if (parse_befb(&c, own, &type)) note_err(pc, &pc->counts->befb);
+        if (parse_befb(&c, own, &type, &bypass)) note_err(pc, &pc->counts->befb);
         else { note_ok(pc, &pc->counts->befb); have = 1; }
     } else note_err(pc, &pc->counts->befb);
     const ChEnt *pm = ch_find(&l, "PMEF");
@@ -1407,6 +1424,7 @@ static int item_beff(PCtx *pc, size_t off, uint32_t sz) {
         BefbRec r;
         memcpy(r.own, own, 16);
         r.type = type;
+        r.bypass = bypass;
         r.vals = vals; r.nvals = nv; r.capvals = capv;
         GROW(pc->db->befb, pc->db->nbefb, pc->db->capbefb);
         pc->db->befb[pc->db->nbefb++] = r;
@@ -1848,18 +1866,45 @@ typedef struct { Guid pg; float v; } Seed;
 
 static void fmt_f(char *buf, size_t cap, double v) { snprintf(buf, cap, "%.9g", v); }
 
+/* Flattening an EVIB removes its event boundary, but the nested mix
+ * still passes through the enclosing instrument's group bus. */
+typedef struct ParentRoute {
+    const unsigned char *instrument;
+    const struct ParentRoute *outer;
+} ParentRoute;
+
 typedef struct {
     NfBankDb *db;
     FILE *out;
     NfTableStats *stats;
     int next_group;
     int scat_idx; /* pass 11: per-event scatterer counter */
+    int sheet_layer_box; /* pass 13: per-event sheet layer counter */
+    Guid mbus; /* pass 17: current event MBUS guid (CLIPBUS chain end) */
+    const ParentRoute *route;
+    const Evtb *top;
 } EmitCtx;
 
 static void guid_hex(const Guid g, char hex[33]) {
     static const char *h = "0123456789abcdef";
     for (int i = 0; i < 16; i++) hex[2 * i] = h[g[i] >> 4], hex[2 * i + 1] = h[g[i] & 15];
     hex[32] = 0;
+}
+
+static float clip_gain_cand_of(NfBankDb *db, const Guid wig) {
+    InstRec *wr = find_inst(db, wig);
+    return wr ? wr->f80 : 0.0f;
+}
+static float clip_gain_db_of(NfBankDb *db, const Guid ig, const Guid wig) {
+    /* Pass 21: clip instrument f80 + candidate f80 sum (MUIT
+     * playlist instruments carry their own gain, e.g. -28.5 dB). */
+    InstRec *ir = find_inst(db, ig);
+    float g = ir ? ir->f80 : 0.0f;
+    if (memcmp(ig, wig, 16)) {
+        InstRec *wr = find_inst(db, wig);
+        if (wr) g += wr->f80;
+    }
+    return g;
 }
 
 /* resolve: 0 none, 1 sample, 2 nested */
@@ -1894,7 +1939,7 @@ static InstCond *inst_cond_of(NfBankDb *db, const Guid ig) {
     return (r && r->cond.has) ? &r->cond : NULL;
 }
 
-typedef struct { char *bank; int fsb, sample; float w; } Cand;
+typedef struct { char *bank; int fsb, sample; float w; Guid wig; } Cand;
 
 /* Collect playlist candidates (gen_native_table.ClipResolver.resolve_all). */
 static int collect_rec(NfBankDb *db, const Guid ig, int depth, float wmul,
@@ -1907,6 +1952,7 @@ static int collect_rec(NfBankDb *db, const Guid ig, int depth, float wmul,
         GROW(*arr, *n, *cap);
         (*arr)[*n].bank = loc->bank, (*arr)[*n].fsb = loc->fsb,
         (*arr)[*n].sample = loc->sample, (*arr)[*n].w = wmul;
+        memcpy((*arr)[*n].wig, ig, 16);
         (*n)++;
         return 1;
     }
@@ -1950,13 +1996,18 @@ static int collect_rec(NfBankDb *db, const Guid ig, int depth, float wmul,
  * cond strings from the cond list, honouring seeded EVIB values
  * statically. Returns 1 when a seeded value fails (clip dropped). */
 static int eval_conds(const Cond *all, int nall, const Seed *seeded, int nseeded,
-                      char condstr[2][160], int *nconds_out) {
+                      char condstr[2][160], int *nconds_out, int nouter) {
+    /* Pass 30: seeded EVIB values belong to the nested scope; ancestor
+     * conds (i < nouter) were formed above this nesting level and must
+     * format as runtime conds, never seeded-dropped (explosion sheet2
+     * seeds size=0 into its target and was dropping its sub-layers). */
     int nconds = 0;
     for (int i = 0; i < nall; i++) {
         float sv = 0;
         int seeded_hit = 0;
-        for (int k = 0; k < nseeded; k++)
-            if (!memcmp(seeded[k].pg, all[i].pg, 16)) { sv = seeded[k].v, seeded_hit = 1; break; }
+        if (i >= nouter)
+            for (int k = 0; k < nseeded; k++)
+                if (!memcmp(seeded[k].pg, all[i].pg, 16)) { sv = seeded[k].v, seeded_hit = 1; break; }
         if (seeded_hit) {
             if (sv < all[i].lo || sv > all[i].hi) return 1;
             continue;
@@ -1977,6 +2028,196 @@ static int tl_has_track(NfBankDb *db, const Guid tl) {
     for (int i = 0; i < db->ntracks; i++)
         if (!memcmp(db->tracks[i].tl, tl, 16)) return 1;
     return 0;
+}
+
+static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
+                            const Seed *seeded, int nseeded,
+                            const Cond *outer, int nouter,
+                            Guid *seen, int nseen, int *layer_box);
+/* Pass 17: GBUS-chain key0 busctrl GUIDs for a clip voice: INST
+ * nested_guid -> GBUS (collect key0 ctrls) -> parent GBUS ... until
+ * the event MBUS (whose ctrls stay event-global in the runtime). */
+static int clip_chain_ctrls(NfBankDb *db, const Guid ig, const Guid mbus, Guid *out, int maxout) {
+    InstRec *ir = find_inst(db, ig);
+    if (!ir) return 0;
+    int mzero = 1;
+    for (int k = 0; k < 16; k++) mzero &= !mbus[k];
+    if (mzero) return 0;
+    Guid cur;
+    memcpy(cur, ir->nested, 16);
+    Guid seen[8];
+    int nseen = 0, n = 0;
+    for (int depth = 0; depth < 8; depth++) {
+        int zero = 1, dup = 0;
+        for (int k = 0; k < 16; k++) zero &= !cur[k];
+        if (zero) break;
+        for (int k = 0; k < nseen; k++)
+            if (!memcmp(seen[k], cur, 16)) dup = 1;
+        if (dup) break;
+        memcpy(seen[nseen++], cur, 16);
+        for (int pi = 0; pi < db->nprop; pi++) {
+            PropRec *p = &db->prop[pi];
+            if (memcmp(p->owner, cur, 16) || p->key != 0) continue;
+            for (int ci = 0; ci < p->nctrl && n < maxout; ci++) {
+                int d2 = 0;
+                for (int k = 0; k < n; k++)
+                    if (!memcmp(out[k], p->ctrl[ci], 16)) d2 = 1;
+                if (!d2) memcpy(out[n++], p->ctrl[ci], 16);
+            }
+        }
+        SbRec *sb = find_sb(db, cur);
+        if (!sb) break;
+        if (!memcmp(sb->nested, mbus, 16)) break;
+        memcpy(cur, sb->nested, 16);
+    }
+    return n;
+}
+
+/* Studio's channel-group volume follows key 0 instead of pair_a when
+ * automated. Exclude only that fader, not the whole nested bus chain. */
+static int automated_volume(NfBankDb *db, const Guid owner, const Evtb *top) {
+    for (int i = 0; i < db->nprop; i++) {
+        PropRec *p = &db->prop[i];
+        if (p->key || !p->nctrl || memcmp(p->owner, owner, 16)) continue;
+        /* A controller without any parameter-sheet input runs on the
+         * timeline. Only unbound parameter inputs need static fallback. */
+        if (!top) return 1;
+        for (int ci = 0; ci < p->nctrl; ci++) {
+            int on_sheet = 0;
+            for (int j = 0; j < db->npmlb && !on_sheet; j++) {
+                Pmlb *pm = &db->pmlb[j];
+                for (int k = 0; k < pm->nctro; k++)
+                    if (!memcmp(pm->ctro[k], p->ctrl[ci], 16)) { on_sheet = 1; break; }
+            }
+            if (!on_sheet) return 1;
+        }
+        for (int j = 0; j < top->nsheets; j++) {
+            Pmlb *pm = find_pmlb(db, top->sheets[j]);
+            if (!pm) continue;
+            for (int k = 0; k < pm->nctro; k++)
+                for (int ci = 0; ci < p->nctrl; ci++)
+                    if (!memcmp(pm->ctro[k], p->ctrl[ci], 16)) return 1;
+        }
+    }
+    return 0;
+}
+
+/* Pass 20: summed GBUS pair_a (dB) over the same chain walk as
+ * clip_chain_ctrls (MBUS pair rides EVENT busgain, excluded). */
+static float clip_chain_pair_db(EmitCtx *ec, const Guid ig) {
+    NfBankDb *db = ec->db;
+    const unsigned char *mbus = ec->mbus;
+    InstRec *ir = find_inst(db, ig);
+    if (!ir) return 0.0f;
+    int mzero = 1;
+    for (int k = 0; k < 16; k++) mzero &= !mbus[k];
+    if (mzero) return 0.0f;
+    Guid cur;
+    memcpy(cur, ir->nested, 16);
+    Guid seen[8];
+    int nseen = 0;
+    float total = 0.0f;
+    for (int depth = 0; depth < 8; depth++) {
+        int zero = 1, dup = 0;
+        for (int k = 0; k < 16; k++) zero &= !cur[k];
+        if (zero) break;
+        for (int k = 0; k < nseen; k++)
+            if (!memcmp(seen[k], cur, 16)) dup = 1;
+        if (dup) break;
+        memcpy(seen[nseen++], cur, 16);
+        SbRec *sb = find_sb(db, cur);
+        if (!sb) break;
+        for (int j = 0; j < db->nbus; j++)
+            if (!memcmp(db->bus[j].own, cur, 16)) {
+                if (!automated_volume(db, cur, ec->top)) total += db->bus[j].pair_a;
+                break;
+            }
+        if (!memcmp(sb->nested, mbus, 16)) break;
+        memcpy(cur, sb->nested, 16);
+    }
+    return total;
+}
+
+static void emit_clipbus(EmitCtx *ec, const Guid ig) {
+    Guid out[16];
+    Guid sg[16];
+    int nsg = 0;
+    int n = clip_chain_ctrls(ec->db, ig, ec->mbus, out, 16);
+    float pdb = clip_chain_pair_db(ec, ig);
+    for (const ParentRoute *r = ec->route; r; r = r->outer) {
+        n += clip_chain_ctrls(ec->db, r->instrument, ec->mbus, out + n, 16 - n);
+        pdb += clip_chain_pair_db(ec, r->instrument);
+        /* (sheet-window collection for this route parent below) */
+        /* Flattening a child preserves its enclosing event instrument's
+         * volume as well as the group it feeds. */
+        if (automated_volume(ec->db, r->instrument, ec->top)) {
+            for (int i = 0; i < ec->db->nprop; i++) {
+                PropRec *p = &ec->db->prop[i];
+                if (p->key || memcmp(p->owner, r->instrument, 16)) continue;
+                for (int k = 0; k < p->nctrl && n < 16; k++)
+                    memcpy(out[n++], p->ctrl[k], 16);
+            }
+        } else {
+            InstRec *parent = find_inst(ec->db, r->instrument);
+            if (parent) pdb += parent->f80;
+        }
+    }
+    /* Pass 37/39: sheet-layer window curves. A sheet instrument that is
+     * a ParentRoute enclosing this clip - or the clip's own instrument
+     * for direct-sample sheet layers (emit_sheet_walk sample branch,
+     * which never pushes the route) - carries PMLB CTRO curves
+     * (prop==4, target==instrument) that window the nested instance
+     * volume over the sheet parameter in stock (measured: explosion
+     * master volumes and rock layer-1 fade follow these curves). */
+    {
+        const unsigned char *cand[18];
+        int ncand = 0;
+        cand[ncand++] = ig; /* decayed param pointer (bytes), NOT &ig */
+        for (const ParentRoute *r = ec->route; r && ncand < 18; r = r->outer) cand[ncand++] = r->instrument;
+        NfBankDb *db = ec->db;
+        for (int cii = 0; cii < ncand; cii++) {
+            for (int pi = 0; pi < db->npmlb; pi++) {
+                Pmlb *pm = &db->pmlb[pi];
+                int owns = 0;
+                for (int ii = 0; ii < pm->ninsts; ii++)
+                    if (!memcmp(pm->insts[ii], cand[cii], 16)) owns = 1;
+                if (!owns) continue;
+                for (int ci = 0; ci < pm->nctro; ci++) {
+                    CtrlRec *c = NULL;
+                    for (int k = 0; k < db->nctrl; k++)
+                        if (!memcmp(db->ctrl[k].guid, pm->ctro[ci], 16)) { c = &db->ctrl[k]; break; }
+                    if (!c || c->prop != 4 || memcmp(c->target, cand[cii], 16)) continue;
+                    int dup = 0;
+                    for (int k = 0; k < nsg; k++)
+                        if (!memcmp(sg[k], c->guid, 16)) dup = 1;
+                    if (!dup && nsg < 16) memcpy(sg[nsg++], c->guid, 16);
+                }
+            }
+        }
+    }
+    if (n) {
+        fputs("CLIPBUS\t", ec->out);
+        for (int i = 0; i < n; i++) {
+            char h[33];
+            guid_hex(out[i], h);
+            fprintf(ec->out, "%s%s", i ? "," : "", h);
+        }
+        fputc('\n', ec->out);
+    }
+    {
+        char vb[40];
+        fmt_f(vb, sizeof vb, pdb);
+        fprintf(ec->out, "CLIPPAIR\t%s\n", vb);
+    }
+    /* Pass 37: canonical sorted order (mirror of gen_native_table.py). */
+    for (int i = 0; i < nsg; i++)
+        for (int j = i + 1; j < nsg; j++)
+            if (memcmp(sg[j], sg[i], 16) < 0) { Guid t; memcpy(t, sg[i], 16); memcpy(sg[i], sg[j], 16); memcpy(sg[j], t, 16); }
+    for (int i = 0; i < nsg; i++) {
+        char h[33];
+        guid_hex(sg[i], h);
+        fprintf(ec->out, "SHEETGAIN\t%s\n", h);
+    }
 }
 
 static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long offset,
@@ -2020,9 +2261,22 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                             char wb[64], ighex[33];
                             fmt_f(wb, sizeof wb, sc[k2].w);
                             guid_hex(clip->guid, ighex);
-                            fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%s\t%d\t%s\t%d\t%d\n",
+                            { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_cand_of(db, sc[k2].wig)); /* pass 30: SPIT parent gain not applied to spawned children */
+                            fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t-\t-\t%s\t%d\t%s\t%d\t%d\t%s\n",
                                     top_path, 0, 0, sc[k2].bank, sc[k2].fsb,
-                                    sc[k2].sample, wb, 0, ighex, -sidx, 0);
+                                    sc[k2].sample, wb, 0, ighex, -sidx, 0, gb); }
+                            /* SPIB owns the route; the selected WAIT has no bus.
+                             * Pass 40 MUTANT TEST: push scatterer as parent
+                             * route only when it carries a key22 PROP. */
+                            {
+                                int has22 = 0;
+                                for (int pi = 0; pi < db->nprop; pi++)
+                                    if (!memcmp(db->prop[pi].owner, clip->guid, 16) && db->prop[pi].key == 22) has22 = 1;
+                                ParentRoute sroute = {clip->guid, ec->route};
+                                if (has22) ec->route = &sroute;
+                                emit_clipbus(ec, clip->guid);
+                                if (has22) ec->route = sroute.outer;
+                            }
                             ec->stats->clips++;
                             ec->stats->sheet_clips++;
                         }
@@ -2090,7 +2344,12 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 int nsn2 = nseen < 31 ? nseen : 31;
                 for (int i = 0; i < nsn2; i++) memcpy(seen2[i], seen[i], 16);
                 memcpy(seen2[nsn2++], target, 16);
+                ParentRoute route = {clip->guid, ec->route};
+                ec->route = &route;
                 if (ttl) emit_clips(ec, top_path, ttl, pos, seed2, ns2, outer2, no2, seen2, nsn2, depth + 1, sheet_layer, sheet_loop);
+                /* Pass 13: nested target may be sheet-only (lantern -> glass). */
+                emit_sheet_walk(ec, top_path, tev, seed2, ns2, outer2, no2, seen2, nsn2, &ec->sheet_layer_box);
+                ec->route = route.outer;
                 free(cands);
                 continue;
             }
@@ -2101,7 +2360,7 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
             if (ic && nall < 20) { memcpy(all[nall].pg, ic->pg, 16), all[nall].lo = ic->lo, all[nall].hi = ic->hi, nall++; }
             char condstr[2][160];
             int nconds = 0;
-            if (eval_conds(all, nall, seeded, nseeded, condstr, &nconds)) { ec->stats->clip_gated_drop++; free(cands); continue; }
+            if (eval_conds(all, nall, seeded, nseeded, condstr, &nconds, nouter)) { ec->stats->clip_gated_drop++; free(cands); continue; }
             int gid = 0;
             if (from_pl) {
                 ec->stats->playlist_clips++;
@@ -2111,11 +2370,22 @@ static void emit_clips(EmitCtx *ec, const char *top_path, const Tl *tl, long off
                 char wb[64], ighex[33];
                 fmt_f(wb, sizeof wb, from_pl ? cands[ci2].w : 1.0);
                 guid_hex(clip->guid, ighex);
-                fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\n",
+                { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, clip->guid, cands[ci2].wig));
+                fprintf(ec->out, "CLIP\t%s\t%ld\t%u\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t%s",
                         top_path, pos, clip->len, cands[ci2].bank, cands[ci2].fsb,
                         cands[ci2].sample,
                         nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
-                        wb, gid, ighex, sheet_layer, sheet_loop);
+                        wb, gid, ighex, sheet_layer, sheet_loop, gb); }
+                /* A timeline playlist carries group pitch. Only a direct
+                 * waveform owns a PCM offset at this level. */
+                if (!sheet_layer) {
+                    InstRec *ir = find_inst(db, clip->guid);
+                    uint32_t offset_frames = ir && !from_pl ? ir->source_frame : 0;
+                    if (ir && (offset_frames || ir->semitones))
+                        fprintf(ec->out, "\t%u\t%.9g", offset_frames, ir->semitones);
+                }
+                fputc('\n', ec->out);
+                emit_clipbus(ec, clip->guid);
                 ec->stats->clips++;
                 if (sheet_layer) ec->stats->sheet_clips++;
                 if (nconds > 0) ec->stats->clips_cond++;
@@ -2154,7 +2424,7 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
             if (!res) { ec->stats->sheet_unresolved++; free(cands); continue; }
             char condstr[2][160];
             int nconds = 0;
-            int drop = eval_conds(all, nall, seeded, nseeded, condstr, &nconds);
+            int drop = eval_conds(all, nall, seeded, nseeded, condstr, &nconds, nouter);
             if (res == 2) {
                 const char *tpath = path_of(db, target);
                 if (!strncmp(tpath, "snapshot:/", 10)) {
@@ -2189,8 +2459,37 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
                 for (int i = 0; i < nsn2; i++) memcpy(seen2[i], seen[i], 16);
                 memcpy(seen2[nsn2++], target, 16);
                 int loop = tl_has_track(db, tev->guids[2]);
+                ParentRoute route = {ig, ec->route};
+                ec->route = &route;
                 if (ttl) emit_clips(ec, top_path, ttl, 0, seed2, ns2, all, nall, seen2, nsn2, 1, layer, loop);
+                if (ttl) {
+                    char mb[33];
+                    guid_hex(tev->guids[4], mb);
+                    /* Pass 50: sheet-master MBUS PAN (type 27, last wins -
+                     * mirrors the EVENT PAN resolution order). */
+                    double spmin = 0, spmax = 0; int sproll = 0, hassp = 0;
+                    BusRec *mbus = find_bus(db, tev->guids[4]);
+                    if (mbus) {
+                        Guid *arrs[3] = {mbus->a1, mbus->a2, mbus->a3};
+                        int ns_[3] = {mbus->n1, mbus->n2, mbus->n3};
+                        for (int a = 0; a < 3; a++)
+                            for (int i = 0; i < ns_[a]; i++) {
+                                BefbRec *fx = find_befb(db, arrs[a][i]);
+                                if (fx && fx->type == 27 && fx->nvals >= 14)
+                                    spmin = fx->vals[12], spmax = fx->vals[13], sproll = (int)fx->vals[11], hassp = 1;
+                            }
+                    }
+                    if (hassp) {
+                        char b1[64], b2[64];
+                        fmt_f(b1, sizeof b1, spmin);
+                        fmt_f(b2, sizeof b2, spmax);
+                        fprintf(ec->out, "SHEETMASTER\t%s\t%d\t%s\t%s\t%s\t%d\n", top_path, layer, mb, b1, b2, sproll);
+                    } else {
+                        fprintf(ec->out, "SHEETMASTER\t%s\t%d\t%s\n", top_path, layer, mb);
+                    }
+                }
                 emit_sheet_walk(ec, top_path, tev, seed2, ns2, all, nall, seen2, nsn2, layer_box);
+                ec->route = route.outer;
                 free(cands);
                 continue;
             }
@@ -2204,11 +2503,13 @@ static void emit_sheet_walk(EmitCtx *ec, const char *top_path, Evtb *e,
                 char wb[64], ighex[33];
                 fmt_f(wb, sizeof wb, from_pl ? cands[ci2].w : 1.0);
                 guid_hex(ig, ighex);
-                fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\n",
+                { char gb[64]; fmt_f(gb, sizeof gb, clip_gain_db_of(db, ig, cands[ci2].wig));
+                fprintf(ec->out, "CLIP\t%s\t%d\t%d\t%s\t%d\t%d\t%s\t%s\t%s\t%d\t%s\t%d\t%d\t%s\n",
                         top_path, 0, 0, cands[ci2].bank, cands[ci2].fsb,
                         cands[ci2].sample,
                         nconds > 0 ? condstr[0] : "-", nconds > 1 ? condstr[1] : "-",
-                        wb, gid, ighex, layer, 0);
+                        wb, gid, ighex, layer, 0, gb); }
+                emit_clipbus(ec, ig);
                 ec->stats->clips++;
                 ec->stats->sheet_clips++;
                 if (nconds > 0) ec->stats->clips_cond++;
@@ -2499,6 +2800,34 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
     }
     sortrec_flush(out, arr, n);
     arr = NULL, n = cap = 0;
+    {   /* MCHAIN: static master-bus (bus:/) chain, bank order. */
+        for (int j = 0; j < db->nbus; j++) {
+            BusRec *br = &db->bus[j];
+            if (strcmp(path_of(db, br->own), "bus:/")) continue;
+            Guid *arrs[3] = {br->a1, br->a2, br->a3};
+            int ns_[3] = {br->n1, br->n2, br->n3};
+            int seq = 0;
+            for (int a = 0; a < 3; a++)
+                for (int k = 0; k < ns_[a]; k++) {
+                    BefbRec *fx = NULL;
+                    for (int bi = 0; bi < db->nbefb; bi++)
+                        if (!memcmp(db->befb[bi].own, arrs[a][k], 16)) { fx = &db->befb[bi]; break; }
+                    /* Keep BEFBUS for snapshot references. Only the active
+                     * nodes belong in the static master render chain. */
+                    if (!fx || fx->bypass) continue;
+                    fprintf(out, "MCHAIN\t%d\t%u", seq, fx->type);
+                    for (int vi = 0; vi < fx->nvals; vi++) {
+                        char vb[40];
+                        fmt_f(vb, sizeof vb, fx->vals[vi]);
+                        fprintf(out, "\t%s", vb);
+                    }
+                    fprintf(out, "\n");
+                    seq++;
+                    stats->mchain++;
+                }
+            break;
+        }
+    }
     /* GBUSNEST: GBUS own guid -> nested (parent) guid (pass 8; the
      * runtime resolves GBUS-owned PROP entries for an event by matching
      * the nested MBUS guid against EVTB slot 4). */
@@ -2521,6 +2850,38 @@ static void emit_tail(NfBankDb *db, FILE *out, NfTableStats *stats) {
     (void)hex2;
 }
 
+/* Pass 20: MBUS pair_a IS a runtime gain in dB (pass 14 revert
+ * was confounded; bench-grouped native/FMOD ratios scale with
+ * pair_a exactly as a gain predicts). See gen_native_table.py. */
+static float bus_gain_db(NfBankDb *db, Evtb *e) {
+    if (automated_volume(db, e->guids[4], NULL)) return 0.0f;
+    for (int i = 0; i < db->nbus; i++)
+        if (!memcmp(db->bus[i].own, e->guids[4], 16)) return db->bus[i].pair_a;
+    return 0.0f;
+}
+
+/* Ambient has a muted dry fader. Its pre-fader send and return are
+ * both in the audible path.
+ * The guest's volume on that return is applied separately at mix time. */
+static void emit_ambient_route(NfBankDb *db, const Guid guid, FILE *out) {
+    BusRec *bus = find_bus(db, guid);
+    if (!bus) return;
+    for (int i = 0; i < bus->n1; i++) {
+        for (int j = 0; j < db->nsefb; j++) {
+            SefbRec *send = &db->sefb[j];
+            if (memcmp(send->guid, bus->a1[i], 16) ||
+                strcmp(path_of(db, send->target), "bus:/ambience+reverb")) continue;
+            BusRec *ret = find_bus(db, send->target);
+            if (ret) {
+                char hex[33];
+                guid_hex(send->guid, hex);
+                fprintf(out, "\t%.9g\t%s", send->f + ret->pair_a, hex);
+                return;
+            }
+        }
+    }
+}
+
 int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
     NfTableStats local;
     memset(&local, 0, sizeof local);
@@ -2528,7 +2889,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
     memset(stats, 0, sizeof *stats);
     stats->paramid_checked = db->paramid_checked;
     stats->paramid_ok = db->paramid_ok;
-    EmitCtx ec = {db, out, stats, 0, 0};
+    EmitCtx ec = {.db = db, .out = out, .stats = stats};
     fprintf(out, "# noitaforge native resolver table (generated, do not commit)\n");
     /* stable order: sort pointers by (path, original index) */
     StrEnt **order = malloc(sizeof *order * (db->nstrings ? db->nstrings : 1));
@@ -2562,6 +2923,7 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
         long len_ms = have_end ? (long)(maxend * 1000 / 48000) : 0;
         /* min/max distance via MBUS PAN chain (last PAN wins) */
         double mind = 0, maxd = 0;
+        int rolloff = 1; /* FMOD_DSP_PAN_3D_ROLLOFF (PMEF idx 11), pass 28 */
         BusRec *bus = find_bus(db, e->guids[4]);
         if (bus) {
             Guid *arrs[3] = {bus->a1, bus->a2, bus->a3};
@@ -2569,16 +2931,18 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
             for (int a = 0; a < 3; a++)
                 for (int i = 0; i < ns_[a]; i++) {
                     BefbRec *fx = find_befb(db, arrs[a][i]);
-                    if (fx && fx->type == 27 && fx->nvals >= 14) mind = fx->vals[12], maxd = fx->vals[13];
+                    if (fx && fx->type == 27 && fx->nvals >= 14)
+                        mind = fx->vals[12], maxd = fx->vals[13], rolloff = (int)fx->vals[11];
                 }
         }
         int snapshot = !strncmp(path, "snapshot:/", 10);
         fmt_f(b1, sizeof b1, mind);
         fmt_f(b2, sizeof b2, maxd);
         fmt_f(b3, sizeof b3, e->cooldown);
-        fprintf(out, "EVENT\t%s\t%s\t%ld\t%s\t%s\t%d\t%u\t%u\t%s\n",
+        { char bg[64]; fmt_f(bg, sizeof bg, bus_gain_db(db, e));
+        fprintf(out, "EVENT\t%s\t%s\t%ld\t%s\t%s\t%d\t%u\t%u\t%s\t%s\t%d\n",
                 e->bank, path, len_ms, b1, b2, snapshot,
-                e->max_instances, e->steal_mode, b3);
+                e->max_instances, e->steal_mode, b3, bg, rolloff); }
         stats->events++;
         for (int i = 0; i < e->nsheets; i++) {
             Pmlb *pm = find_pmlb(db, e->sheets[i]);
@@ -2602,7 +2966,15 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
             if (ib && ib->kind == SB_IB) {
                 const char *bp = path_of(db, ib->nested);
                 if (*bp) {
-                    fprintf(out, "BUS\t%s\t%s\n", path, bp);
+                    fprintf(out, "BUS\t%s\t%s", path, bp);
+                    if (!strcmp(bp, "bus:/ambient"))
+                        emit_ambient_route(db, ib->nested, out);
+                    else if (!strcmp(bp, "bus:/music") || !strcmp(bp, "bus:/music_intro_etc") ||
+                             !strcmp(bp, "bus:/Ui")) {
+                        BusRec *group = find_bus(db, ib->nested);
+                        if (group) fprintf(out, "\t%.9g", group->pair_a);
+                    }
+                    fputc('\n', out);
                     stats->buses++;
                 }
             }
@@ -2612,9 +2984,20 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
             guid_hex(e->guids[1], s1);
             guid_hex(e->guids[3], s3);
             guid_hex(e->guids[4], s4);
-            fprintf(out, "EVENTMBUS\t%s\t%s\t%s\t%s\n", path, s1, s3, s4);
+            fprintf(out, "EVENTMBUS\t%s\t%s\t%s\t%s", path, s1, s3, s4);
+            /* a1 is before the event fader. Keep its effect IDs so the
+             * runtime can resolve sends even when the dry route is muted. */
+            if (bus) for (int i = 0; i < bus->n1; i++) {
+                char fx[33];
+                guid_hex(bus->a1[i], fx);
+                fprintf(out, "\t%s", fx);
+            }
+            fputc('\n', out);
             stats->eventmbus++;
         }
+        ec.top = e;
+        memcpy(ec.mbus, e->guids[4], 16);
+        ec.scat_idx = ec.sheet_layer_box = 0;
         if (tl) {
             for (int i = 0; i < tl->nbeats; i++) {
                 fmt_f(b1, sizeof b1, tl->beats[i].tempo);
@@ -2622,20 +3005,28 @@ int nf_banks_emit_tsv(NfBankDb *db, FILE *out, NfTableStats *stats) {
                 stats->segs++;
             }
             for (int i = 0; i < tl->nmarkers; i++) {
-                if (!tl->markers[i].nlen) continue;
+                /* Pass 19: emit empty-name markers too (loop regions). */
                 fprintf(out, "MARKER\t%s\t%u\t", path, tl->markers[i].pos);
                 fwrite(tl->markers[i].name, 1, tl->markers[i].nlen, out);
+                fprintf(out, "\t%u", tl->markers[i].aux);
+                int priority = 0;
+                for (int j = 0; j < db->ntracks; j++) {
+                    TrackEnd *tr = &db->tracks[j];
+                    if (!tr->gated || memcmp(tr->tl, e->guids[2], 16)) continue;
+                    priority++;
+                    if (memcmp(tr->marker, tl->markers[i].guid, 16)) continue;
+                    fprintf(out, "\t%d\t%.9g\t%.9g", priority, tr->lo, tr->hi);
+                    break;
+                }
                 fputc('\n', out);
                 stats->markers++;
             }
             Guid seen[1] = {{0}};
-            ec.scat_idx = 0;
             emit_clips(&ec, path, tl, 0, NULL, 0, NULL, 0, seen, 0, 0, 0, 0);
         }
         {   /* pass 11: PMLB parameter-sheet layers */
             Guid seen[1] = {{0}};
-            int layer_box = 0;
-            emit_sheet_walk(&ec, path, e, NULL, 0, NULL, 0, seen, 0, &layer_box);
+            emit_sheet_walk(&ec, path, e, NULL, 0, NULL, 0, seen, 0, &ec.sheet_layer_box);
         }
         for (int i = 0; i < e->nupf; i++) {
             fmt_f(b1, sizeof b1, e->upf[i].v);

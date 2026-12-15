@@ -352,9 +352,12 @@ static const SetupEnt *setup_find(uint32_t crc) {
 
 int fsb5_vorbis_table_count(const char *dll_path) {
     os_unfair_lock_lock(&SETUP_LOCK);
-    if (!SETUPS_DONE) {
+    if (!SETUPS_DONE && dll_path) {
+        /* Pass 18: only latch DONE once a real dll path was offered;
+         * an early NULL-path decode must not poison the pool empty
+         * for the whole process. */
         SETUPS_DONE = 1;
-        if (dll_path) harvest_setups(dll_path);
+        harvest_setups(dll_path);
     }
     int n = NSETUPS;
     os_unfair_lock_unlock(&SETUP_LOCK);
@@ -532,6 +535,10 @@ Fsb5Decoder *fsb5_decoder_open(Fsb5Bank *b, int fsb, int sample, const char *dll
         if (!setup) { errf(err, cap, "Vorbis setup packet not harvested (pass fmod.dll)"); free(d); return NULL; }
         size_t ogg_len;
         d->ogg = build_ogg(b, fsb, sample, setup, &ogg_len);
+        if (getenv("FSB5_DUMP_OGG")) { /* pass 19 debug: dump rebuilt ogg for reference decode */
+            FILE *df = fopen(getenv("FSB5_DUMP_OGG"), "wb");
+            if (df) { fwrite(d->ogg, 1, ogg_len, df); fclose(df); }
+        }
         int e = 0;
         d->vorb = stb_vorbis_open_memory(d->ogg, (int)ogg_len, &e, NULL);
         if (!d->vorb) { errf(err, cap, "stb_vorbis open failed"); fsb5_decoder_close(d); return NULL; }

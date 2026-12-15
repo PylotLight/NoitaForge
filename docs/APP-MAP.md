@@ -38,7 +38,7 @@ flowchart TD
 | Wizard | the wizard: deps → game → sound → steam → build → repoint SDL → sign → install Noita.app | `tools/wizard.swift` → `build/native/wizard` (the only thing both faces drive) |
 | Build | the native engine: discovery, memorder audit, regsum summaries, lifter, bridge generators, compile+link; parity-checked against the Python reference (`tools/engine_parity.sh`) | `engine/`, built by `tools/build_engine.sh` |
 | Assets | your licensed copy: GOG or Steam, Jan 25 2025 build; **never redistributed** | app-managed default under `~/Library/Application Support/noitaforge/game` (recorded in `~/Library/Application Support/noitaforge/noita`) |
-| Persistence | game dir, saves/mod config, launch logs, step progress | `~/Library/Application Support/noitaforge/noita`, `~/Library/Application Support/noitaforge/…`, `~/Library/Logs/noitaforge.log*` + `~/Library/Logs/noitaforge/setup.log`, `build/wizard_progress.tsv` |
+| Persistence | game dir, saves/mod config, backend choices, launch logs, step progress | `~/Library/Application Support/noitaforge/noita`, `~/Library/Application Support/noitaforge/settings` (graphics/audio backend, exported by the launcher), `~/Library/Application Support/noitaforge/…`, `~/Library/Logs/noitaforge.log*` + `~/Library/Logs/noitaforge/setup.log`, `build/wizard_progress.tsv` |
 | Ship | setup-app bundle (pipeline + native engine + SDL, no derived binary, no interpreter), DMG via CI | `tools/package_app.sh --setup-app`, `.github/workflows/release.yml` |
 
 ## Automated vs. human

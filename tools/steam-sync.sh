@@ -101,8 +101,9 @@ if [ "$cmd" = probe ] && [ $# -eq 1 ]; then
     echo "steam-sync: no cloud cache found for appid 881100 — probing canonical names" >&2
 fi
 
-# Pull and sync replace local files with cloud ones; snapshot first so it is undoable, the same
-# rule save-snapshot.sh's restore follows. Skip with NOITAFORGE_SKIP_SNAPSHOT=1 (fresh machine).
+# Pull and sync replace local files with cloud ones; snapshot first so it is undoable, the
+# snapshot-first rule the save manager follows. Skip with NOITAFORGE_SKIP_SNAPSHOT=1 (fresh
+# machine). The snapshot is made by the native manager (the whole-save script is retired).
 if { [ "$cmd" = pull ] || [ "$cmd" = sync ]; } && [ -z "${NOITAFORGE_SKIP_SNAPSHOT:-}" ] &&
     [ -d "$NOITAFORGE_SAVE" ] && [ -n "$(ls -A "$NOITAFORGE_SAVE" 2>/dev/null)" ]; then
     SNAP_DIR="$HOME/Library/Application Support/noitaforge/snapshots"
@@ -111,7 +112,9 @@ if { [ "$cmd" = pull ] || [ "$cmd" = sync ]; } && [ -z "${NOITAFORGE_SKIP_SNAPSH
     i=1
     while [ -e "$SNAP_DIR/$name" ]; do name="$base-$((++i))"; done
     echo "steam-sync: snapshotting current saves first (undo: tools/noitaforge.sh snapshot restore $name)"
-    bash "$SCRIPT_DIR/save-snapshot.sh" save "$name"
+    SNAP_BIN="$NOITAFORGE_ROOT/build/native/noitaforge-save"
+    [ -x "$SNAP_BIN" ] || bash "$SCRIPT_DIR/build_setup_gui.sh" >/dev/null
+    "$SNAP_BIN" snapshot "$name"
 fi
 
 exec "$BIN" "$@"

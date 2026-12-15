@@ -14,9 +14,13 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "glmetal.h"
+#include "rt.h"
 #include "heap.h"
 #include "hle.h"
 #include "joblog.h"
+
+__attribute__((weak)) void gl_ctx_set(int);  // GLECTX cache in opengl32.c; stubbed for the test links
 
 enum { HDR = 16, MAGIC = 0x484c4453 /* "SDLH" */ };
 enum { K_OPAQUE, K_SURFACE, K_FORMAT, K_PALETTE };
@@ -537,12 +541,22 @@ static int fps_on(void) {
     return on;
 }
 
+/* Per-backend readiness + source word (PR review): a backend whose
+ * selector has not resolved yet reads UNKNOWN(pending), never a guessed
+ * STUB/GL. The source word never collapses to "fallback": the fallback
+ * reason stays in the status snapshot/log, the source is the origin. */
+static const char *nf_src_word(int ready, int src) {
+    if (!ready) return "pending";
+    return src == 1 ? "env" : src == 2 ? "saved" : "default";
+}
+
 static void count_frame(SDL_Window *w, double work, double cpu) {
     static int frames;
     static uint64_t last, t0;
     static double worst, work_sum, cpu_sum;
     static char title[256];
-    if (!fps_on()) return;
+    static uint64_t last_title_us;
+    (void)last_title_us;
     uint64_t now = SDL_GetPerformanceCounter(), hz = SDL_GetPerformanceFrequency();
     if (!last) {
         last = t0 = now;
@@ -555,18 +569,30 @@ static void count_frame(SDL_Window *w, double work, double cpu) {
     double span = (double)(now - t0) / hz;
     if (span < 1) return;
     double fps = frames / span;
-    char tel[256];
-    lua_telemetry(tel, sizeof tel);
-    fprintf(stderr, "[fps] %.1f fps, frame avg %.2f ms, worst %.2f ms, main work %.2f ms, cpu %.2f ms%s%s\n", fps,
-            span * 1000 / frames, worst, work_sum / frames, cpu_sum / frames, tel[0] ? ", " : "", tel);
+    if (fps_on()) {
+        char tel[256];
+        lua_telemetry(tel, sizeof tel);
+        fprintf(stderr, "[fps] %.1f fps, frame avg %.2f ms, worst %.2f ms, main work %.2f ms, cpu %.2f ms%s%s\n", fps,
+                span * 1000 / frames, worst, work_sum / frames, cpu_sum / frames, tel[0] ? ", " : "", tel);
+    }
     if (w) {
         const char *cur = SDL_GetWindowTitle(w);
         if (!title[0] || strncmp(cur, title, strlen(title))) {  // the game's own title, before our suffix
             const char *bar = strstr(cur, " | ");
             snprintf(title, sizeof title, "%.*s", bar ? (int)(bar - cur) : (int)strlen(cur), cur);
         }
-        char buf[320];
-        snprintf(buf, sizeof buf, "%s | %.0f fps, worst %.1f ms", title, fps, worst);
+        const NfEnginesStatus *st = nf_engines_read();
+        const char *an = !st->audio_ready ? "UNKNOWN" : st->audio == 2 ? "FMOD" : st->audio == 1 ? "NATIVE" : "STUB";
+        const char *gn = !st->gfx_ready ? "UNKNOWN" : st->gfx_metal ? "METAL" : "GL";
+        char buf[384];
+        if (fps_on())
+            snprintf(buf, sizeof buf, "%s | A:%s(%s) G:%s(%s) | %.0f fps, worst %.1f ms", title,
+                     an, nf_src_word(st->audio_ready, st->audio_source),
+                     gn, nf_src_word(st->gfx_ready, st->gfx_source), fps, worst);
+        else
+            snprintf(buf, sizeof buf, "%s | A:%s(%s) G:%s(%s)", title,
+                     an, nf_src_word(st->audio_ready, st->audio_source),
+                     gn, nf_src_word(st->gfx_ready, st->gfx_source));
         SDL_SetWindowTitle(w, buf);
     }
     t0 = now, frames = 0, worst = work_sum = cpu_sum = 0;
@@ -663,7 +689,10 @@ HOST_CDECL(SDL2, SDL_GL_SetSwapInterval) {  // int SDL_GL_SetSwapInterval(int in
     }
     int want = (int)ARG(0), r;
     PACE.on = 0;
-    if (want > 0 && !strcmp(mode, "late")) {
+    if (gl_backend_metal) {
+        r = 0;  // pacing is ours; there is no GL swap interval to set
+        if (want > 0 && !strcmp(mode, "late")) pace_start();
+    } else if (want > 0 && !strcmp(mode, "late")) {
         r = SDL_GL_SetSwapInterval(0);
         if (r == 0 && pace_start() < 0) r = SDL_GL_SetSwapInterval(want);
     } else {
@@ -674,6 +703,30 @@ HOST_CDECL(SDL2, SDL_GL_SetSwapInterval) {  // int SDL_GL_SetSwapInterval(int in
     ret_i32(c, (uint32_t)(int32_t)r);
 }
 
+HOST_CDECL(SDL2, SDL_GL_CreateContext) {  // SDL_GLContext SDL_GL_CreateContext(SDL_Window * window)
+    SDL_Window *w = sdl_host(ARG(0));
+    void *ctx = gl_backend_metal ? gl_metal_create_context(SDL_GetWindowTitle(w)) : (void *)SDL_GL_CreateContext(w);
+    if (ctx && gl_ctx_set) gl_ctx_set(1);  // GLECTX: the cache may answer GL_CTX from here (read is flag-gated)
+    fprintf(stderr, "[noitaforge] SDL_GL_CreateContext metal=%d title='%s' ctx=%p\n", gl_backend_metal,
+            SDL_GetWindowTitle(w), ctx);
+    ret_i32(c, ctx ? sdl_handle(ctx) : 0);
+}
+
+HOST_CDECL(SDL2, SDL_GL_DeleteContext) {  // void SDL_GL_DeleteContext(SDL_GLContext context)
+    SDL_GLContext ctx = (SDL_GLContext)sdl_host(ARG(0));
+    if (gl_ctx_set) gl_ctx_set(0);  // GLECTX: gone before the delete, so no GL_CTX reads the cache while it dies
+    if (gl_backend_metal) gl_metal_destroy_context();  // mirrors CreateContext; no generated thunk ever had this
+    else SDL_GL_DeleteContext(ctx);
+}
+
+HOST_CDECL(SDL2, SDL_GL_SetAttribute) {  // int SDL_GL_SetAttribute(SDL_GLattr attr, int value)
+    if (gl_backend_metal) {
+        ret_i32(c, 0);  // no GL attributes apply to the Metal backend
+        return;
+    }
+    ret_i32(c, (uint32_t)SDL_GL_SetAttribute((SDL_GLattr)ARG(0), (int)ARG(1)));
+}
+
 HOST_CDECL(SDL2, SDL_GL_SwapWindow) {  // void SDL_GL_SwapWindow(SDL_Window *window)
     static int fd = -2;
     static double wall0, cpu0;
@@ -681,13 +734,14 @@ HOST_CDECL(SDL2, SDL_GL_SwapWindow) {  // void SDL_GL_SwapWindow(SDL_Window *win
         const char *path = getenv("NOITAFORGE_FRAMELOG");
         fd = path && *path ? open(path, O_WRONLY | O_CREAT | O_APPEND, 0644) : -1;
     }
-    int timed = fd >= 0 || fps_on();
+    int timed = fd >= 0 || fps_on() || nf_engines_read()->published;  // title readout runs even with FPS off (Pass 57)
     double wall = 0, cpu = 0;
     if (timed) wall = now_ms(CLOCK_MONOTONIC_RAW), cpu = now_ms(CLOCK_THREAD_CPUTIME_ID);
     SDL_Window *w = sdl_host(ARG(0));
     uint64_t j0 = joblog_on ? joblog_now() : 0;
     if (PACE.on) pace_wait(w);  // inside the timed span: swap_ms includes the wait, as it does SDL's
-    SDL_GL_SwapWindow(w);
+    if (gl_backend_metal) gl_metal_present();
+    else SDL_GL_SwapWindow(w);
     if (joblog_on) joblog_frame(j0, joblog_now());
     if (!timed) return;
     double after = now_ms(CLOCK_MONOTONIC_RAW), after_cpu = now_ms(CLOCK_THREAD_CPUTIME_ID);

@@ -158,7 +158,9 @@ while i < args.count {
     i += 1
 }
 
-let HOME = NSHomeDirectory()
+// Honor an inherited $HOME (tests/sandboxed first-install runs); normal
+// launches inherit the login home, so this changes nothing for users.
+let HOME = envAll["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
 let GAME_PERSIST = HOME + "/Library/Application Support/noitaforge/game"
 let STEAM_DEPOT_DIRS = [
     HOME + "/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101",
@@ -305,6 +307,8 @@ func installFmod(_ dmg: String) -> Bool {
         return false
     }
     let DST = ROOT + "/build/fmod_api"
+    let STAGE = DST + ".tmp." + UUID().uuidString
+    defer { try? FileManager.default.removeItem(atPath: STAGE) }
     if DST.hasPrefix(ROOT + "/") {
         // The ignore check only means something in a dev checkout, where FMOD's proprietary
         // dylibs must stay uncommittable; an installed app has no repo to ignore them in.
@@ -331,10 +335,10 @@ func installFmod(_ dmg: String) -> Bool {
         say("\(dmg) has no 'FMOD Programmers API/api'")
         return false
     }
-    try? FileManager.default.createDirectory(atPath: DST + "/lib", withIntermediateDirectories: true)
-    try? FileManager.default.createDirectory(atPath: DST + "/inc", withIntermediateDirectories: true)
-    for (src, dst) in [(api + "/core/lib/libfmod.dylib", DST + "/lib/libfmod.dylib"),
-                       (api + "/studio/lib/libfmodstudio.dylib", DST + "/lib/libfmodstudio.dylib")] {
+    try? FileManager.default.createDirectory(atPath: STAGE + "/lib", withIntermediateDirectories: true)
+    try? FileManager.default.createDirectory(atPath: STAGE + "/inc", withIntermediateDirectories: true)
+    for (src, dst) in [(api + "/core/lib/libfmod.dylib", STAGE + "/lib/libfmod.dylib"),
+                       (api + "/studio/lib/libfmodstudio.dylib", STAGE + "/lib/libfmodstudio.dylib")] {
         try? FileManager.default.removeItem(atPath: dst)
         guard (try? FileManager.default.copyItem(atPath: src, toPath: dst)) != nil else {
             say("copy failed: \(src)")
@@ -344,11 +348,11 @@ func installFmod(_ dmg: String) -> Bool {
     for inc in [api + "/core/inc", api + "/studio/inc"] {
         guard let files = try? FileManager.default.contentsOfDirectory(atPath: inc) else { continue }
         for f in files where f.hasSuffix(".h") {
-            try? FileManager.default.removeItem(atPath: DST + "/inc/" + f)
-            try? FileManager.default.copyItem(atPath: inc + "/" + f, toPath: DST + "/inc/" + f)
+            try? FileManager.default.removeItem(atPath: STAGE + "/inc/" + f)
+            try? FileManager.default.copyItem(atPath: inc + "/" + f, toPath: STAGE + "/inc/" + f)
         }
     }
-    let hdr = (try? String(contentsOfFile: DST + "/inc/fmod_common.h", encoding: .utf8)) ?? ""
+    let hdr = (try? String(contentsOfFile: STAGE + "/inc/fmod_common.h", encoding: .utf8)) ?? ""
     var version = ""
     // the header pads the value with spaces and trails a comment; take the hex token, not a fixed prefix
     for line in hdr.split(separator: "\n") where line.hasPrefix("#define FMOD_VERSION") {
@@ -361,17 +365,31 @@ func installFmod(_ dmg: String) -> Bool {
         return false
     }
     for lib in ["libfmod.dylib", "libfmodstudio.dylib"] {
-        let arch = run(["/usr/bin/lipo", "-archs", DST + "/lib/" + lib]).out
+        let arch = run(["/usr/bin/lipo", "-archs", STAGE + "/lib/" + lib]).out
         guard arch.split(whereSeparator: { $0.isWhitespace }).contains("arm64") else { say("\(lib) has no arm64 slice"); return false }
     }
-    say("FMOD 0x\(version): \(dmg) -> \(DST)")
+    // pass 32: validate the staged pair (dlopen smoke) before replacing a working pair
+    let pv = FMODProbe.validate(dir: STAGE + "/lib", helperPath: exeDir + "/fmodprobe")
+    guard pv.ok else { say("FMOD validation failed: \(pv.reason)"); return false }
+    try? FileManager.default.createDirectory(atPath: DST, withIntermediateDirectories: true)
+    for sub in ["lib", "inc"] {
+        try? FileManager.default.removeItem(atPath: DST + "/" + sub)
+        do { try FileManager.default.moveItem(atPath: STAGE + "/" + sub, toPath: DST + "/" + sub) }
+        catch { say("install swap failed for \(sub): \(error.localizedDescription)"); return false }
+    }
+    say("FMOD 0x\(version): \(dmg) -> \(DST) (validated)")
     return true
 }
 
 func stepSound() {
-    if fileExists(ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
-        say("sound: FMOD dylibs present; native backend is the default, FMOD the fallback")
+    // pass 32: presence is not validity - probe the pair (files, arch, dlopen smoke)
+    let probe = FMODProbe.validate(dir: ROOT + "/build/fmod_api/lib", helperPath: exeDir + "/fmodprobe")
+    if probe.ok {
+        say("sound: FMOD \(probe.reason); native backend is the default, FMOD the fallback")
         progress("sound", "done"); return
+    }
+    if fileExists(ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
+        say("sound: existing FMOD pair invalid (\(probe.reason)); reinstalling if you provide the dmg")
     }
     if !FMOD_ARG.isEmpty {
         guard fileExists(FMOD_ARG) else { die("no file at \(FMOD_ARG)") }
@@ -517,15 +535,24 @@ func stepBuild() {
         let C = ((PIPE + "/../..") as NSString).standardizingPath
         var sdlLines: [String] = []
         for raw in run(["/usr/bin/otool", "-L", bin]).out.split(separator: "\n") {
-            let first = raw.split(separator: " ").first.map(String.init) ?? ""
+            let first = raw.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? ""
             if first.contains("libSDL") { sdlLines.append(first) }
         }
         for l in sdlLines {
             let b = (l as NSString).lastPathComponent
-            _ = run(["/usr/bin/install_name_tool", "-change", l, "@loader_path/" + b, bin])
+            let ch = run(["/usr/bin/install_name_tool", "-change", l, "@loader_path/" + b, bin])
+            if ch.code != 0 { die("install_name_tool -change \(l) failed") }
             if fileExists(C + "/Frameworks/" + b) {
                 try? FileManager.default.removeItem(atPath: ROOT + "/build/" + b)
                 try? FileManager.default.copyItem(atPath: C + "/Frameworks/" + b, toPath: ROOT + "/build/" + b)
+            }
+        }
+        // verify the rewrite took: no absolute-path libSDL may remain (a
+        // Homebrew reference would break the app on machines without it)
+        for raw in run(["/usr/bin/otool", "-L", bin]).out.split(separator: "\n") {
+            let first = raw.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? ""
+            if first.hasPrefix("/") && first.contains("libSDL") {
+                die("SDL rewrite unverified: \(first) still in \(bin)")
             }
         }
         if fileExists(C + "/Frameworks/libSDL3.dylib") {
@@ -593,6 +620,76 @@ func makeIcns(_ src: String, _ out: String) -> Bool {
     return (try? head.write(to: URL(fileURLWithPath: out))) != nil
 }
 
+// Deploy the NoitaForge Engines mod into the game install (PR review H3).
+// Opt-out preserved: an explicitly disabled entry stays disabled. A
+// missing save (fresh install, game never launched) gets a first-install
+// mod_config.xml in the game's own shape instead of a silent skip.
+func installEnginesMod(gameDir: String) {
+    let srcCandidates = [PIPE + "/tools/noitaforge_engines", ROOT + "/tools/noitaforge_engines"]
+    guard let src = srcCandidates.first(where: { fileExists($0 + "/settings.lua") }) else {
+        say("engines mod: sources not found next to the wizard; skipping (title readout still works)")
+        return
+    }
+    let dst = gameDir + "/mods/noitaforge_engines"
+    try? FileManager.default.createDirectory(atPath: gameDir + "/mods", withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(atPath: dst)
+    guard (try? FileManager.default.copyItem(atPath: src, toPath: dst)) != nil else {
+        say("engines mod: copy to \(dst) failed")
+        return
+    }
+    let saveDir = HOME + "/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita/save00"
+    let save = saveDir + "/mod_config.xml"
+    let entry = "  <Mod enabled=\"1\" name=\"noitaforge_engines\" settings_fold_open=\"0\" workshop_item_id=\"0\" >\n  </Mod>\n"
+    // PR re-review BLOCKER 2: an existing save is NEVER overwritten on a
+    // read/decode failure. Creation happens only on confirmed absence,
+    // via O_EXCL so a file appearing between check and create aborts
+    // untouched. Writes are checked before any success claim.
+    if FileManager.default.fileExists(atPath: save) {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: save)),
+              let text = String(data: data, encoding: .utf8) else {
+            say("engines mod: installed at \(dst); existing mod_config.xml could not be read as UTF-8 - left UNTOUCHED (enable it in the Mods menu)")
+            return
+        }
+        if text.contains("name=\"noitaforge_engines\"") {
+            if text.contains("enabled=\"0\" name=\"noitaforge_engines\"") {
+                say("engines mod: installed at \(dst); left DISABLED as you set it (enable in the Mods menu)")
+            } else {
+                say("engines mod: installed at \(dst), enabled in your save")
+            }
+            return
+        }
+        if text.contains("</Mods>") {
+            let out = text.replacingOccurrences(of: "</Mods>", with: entry + "</Mods>")
+            do {
+                try out.write(toFile: save, atomically: true, encoding: .utf8)
+                say("engines mod: installed at \(dst) and enabled in your save")
+            } catch {
+                say("engines mod: installed at \(dst); enabling in your save FAILED (\(error.localizedDescription)) - original untouched, enable it in the Mods menu")
+            }
+        } else {
+            say("engines mod: installed at \(dst); mod_config.xml has no </Mods> (left untouched - enable it in the Mods menu)")
+        }
+        return
+    }
+    let fresh = "<Mods>\n  <Mod enabled=\"0\" name=\"example\" settings_fold_open=\"0\" workshop_item_id=\"0\" >\n  </Mod>\n" + entry + "</Mods>\n"
+    try? FileManager.default.createDirectory(atPath: saveDir, withIntermediateDirectories: true)
+    let fd = open(save, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+    guard fd >= 0 else {
+        say("engines mod: installed at \(dst); mod_config.xml appeared or cannot be created exclusively (errno \(errno)) - left untouched (enable it in the Mods menu)")
+        return
+    }
+    let ok = fresh.data(using: .utf8).map { d in
+        d.withUnsafeBytes { buf in write(fd, buf.baseAddress, d.count) == d.count }
+    } ?? false
+    let closed = close(fd) == 0
+    if ok && closed {
+        say("engines mod: installed at \(dst); first-install save created with it enabled")
+    } else {
+        try? FileManager.default.removeItem(atPath: save)  // remove our partial creation, restore absence
+        say("engines mod: installed at \(dst); save creation failed - left untouched (enable it in the Mods menu after first launch)")
+    }
+}
+
 func stepInstall() {
     say("installing Noita.app into ~/Applications")
     progress("install", "running")
@@ -634,7 +731,30 @@ func stepInstall() {
     }
     _ = run(["/usr/bin/codesign", "-s", "-", "-f", BUILD + "/noitaforge"])
 
+    // PR review H3: the installed app must carry the engine-settings
+    // helpers itself. The game binary (pipeline/build/noitaforge) finds
+    // them at exeDir/native/ (BUILD/native here); the launcher and Setup
+    // look beside the MacOS executables first. Fresh installs previously
+    // shipped neither, so valid saved FMOD probed unavailable and the
+    // Mod Settings writes had no writer.
+    for h in ["fmodprobe", "engines_write"] {
+        let srcs = [PIPE + "/build/native/" + h, ROOT + "/build/native/" + h]
+        guard let src = srcs.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            progress("install", "failed"); die("no \(h) at \(srcs[0]): run tools/build_setup_gui.sh")
+        }
+        try? FileManager.default.createDirectory(atPath: BUILD + "/native", withIntermediateDirectories: true)
+        for dstDir in [BUILD + "/native", C + "/MacOS"] {
+            try? FileManager.default.removeItem(atPath: dstDir + "/" + h)
+            guard (try? FileManager.default.copyItem(atPath: src, toPath: dstDir + "/" + h)) != nil else {
+                progress("install", "failed"); die("copy of \(h) failed")
+            }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dstDir + "/" + h)
+            _ = run(["/usr/bin/codesign", "-s", "-", "-f", dstDir + "/" + h])
+        }
+    }
+
     let D = GAME_DIR.isEmpty ? resolveGameDir() : GAME_DIR
+    installEnginesMod(gameDir: D)
     var iconDone = false
     // the Steam client caches the store wordmark locally; sharper than the 65px icon.bmp in the depot
     let steamLogo = PINNED_BUILD == "steam"

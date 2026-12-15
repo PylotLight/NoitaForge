@@ -29,6 +29,21 @@ large-span lock experiment) is queued behind display availability. Host GL stays
 fallback behind NOITAFORGE_GL=gl; backend choice persists in settings and the launcher exports it.
 Full ledger: docs/METAL-POC.md.
 
+### System improvements (offline lane, poc/system-improve)
+Error/crash handling, offline-verifiable perf ports, and a lift-stub audit,
+all verified without launching the game (compile + unit tests + envtest).
+Landed on the branch, awaiting owner review: bounded crash-report rotation
+(count/byte caps, oldest-first; new crashtest), stdio bad-FILE EBADF instead
+of exit(6), the four shared bench-verified CPU optimizations from poc/metal
+that main never received (import-thunk fast path, heap thread caches +
+O(1) class lookup with a new heaptest, __RTDynamicCast cache, buffered
+fgetc), and Python-lifter cbw/lock-bts parity. Update 2026-12-12: the
+discovery false-start fix has since landed too (pointer-table and junk-decode
+candidates rejected in both discoverers; ratcheted start set, parity clean,
+100,214 functions, stubbed 0; seven genuine functions recovered). Files
+claims no fps wins: the jungle bench is still owed.
+Full findings: build/system-improve.md.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first
@@ -115,6 +130,15 @@ save manager and the bench view remain.
 ### 5. Perf bench runner with stored evals
 Build on runtime/bench.c: run benchmarks, store every run (version, date, machine), and diff
 across runs so regressions are visible and reviewable. Results stay outside the repo.
+Status 2026-12-12 (poc/system-improve): the store and diff tool is built and offline-tested
+(`build/benchrun`, logic in runtime/bench_store.c, unit tests in runtime/benchrun_test.c).
+Records are one text file per run under ~/Library/Application Support/noitaforge/bench-runs/
+(never in the repo; record refuses in-tree stores), stamped with version/date/machine, and
+`benchrun diff` surfaces per-metric regressions against a threshold, with a marked baseline.
+perfbench.sh/perfab.sh are not rewired yet (that wiring needs a live session to parity-prove);
+see docs/BENCH-RUNNER.md for the format, the diff semantics, and the intended wiring. Note:
+runtime/bench.c turned out to be a microbenchmark over a lifted image, so records ingest the
+perfbench scene runs instead, which are what A/B decisions actually use.
 
 ### 6. Engine native upgrades: survey
 Audit the remaining HLE surface in runtime/ (kernel32, user32, ws2_32, wininet and friends) for
@@ -140,6 +164,13 @@ Status 2026-12-11: the inventory deliverable exists (docs/TOOLING-INVENTORY.md: 
 categories, references, proposed migration order). Interim fix landed: tools/screenshot.sh
 window-capture selection hardened to pid + largest area (title filtering breaks under Screen
 Recording redaction; build/glmeasure/drive.sh likewise). Migrations themselves not started.
+Status 2026-12-12: first migration done: save-snapshot.sh retired. The native save manager
+(build/native/noitaforge-save) reproduces its whole-save contract: the dispatcher's snapshot verb
+routes save/restore/list/delete onto snapshot / restore-all / list / delete-snapshot. Parity was
+proven by running both tools on paired fixture saves and diffing exit codes and filesystem state
+(25 matched, 0 diffed; the accepted differences are documented in docs/CLOUD-AND-SAVE-HANDOFF.md)
+before the deletion. The save manager itself also grew validate, sha256-manifested backups and
+per-slot restore, and the setup app carries a Save Manager card (docs/SAVE-SYSTEM.md).
 
 ### 8. Commit style guide, then history cleanup (unblocked)
 The current history is the problem: 252 commits, 185 subjects over 72 chars, 126 over 100, worst

@@ -13,7 +13,25 @@
 // builds, which skip every report. The honest exits below check before calling.
 void (*rt_crash_hook)(const char *what, CPU *c, uint32_t caller);
 
+uint8_t *guest_mem = (uint8_t *)MEM_HOST_BASE_DEFAULT;
+
 void rt_init(void) {
+    // Test-only override (see cpu.h): validated, page-aligned, room for the
+    // full 4 GiB window. Anything else is a loud refusal, never a silent
+    // fallback, so a typo cannot masquerade as a production run.
+    const char *e = getenv("NOITAFORGE_GUEST_BASE");
+    if (e && *e) {
+        char *end = NULL;
+        unsigned long long v = strtoull(e, &end, 0);
+        if (!end || *end || (v & 0xfff) || v < (1ull << 32) || v > (1ull << 47) - (1ull << 32)) {
+            fprintf(stderr, "[noitaforge] bad NOITAFORGE_GUEST_BASE %s (want a page-aligned "
+                            "address in [0x100000000, 0x7fff00000000])\n",
+                    e);
+            exit(2);
+        }
+        guest_mem = (uint8_t *)(uintptr_t)v;
+        fprintf(stderr, "[noitaforge] guest base override %s (sanitizer test builds only)\n", e);
+    }
     void *m = mmap(MEM, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     if (m == MAP_FAILED) { perror("mmap"); exit(2); }
     if (m != MEM) { fprintf(stderr, "guest memory mapped at %p, not %p\n", m, (void *)MEM); exit(2); }
@@ -128,6 +146,14 @@ static HostFn THUNKS[MAX_THUNKS];
 static int NTHUNKS;
 static HostFn HOST_FNS[MAX_HOST_FNS];
 static int NHOST_FNS;
+
+// Flat resolved-fn array so guest_call can dispatch import thunks without
+// rt_lookup + the noinline call_thunk frame (the only path for imports today:
+// GL/math/QPC/heap/sync calls, tens of thousands per frame). Populated by
+// call_thunk on first resolution and never changed after (thunk resolution is
+// write-once; hooks target guest pages, never thunks). Counting/tracing keep
+// the slow path so diagnostics stay exact.
+static GuestFn THUNK_FNS[MAX_THUNKS];
 
 static GuestFn find_host_fn(const char *dll, const char *name) {
     for (int i = 0; i < NHOST_FNS; i++)
@@ -244,6 +270,66 @@ void rt_count_imports(const char *path) {
     atexit(write_counts);
 }
 
+// GL state survey (NOITAFORGE_GLSURVEY=<file>): every opengl32.dll call's first 8 raw stack slots,
+// deduplicated with counts, for measuring the state surface a game actually exercises. GL runs on one
+// thread (other guest threads have no current context), so the table is unlocked: at worst a race
+// splits one tuple across two entries, which only skews the survey's counts.
+enum { SURVEY_SLOTS = 8, SURVEY_BUCKETS = 1 << 16, SURVEY_MASK = SURVEY_BUCKETS - 1 };
+typedef struct {
+    const char *name;
+    uint32_t args[SURVEY_SLOTS];
+    uint64_t n;
+} SurveyEntry;
+static SurveyEntry *SURVEY;
+static uint32_t SURVEY_N;
+static const char *SURVEY_PATH;
+
+static void survey_add(const char *name, CPU *c) {
+    if (SURVEY_N == SURVEY_BUCKETS) return;
+    uint32_t args[SURVEY_SLOTS];
+    for (int i = 0; i < SURVEY_SLOTS; i++) args[i] = rd32(c->esp + 4 + 4 * i);
+    uint64_t h = 1469598103934665603ull;
+    for (const char *p = name; *p; p++) h = (h ^ (uint8_t)*p) * 1099511628211ull;
+    for (int i = 0; i < SURVEY_SLOTS; i++) h = (h ^ args[i]) * 1099511628211ull;
+    for (uint32_t s = (uint32_t)h & SURVEY_MASK;; s = (s + 1) & SURVEY_MASK) {
+        SurveyEntry *e = &SURVEY[s];
+        if (!e->n) {
+            e->name = name, memcpy(e->args, args, sizeof args), e->n = 1, SURVEY_N++;
+            return;
+        }
+        if (e->name == name && !memcmp(e->args, args, sizeof args)) {
+            e->n++;
+            return;
+        }
+    }
+}
+
+static void survey_write(void) {
+    FILE *f = fopen(SURVEY_PATH, "w");
+    if (!f) {
+        perror(SURVEY_PATH);
+        return;
+    }
+    for (uint32_t i = 0; i < SURVEY_BUCKETS; i++) {
+        SurveyEntry *e = &SURVEY[i];
+        if (!e->n) continue;
+        fprintf(f, "%llu\t%s", (unsigned long long)e->n, e->name);
+        for (int k = 0; k < SURVEY_SLOTS; k++) fprintf(f, "\t%#x", e->args[k]);
+        fputc('\n', f);
+    }
+    fclose(f);
+}
+
+void rt_gl_survey(const char *path) {
+    SURVEY = calloc(SURVEY_BUCKETS, sizeof *SURVEY);
+    if (!SURVEY) {
+        fprintf(stderr, "gl survey: out of memory\n");
+        exit(2);
+    }
+    SURVEY_PATH = strdup(path);
+    atexit(survey_write);
+}
+
 static void trace_call(CPU *c, HostFn *t, GuestFn f) {
     uint32_t sp = c->esp;
     fprintf(stderr, "[import] %s!%s(%#x, %#x, %#x, %#x) from %#x\n", t->dll, t->name, rd32(sp + 4), rd32(sp + 8),
@@ -256,11 +342,14 @@ static void trace_call(CPU *c, HostFn *t, GuestFn f) {
 static __attribute__((noinline)) void call_thunk(CPU *c, uint32_t target) {
     uint32_t i = (target - THUNK_BASE) / THUNK_STRIDE;
     if (target < THUNK_BASE || (target - THUNK_BASE) % THUNK_STRIDE || i >= (uint32_t)__atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE)) {
-        fprintf(stderr, "no function at %#x\n", target);
+        fprintf(stderr, "no function at %#x (thunk range %#x..%#x, %d thunks)\n", target, THUNK_BASE,
+                THUNK_BASE + THUNK_STRIDE * __atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE),
+                __atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE));
         exit(5);
     }
     HostFn *t = &THUNKS[i];
     if (COUNT_PATH) __atomic_fetch_add(&CALLS[i], 1, __ATOMIC_RELAXED);
+    if (SURVEY && t->dll[0] == 'o' && !strcmp(t->dll, "opengl32.dll")) survey_add(t->name, c);
     GuestFn f = __atomic_load_n(&t->fn, __ATOMIC_ACQUIRE);
     if (!f) {
         f = find_host_fn(t->dll, t->name);
@@ -275,12 +364,22 @@ static __attribute__((noinline)) void call_thunk(CPU *c, uint32_t target) {
             exit(4);
         }
         __atomic_store_n(&t->fn, f, __ATOMIC_RELEASE);
+        __atomic_store_n(&THUNK_FNS[i], f, __ATOMIC_RELEASE);
     }
+    __atomic_store_n(&THUNK_FNS[i], f, __ATOMIC_RELEASE);
     if (t->traced) trace_call(c, t, f);
     else f(c);
 }
 
 void guest_call(CPU *c, uint32_t target) {
+    if (__builtin_expect(target >= THUNK_BASE && (target - THUNK_BASE) % THUNK_STRIDE == 0, 0)) {
+        uint32_t i = (target - THUNK_BASE) / THUNK_STRIDE;
+        if (i < (uint32_t)__atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE)) {
+            GuestFn f = __atomic_load_n(&THUNK_FNS[i], __ATOMIC_RELAXED);
+            // !SURVEY: the GL state survey needs the slow path so its counts stay exact.
+            if (f && !COUNT_PATH && !SURVEY && !THUNKS[i].traced) { f(c); return; }
+        }
+    }
     GuestFn f = rt_lookup(target);
     if (__builtin_expect(!f, 0)) call_thunk(c, target);
     else f(c);

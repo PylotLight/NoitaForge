@@ -24,7 +24,7 @@
 typedef struct NfBankDb NfBankDb;
 
 typedef struct {
-    long inst_wait, inst_muit, inst_evis, evib, tlnb, pmlb, ctro;
+    long inst_wait, inst_muit, inst_evis, inst_spit, evib, tlnb, pmlb, ctro;
     long befb, pmef, prmb, trnb, trtl, ctrl, curv, evtb, sb, bus, prop;
     long modb, spib, plst, sefb, snab, scef, map;
     long errors;
@@ -38,6 +38,7 @@ typedef struct {
     /* pass 7 modulator-graph records */
     int eventmbus, modbs, props, ctrls, curvs, maps, sefbs, snabs, ctros;
     int strguids, befbs;
+    int mchain; /* pass 19: static master-bus chain records */
     int gbusnests; /* pass 8: GBUS own -> nested MBUS guid */
     int sheet_clips, sheetsnaps, sheet_unresolved; /* pass 11 PMLB layers */
     int scatters; /* pass 11 SPIB scatterers */

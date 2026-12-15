@@ -24,8 +24,17 @@ typedef struct CPU {
     uint16_t fpu_sw;   // x87 condition bits C0/C2/C3 from fcom*
 } CPU;
 
-#define MEM_HOST_BASE 0x200000004000ull
-#define MEM ((uint8_t *)MEM_HOST_BASE)
+// The guest window: 4 GiB mapped by rt_init at guest_mem, which defaults to
+// MEM_HOST_BASE_DEFAULT. NOITAFORGE_GUEST_BASE (parsed and validated in
+// rt_init) may override it for sanitizer test builds only: ThreadSanitizer
+// remaps a fixed mmap hint to an address of its own choosing, so a TSan
+// build needs the runtime to ask for that address instead. Production never
+// sets the variable and the default path is unchanged. Lifted code reaches
+// guest memory only through MEM/P/rd*/wr* below, so it follows the variable.
+#define MEM_HOST_BASE_DEFAULT 0x200000004000ull
+extern uint8_t *guest_mem;
+#define MEM (guest_mem)
+#define MEM_HOST_BASE ((uintptr_t)guest_mem)
 
 typedef uint32_t __attribute__((aligned(1), may_alias)) u32u;
 typedef uint16_t __attribute__((aligned(1), may_alias)) u16u;
