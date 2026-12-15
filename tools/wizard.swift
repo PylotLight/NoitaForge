@@ -640,7 +640,16 @@ func installEnginesMod(gameDir: String) {
     let saveDir = HOME + "/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita/save00"
     let save = saveDir + "/mod_config.xml"
     let entry = "  <Mod enabled=\"1\" name=\"noitaforge_engines\" settings_fold_open=\"0\" workshop_item_id=\"0\" >\n  </Mod>\n"
-    if let text = try? String(contentsOfFile: save, encoding: .utf8) {
+    // PR re-review BLOCKER 2: an existing save is NEVER overwritten on a
+    // read/decode failure. Creation happens only on confirmed absence,
+    // via O_EXCL so a file appearing between check and create aborts
+    // untouched. Writes are checked before any success claim.
+    if FileManager.default.fileExists(atPath: save) {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: save)),
+              let text = String(data: data, encoding: .utf8) else {
+            say("engines mod: installed at \(dst); existing mod_config.xml could not be read as UTF-8 - left UNTOUCHED (enable it in the Mods menu)")
+            return
+        }
         if text.contains("name=\"noitaforge_engines\"") {
             if text.contains("enabled=\"0\" name=\"noitaforge_engines\"") {
                 say("engines mod: installed at \(dst); left DISABLED as you set it (enable in the Mods menu)")
@@ -651,8 +660,12 @@ func installEnginesMod(gameDir: String) {
         }
         if text.contains("</Mods>") {
             let out = text.replacingOccurrences(of: "</Mods>", with: entry + "</Mods>")
-            try? out.write(toFile: save, atomically: true, encoding: .utf8)
-            say("engines mod: installed at \(dst) and enabled in your save")
+            do {
+                try out.write(toFile: save, atomically: true, encoding: .utf8)
+                say("engines mod: installed at \(dst) and enabled in your save")
+            } catch {
+                say("engines mod: installed at \(dst); enabling in your save FAILED (\(error.localizedDescription)) - original untouched, enable it in the Mods menu")
+            }
         } else {
             say("engines mod: installed at \(dst); mod_config.xml has no </Mods> (left untouched - enable it in the Mods menu)")
         }
@@ -660,10 +673,20 @@ func installEnginesMod(gameDir: String) {
     }
     let fresh = "<Mods>\n  <Mod enabled=\"0\" name=\"example\" settings_fold_open=\"0\" workshop_item_id=\"0\" >\n  </Mod>\n" + entry + "</Mods>\n"
     try? FileManager.default.createDirectory(atPath: saveDir, withIntermediateDirectories: true)
-    if (try? fresh.write(toFile: save, atomically: false, encoding: .utf8)) != nil {
+    let fd = open(save, O_WRONLY | O_CREAT | O_EXCL, 0o644)
+    guard fd >= 0 else {
+        say("engines mod: installed at \(dst); mod_config.xml appeared or cannot be created exclusively (errno \(errno)) - left untouched (enable it in the Mods menu)")
+        return
+    }
+    let ok = fresh.data(using: .utf8).map { d in
+        d.withUnsafeBytes { buf in write(fd, buf.baseAddress, d.count) == d.count }
+    } ?? false
+    let closed = close(fd) == 0
+    if ok && closed {
         say("engines mod: installed at \(dst); first-install save created with it enabled")
     } else {
-        say("engines mod: installed at \(dst); save creation failed (enable it in the Mods menu after first launch)")
+        try? FileManager.default.removeItem(atPath: save)  // remove our partial creation, restore absence
+        say("engines mod: installed at \(dst); save creation failed - left untouched (enable it in the Mods menu after first launch)")
     }
 }
 
