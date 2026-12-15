@@ -6894,3 +6894,111 @@ distribution-matched (closed), snow borderline;
 (b) owner-gated - blind listen 0/4, Firelight
 send decision, preview label.
 
+## Pass 58 (2026-12-15, poc/integration): PR #1 review fix - one draw per playlist group, banktest outfile guard
+
+Fix unit from Astra PR #1 review (REQUEST CHANGES
+on `4ab53fd`, finding 1 + evidence). Two changes,
+one logical unit each.
+
+### Picker starvation fix (`runtime/fmod_native.c`)
+
+`playlist_pick` (cc4b3d1) could starve candidates:
+it wrote last-pick history immediately and the outer
+loop reprocessed a later winner with a shrinking
+pool (for A/B/C, a first draw of B made B
+un-final-pickable; a chain of redraws ending at the
+pool tail skewed frequencies and draw counts).
+Fixed per spec:
+- One draw per group over the full layer-0 pool;
+  last-pick exclusion applied once per group-draw.
+  Winner marked with a decided sentinel (3) so the
+  outer loop cannot reprocess it; converted to the
+  caller-visible chosen mark (1) at return.
+- History advances ONLY on actual spawns: callers
+  (`voices_start`, `spawn_timeline_clips`,
+  `sheet_group_pick` caller, scatter spawn) call
+  `lastpick_set` only when `voice_spawn_clip`
+  succeeds and the clip was not skipped (cond fail,
+  retained/live group at wrap). `playlist_pick` and
+  `sheet_group_pick` no longer write history.
+- 1024-entry history cap: ring-evicts oldest slot
+  instead of silently dropping new groups.
+- Unequal weights: bank-wide scan of the C-emitter
+  TSV shows ZERO unequal-weight groups (all pools
+  equal-weight), so the two-candidate unequal case
+  cannot arise from current banks; weighted path
+  unchanged in form.
+
+Qualification (drawprobeN, stock vs native, same
+protocol as Pass 53 witnesses):
+- rock (intensity 0.8, 100 iters): rock_large pool5
+  adj-eq 0/99 both, coverage 5/5 both; rock_add
+  pool4 adj-eq 0/99 both, coverage 4/4 both.
+  Counts near-uniform both (stock 19-21/20,
+  native 18-21/20; add stock 21-27/25, native
+  22-28/25).
+- wood held-out (intensity 1, 100): adj-eq 0/99
+  both layers both engines, coverage full,
+  counts near-uniform both.
+- rock gated (intensity 0.28, 100): rock_large
+  gated off in both engines (n=0); rock_add
+  adj-eq 0/99, coverage 4/4, uniform.
+- explosion sheet family (size 20, 30): general_
+  medium pool3 adj-eq 0/29 both, coverage 3/3,
+  counts 9/11/10 stock vs 9/10/11 native.
+- pool1 (`event:/animals/boss_centipede/`
+  `close_mouth`, 60): single candidate repeats in
+  both engines (adj-eq 59/59, coverage 1/1) -
+  correct last-pick exemption for ncand=1.
+- pool2 (`event:/animals/bigbat/attack_dash`,
+  100): adj-eq 0/99 both, coverage 2/2, counts
+  exactly 50/50 both engines (equal weights;
+  exclusion forces alternation, matching stock).
+Transition shares broadly uniform in both engines
+(max conditional share 0.37-0.54 at n=100 for
+pools 4-5, comparable stock/native).
+
+Mid-fix catch: the first attempt kept outer-loop
+re-entry at the winner (chosen==1), drawing 2+
+times per group-start; seeded banks test then
+failed music_duck (candidate-dependent ratio).
+Debug builds (scratch nfdbg) showed the draw chain
+explicitly; the sentinel fix restored exactly one
+draw per group-start and banks 78/78.
+
+Gates: engine build 100214/0; gated 39/39; banks
+78/78 (fresh nativetest compile; music_duck ratio
+0.00527 with distinct base/duck candidates);
+banktest err=0; emitter parity untouched (no
+emitter change). Catalogue same-oracle render
+(tag pass58): pass=1918 vs 1901 baseline on the
+identical oracle. Oracle preserved BEFORE render:
+copy at pass27/fresh-oracle-f.tsv, sha256
+a42600d22c91cbb8ff1b1013bc8f156961ba8be8be5811ce7b
+125bf3af6a35d3 (matches astra-audio2/f.tsv;
+recorded in pass27/fresh-oracle-f.sha256).
+Delta +17, gate >=1900 holds. No foreground
+losses requiring revert.
+
+### banktest OUTFILE guard (`poc/fmod-engine/banktest.c`)
+
+PR #1 evidence companion: refuse OUTFILE
+destinations resolving to the FMOD DLL (basename
+fmod.dll after realpath, parent-canonicalized for
+nonexistent paths) or anywhere inside BANKDIR.
+Refusal prints usage to stderr and exits 2 before
+any load/open. Verified: fmod.dll dest refused
+(md5 unchanged 1008e387f52b506a59d4fd3eec375323),
+existing bank input dest refused, new file inside
+BANKDIR refused; normal scratch TSV write identical
+(err=0, same record stream used by pass58 render).
+
+### Remaining
+
+Picker starvation closed (this section). Unchanged:
+potion send-path residual (Pass 56 scoping), cave
+nested-GBUS chain-resolution fix scoped (Pass 56),
+explosion GBUS residue, snow borderline. Blind
+listen 0/4 untouched. Settings lane (Ember-B,
+poc/engine-settings) untouched by this unit.
+
