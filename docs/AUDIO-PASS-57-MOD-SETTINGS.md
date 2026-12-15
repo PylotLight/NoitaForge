@@ -1,0 +1,85 @@
+# Pass 57: Mod Settings engines surface (B3 fallback complete)
+
+`poc/engine-settings` at `e9ad9c9` plus this lane's commits. Implements the
+[Pass 55](AUDIO-PASS-55-DIAGNOSIS-AND-IN-GAME-SETTINGS.md#3-visible-and-selectable-inside-noita)
+tier 2 fallback and the [Pass 56](AUDIO-PASS-56-NATIVE-TABS-AND-AUDIO-PROBES.md)
+section 1.4/1.5 single-writer contract: Options > Mod Settings > NoitaForge >
+Engines after the native-tab route proved NO-GO at cap. Handoff from Ember-A
+(b3-handoff.tar.gz, base e9ad9c9) applied and finished; not rebuilt from spec.
+
+## What shipped
+
+| Piece | Contract |
+|---|---|
+| `tools/noitaforge_engines/` (mod.xml, init.lua, settings.lua) | Audio and Graphics rows via custom ui_fn, plus a reset row. Effective (post-resolver, from the host snapshot) vs Saved (settings file) always shown distinctly. FMOD row disabled with probe reason when unavailable; env overrides lock the row. "Saved. Quit and relaunch Noita. Applies next launch; quit Noita first." No hot swap. |
+| `runtime/lua51.c` bindings | `noitaforge_engines([refresh])` returns the shared engine_settings snapshot (same source as the window title) plus saved values parsed with NFSettings last-valid-wins semantics and a cached FMOD probe. `noitaforge_request_engine(key, value)` validates the four combinations (plus `default` = remove key), revalidates the FMOD probe on FMOD selection, then execs only the fixed helper. Lua never writes files. Snapshot logs to stderr on change only (`[engines] ...`). |
+| `tools/engines_write.c` (built by build_setup_gui.sh beside fmodprobe) | Single writer. Allowlist `NOITAFORGE_AUDIO=native\|fmod`, `NOITAFORGE_GL=gl\|metal`, or `default` (remove key). Preserves unrelated lines verbatim, removes prior lines for the written key (re-read is last-valid-wins), flock on `<settings>.lock`, tmp file + fsync + atomic rename in the same directory, parent dirs created. Exit 2 validation, 3 io. |
+| Origin conveyance (main.c, fmod.c, launcher.swift, noitaforge.sh) | Resolvers collapse saved/default/env into the backend env vars; they now also convey the origin privately (`NOITAFORGE_GL_SOURCE`, `NOITAFORGE_AUDIO_SOFT=native\|fallback`) so the status model distinguishes saved from environment. Without this, saved Metal read as env-locked in both UI and title. The sdl2 title gate also required `published` in its timed check, or the readout never appeared without FPS/framelog on (packaged default). |
+| `tools/package_app.sh` | Ships engines_write+fmodprobe in bundled pipelines and beside the game binary in local bundles (exe-dir lookup). Installs the mod into the game mods dir and enables it in that install's save, local bundles only (setup-app bundles have no install on the packaging machine; the mod rides in the bundled pipeline tools/). |
+
+Registration note: the mod only appears in the Mod Settings list when
+settings.lua mirrors the bundled example mod's exact shape (plain dofile,
+global mod_settings table, mod_settings_version, scoped real settings with
+values lists, example ModSettingsUpdate/GetCount/Gui tail order). Narrower
+variants loaded and ran (snapshot fired) but never registered in live bisect
+(local table, all-not_setting rows, reordered tail, missing title row,
+missing values/scope each failed alone). The engine rows are therefore real
+registered settings (defaults native/gl, RESTART scope) whose ui_fn ignores
+the stored ModSetting values; the settings file via engines_write remains
+the only launch truth. Listed as an observed contract, mechanism in game
+C++ not established.
+
+## Live acceptance matrix (this worktree, cloned game, scratch HOME)
+
+Cloned Steam install into scratch, fmod.dll md5 `1008e387...` identical
+before/after every launch. Selections made by real mouse clicks (CGEvent)
+in Options > Mod Settings; relaunches via tools/noitaforge.sh run (raw
+resolver) unless noted. FMOD pin: coordinator path
+(NoitaForge/build/fmod_api/lib) did not exist on this machine; used
+noitaforge-engine/build/fmod_api/lib (fmodprobe ok, 00020123) read-only.
+
+| Case | UI (effective / saved) | Title + log effective | Verdict |
+|---|---|---|---|
+| Select in-game: Switch to FMOD, Switch to Metal from defaults | Native(default)/default, OpenGL(default)/default, buttons change saved live | request lines `audio=fmod`, `graphics=metal`; settings file written by helper only | Pass |
+| Relaunch saved FMOD+Metal | FMOD (saved choice) / Saved: FMOD; Metal (saved choice) / Saved: Metal | `A:FMOD(saved) G:METAL(saved)`; launch lines effective=fmod/metal source=saved | Pass |
+| In-game Reset saved engines | rows returned to Saved: default after relaunch | `A:NATIVE(default) G:GL(default)`; launch lines default | Pass |
+| Probe absent (pin /nonexistent), saved FMOD | Native (fallback) / Saved: FMOD; FMOD unavailable reason on own line; Re-check + Switch to Native visible | `A:NATIVE(fallback) G:GL(default)`; launcher "FMOD unavailable... Using Native (source=saved)"; clean exit rc=0, game at menu audible-native path | Pass |
+| In-game recovery: Switch to Native (fallback state) | Saved becomes Native next frame | helper writes NOITAFORGE_AUDIO=native | Pass |
+| Env override (env fmod+gl over saved native+metal) | FMOD (environment override) / Saved: Native, locked; OpenGL (environment override) / Saved: Metal, locked; no switch buttons | `A:FMOD(env) G:GL(env)`; launch lines source=environment | Pass |
+| Packaged bundle (local, --no-build) | launcher resolves real saved fmod+metal: FMOD probe fails in bundle context | `A:NATIVE(fallback) G:METAL(saved)` without FPS env; bundle log launch lines match; zero libfmod* in artifact, engines_write+fmodprobe beside game binary | Pass |
+
+Every launch exited rc=0; no process left running. Helper CLI tested
+separately: fresh-profile parent creation, unrelated/comment/short lines
+preserved, bogus/duplicate target lines removed, reset removes key,
+bad key/value exit 2.
+
+## Gates (this worktree, stock game read-only)
+
+- `./build/engine build`: functions 100214 (stubbed 0).
+- `nativetest gated`: 39 passed, 0 failed.
+- `nativetest banks`: 78 passed, 0 failed.
+- `banktest err=0` (30247-line TSV).
+- Runtime files bench-linked to audio (fmod_native.c, fmodbank.c, fsb5.c,
+  stb_vorbis.c) untouched, so catalogue parity is by construction.
+
+## Harness notes for the coordinator
+
+- During gates, banktest was first invoked with the game fmod.dll as its
+  OUTFILE argument (its signature is BANKDIR OUTFILE), truncating the stock
+  install's fmod.dll to TSV. Restored byte-identical from the Steam depot
+  copy (md5 `1008e387f52b506a59d4fd3eec375323`, PE32, 1544704 bytes) and
+  re-verified before any further launch; clone md5 matched throughout.
+  Re-running banktest correctly then gave err=0. No other file was touched.
+- Bundle test used a HOME override; the Swift launcher reads settings via
+  NSHomeDirectory (real home) while the runtime maps save/AppData from
+  $HOME, so bundle-smoke saved values came from the real user settings
+  file. That mismatch is a test-harness artifact of overriding HOME, noted
+  here so the bundle evidence above is not misread.
+- Known cosmetic limits: very long labels clip at the scroll panel edge in
+  the locked/unavailable branches (reason now on its own line; tail of the
+  locked text can still clip). Probe runs synchronously in the snapshot
+  binding (cached per launch, revalidated on FMOD selection and on
+  explicit Re-check); no async probe thread.
+- Graphics cursor/clipping (parked) untouched; Metal rendering shifts
+  content up on screen while input coordinates stay in the GL layout.
+  Matrix clicks under Metal needed the GL-layout coordinates.

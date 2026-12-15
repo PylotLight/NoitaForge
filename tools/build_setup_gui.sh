@@ -66,6 +66,12 @@ now=$(shasum -a 256 tools/fmodprobe.c | cut -d' ' -f1)
 if [ ! -x build/native/fmodprobe ] || [ ! -f build/native/fmodprobe.sha256 ] || [ "$(cat build/native/fmodprobe.sha256)" != "$now" ]; then
     clang -O1 tools/fmodprobe.c -o build/native/fmodprobe && codesign -s - -f build/native/fmodprobe && echo "$now" >build/native/fmodprobe.sha256
 fi
+# Single-writer settings helper (Pass 56 B3): the in-game Mod Settings
+# surface execs this to persist engine choices; never the game itself.
+now=$(shasum -a 256 tools/engines_write.c | cut -d' ' -f1)
+if [ ! -x build/native/engines_write ] || [ ! -f build/native/engines_write.sha256 ] || [ "$(cat build/native/engines_write.sha256)" != "$now" ]; then
+    clang -O1 tools/engines_write.c -o build/native/engines_write && codesign -s - -f build/native/engines_write && echo "$now" >build/native/engines_write.sha256
+fi
 compile_if_changed tools/mod.swift build/native/noitaforge-mod
 compile_pair_changed build/native/noitaforge-cloudfetch tools/cloudfetch_core.swift tools/cloudfetch.swift -parse-as-library
 compile_pair_changed build/native/noitaforge-save tools/save_core.swift tools/save.swift -parse-as-library

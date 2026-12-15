@@ -99,15 +99,20 @@ if audioRes.value == "fmod" && audioRes.source == .saved {
     } else {
         effectiveAudio = "native"
         unsetenv("NOITAFORGE_AUDIO")
+        setenv("NOITAFORGE_AUDIO_SOFT", "fallback", 1)  // title/Mod Settings read the fallback, not "default"
         launchLog.append("[noitaforge] launch audio: FMOD unavailable: \(probe.reason). Using Native (source=saved)")
         FileHandle.standardError.write(("[noitaforge] saved FMOD unavailable (\(probe.reason)): using native backend\n").data(using: .utf8)!)
     }
 } else {
+    if audioRes.source == .saved && audioRes.value == "native" {
+        setenv("NOITAFORGE_AUDIO_SOFT", "native", 1)  // saved native, distinct from the default in the status model
+    }
     launchLog.append("[noitaforge] launch audio: effective=\(audioRes.value) source=\(audioRes.source.rawValue)")
 }
 if glRes.source != .environment {
     setenv("NOITAFORGE_GL", glRes.value, 1)
 }
+setenv("NOITAFORGE_GL_SOURCE", glRes.source.rawValue, 1)  // private origin for the shared engine status model
 launchLog.append("[noitaforge] launch gl: effective=\(glRes.value) source=\(glRes.source.rawValue)")
 // the native backend mixes by default but only opens the audio device when asked; the
 // packaged game asks for it whenever native is effective or a soft FMOD

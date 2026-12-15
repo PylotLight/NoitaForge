@@ -87,19 +87,27 @@ int main(int argc, char **argv) {
     const char *counts = getenv("NOITAFORGE_COUNT_IMPORTS");
     if (counts && *counts) rt_count_imports(counts);
     const char *glmode = getenv("NOITAFORGE_GL");
+    /* Source for the shared status model: the launch resolvers (launcher /
+     * raw-run script) collapse saved/default/env into NOITAFORGE_GL and
+     * convey the origin privately, so the title and the Mod Settings rows
+     * can tell a saved Metal from an environment-forced one. Raw dev runs
+     * set no origin: a present GL value is the environment override. */
+    const char *glorigin = getenv("NOITAFORGE_GL_SOURCE");
+    int gfx_src = glorigin && !strcmp(glorigin, "saved") ? 2
+                  : glorigin && !strcmp(glorigin, "environment") ? 1
+                  : glorigin && !strcmp(glorigin, "default") ? 0
+                  : glmode && *glmode ? 1 : 0;
+    int gfx_fallback = 0;
     if (glmode && !strcmp(glmode, "metal")) {
         gl_backend_metal = 1;
         if (!gl_metal_init()) {
             fprintf(stderr, "[noitaforge] NOITAFORGE_GL=metal failed; falling back to host GL\n");
             gl_backend_metal = 0;
-            nf_engines_publish_graphics(0, 1, "metal init failed");
-        } else {
-            nf_engines_publish_graphics(1, 1, "");
+            gfx_fallback = 1;
         }
         fprintf(stderr, "[noitaforge] GL backend: metal=%d (asked '%s')\n", gl_backend_metal, glmode);
-    } else {
-        nf_engines_publish_graphics(0, 0, "");
     }
+    nf_engines_publish_graphics(gl_backend_metal, gfx_src, gfx_fallback ? "metal init failed" : "");
     const char *survey = getenv("NOITAFORGE_GLSURVEY");
     if (survey && *survey) rt_gl_survey(survey);
     const char *icprof = getenv("NOITAFORGE_ICPROF");
