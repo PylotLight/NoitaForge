@@ -421,22 +421,46 @@ struct TextAsk: View {
 let nfSettingsURL = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/noitaforge/settings")
 
 enum Backends {
-    // Pass 32: validated persistence via the shared NFSettings resolver
-    // (allowlisted keys only, last valid wins, atomic replace,
-    // unrelated lines preserved).
+    // Pass 32 validated persistence; PR review MEDIUM 1: writes go through
+    // the SAME locked single-writer helper the in-game surface uses
+    // (tools/engines_write.c, flock read-modify-write), one key per call,
+    // so a Setup write can never clobber an intervening in-game change to
+    // the other key from a stale snapshot. No unlocked fallback: if the
+    // helper is missing or fails, the write fails closed (writeFailed UI).
     static func read() -> NFSettings.Parsed {
         NFSettings.read(home: NSHomeDirectory()).parsed
     }
+    static func enginesWriteHelper() -> String? {
+        var size = UInt32(0)
+        _ = _NSGetExecutablePath(nil, &size)
+        var buf = [Int8](repeating: 0, count: Int(size))
+        let exePath = _NSGetExecutablePath(&buf, &size) == 0
+            ? URL(fileURLWithPath: String(cString: buf)).resolvingSymlinksInPath().path
+            : CommandLine.arguments[0]
+        let exeDir = (exePath as NSString).deletingLastPathComponent
+        let contentsDir = ((exeDir + "/..") as NSString).standardizingPath
+        var candidates = [exeDir + "/engines_write",
+                          exeDir + "/../native/engines_write",
+                          contentsDir + "/Resources/pipeline/build/native/engines_write"]
+        if let pipe = ProcessInfo.processInfo.environment["NOITAFORGE_PIPELINE"] {
+            candidates.append(pipe + "/build/native/engines_write")
+        }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+    @discardableResult
+    static func writeOne(_ argKey: String, _ value: String) -> Bool {
+        guard let helper = enginesWriteHelper() else { return false }
+        return FMODProbe.runTimeout(helper, [argKey, value], seconds: 5).code == 0
+    }
     @discardableResult
     static func write(_ key: String, _ value: String) -> Bool {
-        let cur = read()
-        return NFSettings.write(home: NSHomeDirectory(),
-                                audio: key == NFSettings.audioKey ? value : cur.audio,
-                                gl: key == NFSettings.glKey ? value : cur.gl)
+        writeOne(key == NFSettings.audioKey ? "audio" : "graphics", value)
     }
     @discardableResult
     static func reset() -> Bool {
-        NFSettings.write(home: NSHomeDirectory(), audio: nil, gl: nil)
+        let a = writeOne("audio", "default")
+        let g = writeOne("graphics", "default")
+        return a && g
     }
     static func probeFMOD() -> (ok: Bool, reason: String, dir: String?) {
         var size = UInt32(0)

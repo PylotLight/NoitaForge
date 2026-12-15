@@ -14,6 +14,11 @@
 -- table are kept for the same reason (dead code, kept deliberately).
 dofile("data/scripts/lib/mod_settings.lua")
 
+-- Register this state as the trusted settings context (PR review H4):
+-- the host accepts the registration only from this chunk, and only
+-- this state may persist engine choices via noitaforge_request_engine.
+if noitaforge_engines_trust then noitaforge_engines_trust() end
+
 function mod_setting_bool_custom( mod_id, gui, in_main_menu, im_id, setting )
 	local value = ModSettingGetNextValue( mod_setting_get_id(mod_id,setting) )
 	local text = setting.ui_name .. " - " .. GameTextGet( value and "$option_on" or "$option_off" )
@@ -47,6 +52,7 @@ local function src_text(src)
     if src == "env" then return "environment override" end
     if src == "saved" then return "saved choice" end
     if src == "fallback" then return "fallback" end
+    if src == "pending" then return "resolving" end
     return "default"
 end
 

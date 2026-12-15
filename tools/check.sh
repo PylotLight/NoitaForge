@@ -145,7 +145,7 @@ fi
 # references: sdltest links neither opengl32.c (gl_backend_metal) nor glmetal.m (the backend), and the
 # test runs with gl_backend_metal = 0, so the stubs are never called.
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime -I build/gen_all $(sdl2-config --cflags) \
-        runtime/sdl_test.c runtime/rt.c runtime/heap.c runtime/hle.c runtime/sdl2.c runtime/sdl2_stdlib.c runtime/joblog.c runtime/sched.c runtime/proc.c \
+        runtime/sdl_test.c runtime/rt.c runtime/heap.c runtime/hle.c runtime/sdl2.c runtime/sdl2_stdlib.c runtime/joblog.c runtime/sched.c runtime/proc.c runtime/engine_settings.c \
         build/gen_all/sdl2_gen.c tools/gl_metal_stubs.c $(sdl2-config --libs) -framework OpenGL -framework CoreVideo -o build/sdltest >"$LOG/sdltest.log" 2>&1 \
         && build/sdltest >>"$LOG/sdltest.log" 2>&1; then
     echo "sdltest: ok $(grep -c ' ok ' "$LOG/sdltest.log") checks"
@@ -158,7 +158,7 @@ fi
 # slice 1a); its registry/ring/preload cases run offline here. The console server itself needs a
 # live game (NOITAFORGE_DEV=1) and is exercised by that run, not by luatest.
 if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -fexceptions -I runtime -I third_party/luajit/src \
-        runtime/lua_test.c runtime/lua51.c runtime/devkit.c runtime/rt.c runtime/proc.c runtime/heap.c runtime/hle.c build/luajit/src/libluajit.a \
+        runtime/lua_test.c runtime/lua51.c runtime/devkit.c runtime/rt.c runtime/proc.c runtime/heap.c runtime/hle.c runtime/engine_settings.c build/luajit/src/libluajit.a \
         -o build/luatest >"$LOG/luatest.log" 2>&1 && build/luatest >>"$LOG/luatest.log" 2>&1; then
     echo "luatest: ok $(grep -c ' ok ' "$LOG/luatest.log") checks; $(grep '^jit: [0-9]' "$LOG/luatest.log")"
 else

@@ -115,25 +115,27 @@ run)
     if [ -z "${NOITAFORGE_AUDIO:-}" ] && [ -n "$nf_saved_audio" ]; then
         nf_audio_src="saved"
         if [ "$nf_saved_audio" = "fmod" ]; then
-            # probe candidate dirs in order; explicit pin means no substitution
+            # probe candidate dirs in order; explicit pin means no substitution.
+            # Quoted array (PR review MEDIUM 2): paths with spaces must not split.
+            nf_dirs=()
             if [ -n "${NOITAFORGE_FMOD:-}" ]; then
-                nf_dirs="$NOITAFORGE_FMOD"
+                nf_dirs+=("$NOITAFORGE_FMOD")
             else
-                nf_dirs="$ROOT/build/fmod_api/lib"
-                [ -n "${NOITAFORGE_PIPELINE:-}" ] && nf_dirs="$nf_dirs $NOITAFORGE_PIPELINE/build/fmod_api/lib"
+                nf_dirs+=("$ROOT/build/fmod_api/lib")
+                [ -n "${NOITAFORGE_PIPELINE:-}" ] && nf_dirs+=("$NOITAFORGE_PIPELINE/build/fmod_api/lib")
             fi
             nf_probe=""; [ -x "$ROOT/build/native/fmodprobe" ] && nf_probe="$ROOT/build/native/fmodprobe"
             nf_eff_audio="native"; nf_reason="no valid FMOD dir"
-            for d in $nf_dirs; do
-                if [ -n "$nf_probe" ]; then
+            if [ -z "$nf_probe" ]; then
+                # fail closed (PR review): without the 2.01.x smoke probe there
+                # is no acceptance path, architecture checks included.
+                nf_reason="probe helper unavailable"
+            else
+                for d in "${nf_dirs[@]}"; do
                     if "$nf_probe" "$d" >/dev/null 2>&1; then nf_eff_audio="fmod"; nf_fmoddir="$d"; break; fi
                     nf_reason="probe failed in $d"
-                elif [ -f "$d/libfmod.dylib" ] && [ -f "$d/libfmodstudio.dylib" ] && lipo -archs "$d/libfmod.dylib" 2>/dev/null | grep -qw arm64 && lipo -archs "$d/libfmodstudio.dylib" 2>/dev/null | grep -qw arm64; then
-                    nf_eff_audio="fmod"; nf_fmoddir="$d"; break
-                else
-                    nf_reason="missing/invalid libs in $d"
-                fi
-            done
+                done
+            fi
             if [ "$nf_eff_audio" = "fmod" ]; then
                 export NOITAFORGE_AUDIO_SOFT=fmod NOITAFORGE_FMOD="$nf_fmoddir"
                 echo "[noitaforge] launch audio: effective=fmod source=saved path=$nf_fmoddir" >&2
