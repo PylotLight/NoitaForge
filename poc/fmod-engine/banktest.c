@@ -9,14 +9,47 @@
  * counts plus record stats for diffing against
  * poc/fmod-engine/chunks.py check and gen_native_table.py output.
  */
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <strings.h>
 
 #include "../../runtime/fmodbank.h"
+
+/* Pass 57 guard (PR #1 evidence): refuse OUTFILE destinations that
+ * resolve to the FMOD DLL or into BANKDIR (the literal-argv overwrite
+ * that truncated fmod.dll in Pass 46/57 must fail loudly). */
+static int outfile_forbidden(const char *bankdir, const char *outfile) {
+    char resolved[4096];
+    if (!realpath(outfile, resolved)) {
+        /* nonexistent: canonicalize parent + basename */
+        char parent[4096];
+        snprintf(parent, sizeof parent, "%s", outfile);
+        char *slash = strrchr(parent, '/');
+        const char *base = slash ? slash + 1 : parent;
+        if (slash) *slash = 0; else snprintf(parent, sizeof parent, ".");
+        char rp[4096];
+        if (!realpath(parent[0] ? parent : ".", rp)) return 0;
+        snprintf(resolved, sizeof resolved, "%s/%s", rp, base);
+    }
+    const char *base = strrchr(resolved, '/');
+    base = base ? base + 1 : resolved;
+    if (!strcasecmp(base, "fmod.dll")) return 1;
+    char bankreal[4096];
+    if (!realpath(bankdir, bankreal)) return 0;
+    size_t bl = strlen(bankreal);
+    if (!strncmp(resolved, bankreal, bl) && (resolved[bl] == '/' || resolved[bl] == 0)) return 1;
+    return 0;
+}
 
 int main(int argc, char **argv) {
     if (argc < 3) {
         fprintf(stderr, "usage: banktest BANKDIR OUTFILE\n");
+        return 2;
+    }
+    if (outfile_forbidden(argv[1], argv[2])) {
+        fprintf(stderr, "banktest: refusing OUTFILE '%s': resolves to the FMOD DLL or a BANKDIR input\nusage: banktest BANKDIR OUTFILE (OUTFILE must be a scratch TSV outside BANKDIR)\n", argv[2]);
         return 2;
     }
     NfParseCounts counts;
