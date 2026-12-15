@@ -416,11 +416,14 @@ static const char *nf_src_name(int ready, int src) {
  *    and foreign ModSettingsGui functions, are rejected and logged.
  *  - lua_close revokes before teardown (see the lua_close hook), so a
  *    recreated state at a reused address starts unauthorized.
- * Residual limit (documented): a mod that forges the exact deployed
- * chunk label via loadstring and defines its own ModSettingsGui in
- * the same state can register its own function; canonical+identity
- * checks cannot prove file provenance beyond the label. Read-only
- * snapshots stay available to all states. */
+ *  - Registration authority is host-owned (final re-check): only a
+ *    chunk the host itself loaded via luaL_loadbuffer(x) from the
+ *    deployed canonical path with byte-identical content is anchored
+ *    (nf_maybe_anchor in the load wrappers, recording chunk identity).
+ *    A loadstring forgery with a matching label, an evil copy, or a
+ *    dofile re-execution in another state all produce a different
+ *    chunk function and cannot register, whatever ModSettingsGui they
+ *    define. Read-only snapshots stay available to all states. */
 static lua_State *nf_trusted_state;
 static int nf_gui_ref;  // LUA_REGISTRYINDEX ref to ModSettingsGui in nf_trusted_state; 0 = none
 
@@ -447,7 +450,7 @@ static void nf_frame_source(lua_State *L, int level, char *out, size_t n) {
     if (lua_getstack(L, level, &ar) && lua_getinfo(L, "S", &ar) && ar.source)
         snprintf(out, n, "%s", ar.source);
 }
-static int nf_caller_is_deployed_settings(lua_State *L, int level) {
+static int nf_deployed_settings_canon(char *out, size_t n) {
     const char *dir = getenv("NOITAFORGE_GAME_DIR");
     char joined[4200];
     const char *base = dir;
@@ -457,13 +460,63 @@ static int nf_caller_is_deployed_settings(lua_State *L, int level) {
         base = cwd;
     }
     if (snprintf(joined, sizeof joined, "%s/mods/noitaforge_engines/settings.lua", base) >= (int)sizeof joined) return 0;
+    return nf_canon(joined, out, n);
+}
+static int nf_caller_is_deployed_settings(lua_State *L, int level) {
     char deployed[4200], caller[4200], raw[4200];
-    if (!nf_canon(joined, deployed, sizeof deployed)) return 0;
+    if (!nf_deployed_settings_canon(deployed, sizeof deployed)) return 0;
     nf_frame_source(L, level, raw, sizeof raw);
     if (!nf_canon(raw, caller, sizeof caller)) return 0;
     return !strcmp(caller, deployed);
 }
+
+/* Host-owned load anchor (PR final re-check BLOCKER 1): trust can only
+ * originate from a chunk the HOST itself loaded from the deployed
+ * settings.lua path with byte-identical content. The loadbuffer
+ * wrappers (the game's settings loader path) record that chunk's
+ * function identity; a loadstring forgery with a matching label never
+ * passes through them, and a dofile of the real file from another
+ * state produces a different chunk function. Registration below
+ * requires the caller frame to BE the anchored chunk function. */
+static lua_State *nf_anchor_state;
+static int nf_anchor_ref;
+static int nf_file_bytes_equal(const char *path, const void *buff, size_t size) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long len = ftell(f);
+    if (len < 0 || (size_t)len != size) { fclose(f); return 0; }
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 0; }
+    unsigned char stackbuf[8192];
+    unsigned char *buf = size <= sizeof stackbuf ? stackbuf : malloc(size);
+    if (!buf) { fclose(f); return 0; }
+    size_t got = fread(buf, 1, size, f);
+    fclose(f);
+    int eq = got == size && !memcmp(buf, buff, size);
+    if (buf != stackbuf) free(buf);
+    return eq;
+}
+static void nf_maybe_anchor(lua_State *L, const char *name, const void *buff, size_t size) {
+    char deployed[4200], cn[4200];
+    if (!nf_deployed_settings_canon(deployed, sizeof deployed)) return;
+    if (!nf_canon(name, cn, sizeof cn) || strcmp(cn, deployed)) return;
+    if (!nf_file_bytes_equal(deployed, buff, size)) {
+        fprintf(stderr, "[engines] deployed settings load content mismatch; not anchored\n");
+        return;
+    }
+    if (nf_anchor_state && nf_anchor_ref)
+        luaL_unref(nf_anchor_state, LUA_REGISTRYINDEX, nf_anchor_ref);
+    nf_anchor_ref = luaL_ref(L, LUA_REGISTRYINDEX);  // pops the chunk function...
+    lua_rawgeti(L, LUA_REGISTRYINDEX, nf_anchor_ref);  // ...push it back for the caller
+    nf_anchor_state = L;
+    fprintf(stderr, "[engines] anchored host-loaded settings chunk (%s)\n", cn);
+}
 static void nf_trust_revoke(lua_State *L) {
+    if (nf_anchor_state && L == nf_anchor_state) {
+        if (nf_anchor_ref) luaL_unref(L, LUA_REGISTRYINDEX, nf_anchor_ref);
+        nf_anchor_ref = 0;
+        nf_anchor_state = NULL;
+    }
     if (nf_trusted_state && L == nf_trusted_state) {
         if (nf_gui_ref) luaL_unref(L, LUA_REGISTRYINDEX, nf_gui_ref);
         nf_gui_ref = 0;
@@ -474,6 +527,29 @@ static void nf_trust_revoke(lua_State *L) {
 static int nf_engines_trust(lua_State *L) {
     char raw[4200];
     nf_frame_source(L, 1, raw, sizeof raw);
+    /* Host-owned anchor first: the calling chunk function must BE the
+     * chunk the host loaded from the deployed path (recorded by the
+     * loadbuffer wrappers). A forged-label loadstring chunk, an evil
+     * copy, or a dofile re-execution all produce a different function
+     * object and stop here, regardless of label. */
+    int anchored = 0;
+    if (nf_anchor_state && L == nf_anchor_state && nf_anchor_ref) {
+        lua_Debug ar;
+        const void *caller_fn = NULL;
+        if (lua_getstack(L, 1, &ar) && lua_getinfo(L, "f", &ar)) {
+            caller_fn = lua_topointer(L, -1);
+            lua_pop(L, 1);
+        }
+        lua_rawgeti(L, LUA_REGISTRYINDEX, nf_anchor_ref);
+        const void *anchor_fn = lua_topointer(L, -1);
+        lua_pop(L, 1);
+        anchored = caller_fn && anchor_fn && caller_fn == anchor_fn;
+    }
+    if (!anchored) {
+        fprintf(stderr, "[engines] rejected trust registration (no host-loaded anchor; source=%s)\n", raw[0] ? raw : "?");
+        lua_pushboolean(L, 0);
+        return 1;
+    }
     if (!nf_caller_is_deployed_settings(L, 1)) {
         fprintf(stderr, "[engines] rejected trust registration (source=%s)\n", raw[0] ? raw : "?");
         lua_pushboolean(L, 0);
@@ -751,10 +827,20 @@ HOST_CDECL(lua51, luaL_loadstring) {
     ret_i32(c, traced_load(LS(0), luaL_loadstring(LS(0), s), s, strlen(s)));
 }
 HOST_CDECL(lua51, luaL_loadbufferx) {  // (L, buff, size, name, mode)
-    ret_i32(c, traced_load(LS(0), luaL_loadbufferx(LS(0), ARG_STR(1), ARG(2), ARG_STR(3), ARG_STR(4)), ARG_STR(3), ARG(2)));
+    lua_State *L = LS(0);
+    const char *buff = ARG_STR(1);
+    size_t size = ARG(2);
+    int r = luaL_loadbufferx(L, buff, size, ARG_STR(3), ARG_STR(4));
+    if (!r) nf_maybe_anchor(L, ARG_STR(3), buff, size);
+    ret_i32(c, traced_load(L, r, ARG_STR(3), size));
 }
 HOST_CDECL(lua51, luaL_loadbuffer) {
-    ret_i32(c, traced_load(LS(0), luaL_loadbuffer(LS(0), ARG_STR(1), ARG(2), ARG_STR(3)), ARG_STR(3), ARG(2)));
+    lua_State *L = LS(0);
+    const char *buff = ARG_STR(1);
+    size_t size = ARG(2);
+    int r = luaL_loadbuffer(L, buff, size, ARG_STR(3));
+    if (!r) nf_maybe_anchor(L, ARG_STR(3), buff, size);
+    ret_i32(c, traced_load(L, r, ARG_STR(3), size));
 }
 
 HOST_CDECL(lua51, lua_gettop) { ret_i32(c, lua_gettop(LS(0))); }
