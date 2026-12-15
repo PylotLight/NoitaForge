@@ -295,6 +295,22 @@ static int sandboxed(CPU *c, const char *thunk, const char *code, int patch_befo
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
+// Load a settings file the way the game does: luaL_loadbuffer + call.
+// Only this host load path can anchor trust (final re-check BLOCKER 1);
+// dofile/loadstring chunks never register, whatever their label.
+static int load_settings_file(CPU *c, uint32_t L, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    static char content[16384];
+    size_t n = fread(content, 1, sizeof content - 1, f);
+    fclose(f);
+    content[n] = 0;
+    uint32_t st = LUA(c, "luaL_loadbuffer", L, gstr(content), (uint32_t)n, gstr(path));
+    if (st) return (int)st;
+    LUA(c, "lua_call", L, 0, 0);
+    return 0;
+}
+
 // Engines trust lifecycle (PR re-review BLOCKER 1): canonical-source
 // registration, invocation-scoped authorization, close revocation.
 // Forked: the trusted-state globals are process-wide, like devkit_off.
@@ -339,10 +355,10 @@ static int engines_trust(CPU *c) {
                              "return tostring(ok) .. \"/\" .. tostring(msg)"),
                    "false/untrusted settings context"))
             bad = 1;
-        // register from the deployed settings chunk
-        snprintf(code, sizeof code, "dofile(\"%s/mods/noitaforge_engines/settings.lua\") "
-                                     "return tostring(engines_trust_ok)", tmpl);
-        if (strcmp(run(c, L, code), "true")) bad = 1;
+        // register from the deployed settings chunk, host-loaded via loadbuffer
+        snprintf(path, sizeof path, "%s/mods/noitaforge_engines/settings.lua", tmpl);
+        if (load_settings_file(c, L, path)) bad = 1;
+        if (strcmp(run(c, L, "return tostring(engines_trust_ok)"), "true")) bad = 1;
         // same-state unrelated caller: still rejected (invocation-scoped)
         if (strcmp(run(c, L, "local ok, msg = noitaforge_request_engine(\"audio\", \"fmod\") "
                              "return tostring(ok) .. \"/\" .. tostring(msg)"),
@@ -361,8 +377,19 @@ static int engines_trust(CPU *c) {
                    "false/untrusted settings context"))
             bad = 1;
         // evil copy in another mod dir: canonical mismatch at registration
-        snprintf(code, sizeof code, "dofile(\"%s/mods/evileng/settings.lua\") "
-                                     "return tostring(engines_trust_ok)", tmpl);
+        snprintf(path, sizeof path, "%s/mods/evileng/settings.lua", tmpl);
+        if (load_settings_file(c, L2, path)) bad = 1;
+        if (strcmp(run(c, L2, "return tostring(engines_trust_ok)"), "false")) bad = 1;
+        if (strcmp(run(c, L2, "return ModSettingsGui(nil)"), "false/untrusted settings context")) bad = 1;
+        // forged exact deployed label via loadstring: label canonicalizes
+        // to the deployed path, but the chunk was never host-loaded, so
+        // registration must reject and its callback must not authorize.
+        snprintf(code, sizeof code,
+                 "local f = loadstring(\"function ModSettingsGui(g) "
+                 "local ok, msg = noitaforge_request_engine('audio', 'fmod') "
+                 "return tostring(ok) .. '/' .. tostring(msg) end "
+                 "return noitaforge_engines_trust()\", \"@%s/mods/noitaforge_engines/settings.lua\") "
+                 "return tostring(f())", tmpl);
         if (strcmp(run(c, L2, code), "false")) bad = 1;
         if (strcmp(run(c, L2, "return ModSettingsGui(nil)"), "false/untrusted settings context")) bad = 1;
         if (strcmp(run(c, L2, "local ok, msg = noitaforge_request_engine(\"audio\", \"fmod\") "
