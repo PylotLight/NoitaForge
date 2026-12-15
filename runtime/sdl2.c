@@ -730,7 +730,7 @@ HOST_CDECL(SDL2, SDL_GL_SwapWindow) {  // void SDL_GL_SwapWindow(SDL_Window *win
         const char *path = getenv("NOITAFORGE_FRAMELOG");
         fd = path && *path ? open(path, O_WRONLY | O_CREAT | O_APPEND, 0644) : -1;
     }
-    int timed = fd >= 0 || fps_on();
+    int timed = fd >= 0 || fps_on() || nf_engines_read()->published;  // title readout runs even with FPS off (Pass 57)
     double wall = 0, cpu = 0;
     if (timed) wall = now_ms(CLOCK_MONOTONIC_RAW), cpu = now_ms(CLOCK_THREAD_CPUTIME_ID);
     SDL_Window *w = sdl_host(ARG(0));

@@ -138,10 +138,12 @@ run)
                 export NOITAFORGE_AUDIO_SOFT=fmod NOITAFORGE_FMOD="$nf_fmoddir"
                 echo "[noitaforge] launch audio: effective=fmod source=saved path=$nf_fmoddir" >&2
             else
+                export NOITAFORGE_AUDIO_SOFT=fallback  # title/Mod Settings read the fallback, not "default"
                 echo "[noitaforge] launch audio: FMOD unavailable: $nf_reason. Using Native (source=saved)" >&2
             fi
         else
             nf_eff_audio="native"
+            export NOITAFORGE_AUDIO_SOFT=native  # saved native, distinct from the default in the status model
             echo "[noitaforge] launch audio: effective=native source=saved" >&2
         fi
     fi
@@ -156,6 +158,7 @@ run)
     [ -n "${NOITAFORGE_GL:-}" ] && nf_gl_src="environment"
     [ -z "${NOITAFORGE_GL:-}" ] && [ -n "$nf_saved_gl" ] && nf_gl_src="saved"
     [ -n "$nf_eff_gl" ] && export NOITAFORGE_GL="$nf_eff_gl"
+    export NOITAFORGE_GL_SOURCE="$nf_gl_src"  # private origin for the shared engine status model
     echo "[noitaforge] launch gl: effective=${nf_eff_gl:-gl} source=$nf_gl_src" >&2
     # the native backend mixes but only opens the audio device when asked;
     # ask for native and for soft FMOD requests (fallback stays audible)

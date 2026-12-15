@@ -452,6 +452,18 @@ static void select_backend(void) {
      * failure falls back to native with a log line, never exit(2). */
     if (!mode && !explicit_override) {
         const char *soft = getenv("NOITAFORGE_AUDIO_SOFT");
+        if (soft && !strcmp(soft, "native")) {  // saved native, conveyed by the launch resolvers
+            F = &FMOD_NATIVE_SKELETON;
+            nf_engines_publish_audio(1, 2, "");
+            fprintf(stderr, "[noitaforge] audio: native backend active (saved selection)\n");
+            return;
+        }
+        if (soft && !strcmp(soft, "fallback")) {  // saved FMOD, launcher probe already failed
+            F = &FMOD_NATIVE_SKELETON;
+            nf_engines_publish_audio(1, 2, "FMOD unavailable (probe)");
+            fprintf(stderr, "[noitaforge] saved FMOD unavailable (launch probe): using native backend\n");
+            return;
+        }
         if (soft && !strcmp(soft, "fmod")) {
             FmodApi tmp;
             memset(&tmp, 0, sizeof tmp);
