@@ -6532,6 +6532,108 @@ preview label) plus scoped measurements (mixed-
 pressure identical-call, deferral schedule,
 potion candidate forcing, cave key22 CTRO).
 
+## Pass 56 (2026-12-15, poc/integration): send-path audit, cave nested-GBUS curve found (no landing)
+
+Follow-up to Pass 55 (fade form native-identical).
+Two scoped units, then stop for the merge endgame.
+No code landed (Unit 1 variants previously reverted
+stand; Unit 2 mechanism identified but not
+contained-proven). Scratch: sampsolo3.c windowed
+envelopes, segmap2_probe.py, sheetpan_probe.py.
+
+### Unit 1: potion send-path staging audit - return factor confirmed, residual scoped
+
+Paired decomposition (drawprobeN potion 20 iters,
+candidate energies from decoded lp2 envelopes):
+meas/pred energy ratio native/stock median
+12.85x (+11.09 dB) beyond candidate draws.
+Component measured by mutant: the hardcoded +5 dB
+SFX return factor (mix_sfx x1.77827941) accounts
+for exactly -5.08 dB when removed (whole-render
++15.92 -> +10.84, scratch mixprobe lane) - but
+removal breaks land_gravel (-5.80, Pass 47
+negative control), so the factor is load-bearing
+for the gravel send path and is NOT removed.
+Residual ~+6 dB beyond return factor: traced
+native send products match stock walk reads
+exactly (pair 0.3548, send 0.0891251, LP alpha
+0.164124 = 1500 Hz, return unity) and fade/clin
+match per Pass 55, leaving LP-return law details
+(single DSP vs native double cascade at this
+cutoff) and master-chain order as the remaining
+candidates - not isolated within budget. Per-group
+send-product table ( clin x pair x send, native
+traced = stock walk): 548: 3.162x0.3548x0.0891 =
+0.0999; 550: 0.335x0.3548x0.0891 = 0.0106; 549:
+0.224x0.3548x0.0891 = 0.00708; gid0: 0.0398x
+0.3548x0.0891 = 0.00126 - identical both engines.
+Verdict: NO landing (return-factor removal breaks
+the land witness; residual unisolated). Next locus:
+return-bus DSP metering (Pass 56 A3 explosion-style
+taps on the lowpass return, potion-sized signals).
+
+### Unit 2: cave subgroup FADER hunt - nested-GBUS curve found, no landing
+
+Authoritative biome mapping (CTRO param guid ->
+spooky id -> ambience PARAM name): temple L-1
+(parent -13.0), snowcastle L-2 (-10.0), rainforest
+L-3 (0.0), vault L-4 (-3.0), cave L-5 (0.0),
+fungicave L-6 (-15.0), desert L-7 (-10.5),
+snowcave L-8 (-20.5), excavationsite L-9 (0.0),
+hills L-10 (-10.5), crypt L-11 (-3.0), wandcave
+L-12 (-8.0). No scatterer keys to the rain param.
+Stock subgroup vols (single-instance walks,
+reproduced burst values): cave subgroup 0.707946
+(-3.0 dB, present only in cave walk), temple
+0.141254 (-17.0 dB), rain 0.186579 (-14.58 dB);
+all FADER DSP reads unity (vol is busctrl/group
+automation, not FADER params). Locus FOUND for
+cave: the scatterer's nested GBUS (9f5dd65f...)
+carries a key0 PROP whose curve over the cave
+param reads (0,-42) -> (1,-3): at cave=1 it gives
+exactly -3.0 dB, matching the subgroup vol with
+parent 0.0 and pair 0.0. Native misses it because
+the emitter CLIPBUS chain for automated-volume
+parents carries the CTRL guid (a41aa354...) where
+native busctrl resolution expects GBUS own guids -
+the curve never binds. Hills nested GBUS carries
+TWO key0 curves (hills param (0,-42)->(1,+6) and
+altitude_normalized plateau +6 at 0) which do NOT
+sum to the measured hills subgroup -13.0 dB under
+any simple combination (parent -10.5 + curves
+would give up to +1.5 dB): hills subgroup
+attribution/combination remains unresolved, so a
+chain-resolution fix cannot be validated across
+>=3 biomes this sprint (temple curve (0,-42)->
+(1,0) also does not explain its -17.0 subgroup
+vol against parent -13.0). NO landing. Scoped
+fix path recorded: native CLIPBUS resolution
+fallback for ctrl-guid chain entries (direct
+BusCtrlDef from ctrl_by_guid) + per-biome
+validation (cave burst delta, hills/temple/rain
+guards, gold witness) before any landing.
+
+### Final scorecard addendum
+
+Catalogue 1901 (fresh oracle, standing; no audio
+code landed since Pass 53 fix). Banks 78/78,
+gated 39/39, parity 30,246, extremes 41. Live:
+diagnosis captures Pass 53 (hall x4) stand as
+last live set; no live runs this section.
+Genuine list (final): potion (fade native-
+identical; send-path residual ~+6 dB beyond the
+load-bearing +5 dB return factor scoped to
+LP-return law), cave (nested-GBUS -3 dB curve
+found, chain-resolution fix scoped), hills
+(distribution-matched, closed Pass 52),
+explosion GBUS residue (route-split +
+distant_reverb routing scoped, Pass 52),
+snow borderline (unchanged). Remaining split
+unchanged: (a) scoped engineering measurements
+above; (b) owner-gated items (blind listen 0/4,
+Firelight, preview label, Mod Settings
+implementation via UI lane handoff b3-handoff.tar.gz).
+
 ## Pass 55 (2026-12-15, poc/integration): potion fade form measured native-identical, cave biome mapping resolved, no further landing
 
 Final bounded audio sprint (coordinator endgame
