@@ -19,25 +19,42 @@
 
 /* Pass 57 guard (PR #1 evidence): refuse OUTFILE destinations that
  * resolve to the FMOD DLL or into BANKDIR (the literal-argv overwrite
- * that truncated fmod.dll in Pass 46/57 must fail loudly). */
+ * that truncated fmod.dll in Pass 46/57 must fail loudly).
+ * Pass 58 corrigendum (PR #1 re-review): the basename is preserved in
+ * its own buffer before the parent is cut (a bare filename aliased the
+ * parent buffer and "." overwrote it), and any canonicalization
+ * failure refuses the run (fail closed) instead of guessing. */
 static int outfile_forbidden(const char *bankdir, const char *outfile) {
+    if (!outfile || !outfile[0] || !bankdir || !bankdir[0]) return 1;
     char resolved[4096];
     if (!realpath(outfile, resolved)) {
-        /* nonexistent: canonicalize parent + basename */
+        /* nonexistent: canonicalize parent dir, re-append basename */
+        const char *slash = strrchr(outfile, '/');
+        const char *base0 = slash ? slash + 1 : outfile;
+        if (!base0[0] || strlen(base0) >= 1024) return 1; /* fail closed */
+        char base[1024];
+        snprintf(base, sizeof base, "%s", base0);
         char parent[4096];
-        snprintf(parent, sizeof parent, "%s", outfile);
-        char *slash = strrchr(parent, '/');
-        const char *base = slash ? slash + 1 : parent;
-        if (slash) *slash = 0; else snprintf(parent, sizeof parent, ".");
+        if (!slash) {
+            snprintf(parent, sizeof parent, ".");
+        } else if (slash == outfile) {
+            snprintf(parent, sizeof parent, "/");
+        } else {
+            size_t plen = (size_t)(slash - outfile);
+            if (plen >= sizeof parent) return 1; /* fail closed */
+            memcpy(parent, outfile, plen);
+            parent[plen] = 0;
+        }
         char rp[4096];
-        if (!realpath(parent[0] ? parent : ".", rp)) return 0;
-        snprintf(resolved, sizeof resolved, "%s/%s", rp, base);
+        if (!realpath(parent, rp)) return 1; /* fail closed */
+        if (snprintf(resolved, sizeof resolved, "%s/%s", rp, base) >= (int)sizeof resolved)
+            return 1; /* fail closed */
     }
     const char *base = strrchr(resolved, '/');
     base = base ? base + 1 : resolved;
     if (!strcasecmp(base, "fmod.dll")) return 1;
     char bankreal[4096];
-    if (!realpath(bankdir, bankreal)) return 0;
+    if (!realpath(bankdir, bankreal)) return 1; /* fail closed */
     size_t bl = strlen(bankreal);
     if (!strncmp(resolved, bankreal, bl) && (resolved[bl] == '/' || resolved[bl] == 0)) return 1;
     return 0;
