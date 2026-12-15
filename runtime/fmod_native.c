@@ -2448,28 +2448,55 @@ static float sheet_prng_float(void) {
     return (float)(x >> 8) / 16777216.0f;
 }
 
+/* Pass 52: stock playlist picks never repeat the previous candidate
+ * (adjacent-equal fraction exactly 0 over 600 drew pairs in the
+ * drawprobeN identical-call lane, vs iid-native 0.19-0.28): exclude
+ * the last pick per (event, group) - system-level state, matching
+ * stock cross-instance behavior in sequential-start probes. */
+typedef struct { EventRec *r; int group; int last; } LastPickR;
+static LastPickR LASTPICKS[1024];
+static int NLASTPICKS;
+static int lastpick_get(EventRec *r, int g) {
+    for (int i = 0; i < NLASTPICKS; i++)
+        if (LASTPICKS[i].r == r && LASTPICKS[i].group == g) return LASTPICKS[i].last;
+    return -1;
+}
+static void lastpick_set(EventRec *r, int g, int idx) {
+    for (int i = 0; i < NLASTPICKS; i++)
+        if (LASTPICKS[i].r == r && LASTPICKS[i].group == g) { LASTPICKS[i].last = idx; return; }
+    if (NLASTPICKS < 1024) {
+        LASTPICKS[NLASTPICKS].r = r, LASTPICKS[NLASTPICKS].group = g, LASTPICKS[NLASTPICKS].last = idx;
+        NLASTPICKS++;
+    }
+}
+
 /* Mark one chosen clip index per playlist group in chosen[]. */
 static void playlist_pick(EventRec *r, char *chosen) {
     for (int i = 0; i < r->nclips; i++) {
         if (r->clips[i].layer != 0) continue; /* pass 11: sheet/scatter picks isolated */
         if (r->clips[i].group <= 0 || chosen[i] == 2) continue;
         int g = r->clips[i].group;
+        int last = lastpick_get(r, g);
+        int ncand = 0;
+        for (int j = i; j < r->nclips; j++)
+            if (r->clips[j].group == g && r->clips[j].weight > 0) ncand++;
         double total = 0;
         for (int j = i; j < r->nclips; j++)
-            if (r->clips[j].group == g && r->clips[j].weight > 0) total += r->clips[j].weight;
+            if (r->clips[j].group == g && r->clips[j].weight > 0 && !(ncand > 1 && j == last)) total += r->clips[j].weight;
         double pick = total > 0 ? prng_float() * total : 0;
         int sel = -1;
         for (int j = i; j < r->nclips; j++) {
             if (r->clips[j].group != g) continue;
             chosen[j] = 2; /* decided */
             if (sel < 0) {
-                double w = r->clips[j].weight > 0 ? r->clips[j].weight : 0;
+                double w = (r->clips[j].weight > 0 && !(ncand > 1 && j == last)) ? r->clips[j].weight : 0;
                 if (pick < w) sel = j;
                 else pick -= w;
             }
         }
         if (sel < 0) sel = i; /* all-zero weights: first candidate */
         chosen[sel] = 1;
+        lastpick_set(r, g, sel);
     }
 }
 
@@ -2981,14 +3008,28 @@ static void sheet_detach_all(Obj *inst) {
 
 static int sheet_group_pick(Obj *inst, int gid) {
     EventRec *r = inst->rec;
+    int last = lastpick_get(r, gid);
+    int ncand = 0;
     double total = 0;
     for (int j = 0; j < r->nclips; j++) {
         Clip *c = &r->clips[j];
         if (c->layer <= 0 || c->group != gid) continue;
         if (!conds_pass_finals(inst, c->cond)) continue;
-        total += c->weight > 0 ? c->weight : 0;
+        if (c->weight > 0) ncand++;
+    }
+    for (int j = 0; j < r->nclips; j++) {
+        Clip *c = &r->clips[j];
+        if (c->layer <= 0 || c->group != gid) continue;
+        if (!conds_pass_finals(inst, c->cond)) continue;
+        if (c->weight > 0 && !(ncand > 1 && j == last)) total += c->weight;
     }
     if (total <= 0) {
+        for (int j = 0; j < r->nclips; j++) {
+            Clip *c = &r->clips[j];
+            if (c->layer > 0 && c->group == gid && conds_pass_finals(inst, c->cond) &&
+                !(ncand > 1 && j == last))
+                return j;
+        }
         for (int j = 0; j < r->nclips; j++) {
             Clip *c = &r->clips[j];
             if (c->layer > 0 && c->group == gid && conds_pass_finals(inst, c->cond))
@@ -3001,8 +3042,8 @@ static int sheet_group_pick(Obj *inst, int gid) {
         Clip *c = &r->clips[j];
         if (c->layer <= 0 || c->group != gid) continue;
         if (!conds_pass_finals(inst, c->cond)) continue;
-        double w = c->weight > 0 ? c->weight : 0;
-        if (pick < w) return j;
+        double w = (c->weight > 0 && !(ncand > 1 && j == last)) ? c->weight : 0;
+        if (pick < w) { lastpick_set(r, gid, j); return j; }
         pick -= w;
     }
     return -1;
@@ -3197,10 +3238,14 @@ static void scatter_update(Obj *inst, int initial) {
         } else if (!initial && peff < 100.0f && sheet_prng_float() * 100.0f >= peff) {
             /* probability gate closed this expiry */
         } else {
+            int scat_last = lastpick_get(r, -sd->idx);
+            int scat_ncand = 0;
+            for (int j = 0; j < r->nclips; j++)
+                if (r->clips[j].layer == -sd->idx && r->clips[j].weight > 0) scat_ncand++;
             double total = 0;
             for (int j = 0; j < r->nclips; j++) {
                 Clip *c = &r->clips[j];
-                if (c->layer == -sd->idx && c->weight > 0) total += c->weight;
+                if (c->layer == -sd->idx && c->weight > 0 && !(scat_ncand > 1 && j == scat_last)) total += c->weight;
             }
             int pick = -1;
             if (total > 0) {
@@ -3208,13 +3253,18 @@ static void scatter_update(Obj *inst, int initial) {
                 for (int j = 0; j < r->nclips; j++) {
                     Clip *c = &r->clips[j];
                     if (c->layer != -sd->idx || c->weight <= 0) continue;
+                    if (scat_ncand > 1 && j == scat_last) continue;
                     if (want < c->weight) { pick = j; break; }
                     want -= c->weight;
                 }
             }
             if (pick < 0)
                 for (int j = 0; j < r->nclips; j++)
+                    if (r->clips[j].layer == -sd->idx && !(scat_ncand > 1 && j == scat_last)) { pick = j; break; }
+            if (pick < 0)
+                for (int j = 0; j < r->nclips; j++)
                     if (r->clips[j].layer == -sd->idx) { pick = j; break; }
+            if (pick >= 0) lastpick_set(r, -sd->idx, pick);
             if (pick >= 0)
                 voice_spawn_clip(inst, pick, spos, mf - spos);
         }
