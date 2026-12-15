@@ -2156,6 +2156,7 @@ typedef struct Voice {
     long ring_write, ring_read;
     int eof, stop, dead;
     int virtual;          /* pass 37: admitted over cap, silent until promoted */
+    int promoting;        /* pass 60: reap-claimed promotion in flight (publish flag) */
     int demoted;          /* pass 46 v3: was real, demoted (state kept, seeks on re-promotion) */
     pthread_mutex_t lock;
     pthread_cond_t cond;
@@ -2545,7 +2546,7 @@ static int voice_count_locked(void) {
 static int voice_real_count_locked(void) {
     int n = 0;
     for (Voice *v = VOICES; v; v = v->next)
-        if (!v->dead && !v->virtual) n++;
+        if (!v->dead && (!v->virtual || v->promoting)) n++; /* pass 60: claimed promotion holds its cap slot */
     return n;
 }
 
@@ -2769,6 +2770,7 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
                     if (dbest) {
                         dbest->virtual = 1;
                         dbest->demoted = 1;
+                        dbest->promoting = 1; /* pass 60: transition claim held across the join below (reap must not claim mid-demote) */
                         pthread_mutex_lock(&dbest->lock);
                         dbest->stop = 1;
                         pthread_cond_broadcast(&dbest->cond);
@@ -2777,6 +2779,7 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
                         if (dbest->started) pthread_join(dbest->th, NULL);
                         dbest->started = 0;
                         dbest->stop = 0;
+                        dbest->promoting = 0;
                         goto capdone;
                     }
                 }
@@ -3304,22 +3307,38 @@ static void scatter_update(Obj *inst, int initial) {
 }
 
 /* Pass 37: start a claimed virtual voice's producer (ring + prefill +
- * thread), mirroring the spawn-time first-fill. */
-static void voice_promote(Voice *v) {
+ * thread), mirroring the spawn-time first-fill.
+ * Pass 60: returns 1 on published success, 0 on failure (virtual stays
+ * set; reap clears the promoting claim and retries next reap). The
+ * voice is claimed via v->promoting (reap-set under VOICE_LOCK) and
+ * stays virtual during seek/prime: render holds the rebased position
+ * (idx 0 against the emptied ring) instead of consuming stale ring
+ * audio or silently advancing past the snapshot. src_base is rebased
+ * to the frozen src_pos under the voice lock so ring slot 0 is the
+ * just-primed frame (the backward-seek rebase at ei_setpos). virtual
+ * clears only after the ring is primed and the producer exists. */
+static int voice_promote(Voice *v) {
     if (v->demoted) {
         /* Pass 46 v3: reopen decoder and seek to the silently-advanced
          * source position (loop beds wrap), reset ring, restart producer.
          * On failure stay virtual/demoted for the next reap retry. */
         Obj *inst2 = v->inst;
-        if (!inst2 || !inst2->rec || v->clip_idx < 0 || v->clip_idx >= inst2->rec->nclips) { v->virtual = 1; return; }
+        if (!inst2 || !inst2->rec || v->clip_idx < 0 || v->clip_idx >= inst2->rec->nclips) return 0;
         Clip *c = &inst2->rec->clips[v->clip_idx];
+        pthread_mutex_lock(&v->lock);
+        long spos0 = (long)floor(v->src_pos);
+        v->src_base = spos0;
+        v->ring_read = 0;
+        v->ring_write = 0;
+        v->eof = 0;
+        pthread_mutex_unlock(&v->lock);
         if (v->dec) { fsb5_decoder_close(v->dec); v->dec = NULL; }
         Fsb5Bank *b = v->bankname ? bank_lookup(v->bankname) : NULL;
         char err2[128] = {0};
         if (b) v->dec = fsb5_decoder_open(b, v->fsb, v->sample, v->dllpath, err2, sizeof err2);
-        if (!v->dec) { v->virtual = 1; return; }
-        long skip = c->source_frame + (long)(v->src_pos);
-        if (v->loop_fill && v->src_frames > 0) skip = c->source_frame + ((long)v->src_pos % v->src_frames);
+        if (!v->dec) return 0;
+        long skip = c->source_frame + spos0;
+        if (v->loop_fill && v->src_frames > 0) skip = c->source_frame + (spos0 % v->src_frames);
         float prebuf[2048 * 2];
         int bad = 0;
         for (long left = skip; left > 0;) {
@@ -3327,13 +3346,9 @@ static void voice_promote(Voice *v) {
             if (got <= 0) { bad = 1; break; }
             left -= got;
         }
-        if (bad) { v->virtual = 1; return; }
-        pthread_mutex_lock(&v->lock);
-        v->ring_read = 0;
-        v->ring_write = 0;
-        v->eof = 0;
-        pthread_mutex_unlock(&v->lock);
+        if (bad) return 0;
         int r0 = fsb5_decoder_read(v->dec, prebuf, 2048);
+        pthread_mutex_lock(&v->lock);
         if (r0 > 0) {
             for (int i2 = 0; i2 < r0 * v->channels; i2++)
                 v->ring[i2] = prebuf[i2];
@@ -3341,29 +3356,64 @@ static void voice_promote(Voice *v) {
         } else {
             v->eof = 1;
         }
-        if (pthread_create(&v->th, NULL, voice_producer, v)) { v->virtual = 1; return; }
+        pthread_mutex_unlock(&v->lock);
+        if (pthread_create(&v->th, NULL, voice_producer, v)) {
+            pthread_mutex_lock(&v->lock);
+            v->ring_write = 0;
+            pthread_mutex_unlock(&v->lock);
+            return 0;
+        }
+        pthread_mutex_lock(&VOICE_LOCK);
+        pthread_mutex_lock(&v->lock);
         v->started = 1;
         v->demoted = 0;
-        return;
+        v->virtual = 0; /* publish only now: primed + producer running */
+        pthread_mutex_unlock(&v->lock);
+        pthread_mutex_unlock(&VOICE_LOCK);
+        return 1;
     }
     Obj *inst = v->inst;
-    if (!inst || !inst->rec || v->clip_idx < 0 || v->clip_idx >= inst->rec->nclips) return;
+    if (!inst || !inst->rec || v->clip_idx < 0 || v->clip_idx >= inst->rec->nclips) return 0;
     Clip *c = &inst->rec->clips[v->clip_idx];
-    v->ring_cap = 48000L * 2;
-    v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)v->channels);
-    if (!v->ring) return;
+    if (!v->ring) {
+        v->ring_cap = 48000L * 2;
+        v->ring = malloc(sizeof(float) * (size_t)v->ring_cap * (size_t)v->channels);
+        if (!v->ring) return 0; /* virtual stays set: retry next reap */
+    }
+    /* Fresh decoder per attempt so a failed first attempt retries
+     * cleanly (position never depends on the spawn-time decoder). */
+    if (v->dec) { fsb5_decoder_close(v->dec); v->dec = NULL; }
+    { Fsb5Bank *b = v->bankname ? bank_lookup(v->bankname) : NULL;
+      char err3[128] = {0};
+      if (b) v->dec = fsb5_decoder_open(b, v->fsb, v->sample, v->dllpath, err3, sizeof err3); }
+    if (!v->dec) return 0;
     Fsb5Decoder *dec = v->dec;
+    /* Freeze + rebase like the demoted path: the prime starts at the
+     * silently-advanced position, so resumed content is unchanged
+     * but the underrun stall against the old ring origin is gone. */
+    pthread_mutex_lock(&v->lock);
+    long spos1 = v->src_init ? (long)floor(v->src_pos) : 0;
+    v->src_base = spos1;
+    v->ring_read = 0;
+    v->ring_write = 0;
+    v->eof = 0;
+    pthread_mutex_unlock(&v->lock);
+    long skip1 = c->source_frame + spos1;
+    if (v->loop_fill && v->src_frames > 0) skip1 = c->source_frame + (spos1 % v->src_frames);
     if (c->source_frame > 48000) {
+        pthread_mutex_lock(&v->lock);
         v->resync_pending = 1;
-        v->resync_skip = c->source_frame;
+        v->resync_skip = skip1;
+        pthread_mutex_unlock(&v->lock);
     } else {
         float prebuf[2048 * 2];
-        for (long left = c->source_frame; left > 0;) {
+        for (long left = skip1; left > 0;) {
             int got = fsb5_decoder_read(dec, prebuf, left > 2048 ? 2048 : (int)left);
             if (got <= 0) break;
             left -= got;
         }
         int r0 = fsb5_decoder_read(dec, prebuf, 2048);
+        pthread_mutex_lock(&v->lock);
         if (r0 > 0) {
             for (int i2 = 0; i2 < r0 * v->channels; i2++)
                 v->ring[i2] = prebuf[i2];
@@ -3371,9 +3421,22 @@ static void voice_promote(Voice *v) {
         } else {
             v->eof = 1;
         }
+        pthread_mutex_unlock(&v->lock);
     }
-    if (pthread_create(&v->th, NULL, voice_producer, v)) return;
+    if (pthread_create(&v->th, NULL, voice_producer, v)) {
+        pthread_mutex_lock(&v->lock);
+        v->ring_write = 0;
+        v->resync_pending = 0;
+        pthread_mutex_unlock(&v->lock);
+        return 0; /* virtual stays set: retry next reap */
+    }
+    pthread_mutex_lock(&VOICE_LOCK);
+    pthread_mutex_lock(&v->lock);
     v->started = 1;
+    v->virtual = 0; /* publish only now: primed + producer running */
+    pthread_mutex_unlock(&v->lock);
+    pthread_mutex_unlock(&VOICE_LOCK);
+    return 1;
 }
 
 static void voices_reap(void) {
@@ -3383,13 +3446,13 @@ static void voices_reap(void) {
     Voice **link = &VOICES;
     while (*link) {
         Voice *v = *link;
-        int finished = v->dead;
-        if (!finished && v->virtual) {
+        int finished = v->dead && !v->promoting; /* pass 60: never destroy mid-promotion */
+        if (!finished && v->virtual && !v->promoting) {
             /* Pass 37: a virtual voice ends with its timeline window
              * (PLAYED/STOPPED already fire by instance position). */
             if (v->inst && v->inst->pos >= (double)(v->start_pos + v->len)) finished = 1;
         }
-        if (!finished) {
+        if (!finished && !v->promoting) {
             pthread_mutex_lock(&v->lock);
             finished = v->eof && (mf >= v->mix0 + v->start_pos + v->len);
             pthread_mutex_unlock(&v->lock);
@@ -3410,18 +3473,23 @@ static void voices_reap(void) {
         dead = v->next;
         voice_destroy(v);
     }
-    /* Pass 37: promote oldest virtual voices into freed real slots. */
+    /* Pass 37: promote oldest virtual voices into freed real slots.
+     * Pass 60: claim via promoting (virtual stays set until the voice
+     * is primed and its producer runs; see voice_promote). */
     for (;;) {
         Voice *cand = NULL;
         pthread_mutex_lock(&VOICE_LOCK);
         if (voice_real_count_locked() >= voice_cap()) { pthread_mutex_unlock(&VOICE_LOCK); break; }
         for (Voice *v = VOICES; v; v = v->next)
-            if (!v->dead && v->virtual) cand = v; /* list is newest-first: last match is oldest */
+            if (!v->dead && v->virtual && !v->promoting) cand = v; /* list is newest-first: last match is oldest */
         if (!cand) { pthread_mutex_unlock(&VOICE_LOCK); break; }
-        cand->virtual = 0; /* claim under lock; producer starts below */
+        cand->promoting = 1; /* claim under lock; promotion runs unlocked */
         pthread_mutex_unlock(&VOICE_LOCK);
-        voice_promote(cand);
-        if (cand->virtual) break; /* promote failed: retry next reap (no spin) */
+        int ok = voice_promote(cand);
+        pthread_mutex_lock(&VOICE_LOCK);
+        cand->promoting = 0;
+        pthread_mutex_unlock(&VOICE_LOCK);
+        if (!ok) break; /* promote failed: retry next reap (no spin) */
     }
 }
 
@@ -3956,7 +4024,7 @@ int fmod_native_render(float *out, int frames) {
         if (out_n <= 0) out_n = frames; /* behind: play late audio this block */
         if (v->src_pos + (double)out_n > (double)v->len) out_n = (long)((double)v->len - v->src_pos);
         if (out_n < 0) out_n = 0;
-        if (v->virtual) { /* pass 46 v3: silent advance at group gain 0 */
+        if (v->virtual && !v->promoting) { /* pass 46 v3: silent advance at group gain 0; pass 60: a promoting voice holds its rebased position instead */
             v->src_pos = spos + (double)out_n * rate_f;
             pthread_mutex_unlock(&v->lock);
             continue;
