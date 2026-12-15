@@ -158,7 +158,9 @@ while i < args.count {
     i += 1
 }
 
-let HOME = NSHomeDirectory()
+// Honor an inherited $HOME (tests/sandboxed first-install runs); normal
+// launches inherit the login home, so this changes nothing for users.
+let HOME = envAll["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
 let GAME_PERSIST = HOME + "/Library/Application Support/noitaforge/game"
 let STEAM_DEPOT_DIRS = [
     HOME + "/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101",
@@ -618,6 +620,53 @@ func makeIcns(_ src: String, _ out: String) -> Bool {
     return (try? head.write(to: URL(fileURLWithPath: out))) != nil
 }
 
+// Deploy the NoitaForge Engines mod into the game install (PR review H3).
+// Opt-out preserved: an explicitly disabled entry stays disabled. A
+// missing save (fresh install, game never launched) gets a first-install
+// mod_config.xml in the game's own shape instead of a silent skip.
+func installEnginesMod(gameDir: String) {
+    let srcCandidates = [PIPE + "/tools/noitaforge_engines", ROOT + "/tools/noitaforge_engines"]
+    guard let src = srcCandidates.first(where: { fileExists($0 + "/settings.lua") }) else {
+        say("engines mod: sources not found next to the wizard; skipping (title readout still works)")
+        return
+    }
+    let dst = gameDir + "/mods/noitaforge_engines"
+    try? FileManager.default.createDirectory(atPath: gameDir + "/mods", withIntermediateDirectories: true)
+    try? FileManager.default.removeItem(atPath: dst)
+    guard (try? FileManager.default.copyItem(atPath: src, toPath: dst)) != nil else {
+        say("engines mod: copy to \(dst) failed")
+        return
+    }
+    let saveDir = HOME + "/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita/save00"
+    let save = saveDir + "/mod_config.xml"
+    let entry = "  <Mod enabled=\"1\" name=\"noitaforge_engines\" settings_fold_open=\"0\" workshop_item_id=\"0\" >\n  </Mod>\n"
+    if let text = try? String(contentsOfFile: save, encoding: .utf8) {
+        if text.contains("name=\"noitaforge_engines\"") {
+            if text.contains("enabled=\"0\" name=\"noitaforge_engines\"") {
+                say("engines mod: installed at \(dst); left DISABLED as you set it (enable in the Mods menu)")
+            } else {
+                say("engines mod: installed at \(dst), enabled in your save")
+            }
+            return
+        }
+        if text.contains("</Mods>") {
+            let out = text.replacingOccurrences(of: "</Mods>", with: entry + "</Mods>")
+            try? out.write(toFile: save, atomically: true, encoding: .utf8)
+            say("engines mod: installed at \(dst) and enabled in your save")
+        } else {
+            say("engines mod: installed at \(dst); mod_config.xml has no </Mods> (left untouched - enable it in the Mods menu)")
+        }
+        return
+    }
+    let fresh = "<Mods>\n  <Mod enabled=\"0\" name=\"example\" settings_fold_open=\"0\" workshop_item_id=\"0\" >\n  </Mod>\n" + entry + "</Mods>\n"
+    try? FileManager.default.createDirectory(atPath: saveDir, withIntermediateDirectories: true)
+    if (try? fresh.write(toFile: save, atomically: false, encoding: .utf8)) != nil {
+        say("engines mod: installed at \(dst); first-install save created with it enabled")
+    } else {
+        say("engines mod: installed at \(dst); save creation failed (enable it in the Mods menu after first launch)")
+    }
+}
+
 func stepInstall() {
     say("installing Noita.app into ~/Applications")
     progress("install", "running")
@@ -659,7 +708,30 @@ func stepInstall() {
     }
     _ = run(["/usr/bin/codesign", "-s", "-", "-f", BUILD + "/noitaforge"])
 
+    // PR review H3: the installed app must carry the engine-settings
+    // helpers itself. The game binary (pipeline/build/noitaforge) finds
+    // them at exeDir/native/ (BUILD/native here); the launcher and Setup
+    // look beside the MacOS executables first. Fresh installs previously
+    // shipped neither, so valid saved FMOD probed unavailable and the
+    // Mod Settings writes had no writer.
+    for h in ["fmodprobe", "engines_write"] {
+        let srcs = [PIPE + "/build/native/" + h, ROOT + "/build/native/" + h]
+        guard let src = srcs.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            progress("install", "failed"); die("no \(h) at \(srcs[0]): run tools/build_setup_gui.sh")
+        }
+        try? FileManager.default.createDirectory(atPath: BUILD + "/native", withIntermediateDirectories: true)
+        for dstDir in [BUILD + "/native", C + "/MacOS"] {
+            try? FileManager.default.removeItem(atPath: dstDir + "/" + h)
+            guard (try? FileManager.default.copyItem(atPath: src, toPath: dstDir + "/" + h)) != nil else {
+                progress("install", "failed"); die("copy of \(h) failed")
+            }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dstDir + "/" + h)
+            _ = run(["/usr/bin/codesign", "-s", "-", "-f", dstDir + "/" + h])
+        }
+    }
+
     let D = GAME_DIR.isEmpty ? resolveGameDir() : GAME_DIR
+    installEnginesMod(gameDir: D)
     var iconDone = false
     // the Steam client caches the store wordmark locally; sharper than the 65px icon.bmp in the depot
     let steamLogo = PINNED_BUILD == "steam"

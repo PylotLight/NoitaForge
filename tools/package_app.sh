@@ -240,16 +240,23 @@ fi
 # fallback when the mod is unavailable/disabled.)
 if [ $SETUP = 0 ]; then
 rsync -a --delete tools/noitaforge_engines/ "$SRC/mods/noitaforge_engines/"
+# Opt-out preserved (PR review H3): an explicitly disabled entry stays
+# disabled; a missing save is reported loudly below, never silently
+# skipped or force-enabled.
 if [ ! -f "$SAVE" ]; then
-    echo "engines: installed, but there is no $SAVE yet: start the app once, quit, and run this again"
+    echo "engines: mod installed in $SRC/mods/noitaforge_engines but NOT enabled: no save at $SAVE yet."
+    echo "engines: start the game once, then re-run packaging (or enable NoitaForge Engines in the Mods menu)."
+elif grep -q 'enabled="0" name="noitaforge_engines"' "$SAVE"; then
+    echo "engines: mod installed in $SRC/mods/noitaforge_engines; left DISABLED as set in your save (enable in the Mods menu)"
 elif grep -q 'name="noitaforge_engines"' "$SAVE"; then
     sed -i '' -E 's/<Mod enabled="[01]" name="noitaforge_engines"/<Mod enabled="1" name="noitaforge_engines"/' "$SAVE"
+    echo "engines: mods/noitaforge_engines in $SRC, enabled in the app's save"
 else
     sed -i '' 's#</Mods>#  <Mod enabled="1" name="noitaforge_engines" settings_fold_open="0" workshop_item_id="0" >\
   </Mod>\
 </Mods>#' "$SAVE"
+    echo "engines: mods/noitaforge_engines in $SRC, enabled in the app's save"
 fi
-echo "engines: mods/noitaforge_engines in $SRC, enabled in the app's save"
 fi
 # The benchmark mods pin the seed (perfbench also floods the world): tools/perfbench.sh enables its mod only
 # while it runs, but a killed run can leave it on; seedprint stays on until tools/determinism.sh remove.

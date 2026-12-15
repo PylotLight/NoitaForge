@@ -9,7 +9,7 @@ func absoluteExecutablePath() -> String {
 }
 
 let fm = FileManager.default
-let home = NSHomeDirectory()
+let home = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()  // honor inherited $HOME (tests); normal launches unchanged
 let exeDir = (absoluteExecutablePath() as NSString).deletingLastPathComponent  // .../Contents/MacOS
 let C = ((exeDir + "/..") as NSString).standardizingPath                       // .../Contents
 var BIN = C + "/Resources/pipeline/build/noitaforge"
