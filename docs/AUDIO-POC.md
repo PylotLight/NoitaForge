@@ -7145,3 +7145,69 @@ one onset-category row).
   cave nested-GBUS chain fix, explosion GBUS
   residue, snow borderline. Blind listen 0/4.
 
+## Pass 61 (2026-12-15, poc/integration): demote claim freeze enforced in render, demotion finalized under lock
+
+Astra PR #1 final re-check (comment 7727297240):
+the Pass 60 claimed freeze was not enforced -
+render skipped only `virtual && !promoting`, so a
+claimed voice fell through to PCM consumption
+(stale ring during demote-join; positive
+ring_write prime before publication), and demote
+cleared its claim outside any lock, racing
+render's read.
+
+### Controlled-interleaving witness (pre-fix, deterministic)
+
+Scratch threaded probe (pass27/promowit2.c) against
+an instrumented runtime copy with gate pauses:
+demote gate (after claim+stop, before join),
+prime gate (after ring prime, before producer
+create), and forced producer-start failure.
+Pre-fix on 50a2770 code:
+- S1 demote gate: gate capture 4096/4096 nonzero
+  (maxabs 0.0627) - stale-ring consumption during
+  demote-join; promote spos0 drifted to 12288.
+- S2 prime gate: 2048/4096 nonzero (exactly the
+  prime), spos advanced 8192->10240 pre-publish,
+  resumed offset drifted +2048 with a 1024 gap.
+- S3 create-fail: same 2048 pre-publish drift on
+  the failure attempt (fail print spos 11264 vs
+  snapshot 9216).
+
+### Fix (runtime/fmod_native.c)
+
+- Render: a claimed virtual voice (virtual &&
+  promoting - promoting or demoting) is skipped
+  ENTIRELY under the voice lock, before any ring
+  or position state is touched (ambient-buffer
+  memset hygiene kept ahead of the check).
+  Ordinary virtuals keep silent advance.
+- Demotion finalize: after the join (outside
+  VOICE_LOCK), started/stop/promoting are cleared
+  under VOICE_LOCK+v->lock - the same discipline
+  render (holds both) and reap (VOICE_LOCK) read
+  them with. No unlocked claim writes remain.
+
+Post-fix witness: S1 gate 0/4096, DEMOTE spos=4096
+exact, promote spos0=8192 (=4096 frozen gate +
+4096 post-demote silent advance), resumed offset
+8192 exact. S2 gate 0/4096, spos frozen
+8192->8192, resumed 8192 firstnz=0. S3 gate
+0/4096, CREATE_FAIL spos==snapshot (8192), resumed
+12288 (=8192+4096 post-failure silent advance)
+exact. Pass 60 held-outs re-run exact: mid offset
+16384, wrap offset 4228, both firstnz=0.
+
+### Gates
+
+Build 100214/0; gated 39/39; banks 78/78 (fresh
+harness); banktest err=0 (in pass61 render log).
+Catalogue same-oracle (preserved sha256
+a42600d2... in pass27/fresh-oracle-f.tsv): pass61
+pass=1918 vs 1917 (Pass 60), gate >=1900 holds.
+
+Remaining: AUHAL timing lane still deferred (only
+if glitches persist post-fix); residuals from
+Pass 60 unchanged (loop_fill demote-skip overflow
+edge, unlocked control reads). Blind listen 0/4.
+
