@@ -53,6 +53,11 @@ enum NFSettings {
 
     // Preserve unrelated lines verbatim; replace/remove only the two
     // allowlisted keys; write atomically in the same directory.
+    // NOTE (PR review MEDIUM 1): backend-key writes must go through the
+    // locked engines_write helper (one key per call). This two-key
+    // rewrite from a snapshot loses intervening in-game changes, so it
+    // is retained only as a parsing/compatibility reference, not a
+    // write path. Setup and in-game both exec the helper now.
     static func write(home: String, audio: String?, gl: String?) -> Bool {
         let path = settingsPath(home: home)
         let dir = (path as NSString).deletingLastPathComponent

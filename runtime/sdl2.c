@@ -541,8 +541,12 @@ static int fps_on(void) {
     return on;
 }
 
-static const char *nf_src_word(int src, const char *fallback) {
-    if (fallback && *fallback) return "fallback";
+/* Per-backend readiness + source word (PR review): a backend whose
+ * selector has not resolved yet reads UNKNOWN(pending), never a guessed
+ * STUB/GL. The source word never collapses to "fallback": the fallback
+ * reason stays in the status snapshot/log, the source is the origin. */
+static const char *nf_src_word(int ready, int src) {
+    if (!ready) return "pending";
     return src == 1 ? "env" : src == 2 ? "saved" : "default";
 }
 
@@ -578,17 +582,17 @@ static void count_frame(SDL_Window *w, double work, double cpu) {
             snprintf(title, sizeof title, "%.*s", bar ? (int)(bar - cur) : (int)strlen(cur), cur);
         }
         const NfEnginesStatus *st = nf_engines_read();
-        const char *an = st->audio == 2 ? "FMOD" : st->audio == 1 ? "NATIVE" : "STUB";
-        const char *gn = st->gfx_metal ? "METAL" : "GL";
+        const char *an = !st->audio_ready ? "UNKNOWN" : st->audio == 2 ? "FMOD" : st->audio == 1 ? "NATIVE" : "STUB";
+        const char *gn = !st->gfx_ready ? "UNKNOWN" : st->gfx_metal ? "METAL" : "GL";
         char buf[384];
         if (fps_on())
             snprintf(buf, sizeof buf, "%s | A:%s(%s) G:%s(%s) | %.0f fps, worst %.1f ms", title,
-                     an, nf_src_word(st->audio_source, st->audio_fallback),
-                     gn, nf_src_word(st->gfx_source, st->gfx_fallback), fps, worst);
+                     an, nf_src_word(st->audio_ready, st->audio_source),
+                     gn, nf_src_word(st->gfx_ready, st->gfx_source), fps, worst);
         else
             snprintf(buf, sizeof buf, "%s | A:%s(%s) G:%s(%s)", title,
-                     an, nf_src_word(st->audio_source, st->audio_fallback),
-                     gn, nf_src_word(st->gfx_source, st->gfx_fallback));
+                     an, nf_src_word(st->audio_ready, st->audio_source),
+                     gn, nf_src_word(st->gfx_ready, st->gfx_source));
         SDL_SetWindowTitle(w, buf);
     }
     t0 = now, frames = 0, worst = work_sum = cpu_sum = 0;

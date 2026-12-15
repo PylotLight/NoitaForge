@@ -48,19 +48,21 @@ int rt_bind_imports(uint32_t base);
  * record the ACTUAL backend in effect (after fallback); readers get
  * an immutable snapshot. Requests queue only (no persistence yet). */
 typedef struct {
-    int audio;          /* 0 stub, 1 native, 2 fmod */
-    int audio_source;   /* 0 default, 1 env override, 2 saved (soft) */
-    char audio_fallback[64];
-    int gfx_metal;      /* 1 metal, 0 host GL */
-    int gfx_source;     /* 0 default, 1 env override */
+    int audio;          /* 0 stub, 1 native, 2 fmod (valid only when audio_ready) */
+    int audio_ready;    /* per-backend readiness: selector has resolved (PR review) */
+    int audio_source;   /* 0 default, 1 env override, 2 saved (soft); kept separate from fallback */
+    char audio_fallback[64];  /* reason only, never replaces the source */
+    int gfx_metal;      /* 1 metal, 0 host GL (valid only when gfx_ready) */
+    int gfx_ready;
+    int gfx_source;     /* 0 default, 1 env override, 2 saved */
     char gfx_fallback[64];
-    int published;
+    int published;      /* any backend ready (kept for existing readers) */
 } NfEnginesStatus;
 
 void nf_engines_publish_audio(int backend, int source, const char *fallback_reason);
 void nf_engines_publish_graphics(int metal, int source, const char *fallback_reason);
 const NfEnginesStatus *nf_engines_read(void);
 void nf_engines_open(void);
-int nf_engines_request(const char *key, const char *value);
-const char *nf_engines_pending_key(void);
-const char *nf_engines_pending_value(void);
+int nf_engines_request(const char *key, const char *value);  /* "default" clears that key's pending */
+const char *nf_engines_pending_audio(void);
+const char *nf_engines_pending_gfx(void);

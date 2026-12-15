@@ -1,7 +1,11 @@
+#include <errno.h>
 #include <mach-o/dyld.h>
 #include <os/lock.h>
+#include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -231,8 +235,22 @@ static int nf_find_helper(const char *envname, const char *name, char *out, size
         snprintf(path, sizeof path, rel[i], exe, name);
         if (nf_try_path(path, out, outn)) return 1;
     }
-    snprintf(path, sizeof path, "build/native/%s", name);  // raw run from the repo root
-    return nf_try_path(path, out, outn);
+    /* No process-relative fallback (PR review H4): main.c chdirs to the
+     * game dir, so a cwd-relative path would resolve inside the game
+     * install. Trusted absolute locations only: explicit env override,
+     * pipeline env, and exe-relative bundle/raw layouts above. */
+    (void)path;
+    return 0;
+}
+/* Bounded helper exec (PR review H4): deadline 5s (the wizard probe's
+ * timeout), poll-driven drain, SIGKILL on expiry. Returns the child
+ * exit status on clean exit, -1 on spawn/wait failure, -2 on timeout.
+ * A waitpid failure is never treated as success. */
+#define NF_HELPER_TIMEOUT_MS 5000
+static long nf_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
 static int nf_run_helper(const char *path, const char *a1, const char *a2, char *out, size_t outn) {
     int fds[2];
@@ -249,19 +267,39 @@ static int nf_run_helper(const char *path, const char *a1, const char *a2, char 
     close(fds[1]);
     if (pid < 0) { close(fds[0]); return -1; }
     size_t got = 0;
-    ssize_t r;
-    char buf[256];
-    while ((r = read(fds[0], buf, sizeof buf)) > 0) {
-        if (out && got < outn - 1) {
-            size_t take = (size_t)r < outn - 1 - got ? (size_t)r : outn - 1 - got;
-            memcpy(out + got, buf, take);
-            got += take;
-            out[got] = 0;
+    int timed_out = 0;
+    long deadline = nf_now_ms() + NF_HELPER_TIMEOUT_MS;
+    for (;;) {
+        long remain = deadline - nf_now_ms();
+        if (remain <= 0) { timed_out = 1; break; }
+        struct pollfd pfd = {.fd = fds[0], .events = POLLIN};
+        int pr = poll(&pfd, 1, (int)remain);
+        if (pr < 0 && errno == EINTR) continue;
+        if (pr < 0) break;
+        if (pr == 0) { timed_out = 1; break; }
+        if (pfd.revents & (POLLIN | POLLHUP | POLLERR)) {
+            char buf[256];
+            ssize_t r = read(fds[0], buf, sizeof buf);
+            if (r > 0) {
+                if (out && got < outn - 1) {
+                    size_t take = (size_t)r < outn - 1 - got ? (size_t)r : outn - 1 - got;
+                    memcpy(out + got, buf, take);
+                    got += take;
+                    out[got] = 0;
+                }
+                continue;
+            }
+            if (r == 0) break;             // EOF: child closed its end
+            if (errno != EINTR) break;
         }
     }
     close(fds[0]);
+    if (timed_out) kill(pid, SIGKILL);
     int st = 0;
-    waitpid(pid, &st, 0);
+    pid_t w;
+    do { w = waitpid(pid, &st, 0); } while (w < 0 && errno == EINTR);
+    if (w < 0) return -1;                  // never report success on a failed wait
+    if (timed_out) return -2;
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 static void nf_read_saved(char *audio, char *gl) {
@@ -330,43 +368,78 @@ static int nf_fmod_available(const char **reason_out) {
         char out[256];
         int rc = nf_run_helper(helper, dirs[i], NULL, out, sizeof out);
         if (rc == 0) { avail = 1; snprintf(nf_probe_reason, sizeof nf_probe_reason, "ok %s", out); }
+        else if (rc == -2) snprintf(nf_probe_reason, sizeof nf_probe_reason, "probe timeout");
         else snprintf(nf_probe_reason, sizeof nf_probe_reason, "probe failed rc=%d", rc);
     }
     nf_probe_cached = avail;
     if (reason_out) *reason_out = nf_probe_reason;
     return avail;
 }
-static const char *nf_src_name(int src, const char *fb) {
-    if (fb && *fb) return "fallback";
+/* Pure source word (PR review MEDIUM 2): the fallback REASON travels in
+ * its own snapshot field; collapsing source to "fallback" would unlock
+ * an env-forced row whose forced backend failed to initialise. */
+static const char *nf_src_name(int ready, int src) {
+    if (!ready) return "pending";
     return src == 1 ? "env" : src == 2 ? "saved" : "default";
 }
+
+/* Trusted settings context (PR review H4): the host globals are installed
+ * in every Lua state, so state identity alone cannot authorize writes.
+ * Our settings.lua registers itself at load: registration is accepted
+ * only when the immediate caller chunk is this mod's settings.lua
+ * (verified through the host debug API, which sandbox wrapping of the
+ * guest debug library cannot forge). Only that exact lua_State may
+ * persist settings or force a probe refresh; any other state is
+ * rejected and logged. Read-only snapshots stay available to all. */
+static lua_State *nf_trusted_state;
+static int nf_engines_trust(lua_State *L) {
+    lua_Debug ar;
+    int ok = 0;
+    if (lua_getstack(L, 1, &ar) && lua_getinfo(L, "S", &ar) && ar.source &&
+        strstr(ar.source, "noitaforge_engines/settings.lua"))
+        ok = 1;
+    if (ok) {
+        nf_trusted_state = L;
+        fprintf(stderr, "[engines] trusted settings context registered (%s)\n", ar.source);
+        lua_pushboolean(L, 1);
+    } else {
+        fprintf(stderr, "[engines] rejected trust registration from state %p\n", (void *)L);
+        lua_pushboolean(L, 0);
+    }
+    return 1;
+}
+static int nf_is_trusted(lua_State *L) { return nf_trusted_state && L == nf_trusted_state; }
+
 static int nf_engines_snapshot(lua_State *L) {
-    if (lua_gettop(L) >= 1 && lua_toboolean(L, 1)) nf_probe_cached = -1;  // explicit re-check from the UI
+    if (lua_gettop(L) >= 1 && lua_toboolean(L, 1)) {  // explicit re-check from the UI
+        if (nf_is_trusted(L)) nf_probe_cached = -1;
+        else fprintf(stderr, "[engines] rejected untrusted probe refresh from state %p\n", (void *)L);
+    }
     const NfEnginesStatus *st = nf_engines_read();
     char saved_audio[16], saved_gl[16];
     nf_read_saved(saved_audio, saved_gl);
     const char *reason = NULL;
     int favail = nf_fmod_available(&reason);
     lua_createtable(L, 0, 12);
-    lua_pushstring(L, st->audio == 2 ? "fmod" : st->audio == 1 ? "native" : "stub");
+    lua_pushstring(L, !st->audio_ready ? "unknown" : st->audio == 2 ? "fmod" : st->audio == 1 ? "native" : "stub");
     lua_setfield(L, -2, "audio_effective");
-    lua_pushstring(L, nf_src_name(st->audio_source, st->audio_fallback));
+    lua_pushstring(L, nf_src_name(st->audio_ready, st->audio_source));
     lua_setfield(L, -2, "audio_source");
-    lua_pushstring(L, st->audio_fallback);
+    lua_pushstring(L, st->audio_ready ? st->audio_fallback : "");
     lua_setfield(L, -2, "audio_fallback");
     lua_pushstring(L, saved_audio);
     lua_setfield(L, -2, "audio_saved");
-    lua_pushstring(L, st->gfx_metal ? "metal" : "gl");
+    lua_pushstring(L, !st->gfx_ready ? "unknown" : st->gfx_metal ? "metal" : "gl");
     lua_setfield(L, -2, "gfx_effective");
-    lua_pushstring(L, nf_src_name(st->gfx_source, st->gfx_fallback));
+    lua_pushstring(L, nf_src_name(st->gfx_ready, st->gfx_source));
     lua_setfield(L, -2, "gfx_source");
-    lua_pushstring(L, st->gfx_fallback);
+    lua_pushstring(L, st->gfx_ready ? st->gfx_fallback : "");
     lua_setfield(L, -2, "gfx_fallback");
     lua_pushstring(L, saved_gl);
     lua_setfield(L, -2, "gfx_saved");
-    lua_pushstring(L, nf_engines_pending_value()[0] && !strcmp(nf_engines_pending_key(), "audio") ? nf_engines_pending_value() : "");
+    lua_pushstring(L, nf_engines_pending_audio());
     lua_setfield(L, -2, "audio_pending");
-    lua_pushstring(L, nf_engines_pending_value()[0] && !strcmp(nf_engines_pending_key(), "graphics") ? nf_engines_pending_value() : "");
+    lua_pushstring(L, nf_engines_pending_gfx());
     lua_setfield(L, -2, "gfx_pending");
     lua_pushboolean(L, favail);
     lua_setfield(L, -2, "fmod_available");
@@ -376,10 +449,10 @@ static int nf_engines_snapshot(lua_State *L) {
         static char last[256];
         char now[256];
         snprintf(now, sizeof now, "audio=%s(%s) gfx=%s(%s) saved_audio=%s saved_gl=%s fmod_available=%d (%s)",
-                 st->audio == 2 ? "fmod" : st->audio == 1 ? "native" : "stub",
-                 nf_src_name(st->audio_source, st->audio_fallback),
-                 st->gfx_metal ? "metal" : "gl",
-                 nf_src_name(st->gfx_source, st->gfx_fallback),
+                 !st->audio_ready ? "unknown" : st->audio == 2 ? "fmod" : st->audio == 1 ? "native" : "stub",
+                 nf_src_name(st->audio_ready, st->audio_source),
+                 !st->gfx_ready ? "unknown" : st->gfx_metal ? "metal" : "gl",
+                 nf_src_name(st->gfx_ready, st->gfx_source),
                  saved_audio[0] ? saved_audio : "-", saved_gl[0] ? saved_gl : "-",
                  favail, reason ? reason : "");
         if (strcmp(now, last)) {
@@ -390,6 +463,10 @@ static int nf_engines_snapshot(lua_State *L) {
     return 1;
 }
 static int nf_request_engine(lua_State *L) {
+    if (!nf_is_trusted(L)) {
+        fprintf(stderr, "[engines] rejected untrusted engine request from state %p\n", (void *)L);
+        lua_pushboolean(L, 0); lua_pushstring(L, "untrusted settings context"); return 2;
+    }
     const char *key = luaL_checkstring(L, 1);
     const char *value = luaL_checkstring(L, 2);
     int is_audio = !strcmp(key, "audio");
@@ -404,6 +481,7 @@ static int nf_request_engine(lua_State *L) {
         nf_probe_cached = -1;  // revalidate on selection, never trust a stale probe
         const char *reason = NULL;
         if (!nf_fmod_available(&reason)) {
+            fprintf(stderr, "[engines] FMOD selection refused: %s\n", reason ? reason : "no candidate dirs");
             lua_pushboolean(L, 0);
             lua_pushfstring(L, "FMOD unavailable: %s", reason ? reason : "no candidate dirs");
             return 2;
@@ -411,13 +489,15 @@ static int nf_request_engine(lua_State *L) {
     }
     char helper[4200];
     if (!nf_find_helper("NOITAFORGE_ENGINES_WRITE", "engines_write", helper, sizeof helper)) {
+        fprintf(stderr, "[engines] writer helper unavailable for %s=%s\n", key, value);
         lua_pushboolean(L, 0); lua_pushstring(L, "writer helper unavailable"); return 2;
     }
     char out[256];
     int rc = nf_run_helper(helper, key, value, out, sizeof out);
     if (rc != 0) {
+        fprintf(stderr, "[engines] writer failed %s=%s rc=%d (%s)\n", key, value, rc, out);
         lua_pushboolean(L, 0);
-        lua_pushfstring(L, "writer failed rc=%d %s", rc, out);
+        lua_pushfstring(L, rc == -2 ? "writer timeout" : "writer failed rc=%d %s", rc, out);
         return 2;
     }
     nf_engines_request(key, value);
@@ -436,6 +516,8 @@ static void add_telemetry(lua_State *L) {
     lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_engines");
     lua_pushcfunction(L, nf_request_engine);
     lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_request_engine");
+    lua_pushcfunction(L, nf_engines_trust);
+    lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_engines_trust");
     devkit_preload(L);  // NOITAFORGE_DEV=1: the noitaforge_dev table (devkit A3), on both init paths
 }
 static int open_base(lua_State *L) {
