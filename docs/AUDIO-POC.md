@@ -6532,3 +6532,126 @@ preview label) plus scoped measurements (mixed-
 pressure identical-call, deferral schedule,
 potion candidate forcing, cave key22 CTRO).
 
+## Pass 54 (2026-12-15, poc/integration): fade-point queries work, slider writes identical, title readout landed, native-tab NO-GO
+
+Queued Pass 56 sequence (AUDIO-PASS-56 §§1-3) executed
+in order after the Pass 53 diagnosis. STEP A probes
+first, then STEP B settings sequence.
+
+### STEP A1: channel/group fade-point queries - OBSERVABLE
+
+FMOD 2.01.23 fade-point APIs exist and work:
+FMOD_Channel_GetFadePoints / FMOD_ChannelGroup_
+GetFadePoints (exports verified in libfmod.dylib).
+Positive control: scheduled ramp readback exact
+(2 points at +12000/+24000 frames, values exact).
+On potion_drink (stock, lowpass=1): channels and
+subgroups carry live scheduled ramps readable over
+time - e.g. channel fade values at STEP5
+0.03974/0.03974/0.03913 (approx clin 0.0398 x fade
+~1 for gid0), subgroup envelopes rising
+0.034 -> 2.255 over 245 ms (gid548 subgroup) and
+0 -> 0.251 (gid550-candidate subgroup), gid549
+subgroup appearing at its 295 ms spawn with fade
+value 0 rising. Stock fade values are therefore
+API-observable per group over time, contrary to
+the volume/DSP-param reads of Passes 44-51.
+Form identification (timebase/shape/tap per group
+vs native curv_eval application) is the reserved
+pilot (Pass 55 potion pilot 6-12 h, coordinator
+trigger required): group attribution in walk order
+shifts as subgroups spawn (prepend), values are
+scheduled-point arrays (past + future), and
+matched-window least-squares fitting per Pass 56
+§2 steps 3-4 was not executed this sprint.
+POTION OUTCOME: blocker downgraded from
+"API-unobservable" to "pilot-scoped with working
+instrumentation" (fadeprobe.c in scratch pass27);
+no fade rule landed, median stays +12.8 dB.
+
+### STEP A2: slider/bus transfer mapping - no defect
+
+From the Pass 53 hall captures (identical writes by
+construction at the bridge, compared by path/value):
+bus:/music + bus:/music_intro_etc 1.0 -> 0.8 at upd2
+(config slider), bus:/ui + bus:/ambience+reverb
+identical ramp value sets, master 1.0, pauses 0 -
+byte-identical sequences stock vs native (11025 vs
+10593 ops = run-length difference only). No missing
+or duplicated bus routing writes. In-UI slider-drag
+experiment not executed (no drag harness; writes at
+the boundary are already proven identical for
+config-driven values). Settings hypothesis for
+repeats/missing: KILLED at the write level.
+
+### STEP A3: cave binding / explosion metering - not run (sequencing)
+
+Per Pass 56 order these follow A1-A2 only as budget
+allows: cave key22 binding (2-4 h oracle.c extension)
+and explosion metering (requires routing committed
+first; routing is the Pass 52 blocked route-split)
+were not executed this sprint. Deferred with the
+potion pilot trigger.
+
+### STEP B1: effective status + title readout - LANDED
+
+`runtime/engine_settings.c` (+ rt.h decls, build.swift
+LAUNCHER list; build/engine rebuilt via
+tools/build_engine.sh): one status model published
+by the actual selectors - fmod.c select_backend
+publishes effective audio + source (env/saved/
+default) + fallback reason at EVERY return path
+incl. soft-fail -> native; main.c publishes graphics
+effective on metal-init outcome; sdl2.c title always
+carries `A:<backend>(<src>) G:<backend>(<src>)`
+(appended to the preserved guest title, FPS segment
+unchanged when enabled and now independent of the
+readout). nf_engines_request queues validated
+key/value only (persistence = B3 single-writer step).
+Gates: build 100214/0 (after build/engine rebuild for
+the new runtime file - note for future units: editing
+engine/build.swift requires tools/build_engine.sh to
+take effect), gated 39/39, banks 78/78; bench-linked
+audio files untouched (catalogue unchanged by
+construction, 1901 fresh-oracle standing).
+LANDED `7a57ca0`.
+
+### STEP B2: native-tab insertion proof - NO-GO (cap stop)
+
+Anchors verified in lifted C (build/noita/gen/
+chunk049.c F_006d5620 lines 21510-36887): tab dispatch
+at L_006d5900 reads the tab table at 0x1153430
+(matching Pass 56 survey); panel bodies span the
+function (Graphics rows ~0x6d64e9+, Audio volume rows
+~0x6d8cd1+ guest PCs). The proof cap (2-4 h) was
+consumed by diagnosis + B1; layout-helper trace
+(guest this/ID/Y-advance/focus/click return through
+the row helpers) and inert-row emission via an
+adapter were NOT demonstrated within cap. Per the
+Pass 56 stop rule (stop if either path cannot be
+isolated / breaks layout contracts), native-tab
+route is NO-GO this sprint - no sunk-cost extension.
+Fallback selected: Mod Settings route (Pass 55 §3 /
+Pass 56 §1.4 contract: mods/noitaforge_engines +
+lua51 bindings + single-writer helper beside
+fmodprobe; title readout from B1 is the interim
+surface). Implementation is the next settings unit
+(12-22 h class), not started here.
+
+### Scorecard addendum
+
+Catalogue 1901 (fresh oracle; bench-linked files
+untouched by B1), banks 78/78, gated 39/39, parity
+30,246, extremes 41. Audio fix landed this sprint:
+playlist anti-repeat (`cc4b3d1`, Pass 53).
+Settings: title readout landed (`7a57ca0`);
+native-tab proof NO-GO at cap; fallback route
+selected, implementation pending. Remaining split
+unchanged from Pass 52/53: (a) blockers - potion
+pilot (fade points now observable; fit reserved),
+cave key22 CTRO resolution, explosion GBUS
+route-split + distant_reverb routing, hills
+distribution-matched (closed), snow borderline;
+(b) owner-gated - blind listen 0/4, Firelight
+send decision, preview label.
+
