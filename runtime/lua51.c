@@ -562,7 +562,10 @@ static int nf_engines_trust(lua_State *L) {
         lua_pushboolean(L, 0);
         return 1;
     }
-    if (nf_trusted_state && nf_trusted_state != L && nf_gui_ref)
+    /* Release the prior capture in its owning state first (closing
+     * PR #1 cleanup): same-state reload/re-registration must not leak
+     * the old registry ref, and only the newest callback authorizes. */
+    if (nf_gui_ref && nf_gui_ref != LUA_NOREF && nf_trusted_state)
         luaL_unref(nf_trusted_state, LUA_REGISTRYINDEX, nf_gui_ref);
     nf_gui_ref = luaL_ref(L, LUA_REGISTRYINDEX);  // luaL_ref pops the function itself
     nf_trusted_state = L;
