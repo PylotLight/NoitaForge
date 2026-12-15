@@ -53,7 +53,7 @@ separately: fresh-profile parent creation, unrelated/comment/short lines
 preserved, bogus/duplicate target lines removed, reset removes key,
 bad key/value exit 2.
 
-## Gates (this worktree, stock game read-only)
+## Gates (this worktree, stock game as source; see harness notes)
 
 - `./build/engine build`: functions 100214 (stubbed 0).
 - `nativetest gated`: 39 passed, 0 failed.
@@ -83,3 +83,65 @@ bad key/value exit 2.
 - Graphics cursor/clipping (parked) untouched; Metal rendering shifts
   content up on screen while input coordinates stay in the GL layout.
   Matrix clicks under Metal needed the GL-layout coordinates.
+
+## PR review fixes (Astra PR #1, on poc/engine-settings rebased to 4ab53fd)
+
+- **H2 linker:** `tools/check.sh` sdltest and luatest link lists now include
+  `runtime/engine_settings.c`. Exact compile lines rerun to scratch:
+  sdltest rc=0 (87 ok), luatest rc=0 (84 ok + jit lines).
+- **H3 wizard install:** `stepInstall` now copies fmodprobe+engines_write
+  into the installed app (pipeline BUILD/native and MacOS/) and dies with
+  the build_setup_gui hint if missing, and deploys the engines mod into
+  the game with opt-out preserved (explicitly disabled stays disabled;
+  absent save gets a first-install mod_config.xml, not a silent skip).
+  package_app's local path likewise preserves disabled and reports a
+  missing save loudly instead of skipping. Fresh-HOME matrix (setup-app
+  bundle, NI wizard, pristine clone, no FMOD pin/pipeline env at launch):
+  installed app launches standalone, rows present, FMOD row disabled with
+  "missing libfmod.dylib" reason, Switch to Metal saves via the installed
+  helper and relaunch shows G:METAL(saved); disabled-mod launch shows no
+  settings and a wizard rerun leaves it disabled (log + file verified).
+  Wizard and launcher now honor an inherited $HOME (normal launches
+  unaffected), which is what makes the fresh-HOME test isolable.
+- **H4 trusted context:** writes and probe-refresh require the exact
+  lua_State that registered from this mod's settings.lua chunk (host
+  debug-API source check; registration itself rejected from other
+  chunks). Other mods' calls are rejected and logged. Verified live with
+  a scratch probe mod: request, registration, and refresh all rejected
+  ("untrusted settings context"), settings file unchanged, snapshot
+  reads unaffected. The cwd-relative `build/native` helper fallback is
+  removed (exe-relative and pipeline locations only). Helper exec is
+  bounded at 5s with poll drain, SIGKILL on expiry, and waitpid failure
+  is never success; verified with a hanging fake writer (bounded
+  `writer failed rc=-2`, settings intact, menu responsive).
+- **MEDIUM 1 shared lock:** Setup backend writes now exec the same
+  engines_write helper (one key per call, 5s bounded) instead of the
+  two-key NFSettings.write snapshot rewrite; helper unavailable fails
+  closed into the existing writeFailed UI. engines_write hardened: only
+  ENOENT means empty (other open/read errors abort before replacing,
+  original untouched verified), truncated paths rejected up front and
+  per-buffer, exclusive O_EXCL temp with retry suffixes. Parallel
+  different-key writes (20 rounds) both survive. Pending state is
+  per-key in engine_settings.c and `default` clears its slot after the
+  helper removes the key.
+- **MEDIUM 2 probe/status consistency:** noitaforge.sh candidate dirs are
+  a quoted bash array; the architecture-only acceptance branch is gone,
+  so a missing probe helper fails closed with "probe helper unavailable"
+  everywhere (raw script, launcher/shared probe, in-game snapshot).
+  Status readiness is per-backend (UNKNOWN(pending) in title/snapshot
+  until each selector resolves, never a guessed STUB), and source is
+  preserved separately from fallback reason: snapshot `*_source` is pure
+  origin, `*_fallback` carries the reason, title shows the source word.
+  A failed forced-Metal request therefore keeps source=env and the row
+  stays locked; saved-FMOD fallback reads source=saved with the reason
+  in the fallback field (verified in the bundle smoke:
+  `A:NATIVE(fallback)` pre-fix title became source-word title with the
+  fallback reason in log/snapshot).
+
+Remaining: synchronous probe in the snapshot binding stays (cached,
+revalidated on selection/refresh, now bounded); pause-menu Mod Settings
+not separately exercised (same settings state as main menu by game
+construction); Setup GUI (SwiftUI) write path compile-verified via
+build_setup_gui but not GUI-driven in this unit (CLI wizard + in-game
+paths exercised live); pipeline luajit.h generation fragility noted
+above is pre-existing packaging behavior, unchanged.
