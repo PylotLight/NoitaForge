@@ -137,6 +137,13 @@ fi
 [ -x build/native/Launcher ] || bash tools/build_setup_gui.sh
 cp build/native/Launcher "$C/MacOS/NoitaForge"
 chmod +x "$C/MacOS/NoitaForge"
+# A local bundle without the bundled pipeline still needs the Mod Settings
+# helpers beside the game binary (the Lua bridge looks in the exe dir first).
+# Both are our own C binaries: bundles stay native-only, zero FMOD dylibs.
+if [ $SETUP = 0 ] && [ $BUNDLE = 0 ]; then
+    [ -x build/native/fmodprobe ] && [ -x build/native/engines_write ] || bash tools/build_setup_gui.sh
+    cp build/native/fmodprobe build/native/engines_write "$C/MacOS/"
+fi
 if [ $SETUP = 0 ]; then printf '%s' "$SRC" >"$C/Resources/baked-game-dir"; fi
 [ -z "$FPS" ] || printf 'NOITAFORGE_FPS=1\n' >"$C/Resources/baked-env"
 # The icon ships from assets/NoitaForge.icns (tools/make_icon.sh); a bundle without it just
@@ -159,7 +166,8 @@ if [ $BUNDLE = 1 ]; then
     # The wizard, the launcher and the app's own Inno Setup unpacker are native binaries the
     # bundle runs; ship them with the pipeline (zstd rides beside innoextract at @loader_path).
     mkdir -p "$C/Resources/pipeline/build/native"
-    cp build/native/wizard build/native/Launcher build/native/fmodprobe "$C/Resources/pipeline/build/native/"
+    [ -x build/native/engines_write ] || bash tools/build_setup_gui.sh
+    cp build/native/wizard build/native/Launcher build/native/fmodprobe build/native/engines_write "$C/Resources/pipeline/build/native/"
     [ -x build/native/innoextract ] || bash tools/build_innoextract.sh
     cp build/native/innoextract build/native/libzstd.1.dylib "$C/Resources/pipeline/build/native/"
 fi
@@ -224,6 +232,24 @@ if [ $TELEMETRY = 1 ]; then
 </Mods>#' "$SAVE"
     fi
     echo "telemetry: mods/noitaforge_telemetry in $SRC, enabled in the app's save"
+fi
+# The engines settings mod (Pass 56 B3 fallback surface): Options > Mod
+# Settings > NoitaForge > Engines, on local bundles with a real install.
+# (A --setup-app bundle has no install on the packaging machine; the mod
+# rides in the bundled pipeline tools/ instead. Title readout remains the
+# fallback when the mod is unavailable/disabled.)
+if [ $SETUP = 0 ]; then
+rsync -a --delete tools/noitaforge_engines/ "$SRC/mods/noitaforge_engines/"
+if [ ! -f "$SAVE" ]; then
+    echo "engines: installed, but there is no $SAVE yet: start the app once, quit, and run this again"
+elif grep -q 'name="noitaforge_engines"' "$SAVE"; then
+    sed -i '' -E 's/<Mod enabled="[01]" name="noitaforge_engines"/<Mod enabled="1" name="noitaforge_engines"/' "$SAVE"
+else
+    sed -i '' 's#</Mods>#  <Mod enabled="1" name="noitaforge_engines" settings_fold_open="0" workshop_item_id="0" >\
+  </Mod>\
+</Mods>#' "$SAVE"
+fi
+echo "engines: mods/noitaforge_engines in $SRC, enabled in the app's save"
 fi
 # The benchmark mods pin the seed (perfbench also floods the world): tools/perfbench.sh enables its mod only
 # while it runs, but a killed run can leave it on; seedprint stays on until tools/determinism.sh remove.
