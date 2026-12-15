@@ -1,5 +1,8 @@
+#include <mach-o/dyld.h>
 #include <os/lock.h>
 #include <pthread.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +16,8 @@
 #include "host.h"
 #include "proc.h"
 
-#include "devkit.h"  // mod/dev kit slice 1a (docs/MOD-KIT.md): registry, ring, dev preload; all no-ops unless NOITAFORGE_DEV=1
+#include "devkit.h"
+#include "rt.h"  // nf_engines status model (Pass 56 B3)  // mod/dev kit slice 1a (docs/MOD-KIT.md): registry, ring, dev preload; all no-ops unless NOITAFORGE_DEV=1
 
 static uint32_t gp(const void *p) {
     if (!p) return 0;
@@ -190,11 +194,248 @@ static int host_exit(lua_State *L) {
     noitaforge_raise_exit();
     return lua_pushinteger(L, code), 0;
 }
+
+/* Pass 52 (Pass 56 B3): engine status snapshot + single-writer
+ * requests for the Mod Settings fallback surface. Reads come from
+ * the shared status model (runtime/engine_settings.c - the same
+ * source as the window title); saved values parse the settings
+ * file with NFSettings last-valid-wins semantics; writes exec the
+ * fixed engines_write helper only (no Lua file IO). */
+static void nf_exe_dir(char *out, size_t n) {
+    uint32_t sz = (uint32_t)n;
+    out[0] = 0;
+    if (_NSGetExecutablePath(out, &sz) == 0) {
+        char *slash = strrchr(out, '/');
+        if (slash) *slash = 0;
+    }
+}
+static int nf_try_path(const char *path, char *out, size_t outn) {
+    if (access(path, X_OK) == 0) { snprintf(out, outn, "%s", path); return 1; }
+    return 0;
+}
+static int nf_find_helper(const char *envname, const char *name, char *out, size_t outn) {
+    const char *e = getenv(envname);
+    if (e && *e && nf_try_path(e, out, outn)) return 1;
+    const char *pipe = getenv("NOITAFORGE_PIPELINE");
+    char path[4200];
+    if (pipe && *pipe) {
+        snprintf(path, sizeof path, "%s/build/native/%s", pipe, name);
+        if (nf_try_path(path, out, outn)) return 1;
+    }
+    char exe[4096];
+    nf_exe_dir(exe, sizeof exe);
+    /* beside the game binary (local bundle MacOS/), raw build/native/ beside
+     * build/noitaforge, and the bundled pipeline layout */
+    const char *rel[] = {"%s/%s", "%s/native/%s", "%s/../Resources/pipeline/build/native/%s", "%s/../Resources/%s"};
+    for (size_t i = 0; i < sizeof rel / sizeof *rel; i++) {
+        snprintf(path, sizeof path, rel[i], exe, name);
+        if (nf_try_path(path, out, outn)) return 1;
+    }
+    snprintf(path, sizeof path, "build/native/%s", name);  // raw run from the repo root
+    return nf_try_path(path, out, outn);
+}
+static int nf_run_helper(const char *path, const char *a1, const char *a2, char *out, size_t outn) {
+    int fds[2];
+    if (out && outn) out[0] = 0;
+    if (pipe(fds) != 0) return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fds[1], STDOUT_FILENO);
+        dup2(fds[1], STDERR_FILENO);
+        close(fds[0]); close(fds[1]);
+        execl(path, path, a1, a2, (char *)NULL);
+        _exit(127);
+    }
+    close(fds[1]);
+    if (pid < 0) { close(fds[0]); return -1; }
+    size_t got = 0;
+    ssize_t r;
+    char buf[256];
+    while ((r = read(fds[0], buf, sizeof buf)) > 0) {
+        if (out && got < outn - 1) {
+            size_t take = (size_t)r < outn - 1 - got ? (size_t)r : outn - 1 - got;
+            memcpy(out + got, buf, take);
+            got += take;
+            out[got] = 0;
+        }
+    }
+    close(fds[0]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+static void nf_read_saved(char *audio, char *gl) {
+    audio[0] = 0; gl[0] = 0;
+    const char *home = getenv("HOME");
+    if (!home || !*home) return;
+    char path[4200];
+    snprintf(path, sizeof path, "%s/Library/Application Support/noitaforge/settings", home);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n;
+    while ((n = getline(&line, &cap, f)) >= 0) {
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '#') continue;
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        char *ke = eq;
+        while (ke > p && (ke[-1] == ' ' || ke[-1] == '\t')) ke--;
+        size_t klen = (size_t)(ke - p);
+        char *v = eq + 1;
+        while (*v == ' ' || *v == '\t') v++;
+        char *ve = v + strlen(v);
+        while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) *--ve = 0;
+        if (klen == strlen("NOITAFORGE_AUDIO") && !strncmp(p, "NOITAFORGE_AUDIO", klen)) {
+            if (!strcmp(v, "native") || !strcmp(v, "fmod")) snprintf(audio, 16, "%s", v);
+        } else if (klen == strlen("NOITAFORGE_GL") && !strncmp(p, "NOITAFORGE_GL", klen)) {
+            if (!strcmp(v, "gl") || !strcmp(v, "metal")) snprintf(gl, 16, "%s", v);
+        }
+    }
+    free(line);
+    fclose(f);
+}
+static int nf_probe_cached = -1;
+static char nf_probe_reason[128];
+static int nf_fmod_available(const char **reason_out) {
+    if (nf_probe_cached >= 0) { if (reason_out) *reason_out = nf_probe_reason; return nf_probe_cached; }
+    char helper[4200];
+    int have_helper = nf_find_helper("NOITAFORGE_FMODPROBE", "fmodprobe", helper, sizeof helper);
+    char exe[4096];
+    nf_exe_dir(exe, sizeof exe);
+    const char *pin = getenv("NOITAFORGE_FMOD");
+    char dirs[4][4200];
+    int ndirs = 0;
+    if (pin && *pin) {
+        snprintf(dirs[ndirs++], sizeof dirs[0], "%s", pin);
+    } else {
+        snprintf(dirs[ndirs++], sizeof dirs[0], "%s/fmod_api/lib", exe);
+        snprintf(dirs[ndirs++], sizeof dirs[0], "%s/../Resources/pipeline/build/fmod_api/lib", exe);
+        const char *pipe = getenv("NOITAFORGE_PIPELINE");
+        if (pipe && *pipe && ndirs < 4)
+            snprintf(dirs[ndirs++], sizeof dirs[0], "%s/build/fmod_api/lib", pipe);
+    }
+    int avail = 0;
+    snprintf(nf_probe_reason, sizeof nf_probe_reason, "no candidate dirs");
+    for (int i = 0; i < ndirs && !avail; i++) {
+        char f1[4300], f2[4300];
+        snprintf(f1, sizeof f1, "%s/libfmod.dylib", dirs[i]);
+        snprintf(f2, sizeof f2, "%s/libfmodstudio.dylib", dirs[i]);
+        if (access(f1, R_OK) != 0) { snprintf(nf_probe_reason, sizeof nf_probe_reason, "missing libfmod.dylib"); continue; }
+        if (access(f2, R_OK) != 0) { snprintf(nf_probe_reason, sizeof nf_probe_reason, "missing libfmodstudio.dylib"); continue; }
+        if (!have_helper) { snprintf(nf_probe_reason, sizeof nf_probe_reason, "probe helper unavailable"); continue; }
+        char out[256];
+        int rc = nf_run_helper(helper, dirs[i], NULL, out, sizeof out);
+        if (rc == 0) { avail = 1; snprintf(nf_probe_reason, sizeof nf_probe_reason, "ok %s", out); }
+        else snprintf(nf_probe_reason, sizeof nf_probe_reason, "probe failed rc=%d", rc);
+    }
+    nf_probe_cached = avail;
+    if (reason_out) *reason_out = nf_probe_reason;
+    return avail;
+}
+static const char *nf_src_name(int src, const char *fb) {
+    if (fb && *fb) return "fallback";
+    return src == 1 ? "env" : src == 2 ? "saved" : "default";
+}
+static int nf_engines_snapshot(lua_State *L) {
+    if (lua_gettop(L) >= 1 && lua_toboolean(L, 1)) nf_probe_cached = -1;  // explicit re-check from the UI
+    const NfEnginesStatus *st = nf_engines_read();
+    char saved_audio[16], saved_gl[16];
+    nf_read_saved(saved_audio, saved_gl);
+    const char *reason = NULL;
+    int favail = nf_fmod_available(&reason);
+    lua_createtable(L, 0, 12);
+    lua_pushstring(L, st->audio == 2 ? "fmod" : st->audio == 1 ? "native" : "stub");
+    lua_setfield(L, -2, "audio_effective");
+    lua_pushstring(L, nf_src_name(st->audio_source, st->audio_fallback));
+    lua_setfield(L, -2, "audio_source");
+    lua_pushstring(L, st->audio_fallback);
+    lua_setfield(L, -2, "audio_fallback");
+    lua_pushstring(L, saved_audio);
+    lua_setfield(L, -2, "audio_saved");
+    lua_pushstring(L, st->gfx_metal ? "metal" : "gl");
+    lua_setfield(L, -2, "gfx_effective");
+    lua_pushstring(L, nf_src_name(st->gfx_source, st->gfx_fallback));
+    lua_setfield(L, -2, "gfx_source");
+    lua_pushstring(L, st->gfx_fallback);
+    lua_setfield(L, -2, "gfx_fallback");
+    lua_pushstring(L, saved_gl);
+    lua_setfield(L, -2, "gfx_saved");
+    lua_pushstring(L, nf_engines_pending_value()[0] && !strcmp(nf_engines_pending_key(), "audio") ? nf_engines_pending_value() : "");
+    lua_setfield(L, -2, "audio_pending");
+    lua_pushstring(L, nf_engines_pending_value()[0] && !strcmp(nf_engines_pending_key(), "graphics") ? nf_engines_pending_value() : "");
+    lua_setfield(L, -2, "gfx_pending");
+    lua_pushboolean(L, favail);
+    lua_setfield(L, -2, "fmod_available");
+    lua_pushstring(L, reason ? reason : "");
+    lua_setfield(L, -2, "fmod_reason");
+    {   /* the settings GUI calls this per frame: log only on change */
+        static char last[256];
+        char now[256];
+        snprintf(now, sizeof now, "audio=%s(%s) gfx=%s(%s) saved_audio=%s saved_gl=%s fmod_available=%d (%s)",
+                 st->audio == 2 ? "fmod" : st->audio == 1 ? "native" : "stub",
+                 nf_src_name(st->audio_source, st->audio_fallback),
+                 st->gfx_metal ? "metal" : "gl",
+                 nf_src_name(st->gfx_source, st->gfx_fallback),
+                 saved_audio[0] ? saved_audio : "-", saved_gl[0] ? saved_gl : "-",
+                 favail, reason ? reason : "");
+        if (strcmp(now, last)) {
+            snprintf(last, sizeof last, "%s", now);
+            fprintf(stderr, "[engines] %s\n", now);
+        }
+    }
+    return 1;
+}
+static int nf_request_engine(lua_State *L) {
+    const char *key = luaL_checkstring(L, 1);
+    const char *value = luaL_checkstring(L, 2);
+    int is_audio = !strcmp(key, "audio");
+    if (!is_audio && strcmp(key, "graphics")) {
+        lua_pushboolean(L, 0); lua_pushstring(L, "bad key"); return 2;
+    }
+    int valid = !strcmp(value, "default") ||
+        (is_audio && (!strcmp(value, "native") || !strcmp(value, "fmod"))) ||
+        (!is_audio && (!strcmp(value, "gl") || !strcmp(value, "metal")));
+    if (!valid) { lua_pushboolean(L, 0); lua_pushstring(L, "bad value"); return 2; }
+    if (is_audio && !strcmp(value, "fmod")) {
+        nf_probe_cached = -1;  // revalidate on selection, never trust a stale probe
+        const char *reason = NULL;
+        if (!nf_fmod_available(&reason)) {
+            lua_pushboolean(L, 0);
+            lua_pushfstring(L, "FMOD unavailable: %s", reason ? reason : "no candidate dirs");
+            return 2;
+        }
+    }
+    char helper[4200];
+    if (!nf_find_helper("NOITAFORGE_ENGINES_WRITE", "engines_write", helper, sizeof helper)) {
+        lua_pushboolean(L, 0); lua_pushstring(L, "writer helper unavailable"); return 2;
+    }
+    char out[256];
+    int rc = nf_run_helper(helper, key, value, out, sizeof out);
+    if (rc != 0) {
+        lua_pushboolean(L, 0);
+        lua_pushfstring(L, "writer failed rc=%d %s", rc, out);
+        return 2;
+    }
+    nf_engines_request(key, value);
+    fprintf(stderr, "[engines] request %s=%s saved (%s)\n", key, value, out);
+    lua_pushboolean(L, 1);
+    lua_pushstring(L, "saved");
+    return 2;
+}
+
 static void add_telemetry(lua_State *L) {
     lua_pushcfunction(L, telemetry);
     lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_telemetry");
     lua_pushcfunction(L, host_exit);
     lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_exit");
+    lua_pushcfunction(L, nf_engines_snapshot);
+    lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_engines");
+    lua_pushcfunction(L, nf_request_engine);
+    lua_setfield(L, LUA_GLOBALSINDEX, "noitaforge_request_engine");
     devkit_preload(L);  // NOITAFORGE_DEV=1: the noitaforge_dev table (devkit A3), on both init paths
 }
 static int open_base(lua_State *L) {
