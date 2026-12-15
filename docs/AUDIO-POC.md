@@ -6463,3 +6463,72 @@ or per-layer spawn-trace equivalent,
 (4) hills native rotation trace, (5) owner blind
 listen.
 
+## Pass 53 (2026-12-15, poc/integration): capped repeats/missing diagnosis - playlist anti-repeat witness landed
+
+Bounded diagnosis per AUDIO-PASS-55 section 1 (owner
+report: audible repeats / missing sounds). Evidence
+restored from archive-pass53 (pass24/pass27 scratch;
+blind key tar NOT extracted, remains sealed).
+Capture: hall scene (frame 900) x2 stock + x2 native,
+same seed/reset, serialized caffeinated runs on the
+cloned game (fmod.dll md5 verified before/after,
+matches owner). Note: frozen stock bench oracle
+f.tsv was not in the Pass 54 archive restore
+(astra-audio2 scratch excluded); a fresh stock bench
+render was generated for catalogue gates (see Unit 2
+trajectory note).
+
+### Witness table (symptom -> mechanism -> identical-call result)
+
+| # | Symptom (captures) | Mechanism tested | Identical-call result | Verdict |
+|---|---|---|---|---|
+| 1 | Player footstep/jetpack sounds absent in some native runs (scenediff NO_REQUEST x14 native/native) | (a) voice pressure / admission miss | Guest divergence proven: start-op counts per path differ run-to-run in ALL engines (stock step_gravel 0 vs 10 across its own two runs; native2 start ops = 0 for the same paths). No start op = no audio-side miss. Cross rows (81-125) within self-row ranges (82-100). | KILLED as audio witness (guest/scene lead). Mixed-pressure identical-call test (0/32/64/96 beds) not executed within cap - scoped, no witness generated. |
+| 2 | Audible candidate repeats (owner symptom class) | (b) playlist repeat bias | drawprobeN serial stats (100 starts x3 streams/engine, collision/rock): stock adjacent-equal **0.0000** both layers (pool 5/4); native **0.191 / 0.281** (inside iid shuffle envelopes). Stock form = no-immediate-repeat (aligned-block violations ~50% kill shuffle-bag). Held-out collision/wood: stock 0/99, native pre-fix iid, post-fix 0/99. | **CONFIRMED + FIXED** (`cc4b3d1`): per-(event,group) last-pick exclusion in timeline/sheet/scatter picks. Post-fix native adj-eq 0/99 both rock layers + wood held-out. |
+| 3 | Shortened loop tails (LOOP_TRUNCATED x3 cross) | (c) timeline-end deferral (Pass 38) | No duplicate-onset or post-stop-survival pattern in captures beyond 3 single-instance truncations inside guest-divergence noise (stock/stock self rows same classes). Identical-call restart schedule (stop/restart at +/-1 update PCM onset count) not executed within cap. | No witness generated; unresolved-scoped. PLAYED-vs-heard distinction for these rows rests on scenediff life-upd joins, not PCM (loopback unavailable; offline PCM only via identical-call lane). |
+
+Planted controls: detector chain re-verified this
+sprint via drawprobeN identical-call runs (stock and
+native PLAYED/name streams both captured; the
+Pass 36 DUAL_PLANT_STOP/PLANT_DB controls remain the
+detector calibration for missing/attenuated starts).
+
+### Unit 2 verdicts
+
+(a) Voice pressure: no audio-side witness in paired
+captures; all NO_REQUEST rows trace to guest
+request divergence (start-op absence). Mixed-
+pressure identical-call test remains the scoped
+follow-up (spec priority 1 follow-up not executed
+within cap).
+(b) Playlist repeat bias: **CONFIRMED mechanism**
+(stock no-immediate-repeat, native iid-with-
+replacement) and **fixed** (`cc4b3d1`): identical-
+call serial stats post-fix match stock form
+exactly (adj-eq 0/99 rock both layers, wood
+held-out 0/99). Gates: build clean, gated 39/39,
+banks 78/78, banktest err=0, parity exact 30,246
+(no emitter change). Catalogue vs fresh stock
+oracle (frozen f.tsv lost in Pass 54 consolidation;
+re-rendered this sprint): pre-fix native 1917
+pass -> post-fix 1901 pass on the SAME oracle
+(-16 band-edge candidate reshuffle; hot 41->40,
+quiet 1->0, extremes unchanged; gate >=1900 holds
+with thin margin - flagged). LANDED `cc4b3d1`.
+(c) Timeline-end deferral: no witness isolated in
+captures; identical-call schedule test scoped
+(deferred restart/stop/loop-wrap PCM onset counts).
+
+### Scorecard addendum
+
+Catalogue 1918 (frozen oracle, Pass 52) -> 1901
+(fresh oracle, this fix; same-oracle delta -16
+reported honestly above). Banks 78/78, gated
+39/39, parity 30,246, extremes 41 unchanged.
+Live captures this sprint: hall x4 (2 stock +
+2 native), clone md5 verified, none left running.
+Blind listen 0/4 untouched. Remaining: owner-gated
+items per Pass 52 split (blind listen, Firelight,
+preview label) plus scoped measurements (mixed-
+pressure identical-call, deferral schedule,
+potion candidate forcing, cave key22 CTRO).
+
