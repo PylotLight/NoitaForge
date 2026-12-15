@@ -2777,9 +2777,16 @@ static int voice_spawn_clip(Obj *inst, int i, long start_pos, long mix0) {
                         pthread_mutex_unlock(&dbest->lock);
                         pthread_mutex_unlock(&VOICE_LOCK);
                         if (dbest->started) pthread_join(dbest->th, NULL);
+                        /* Pass 61: finalize the demotion transition under
+                         * the same locks render/reap read it with
+                         * (VOICE_LOCK outer, voice lock inner). */
+                        pthread_mutex_lock(&VOICE_LOCK);
+                        pthread_mutex_lock(&dbest->lock);
                         dbest->started = 0;
                         dbest->stop = 0;
                         dbest->promoting = 0;
+                        pthread_mutex_unlock(&dbest->lock);
+                        pthread_mutex_unlock(&VOICE_LOCK);
                         goto capdone;
                     }
                 }
@@ -3311,9 +3318,9 @@ static void scatter_update(Obj *inst, int initial) {
  * Pass 60: returns 1 on published success, 0 on failure (virtual stays
  * set; reap clears the promoting claim and retries next reap). The
  * voice is claimed via v->promoting (reap-set under VOICE_LOCK) and
- * stays virtual during seek/prime: render holds the rebased position
- * (idx 0 against the emptied ring) instead of consuming stale ring
- * audio or silently advancing past the snapshot. src_base is rebased
+ * stays virtual during seek/prime: render skips a claimed voice
+ * entirely (no consumption, no advance; pass 61) instead of reading
+ * stale ring audio or the unpublished prime. src_base is rebased
  * to the frozen src_pos under the voice lock so ring slot 0 is the
  * just-primed frame (the backward-seek rebase at ei_setpos). virtual
  * clears only after the ring is primed and the producer exists. */
@@ -4013,6 +4020,15 @@ int fmod_native_render(float *out, int frames) {
             memset(AMBIENT_BUFFER, 0, sizeof(float) * (size_t)frames * 2);
             have_ambient = 1;
         }
+        /* Pass 61: a claimed transitioning voice (promoting, or being
+         * demoted under the claim) is frozen entirely - no ring reads,
+         * no position advance - until its transition publishes. The
+         * ring may still hold stale audio (demote-join) or a fresh
+         * prime (promote, pre-thread); neither may be consumed. */
+        if (v->virtual && v->promoting) {
+            pthread_mutex_unlock(&v->lock);
+            continue;
+        }
         float *dst = (sfx ? SFX_BUFFER : ambient ? AMBIENT_BUFFER : out) + off * 2;
         long capch = v->ring_cap * v->channels;
         /* Pass 8 resampling: fractional source position with linear
@@ -4024,7 +4040,7 @@ int fmod_native_render(float *out, int frames) {
         if (out_n <= 0) out_n = frames; /* behind: play late audio this block */
         if (v->src_pos + (double)out_n > (double)v->len) out_n = (long)((double)v->len - v->src_pos);
         if (out_n < 0) out_n = 0;
-        if (v->virtual && !v->promoting) { /* pass 46 v3: silent advance at group gain 0; pass 60: a promoting voice holds its rebased position instead */
+        if (v->virtual) { /* pass 46 v3: silent advance at group gain 0 (claimed voices already skipped above, pass 61) */
             v->src_pos = spos + (double)out_n * rate_f;
             pthread_mutex_unlock(&v->lock);
             continue;
