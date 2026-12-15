@@ -7017,3 +7017,131 @@ bare benign name allowed with byte-identical TSV
 new-file-inside-BANKDIR refusals unchanged. Banks
 spot-check 78/78, gated 39/39 (fresh harness).
 
+## Pass 60 (2026-12-15, poc/integration): voice promotion indexing defect confirmed and fixed, publication ordering hardened
+
+Astra Pass 59 spec (AUDIO-PASS-59-LIFTED-FMOD-AND-
+REALTIME.md sec 5-6): verify native promotion
+findings independently. Offline witness first (no
+live runs; Ember-B acceptance runs live in parallel
+in the settings lane - pgrep-checked, untouched).
+
+### Promotion witness (deterministic, sample-accurate)
+
+Scratch probe (pass27/promowit.c + instrumented
+runtime copy): synthetic loop-bed event (clip len
+200000 > ui.bank sample 19, 28540 frames), cap=1.
+Instance A plays, instance B starts (demotes A),
+B stops, Update reaps and re-promotes A. Resumed
+PCM matched sample-exactly against a direct fsb5
+decode (scale 1.0, err 0 in control).
+
+Pre-fix (mid-sample): DEMOTE spos=8192.0 src_base=0
+ring_write=104052 ring_read=8192. PROMOTE_IN
+spos=16384.0 src_base=0. PROMOTE_OUT spos=16384
+src_base=0 (NOT rebased) ring_write=2048 skip=
+16384. Resumed audio: 1024 silent frames, then
+ref[4228] - the double-skip (16384+16384)%28540.
+Correct resume is ref[16384] (control confirms:
+offset 16384 exact). Indexing defect CONFIRMED:
+demoted promote seeks the decoder to source+
+spos and re-primes ring slot 0, but src_base stays
+0, so render idx=spos-src_base reads spos slots
+past the prime (underrun silence until the
+producer writes past spos, then content advanced
+by spos again). Wrap variant (spos=32768): correct
+ref[4228], observed ref[8456]=(4228+32768)%28540 -
+same law. Every demoted re-promotion jumps
+spos frames forward (mod sample) after a gap:
+audible glitch class fully explained offline.
+
+Publication race (code-verified): reap cleared
+virtual before promote (old 3421); ring reset and
+prime ran outside the voice lock (old 3331-3346),
+so a concurrent render could consume the stale
+pre-demotion ring (virtual==0) and advance spos
+during the decode-skip, drifting the snapshot.
+Non-demoted promote failure paths (malloc,
+pthread_create) returned without restoring virtual:
+voice counted real with no producer/no ring
+(permanent slot wedge). Demoted-path failures did
+restore virtual. Offline sequential harnesses
+cannot interleave render with promote, so the race
+window itself is fixed by construction, not
+concurrency-witnessed (see Remaining).
+
+### Fixes (runtime/fmod_native.c, narrow)
+
+- src_base rebase on promotion (both branches):
+  under the voice lock, src_base=floor(src_pos),
+  ring counters zeroed, decoder seek/prime starts
+  at source_frame+spos (loop_fill modulo, as
+  before). Non-demoted branch: prime content
+  unchanged (it never skipped spos), stall gone;
+  fresh decoder per attempt so retries are clean.
+- Publication ordering: new promoting claim flag
+  (reap-set under VOICE_LOCK, also held across the
+  demote join). virtual stays set during
+  seek/prime; render treats a promoting voice as
+  position-frozen (idx 0 vs emptied ring, underrun
+  hold) instead of silent-advancing. virtual
+  clears only after prime + producer thread exist,
+  under VOICE_LOCK+v->lock. Cap accounting counts
+  a claimed promotion as real (unchanged slots).
+  Reap never finishes/destroys a promoting voice.
+- Failure paths restore virtual (non-demoted
+  malloc/thread-create now return failure with
+  virtual set; reap retries next reap, no spin).
+
+Held-outs post-fix (same probe, instrumented):
+mid spos=16384: src_base=16384 rebased, resumed
+firstnz=0, offset 16384 exact, full 8192-frame run
+exact. Wrap spos=32768: offset 4228 exact, no gap.
+Never-real (non-demoted) promotion witness
+attempted: post-v3 steal/demote preempt virtual
+admission (finite victim stolen instead), so the
+branch is unreachable via the public API today;
+kept consistent + failure-restore landed, gated by
+banks/catalogue below.
+
+### Callback timing (plan B): deferred, not run
+
+A fully explains the promotion glitch class
+deterministically; no timing evidence of AUHAL
+overruns exists yet, and live quiet/busy runs
+would serialize against Ember-B's parallel
+acceptance launches. No callback instrumentation
+landed (avoiding behavior-changing probes without
+a timing question to answer). If audible glitches
+persist after this fix, the timing lane (prealloc
+counters, off-thread drain, 512@48k=10.67ms
+budget) is the next unit; until then scheduling/
+ring changes are unwarranted. Direct callback
+Vorbis decode remains ruled out (Astra sec 5).
+
+### Gates
+
+Engine build 100214/0; gated 39/39; banks 78/78
+(fresh nativetest compile); banktest unchanged
+err=0 (pass58 evidence stands; emitter untouched).
+Catalogue same-oracle (preserved oracle sha256
+a42600d2...d3, pass27/fresh-oracle-f.tsv): pass60
+pass=1917 vs 1918 (Pass 58) / 1901 (pre-picker-fix
+baseline), gate >=1900 holds; eligible inside-set
+unchanged vs pass58 (0 lost, 0 gained - delta is
+one onset-category row).
+
+### Remaining
+
+- Timing lane deferred above (quiet/busy AUHAL,
+  lock wait/hold split, alloc sites) - only if
+  glitches persist post-fix.
+- Residual by inspection (not witnessed, not
+  changed): demoted loop_fill skip formula can
+  exceed sample length when source_frame>0
+  (pre-existing; promote then fails and retries
+  until the window ends); paused/volume control
+  reads without the voice lock (Astra sec 5).
+- Unchanged queue: potion send-path residual,
+  cave nested-GBUS chain fix, explosion GBUS
+  residue, snow borderline. Blind listen 0/4.
+
