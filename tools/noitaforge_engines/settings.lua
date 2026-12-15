@@ -14,10 +14,9 @@
 -- table are kept for the same reason (dead code, kept deliberately).
 dofile("data/scripts/lib/mod_settings.lua")
 
--- Register this state as the trusted settings context (PR review H4):
--- the host accepts the registration only from this chunk, and only
--- this state may persist engine choices via noitaforge_request_engine.
-if noitaforge_engines_trust then noitaforge_engines_trust() end
+-- Trust registration happens at the END of this file (see bottom):
+-- the host captures this chunk's ModSettingsGui function identity and
+-- authorizes writes only inside its dynamic extent (re-review H4).
 
 function mod_setting_bool_custom( mod_id, gui, in_main_menu, im_id, setting )
 	local value = ModSettingGetNextValue( mod_setting_get_id(mod_id,setting) )
@@ -260,3 +259,9 @@ function ModSettingsGui( gui, in_main_menu )
 	GuiLayoutEndLayer( gui )
 	]]--
 end
+
+-- Register with the host NOW, after ModSettingsGui exists: the host
+-- verifies this chunk's canonical deployed path, captures the
+-- ModSettingsGui function identity, and authorizes engine writes only
+-- inside that callback's dynamic extent (any state, any caller).
+if noitaforge_engines_trust then noitaforge_engines_trust() end

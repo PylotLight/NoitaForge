@@ -145,3 +145,48 @@ construction); Setup GUI (SwiftUI) write path compile-verified via
 build_setup_gui but not GUI-driven in this unit (CLI wizard + in-game
 paths exercised live); pipeline luajit.h generation fragility noted
 above is pre-existing packaging behavior, unchanged.
+
+## Re-review fixes (Astra follow-up on f9c8462)
+
+- **BLOCKER 1 trust lifetime:** authorization is now host-owned and
+  invocation-scoped. Registration (end of settings.lua) requires the
+  caller chunk's real canonical path to equal the deployed mod's
+  settings.lua (realpath both sides, substring matching gone) and
+  captures the ModSettingsGui function identity as a registry ref.
+  Writes/refresh are authorized only when that exact function is live
+  on the call stack in the registered state. `lua_close` revokes
+  (unref + clear) before teardown. Evidence: luatest lifecycle test
+  (direct reject, register, same-state direct reject, in-callback
+  authorized, close revoke, fresh-state reject, evil-copy canonical
+  reject, evil-callback reject) passes; live logs show our registration,
+  trustprobe direct/registration rejections, evil-copy registration
+  rejection, and an evil-copy GUI click rejected from its own state.
+  Main-menu authorized write and pause-menu authorized write (reset
+  executed from pause Mod Settings) both verified live. Settings states
+  persist for the process in this build (no close/recreate observed;
+  revoke fires on lua_close, unit-tested). Residual: an exact-label
+  loadstring forgery defining its own ModSettingsGui in the same state
+  can register that function; canonical+identity cannot prove file
+  provenance beyond the label (documented in lua51.c).
+- **BLOCKER 2 wizard save preservation:** installEnginesMod creates
+  mod_config.xml only on confirmed absence via O_EXCL (a file appearing
+  between check and create aborts untouched); existing files are read
+  as data then strictly decoded, and any read/decode failure leaves
+  bytes untouched with a loud report; existing-file writes are checked
+  atomic writes with no success claim on failure. Four disposable-save
+  cases verified via the real wizard: absent (created enabled),
+  disabled entry (preserved), invalid UTF-8 (md5 unchanged, error
+  reported), read-only dir insert failure (md5 unchanged, error
+  reported, no false enabled claim).
+- **MINOR 1 helper deadline:** nf_run_helper keeps the 5s deadline
+  through child exit (WNOHANG reap loop, SIGKILL + checked reap on
+  expiry); relative helper/pipeline env overrides are rejected before
+  access. Closed-output hanging fake writer verified live: bounded
+  rc=-2, settings intact, menu responsive.
+- **MINOR 2 retests:** pause-menu round trip driven live (above). The
+  Setup GUI Backends panel was not GUI-driven: in this environment the
+  Setup window sits on an inactive Space behind the frontmost app and
+  synthetic clicks reach the frontmost app instead (frontmost
+  activation did not hold); substitutes are the compile-verified Swift
+  write path, the CLI wizard fresh-install matrix, in-game writes
+  through the same helper, and the offline concurrency tests.

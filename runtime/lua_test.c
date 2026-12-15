@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -288,6 +289,91 @@ static int sandboxed(CPU *c, const char *thunk, const char *code, int patch_befo
         memcpy(P(rt_thunk("lua51.dll", thunk)), PATCH, 10);
         const char *r = run(c, L, code);
         _exit(strcmp(r, "ok") ? 1 : 0);
+    }
+    int status;
+    waitpid(pid, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+// Engines trust lifecycle (PR re-review BLOCKER 1): canonical-source
+// registration, invocation-scoped authorization, close revocation.
+// Forked: the trusted-state globals are process-wide, like devkit_off.
+static int engines_trust(CPU *c) {
+    fflush(stdout);
+    pid_t pid = fork();
+    if (!pid) {
+        int bad = 0;
+        char tmpl[] = "/tmp/nftrustXXXXXX";
+        if (!mkdtemp(tmpl)) _exit(2);
+        char dir[512], path[700], code[900];
+        const char *settings =
+            "function ModSettingsGui(gui, in_main_menu)\n"
+            "    local ok, msg = noitaforge_request_engine(\"audio\", \"fmod\")\n"
+            "    return tostring(ok) .. \"/\" .. tostring(msg)\n"
+            "end\n"
+            "engines_trust_ok = noitaforge_engines_trust()\n";
+        const char *mods[2] = {"noitaforge_engines", "evileng"};
+        for (int i = 0; i < 2; i++) {
+            snprintf(dir, sizeof dir, "%s/mods/%s", tmpl, mods[i]);
+            mkdir(tmpl, 0755);
+            char mdir[600];
+            snprintf(mdir, sizeof mdir, "%s/mods", tmpl);
+            mkdir(mdir, 0755);
+            mkdir(dir, 0755);
+            snprintf(path, sizeof path, "%s/settings.lua", dir);
+            FILE *f = fopen(path, "w");
+            if (!f) _exit(2);
+            fputs(settings, f);
+            fclose(f);
+        }
+        setenv("NOITAFORGE_GAME_DIR", tmpl, 1);
+        setenv("HOME", tmpl, 1);
+        unsetenv("NOITAFORGE_ENGINES_WRITE");
+        unsetenv("NOITAFORGE_FMODPROBE");
+        unsetenv("NOITAFORGE_PIPELINE");
+        unsetenv("NOITAFORGE_FMOD");
+        uint32_t L = LUA(c, "luaL_newstate");
+        LUA(c, "luaL_openlibs", L);
+        // direct call before any registration: rejected
+        if (strcmp(run(c, L, "local ok, msg = noitaforge_request_engine(\"audio\", \"fmod\") "
+                             "return tostring(ok) .. \"/\" .. tostring(msg)"),
+                   "false/untrusted settings context"))
+            bad = 1;
+        // register from the deployed settings chunk
+        snprintf(code, sizeof code, "dofile(\"%s/mods/noitaforge_engines/settings.lua\") "
+                                     "return tostring(engines_trust_ok)", tmpl);
+        if (strcmp(run(c, L, code), "true")) bad = 1;
+        // same-state unrelated caller: still rejected (invocation-scoped)
+        if (strcmp(run(c, L, "local ok, msg = noitaforge_request_engine(\"audio\", \"fmod\") "
+                             "return tostring(ok) .. \"/\" .. tostring(msg)"),
+                   "false/untrusted settings context"))
+            bad = 1;
+        // inside the registered ModSettingsGui: authorized (passes the
+        // trust gate; outcome depends on helper availability in this env)
+        const char *r = run(c, L, "return ModSettingsGui(nil)");
+        if (!strcmp(r, "false/untrusted settings context")) bad = 1;
+        // close revokes before teardown; a fresh state starts unauthorized
+        LUA(c, "lua_close", L);
+        uint32_t L2 = LUA(c, "luaL_newstate");
+        LUA(c, "luaL_openlibs", L2);
+        if (strcmp(run(c, L2, "local ok, msg = noitaforge_request_engine(\"audio\", \"fmod\") "
+                              "return tostring(ok) .. \"/\" .. tostring(msg)"),
+                   "false/untrusted settings context"))
+            bad = 1;
+        // evil copy in another mod dir: canonical mismatch at registration
+        snprintf(code, sizeof code, "dofile(\"%s/mods/evileng/settings.lua\") "
+                                     "return tostring(engines_trust_ok)", tmpl);
+        if (strcmp(run(c, L2, code), "false")) bad = 1;
+        if (strcmp(run(c, L2, "return ModSettingsGui(nil)"), "false/untrusted settings context")) bad = 1;
+        if (strcmp(run(c, L2, "local ok, msg = noitaforge_request_engine(\"audio\", \"fmod\") "
+                              "return tostring(ok) .. \"/\" .. tostring(msg)"),
+                   "false/untrusted settings context"))
+            bad = 1;
+        LUA(c, "lua_close", L2);
+        char cmd[700];
+        snprintf(cmd, sizeof cmd, "rm -rf %s", tmpl);
+        if (system(cmd)) bad = 1;
+        _exit(bad ? 1 : 0);
     }
     int status;
     waitpid(pid, &status, 0);
@@ -584,6 +670,8 @@ int main(void) {
           sandboxed(&c, "luaopen_os",
                    "if type(noitaforge_dev) ~= 'table' then return 'nodev' end os.time() return 'ok'", 0),
           10);
+
+    CHECK("engines trust: canonical + invocation scope + close revoke", engines_trust(&c), 0);
 
     LUA(&c, "lua_close", L);
     reg_cap rc3 = {0};

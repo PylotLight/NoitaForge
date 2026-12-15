@@ -218,11 +218,13 @@ static int nf_try_path(const char *path, char *out, size_t outn) {
     return 0;
 }
 static int nf_find_helper(const char *envname, const char *name, char *out, size_t outn) {
+    /* Absolute-only overrides (PR re-review MINOR 1): a relative helper
+     * or pipeline path would resolve against the game-dir cwd. */
     const char *e = getenv(envname);
-    if (e && *e && nf_try_path(e, out, outn)) return 1;
+    if (e && e[0] == '/' && nf_try_path(e, out, outn)) return 1;
     const char *pipe = getenv("NOITAFORGE_PIPELINE");
     char path[4200];
-    if (pipe && *pipe) {
+    if (pipe && pipe[0] == '/') {
         snprintf(path, sizeof path, "%s/build/native/%s", pipe, name);
         if (nf_try_path(path, out, outn)) return 1;
     }
@@ -294,11 +296,26 @@ static int nf_run_helper(const char *path, const char *a1, const char *a2, char 
         }
     }
     close(fds[0]);
-    if (timed_out) kill(pid, SIGKILL);
+    /* Keep the deadline running through child EXIT (PR re-review
+     * MINOR 1): a child that closes stdout then stalls must not escape
+     * via the EOF path into an unbounded waitpid. */
     int st = 0;
-    pid_t w;
-    do { w = waitpid(pid, &st, 0); } while (w < 0 && errno == EINTR);
-    if (w < 0) return -1;                  // never report success on a failed wait
+    pid_t w = 0;
+    while (nf_now_ms() < deadline) {
+        w = waitpid(pid, &st, WNOHANG);
+        if (w == pid) break;
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0) return -1;              // never report success on a failed wait
+        struct timespec ts = {.tv_nsec = 1000000};  // 1ms
+        nanosleep(&ts, NULL);
+    }
+    if (w != pid) {
+        timed_out = 1;
+        kill(pid, SIGKILL);
+        do { w = waitpid(pid, &st, 0); } while (w < 0 && errno == EINTR);
+        if (w < 0) return -1;
+        return -2;
+    }
     if (timed_out) return -2;
     return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
@@ -383,32 +400,119 @@ static const char *nf_src_name(int ready, int src) {
     return src == 1 ? "env" : src == 2 ? "saved" : "default";
 }
 
-/* Trusted settings context (PR review H4): the host globals are installed
- * in every Lua state, so state identity alone cannot authorize writes.
- * Our settings.lua registers itself at load: registration is accepted
- * only when the immediate caller chunk is this mod's settings.lua
- * (verified through the host debug API, which sandbox wrapping of the
- * guest debug library cannot forge). Only that exact lua_State may
- * persist settings or force a probe refresh; any other state is
- * rejected and logged. Read-only snapshots stay available to all. */
+/* Trusted settings context (PR review H4 + re-review BLOCKER 1): the
+ * host globals are installed in every Lua state, so neither state
+ * identity nor a substring chunk label can authorize writes. The host
+ * owns a lifetime-scoped authorization instead:
+ *  - Registration (from the end of our settings.lua) is accepted only
+ *    when the caller chunk's REAL canonical path equals the deployed
+ *    mod's settings.lua (realpath on both sides; a copy under another
+ *    mod dir or a renamed label canonicalizes elsewhere).
+ *  - On acceptance the host captures the identity of the global
+ *    ModSettingsGui function defined by that chunk (registry ref).
+ *  - A write/refresh is authorized only for the dynamic extent of
+ *    that exact callback: the live call stack must contain the
+ *    captured function object. Unrelated callers in the same state,
+ *    and foreign ModSettingsGui functions, are rejected and logged.
+ *  - lua_close revokes before teardown (see the lua_close hook), so a
+ *    recreated state at a reused address starts unauthorized.
+ * Residual limit (documented): a mod that forges the exact deployed
+ * chunk label via loadstring and defines its own ModSettingsGui in
+ * the same state can register its own function; canonical+identity
+ * checks cannot prove file provenance beyond the label. Read-only
+ * snapshots stay available to all states. */
 static lua_State *nf_trusted_state;
-static int nf_engines_trust(lua_State *L) {
-    lua_Debug ar;
-    int ok = 0;
-    if (lua_getstack(L, 1, &ar) && lua_getinfo(L, "S", &ar) && ar.source &&
-        strstr(ar.source, "noitaforge_engines/settings.lua"))
-        ok = 1;
-    if (ok) {
-        nf_trusted_state = L;
-        fprintf(stderr, "[engines] trusted settings context registered (%s)\n", ar.source);
-        lua_pushboolean(L, 1);
-    } else {
-        fprintf(stderr, "[engines] rejected trust registration from state %p\n", (void *)L);
-        lua_pushboolean(L, 0);
+static int nf_gui_ref;  // LUA_REGISTRYINDEX ref to ModSettingsGui in nf_trusted_state; 0 = none
+
+static int nf_canon(const char *path, char *out, size_t n) {
+    if (!path || !*path) return 0;
+    if (path[0] == '@') path++;  // Lua file-chunk convention: "@path" names a file
+    char joined[4200];
+    const char *full = path;
+    char cwd[4096];
+    if (path[0] != '/') {
+        if (!getcwd(cwd, sizeof cwd)) return 0;
+        if (snprintf(joined, sizeof joined, "%s/%s", cwd, path) >= (int)sizeof joined) return 0;
+        full = joined;
     }
+    char *rp = realpath(full, NULL);
+    if (!rp) return 0;
+    snprintf(out, n, "%s", rp);
+    free(rp);
     return 1;
 }
-static int nf_is_trusted(lua_State *L) { return nf_trusted_state && L == nf_trusted_state; }
+static void nf_frame_source(lua_State *L, int level, char *out, size_t n) {
+    out[0] = 0;
+    lua_Debug ar;
+    if (lua_getstack(L, level, &ar) && lua_getinfo(L, "S", &ar) && ar.source)
+        snprintf(out, n, "%s", ar.source);
+}
+static int nf_caller_is_deployed_settings(lua_State *L, int level) {
+    const char *dir = getenv("NOITAFORGE_GAME_DIR");
+    char joined[4200];
+    const char *base = dir;
+    char cwd[4096];
+    if (!base || !*base) {
+        if (!getcwd(cwd, sizeof cwd)) return 0;
+        base = cwd;
+    }
+    if (snprintf(joined, sizeof joined, "%s/mods/noitaforge_engines/settings.lua", base) >= (int)sizeof joined) return 0;
+    char deployed[4200], caller[4200], raw[4200];
+    if (!nf_canon(joined, deployed, sizeof deployed)) return 0;
+    nf_frame_source(L, level, raw, sizeof raw);
+    if (!nf_canon(raw, caller, sizeof caller)) return 0;
+    return !strcmp(caller, deployed);
+}
+static void nf_trust_revoke(lua_State *L) {
+    if (nf_trusted_state && L == nf_trusted_state) {
+        if (nf_gui_ref) luaL_unref(L, LUA_REGISTRYINDEX, nf_gui_ref);
+        nf_gui_ref = 0;
+        nf_trusted_state = NULL;
+        fprintf(stderr, "[engines] trusted settings authorization revoked (state close)\n");
+    }
+}
+static int nf_engines_trust(lua_State *L) {
+    char raw[4200];
+    nf_frame_source(L, 1, raw, sizeof raw);
+    if (!nf_caller_is_deployed_settings(L, 1)) {
+        fprintf(stderr, "[engines] rejected trust registration (source=%s)\n", raw[0] ? raw : "?");
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    lua_getglobal(L, "ModSettingsGui");
+    if (!lua_isfunction(L, -1)) {
+        lua_pop(L, 1);
+        fprintf(stderr, "[engines] rejected trust registration (no ModSettingsGui global)\n");
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    if (nf_trusted_state && nf_trusted_state != L && nf_gui_ref)
+        luaL_unref(nf_trusted_state, LUA_REGISTRYINDEX, nf_gui_ref);
+    nf_gui_ref = luaL_ref(L, LUA_REGISTRYINDEX);  // luaL_ref pops the function itself
+    nf_trusted_state = L;
+    fprintf(stderr, "[engines] trusted settings callback registered (%s)\n", raw);
+    lua_pushboolean(L, 1);
+    return 1;
+}
+/* Invocation-scoped authorization: the registered state, with the
+ * captured ModSettingsGui function live on this call stack. */
+static int nf_is_trusted(lua_State *L) {
+    if (!nf_trusted_state || L != nf_trusted_state || !nf_gui_ref) return 0;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, nf_gui_ref);
+    const void *want = lua_topointer(L, -1);
+    lua_pop(L, 1);
+    if (!want) return 0;
+    for (int level = 1; level < 64; level++) {
+        lua_Debug ar;
+        if (!lua_getstack(L, level, &ar)) break;
+        if (lua_getinfo(L, "f", &ar)) {
+            const void *fn = lua_topointer(L, -1);
+            lua_pop(L, 1);
+            if (fn == want) return 1;
+        }
+    }
+    return 0;
+}
 
 static int nf_engines_snapshot(lua_State *L) {
     if (lua_gettop(L) >= 1 && lua_toboolean(L, 1)) {  // explicit re-check from the UI
@@ -556,6 +660,7 @@ HOST_CDECL(lua51, luaL_newstate) {
 }
 HOST_CDECL(lua51, lua_close) {
     lua_State *L = LS(0);
+    nf_trust_revoke(L);  // authorization dies with the state, before teardown (re-review BLOCKER 1)
     devkit_state_unregister(L);  // devkit A1: drop it from the registry before it goes away
     lua_close(L);
 }
