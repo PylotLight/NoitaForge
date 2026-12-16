@@ -1,7 +1,8 @@
 # NoitaForge Roadmap: Toward a Single-Packaged Deployment Solution
 
 > **Historical planning document.** Script names and plans below may be stale; the toolset
-> that actually exists is the one `tools/noitaforge.sh` lists when run with no arguments.
+> that actually exists is the one `tools/noitaforge.swift` lists when run with no arguments.
+> Forward-looking pitches live in docs/IDEAS-AND-PITCHES.md; live open items in docs/QUEUE.md.
 
 ## Current Architecture Assessment
 

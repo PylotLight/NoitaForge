@@ -71,7 +71,7 @@ The bridge is `runtime/lua51.c` (440 lines, 57 `HOST_CDECL` handlers): the guest
 
 States are plural and dynamic. PLAN2.md's Lua surface survey (171 `lua51` imports, ~60
 public API calls) found one `luaL_newstate` site called from 15 places, states created and
-closed dynamically (likely per `LuaComponent`), on job-system worker threads; `check.sh`
+closed dynamically (likely per `LuaComponent`), on job-system worker threads; `check.swift`
 itself stops at a `luaL_newstate` from a worker thread. `runtime/lua_test.c` proves
 per-thread states work (it creates a second state on a second thread). Both creation
 (`luaL_newstate`) and teardown (`lua_close`) are intercepted, so the host can track every

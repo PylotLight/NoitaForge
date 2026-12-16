@@ -1,5 +1,5 @@
 // settings_resolver.swift - shared launch-choice resolver (Pass 32,
-// docs/AUDIO-PASS-31-SHIP-ASSESSMENT.md s4). Compiled into the Setup
+// ship-assessment s4). Compiled into the Setup
 // app, the wizard and the launcher. The settings file is literal
 // key=value lines (NOITAFORGE_AUDIO / NOITAFORGE_GL only); it is never
 // shell-evaluated and entries are never generically exported.

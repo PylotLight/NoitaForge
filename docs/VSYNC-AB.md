@@ -2,7 +2,7 @@
 
 > Status: **partially verified.** The headline claim from `upstream/vsync-pacing`
 > ("+14-20% at 120 Hz, +33-43% at 60 Hz") does **not** reproduce on this machine at the 60 fps
-> cap. The 120 Hz / uncapped case is untested. Rerun with `tools/ab_vsync.sh` when the machine is
+> cap. The 120 Hz / uncapped case is untested. Rerun with `swift tools/noitaforge.swift ab` when the machine is
 > free; the recipe and the data locations are below.
 
 ## What was measured (2026-12-09, MacBook Pro Mac17,8 / M5 Pro, game at the 60 fps cap)
@@ -37,7 +37,7 @@ Readings, with the caveats that come with N=2:
    during the runs was not recorded. The +14-20% at 120 Hz half of the claim is untested here.
    To test: put the display at 120 Hz, let frames exceed 60 (a profile with a higher framerate cap
    or `UNCAPPED=1`-style settings, but NOT vsync off -- vsync off makes the pacing mode
-   irrelevant), then `tools/ab_vsync.sh heavy:3 jungle:3`.
+   irrelevant), then `swift tools/noitaforge.swift ab heavy:3 jungle:3`.
 2. **N.** Two pairs per side gives clean ranges but a thin median. Four pairs (the original plan)
    costs ~25 min of idle machine.
 3. **Whether `late` should stay the default.** Decided: it stays. It is >= sdl on fps and
@@ -50,8 +50,8 @@ Readings, with the caveats that come with N=2:
 ## Recipe and data
 
 ```bash
-tools/ab_vsync.sh heavy:2 jungle:2      # gated on idle load, alerts before/after
-GATE=0 NOTIFY=0 tools/ab_vsync.sh flood:4   # headless
+swift tools/noitaforge.swift ab heavy:2 jungle:2   # gated on idle load, alerts before/after
+GATE=0 NOTIFY=0 swift tools/noitaforge.swift ab flood:4   # headless
 ```
 
 - Run logs: `build/ab_vsync_<ts>.log` (this doc's tables came from
