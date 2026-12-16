@@ -227,7 +227,7 @@ Env knobs (all opt-in; default path untouched):
 | NOITAFORGE_CLICKS="t:x,y;...;t:quit" | scripted clicks, t = seconds after first event poll; canonical fresh-save sequence 20:639,352;27:445,250 (a Continue entry shifts New Game one row: ~640,373). A pristine scratch save shows the first-launch release-notes dialog ~20 s after boot, covering the menu: use a started-once scratch dir or click Ok near (80,667); DEBUG_SKIP_RELEASE_NOTES is inert |
 | NOITAFORGE_SAVE=<dir> | scratch save for auto-resume world reproduction: .../T/opencode/nf_gl_measure/Nolla_Games_Noita |
 
-Capture method (hardened, addendum 9 + tools/screenshot.sh; tcstate runbook update): select the
+Capture method (hardened, addendum 9 + the dev `shot` verb; tcstate runbook update): select the
 window by target pid + largest area from `build/winlist <pid>` (never by title: macOS redacts
 titles without Screen Recording permission), log raw winlist output per try, `screencapture -x -o
 -l <id>`; make frontmost once at window birth and avoid periodic activation loops: three clean

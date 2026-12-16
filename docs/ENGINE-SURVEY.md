@@ -41,7 +41,7 @@ exact import name.
 ## Module inventory
 
 The HLE module list is runtime/kernel32.c:251-255 (HLE_DLLS, the names LoadLibraryA accepts);
-what the launcher links is tools/build_all.py:43 (LAUNCHER). The runtime/ directory holds 64
+what the launcher links is engine/build.swift:3 (LAUNCHER). The runtime/ directory holds 64
 files; runtime/README.md:44-74 is the canonical per-file inventory. Grouped by status:
 
 | Status | Modules |

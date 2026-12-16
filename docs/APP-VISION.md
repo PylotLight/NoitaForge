@@ -56,7 +56,7 @@ python when present and guide when not).
 1. **Bundle the interpreter**: CPython 3.13 (arm64) + capstone/pefile/unicorn inside
    `Resources/pipeline`; the wizard already prefers it when present. Removes the
    uv/system-python question entirely.
-2. **Bundle SDL headers+libs** and teach `tools/build_all.py` a `NOITAFORGE_SDL_PREFIX`
+2. **Bundle SDL headers+libs** and teach the engine build a `NOITAFORGE_SDL_PREFIX`
    fallback → Homebrew sdl2 leaves the build path → **CLT is the only external dependency**.
 3. **Slim the per-user build** if phase 1-2 prove fragile: prebuilt runtime objects (our code,
    shippable), frozen tooling, or both — measured against bundle size and build time.

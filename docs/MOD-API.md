@@ -138,7 +138,7 @@ rather than a fixed sleep — first-world generation spends seconds in its first
 frame and a run that is killed early shows nothing and proves nothing. Stop the
 game pid first (TERM, then KILL), the wrapper last.
 
-`tools/screenshot.sh` captures the game window (`build/winlist` from
+The dev `shot` verb captures the game window (`build/winlist` from
 `tools/winlist.c`); note the window may be attributed to the caffeinate wrapper
 pid rather than the game's own, so search both.
 

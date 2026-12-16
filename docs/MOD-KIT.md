@@ -33,16 +33,16 @@ Mechanics, all verified in the script:
 - `list` shows installed mods with per-slot flags and the preset list.
 
 Mod installation is also scattered across three harnesses, each doing its own copy and flag
-fiddling: `tools/perfbench.sh` rsyncs `tools/perfbench/` into the game's mods dir and forces
-`mods_sandbox_enabled="0"` for the run and restores it after; `tools/determinism.sh`
-installs/removes `tools/seedprint`; `tools/package_app.sh --telemetry` installs
+fiddling: the `bench` verb rsyncs `tools/perfbench/` into the game's mods dir and forces
+`mods_sandbox_enabled="0"` for the run and restores it after; the `determinism` verb
+installs/removes `tools/seedprint`; `package.swift --telemetry` installs
 `tools/telemetry`. The four in-tree mods (`tools/telemetry`, `tools/perfbench`,
 `tools/fps_counter`, `tools/seedprint`) are the reference pattern: `init.lua` plus a bare
 `<Mod>` manifest, no child elements (docs/MOD-API.md).
 
-`tools/selftest.sh` is the parity oracle: fixture save trees, round-trips of install/enable/
-disable/presets, game-independent, runs in CI. Whatever replaces mod-cli.sh must diff clean
-against it (queue item 7's rule).
+`tools/selftest.swift` is the parity oracle: fixture save trees, round-trips of install/enable/
+disable/presets, game-independent, runs in CI. The replacement (`noitaforge-mod`) was proven
+against it before the shell original was deleted (queue item 7's rule).
 
 ### Lua bridge state
 
@@ -77,14 +77,14 @@ per-thread states work (it creates a second state on a second thread). Both crea
 (`luaL_newstate`) and teardown (`lua_close`) are intercepted, so the host can track every
 live state if it wants to.
 
-Test wiring: there is no `tools/luatest` file; `tools/check.sh` compiles
+Test wiring: there is no `tools/luatest` file; `tools/check.swift` compiles
 `runtime/lua_test.c` + `lua51.c` + the rt/proc/heap/hle cores against `libluajit.a` into
 `build/luatest` and runs it (checks upvalues, nested pcall unwinding, userdata, jit, the
 sandbox patch behavior). This is the regression harness any bridge change must extend.
 
 Build wiring: `engine/build.swift` compiles `LUA_FILES` (currently just `lua51.c`) with the
 LuaJIT include path and links it only into `build/noitaforge` (launcher); harness and bench
-do not link the Lua bridge. `luatest` is compiled separately by check.sh with an explicit
+do not link the Lua bridge. `luatest` is compiled separately by check.swift with an explicit
 file list. Any new runtime piece has to be added to both places deliberately.
 
 ### .wak tooling
@@ -223,9 +223,10 @@ Three verbs, in the order the evidence supports:
 
 ### Piece C: mod CLI story
 
-Scope call: the kit does not build a second CLI. The native replacement of `mod-cli.sh` is
-queue item 7's migration (phase 1, position 5), governed by the parity rule (run both, diff
-outputs, delete the script only when proven; `selftest.sh` is the oracle). The kit's job is
+Scope call: the kit does not build a second CLI. The native replacement of `mod-cli.sh`
+(`noitaforge-mod`) landed through queue item 7's migration, governed by the parity rule
+(run both, diff outputs, delete the script only when proven; `selftest.swift` is the
+oracle). The kit's job is
 to freeze the contract the native binary must keep, so the two workstreams do not collide:
 
 - Verbs stay exactly `install|remove|enable|disable|save-preset|load-preset|list`, same
