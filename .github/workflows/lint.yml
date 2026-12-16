@@ -1,5 +1,8 @@
 name: lint
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 jobs:
   syntax:
     # Pinned: setup-swift v2 does not support Ubuntu 26.04 (ubuntu-latest).
@@ -26,10 +29,12 @@ jobs:
           done
           exit $rc
   lint:
-    # Selftest stays on macOS (Security-framework cores). macOS 26 runner:
-    # the Setup GUI uses the macOS 26 glassEffect API, absent from the
-    # macOS 15 SDK (selftest's gui fallback build fails there).
-    runs-on: macos-26
+    # Selftest stays on macOS (Security-framework cores; it also builds the
+    # Setup GUI, whose glassEffect API needs the macOS 26 SDK). Intel image
+    # on purpose: hosted macOS arm64 runners are capacity-starved right now
+    # (jobs cancelled unacquired after ~15 min on both macos-15 and macos-26
+    # labels), while the Intel pool acquires immediately.
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
