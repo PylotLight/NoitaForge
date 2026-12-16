@@ -354,6 +354,7 @@ static void crash_handler(int sig, siginfo_t *si, void *uc) {
 #error "crash.c: no program-counter extraction for this architecture"
 #endif
     uint64_t fault = sig == SIGILL || sig == SIGSEGV || sig == SIGBUS ? (uint64_t)(uintptr_t)si->si_addr : 0;
+    if (rt_signal_mute_hook) rt_signal_mute_hook();  // audio hard-mute (atomic-only hook)
     crash_dir();
     emit(sig_name(sig), rt_thread_cpu, 0, sig, si->si_code, fault, rip, 0);
     flush();

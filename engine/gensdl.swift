@@ -3,7 +3,9 @@ import Foundation
 let SDL_HLE: Set<String> = ["SDL_malloc", "SDL_free", "SDL_isspace", "SDL_wcslen", "SDL_iconv_string", "SDL_SetMainReady"]
 let SDL_HAND: Set<String> = ["SDL_PollEvent", "SDL_FreeSurface", "SDL_GL_SwapWindow", "SDL_GL_SetSwapInterval",
                              "SDL_GL_CreateContext", "SDL_GL_DeleteContext", "SDL_GL_SetAttribute",
-                             "SDL_SetWindowFullscreen", "SDL_GetNumDisplayModes", "SDL_GetDisplayMode"]
+                             "SDL_SetWindowFullscreen", "SDL_GetNumDisplayModes", "SDL_GetDisplayMode",
+                             "SDL_CreateWindow", "SDL_CreateColorCursor",
+                             "SDL_GetWindowSize", "SDL_GetCurrentDisplayMode"]  // cont77/83: hand-written for mouse-trace size-query logging
 let SDL_EXTRA: Set<String> = ["SDL_GetVersion", "SDL_GetTicks"]  // not imported by the game; for runtime/sdl_test.c
 let SDL_OPAQUE: Set<String> = ["SDL_RWops"]
 let SDL_HANDLE_TYPEDEFS: Set<String> = ["SDL_GLContext"]

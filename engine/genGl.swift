@@ -1,7 +1,12 @@
 import Foundation
 
 let GL_HAND: Set<String> = ["glGetString", "glShaderSource", "glMapBuffer", "glUnmapBuffer", "glGetBufferPointerv",
-                            "glDeleteSync", "glMultiDrawElements", "glMultiDrawElementsBaseVertex"]
+                            "glDeleteSync", "glMultiDrawElements", "glMultiDrawElementsBaseVertex",
+                            "glViewport", "glBindFramebuffer", "glBlitFramebuffer",
+                            "glDrawArrays", "glDrawElements", "glDrawElementsBaseVertex",
+                            "glGetIntegerv", "glUniform1f", "glUniform2f", "glUniform3f", "glUniform4f",
+                            "glUniform1i", "glUniform2i", "glUniform4i", "glUniform1fv", "glUniform2fv",
+                            "glUniform3fv", "glUniform4fv"]  // cont78-83: hand-written for mouse-trace present-path logging (gen semantics replicated)
 let GL_INT: Set<String> = ["GLenum", "GLint", "GLuint", "GLsizei", "GLboolean", "GLbitfield", "GLbyte", "GLubyte",
                            "GLshort", "GLushort", "GLchar", "GLhalf", "GLclampx", "GLfixed"]
 let GL_WIDE: [String: String] = ["GLdouble": "ARG_F64", "GLclampd": "ARG_F64", "GLint64": "ARG_I64", "GLuint64": "ARG_I64"]
