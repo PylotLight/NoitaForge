@@ -37,7 +37,7 @@ from your files, which is why this project is free and open.
 | 🖥 **Graphics** | Metal by default (the translated renderer now runs on Metal); host OpenGL remains selectable, and a Metal init failure falls back to host GL honestly — every launch logs what it actually used. |
 | ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client. One-time Windows AutoCloud save import (snapshot-first, see Status) and app-managed cloud sync fill the macOS gap the game's own AutoCloud leaves. |
 | 💾 **Saves and mods** | Per-save mod flags, named presets, whole-save snapshots and one-click rollback (Save Manager: validate with full findings, snapshot/restore, backup/delete, snapshot-first slot wipe), plus the one-time Windows save import. |
-| 🧭 **Limits** | every function the game calls is translated. The six stubs left in a bundled runtime DLL have no callers; counted and named. Nothing is ever guessed. |
+| 🧭 **Limits** | every function the game calls is translated. The 51 stubs left in the game's bundled FMOD runtime DLLs are honest `guest_unimpl` stubs — counted and named (address + reason in the chunk sources); the game's own modules carry none. Nothing is ever guessed. |
 
 ## How it works
 
@@ -65,31 +65,23 @@ brew tap PylotLight/tap
 brew install --cask noitaforge
 ```
 
-or download `NoitaForge-setup.dmg` from [Releases](https://github.com/PylotLight/NoitaForge/releases),
-drag it to Applications, and right-click → Open the first time. Builds are signed with the
-project's stable release identity (not Apple-notarized yet — Developer ID remains the long-term
-path). If Gatekeeper still refuses to open it, clear the quarantine flag and it launches like
-any other app:
+Or download `NoitaForge-setup.dmg` from [Releases](https://github.com/PylotLight/NoitaForge/releases)
+and drag it to Applications. Right-click → Open the first time; if Gatekeeper still refuses, clear
+quarantine with `xattr -dr com.apple.quarantine /Applications/NoitaForge.app`.
 
-```sh
-xattr -dr com.apple.quarantine /Applications/NoitaForge.app
-```
-
-Requirements: an Apple Silicon Mac on macOS 26 or newer, Command Line Tools (the app opens Apple's
-installer for those), and your own licensed Noita on Steam or GOG. Only the Jan 25 2025 build is
-supported: the pipeline is address-bound, so other builds are refused instead of guessed at.
+Requirements: Apple Silicon on macOS 26+, Command Line Tools (the app opens Apple's installer for
+those), and your own licensed Noita on Steam or GOG — the Jan 25 2025 build specifically; the
+pipeline is address-bound, so other builds are refused instead of guessed at.
 
 ## Status
 
-Pre-1.0. Setup → build → play works end to end on both Steam and GOG. CI runs fixture selftests;
-the full licensed-install gate includes the survey, differencing modes and runtime suites.
-On the Steam side: Workshop
-mod downloads and the in-game overlay are verified working; achievements are bridged and every
-store is logged, but none confirmed end to end yet. The game's own Steam AutoCloud configuration
-has no macOS sync path; NoitaForge also provides an app-managed cloud sync with its own namespace,
-and a one-time import of your Windows AutoCloud saves (798 files on the tested account) through
-Steam's own cloud page — snapshot-first, parallel downloads, progress + ETA in the Setup app, and
-the imported tree validates clean. The app is not notarized yet; that is on the list.
+Pre-1.0, and it works: Setup → build → play end to end on Steam and GOG; saves, mods, cloud sync
+and the one-time Windows AutoCloud import (798 files on the tested account, validates clean) are
+in; Workshop downloads and the in-game overlay are verified. CI gates every push with fixture
+selftests; the full licensed-install gate adds the survey, differencing modes and runtime suites.
+
+Still pending: Steam achievements confirmed end to end, Apple notarization (Developer ID), and
+the windowed-letterbox asymmetry — instrumentation is frozen and one owner run decides the fix.
 
 ## Development
 
@@ -104,17 +96,9 @@ swift tools/noitaforge.swift run     # play (dispatcher: run · test · doctor �
 swift tools/noitaforge.swift test    # full verification gate (tools/check.swift)
 ```
 
-Layout, commands, parity status and release mechanics live in
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); testing in [docs/TESTING.md](docs/TESTING.md).
-
-### Graphics and audio defaults
-
-Metal is the default graphics backend (unset `NOITAFORGE_GL` → Metal, with an honest logged
-fallback to host OpenGL if Metal init fails); `gl` remains selectable in the setup app's Backends
-card or via `NOITAFORGE_GL`. Audio defaults to lifted-fmod (the game's own FMOD, translated), with
-the native FMOD backend as the audible fallback in the same launch when the lifted artifact is
-unavailable; explicit selections stay fail-closed. Known visual defects and the full ledger are in
-[docs/METAL-POC.md](docs/METAL-POC.md).
+Graphics/audio defaults and their fallbacks, the full command list, and release mechanics live in
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); known visual defects in
+[docs/METAL-POC.md](docs/METAL-POC.md); testing in [docs/TESTING.md](docs/TESTING.md).
 
 ## License
 

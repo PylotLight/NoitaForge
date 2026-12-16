@@ -155,7 +155,7 @@ func doctor() -> Int32 {
         case "gog", "steam":
             ok("noita.exe sha matches the pinned \(build) build (Jan 25 2025)")
         case "":
-            bad("noita.exe sha is not a supported build (engine's BUILDS table); see README 'Supported builds'")
+            bad("noita.exe sha is not a supported build (engine's BUILDS table); see README Install")
         default:
             bad("game-build detection failed: \(build)")
         }
@@ -166,7 +166,7 @@ func doctor() -> Int32 {
         }
     } else {
         let shown = GAME_DIR
-        bad("no game install at NOITAFORGE_GAME_DIR=\(shown)/noita.exe (README 'Get Noita's Windows files')")
+        bad("no game install at NOITAFORGE_GAME_DIR=\(shown)/noita.exe (see README Install)")
     }
 
     print("saves and config")
