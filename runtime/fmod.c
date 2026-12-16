@@ -435,7 +435,7 @@ static void dual_compare_ret(const char *op, uint32_t pair, int pret, int sret) 
  * (2=saved) vs env-resolved (1). */
 static int nf_lifted_selected(int *src_out) {
     const char *soft0 = getenv("NOITAFORGE_AUDIO_SOFT");
-    if (src_out) *src_out = (soft0 && !strcmp(soft0, "lifted-fmod")) ? 2 : 1;
+    if (src_out) *src_out = ((soft0 && !strcmp(soft0, "lifted-fmod")) || nf_audio_lifted_soft) ? 2 : 1;  // cont85: soft incl. raw-binary default candidate
     return nf_audio_lifted_resolved != 0;
 }
 

@@ -349,7 +349,17 @@ int main(int argc, char **argv) {
         }
         nf_audio_lifted_resolved = (audio_lifted || mode_lifted) ? 1 : 0;
         { const char *soft = getenv("NOITAFORGE_AUDIO_SOFT");  // cont81: soft = default/saved selection conveyed by sh/launcher
-          nf_audio_lifted_soft = (nf_audio_lifted_resolved && soft && !strcmp(soft, "lifted-fmod")) ? 1 : 0; }
+          int soft_set = soft && *soft;
+          if (!audio_set && !mode_set && !soft_set) {
+              /* Cont85 raw-binary default: NO selection env at all is a SOFT
+               * lifted candidate — the capability preflight below decides
+               * lifted vs audible native fallback (cont81/82 machinery).
+               * Explicit AUDIO=native/fmod and SOFT=native stay native. */
+              nf_audio_lifted_resolved = 1;
+              nf_audio_lifted_soft = 1;
+          } else {
+              nf_audio_lifted_soft = (nf_audio_lifted_resolved && soft && !strcmp(soft, "lifted-fmod")) ? 1 : 0;
+          } }
         if (nf_audio_lifted_resolved)
             fprintf(stderr, "[noitaforge] lifted-fmod resolved pre-mapping (AUDIO=%s AUDIO_MODE=%s soft=%d; single derivation consumed by main+fmod.c status)\n",
                     audio_set ? am : "-", mode_set ? amode : "-", nf_audio_lifted_soft);

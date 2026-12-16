@@ -114,7 +114,9 @@ const char nf_lifted_fmod_capable_marker[] = "NOITAFORGE_LIFTED_FMOD_CAPABLE_V1"
 static int lift_production_mode(void) {
     const char *s = getenv("NOITAFORGE_AUDIO_SOFT");
     const char *o = getenv("NOITAFORGE_LIFT_OUTPUT");
-    return s && !strcmp(s, "lifted-fmod") && !(o && *o);
+    /* Cont85: raw-binary default derivation (main.c soft candidate with no
+     * env) counts as production too — nf_audio_lifted_soft is its marker. */
+    return ((s && !strcmp(s, "lifted-fmod")) || nf_audio_lifted_soft) && !(o && *o);
 }
 static int lift_gain_db_milli(void) {
     static int cached = -24000; static int init = 0;
