@@ -31,13 +31,13 @@ from your files, which is why this project is free and open.
 
 | | |
 | --- | --- |
-| 🛠 **Native build** | around 100k functions lifted from x86 to ARM64 and compiled with ThinLTO. A few minutes the first time, seconds afterwards. |
-| 🧙 **Setup without a manual** | point it at Steam, GOG or a folder and it walks you through one step at a time. Command Line Tools is the only thing you ever install by hand. |
-| 🔊 **Sound** | The game's own FMOD, translated, drives your output device directly — setup downloads nothing for sound. If the lifted artifact is missing, the launch falls back to the native backend audibly with a logged reason; native and the FMOD library path stay selectable. |
-| 🖥 **Graphics** | Metal by default — the translated renderer runs on Metal, with an honest logged fallback to host OpenGL if init fails. Host GL stays selectable; every launch logs what it actually used. |
-| ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client — the Steamworks runtime dylib ships with the app, so there is no SDK download step. A one-time import of your Windows AutoCloud saves, plus app-managed cloud sync, fill the macOS gap the game's own AutoCloud leaves. |
-| 💾 **Saves and mods** | Per-save mod flags, named presets, whole-save snapshots with one-click rollback, and a Save Manager with validate findings, backup/delete and snapshot-first slot wipe. |
-| 🧭 **Limits** | Every function the game calls is translated. The 51 stubs left in the game's bundled FMOD runtime DLLs are counted and named (address + reason); the game's own modules carry none. Nothing is ever guessed. |
+| 🛠 **Native build** | Around 100k functions lifted from x86 to ARM64 and compiled with ThinLTO — minutes the first time, seconds afterwards. |
+| 🧙 **Setup without a manual** | Point it at Steam, GOG or a folder and the wizard walks you through it. Command Line Tools is the only thing you install by hand. |
+| 🔊 **Sound** | The game's own FMOD, translated, driving your audio device directly — no downloads for sound. A missing lifted artifact falls back to native audibly, with a logged reason. |
+| 🖥 **Graphics** | Metal by default, with an honest logged fallback to host OpenGL if init fails. Every launch records what it actually used. |
+| ♨️ **Steam** | Workshop, the overlay and cloud saves through your own client — the Steamworks runtime ships inside the app, no SDK download. Your Windows AutoCloud saves import once; NoitaForge's own sync fills the macOS gap. |
+| 💾 **Saves and mods** | Per-save mod flags, named presets, snapshots with one-click rollback, and a Save Manager (validate findings, backup/delete, snapshot-first slot wipe). |
+| 🧭 **Limits** | Every function the game calls is translated; the 51 stubs left in the bundled FMOD DLLs are counted and named, never guessed. |
 
 ## How it works
 
