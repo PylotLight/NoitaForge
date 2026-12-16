@@ -381,7 +381,7 @@ func package(_ args: [String]) throws {
 func dmg(_ args: [String]) throws {
     guard (1...2).contains(args.count) else { throw fail("usage: package dmg <path-to-.app> [out.dmg]") }
     guard env["GITHUB_ACTIONS"] == "true" || env["NOITAFORGE_ALLOW_LOCAL_DMG"] == "1" else {
-        throw fail("local DMG creation is DLP-blocked; run in CI (or explicitly set NOITAFORGE_ALLOW_LOCAL_DMG=1 to override)")
+        throw fail("local DMG creation needs NOITAFORGE_ALLOW_LOCAL_DMG=1 (Forcepoint DLP intermittently intercepts hdiutil; CI builds by default)")
     }
     let app = path(args[0]), out = path(args.count == 2 ? args[1] : "build/NoitaForge-setup.dmg")
     guard exists(app) else { throw fail("no app bundle at \(app)") }

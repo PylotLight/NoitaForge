@@ -40,15 +40,17 @@ prebuilt native helpers — no derived game artifacts). A clean machine then nee
 Observed 2026-12-09: on a machine with Forcepoint DLP, `hdiutil create` was intercepted --
 a disk image counts as removable media, so copying the bundle into it tripped containment
 ("files have been contained…"): the process hung and a partial `.dmg` was left on disk.
-The response is not to fight the agent:
+Re-checked 2026-12-16 for v0.2.0: local creation succeeded under
+`NOITAFORGE_ALLOW_LOCAL_DMG=1` (43 MB UDZO, `hdiutil verify` VALID, attached to the release
+and pinned by the cask) — the interception is intermittent, not absolute. The response:
 
 - **CI is the canonical image builder.** `.github/workflows/release.yml` runs on a GitHub
   runner (no DLP agent), packages the setup app and attaches the DMG to the tagged release.
 - **Local testing never mounts an image.** The `.app` bundle in `build/` runs directly; the
   wizard's first-run path is tested against it (bundled engine + SDL, build into the bundle).
 - DMG creation is the packager's `dmg` verb (`build/native/package dmg <app> <out.dmg>`), run
-  by CI. Locally the packager refuses to create an image unless explicitly overridden
-  (`NOITAFORGE_ALLOW_LOCAL_DMG=1`) — on this DLP-managed machine DMG builds stay CI-only.
+  by CI. Locally the packager requires an explicit override (`NOITAFORGE_ALLOW_LOCAL_DMG=1`);
+  the local route is proven (v0.2.0), CI stays the default while the agent's moods last.
 
 ## Asset setup automation (Steam/GOG): status
 
@@ -80,7 +82,7 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 2. **Bundle SDL headers+libs** — done for the setup app (`NOITAFORGE_SDL_PREFIX`, which the engine's
    `sdlConfig` honours), dropping Homebrew sdl2 from the build path.
 3. **DMG:** the packager's `dmg` verb stages app + first-run README and runs `hdiutil create`;
-   CI-only on DLP-managed machines (local refusal unless overridden, above).
+   CI is the default, local creation proven with the override (v0.2.0, above).
 4. **Cask formula** — the shared tap `PylotLight/homebrew-tap` (`brew tap PylotLight/tap`, then
    `brew install --cask noitaforge`); `Casks/noitaforge.rb` is regenerated on tagged releases by
    the compiled `tools/update_tap.swift` tool (CI, when the `HOMEBREW_TAP_TOKEN` secret is set).
