@@ -604,7 +604,7 @@ static int nf_engines_snapshot(lua_State *L) {
     const char *reason = NULL;
     int favail = nf_fmod_available(&reason);
     lua_createtable(L, 0, 12);
-    lua_pushstring(L, !st->audio_ready ? "unknown" : st->audio == 3 ? "lifted-fmod" : st->audio == 2 ? "fmod" : st->audio == 1 ? "native" : "stub");  // cont55 id3
+    lua_pushstring(L, !st->audio_ready ? "unknown" : st->audio == 3 ? "lifted-fmod" : st->audio == 2 ? "fmod" : st->audio == 1 ? "native" : "unknown");  // cont55 id3; cont85-stub-removal: id0 fallthrough is unknown, never a silent backend
     lua_setfield(L, -2, "audio_effective");
     lua_pushstring(L, nf_src_name(st->audio_ready, st->audio_source));
     lua_setfield(L, -2, "audio_source");
@@ -632,7 +632,7 @@ static int nf_engines_snapshot(lua_State *L) {
         static char last[256];
         char now[256];
         snprintf(now, sizeof now, "audio=%s(%s) gfx=%s(%s) saved_audio=%s saved_gl=%s fmod_available=%d (%s)",
-                 !st->audio_ready ? "unknown" : st->audio == 3 ? "lifted-fmod" : st->audio == 2 ? "fmod" : st->audio == 1 ? "native" : "stub",  // cont55 id3
+                 !st->audio_ready ? "unknown" : st->audio == 3 ? "lifted-fmod" : st->audio == 2 ? "fmod" : st->audio == 1 ? "native" : "unknown",  // cont55 id3; cont85-stub-removal
                  nf_src_name(st->audio_ready, st->audio_source),
                  !st->gfx_ready ? "unknown" : st->gfx_metal ? "metal" : "gl",
                  nf_src_name(st->gfx_ready, st->gfx_source),

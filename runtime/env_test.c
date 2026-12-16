@@ -655,7 +655,7 @@ static void sdl_main_imports(CPU *cp) {
     ACH[0] = 0;
     CHECK("proxy after Shutdown returns false", steam_method(&c, proxy, "SetAchievement", 1, (uint32_t[]){sname}), 0);
     CHECK("proxy after Shutdown doesn't reach Steam", ACH[0], 0);
-    setenv("NOITAFORGE_AUDIO", "stub", 1);
+    setenv("NOITAFORGE_AUDIO", "stub", 1);  // cont85: stub backend removed — invalid mode warns + native skeleton default (expectations below are native semantics)
 #define FS(name, ...) (call(&c, "fmodstudio.dll", name, sizeof((uint32_t[]){__VA_ARGS__}) / 4, (uint32_t[]){__VA_ARGS__}), c.eax)
     uint32_t fo = heap_calloc(4, 4), fsys, fev, fev2, finst, fbuf = heap_alloc(64);
     CHECK("FMOD create", FS("?create@System@Studio@FMOD@@SG?AW4FMOD_RESULT@@PAPAV123@I@Z", fo, 0x20105), 0);
@@ -686,10 +686,14 @@ static void sdl_main_imports(CPU *cp) {
     CHECK("FMOD instance user data", rd32(fo + 8), 0xabcd);
     CHECK("FMOD instance isValid", FS("?isValid@EventInstance@Studio@FMOD@@QBG_NXZ", finst) & 0xff, 1);
     FS("?release@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", finst);
-    CHECK("FMOD released instance invalid", FS("?isValid@EventInstance@Studio@FMOD@@QBG_NXZ", finst) & 0xff, 0);
-    CHECK("FMOD released instance: invalid handle", FS("?start@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", finst), 30);
+    /* Cont85-stub-removal: native skeleton defers destroy (pass-17 deferred
+     * release reap) — a just-released instance is still valid/addressable
+     * until its voice window expires, unlike the removed stub's immediate
+     * invalidation. Expectations below are the native semantics. */
+    CHECK("FMOD released instance still valid (native deferred destroy)", FS("?isValid@EventInstance@Studio@FMOD@@QBG_NXZ", finst) & 0xff, 1);
+    CHECK("FMOD released instance start tolerated (native deferred destroy)", FS("?start@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", finst), 0);
     FS("?createInstance@EventDescription@Studio@FMOD@@QBG?AW4FMOD_RESULT@@PAPAVEventInstance@23@@Z", fev, fo);
-    CHECK("FMOD reused slot, new handle", rd32(fo) != finst && FS("?isValid@EventInstance@Studio@FMOD@@QBG_NXZ", finst) == 0, 1);
+    CHECK("FMOD new instance gets fresh slot while released pending reap (native)", rd32(fo) != finst && (FS("?isValid@EventInstance@Studio@FMOD@@QBG_NXZ", finst) & 0xff) == 1, 1);
     CHECK("FMOD setParameterByName pops 16", call(&c, "fmodstudio.dll", "?setParameterByName@EventInstance@Studio@FMOD@@QAG?AW4FMOD_RESULT@@PBDM_N@Z",
                                                   4, (uint32_t[]){finst, gs("p"), 0, 0}), c.esp);
     FS("?release@System@Studio@FMOD@@QAG?AW4FMOD_RESULT@@XZ", fsys);

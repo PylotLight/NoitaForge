@@ -3,7 +3,7 @@ import Foundation
 let LAUNCHER = ["main.c", "heap.c", "proc.c", "crash.c", "msvcr120.c", "msvcr120_stdio.c", "msvcr120_string.c", "kernel32.c",
                 "kernel32_file.c", "undname.c", "msvcr120_concrt.c", "sync.c", "hle.c", "msvcr120_math.c",
                 "shlwapi.c", "shell32.c", "ole32.c", "lift_null.c", "lift_auhal.c", "galaxy.c", "steam.c", "wininet.c", "ws2_32.c", "user32.c", "fmod.c",
-                "fmod_stub.c", "fmod_native.c", "fmodbank.c", "fsb5.c", "stb_vorbis.c", "opengl32.c", "glmetal.m", "gltrans.c", "thread.c", "sdl2_stdlib.c", "joblog.c", "sched.c", "engine_settings.c"]
+                "fmod_native.c", "fmodbank.c", "fsb5.c", "stb_vorbis.c", "opengl32.c", "glmetal.m", "gltrans.c", "thread.c", "sdl2_stdlib.c", "joblog.c", "sched.c", "engine_settings.c"]
 let SDL_FILES = ["sdl2.c"]  // runtime files of the SDL2 bridge (launcher only; host SDL2's flags)
 let LUA_FILES = ["lua51.c", "devkit.c"]  // the LuaJIT bridge + mod/dev kit (launcher only; LUA_CFLAGS, LUAJIT_LIB)
 let CHUNKS = 128

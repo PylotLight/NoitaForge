@@ -159,7 +159,7 @@ static FILE *PAIRF;
 static os_unfair_lock PAIR_LOCK = OS_UNFAIR_LOCK_INIT;
 static uint64_t PAIR_SEQ, UPDATE_SEQ;
 static const char *pair_backend_name(void) {
-    return F == &FMOD_NATIVE_SKELETON ? "native" : F == &FMOD_STUB ? "stub" : F ? "fmod" : "unknown";
+    return F == &FMOD_NATIVE_SKELETON ? "native" : F ? "fmod" : "unknown";  // cont85-stub-removal: no silent backend exists
 }
 static void pair_open(void) {
     const char *p = getenv("NOITAFORGE_AUDIO_PAIR");
@@ -333,7 +333,7 @@ static void dual_init(void) {
     DUAL_TRIED = 1;
     const char *e = getenv("NOITAFORGE_AUDIO_DUAL");
     if (!e || !*e || !strcmp(e, "0")) return;
-    if (F == &FMOD_STUB) { dual_log("dual_disabled", "reason=stub-primary"); return; }
+    if (!F) { dual_log("dual_disabled", "reason=no-primary"); return; }  // cont85-stub-removal: was stub-primary guard
     if (F == &FMOD_NATIVE_SKELETON) {
         FmodApi tmp;
         memset(&tmp, 0, sizeof tmp);
@@ -478,11 +478,10 @@ static void select_backend(void) {
     }
     const char *mode = getenv("NOITAFORGE_AUDIO");
     int explicit_override = mode != NULL; /* pass 32: any explicit env clears soft requests */
-    if (mode && strcmp(mode, "stub") && strcmp(mode, "fmod") && strcmp(mode, "native")) {
-        fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=%s: expected fmod, stub or native\n", mode);
+    if (mode && strcmp(mode, "fmod") && strcmp(mode, "native")) {
+        fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=%s: expected native, fmod or lifted-fmod\n", mode);
         mode = NULL;
     }
-    if (mode && !strcmp(mode, "stub")) { F = &FMOD_STUB; nf_engines_publish_audio(0, 1, ""); return; }
     if (mode && !strcmp(mode, "native")) {
         F = &FMOD_NATIVE_SKELETON;
         nf_engines_publish_audio(1, 1, "");
@@ -553,9 +552,9 @@ static void select_backend(void) {
         return;
     }
     if (mode) { fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO=fmod: %s\n", err); exit(2); }
-    fprintf(stderr, "[noitaforge] no FMOD (%s; run the setup wizard's sound step): audio is silent\n", err);
-    F = &FMOD_STUB;
-    nf_engines_publish_audio(0, 0, err);
+    fprintf(stderr, "[noitaforge] no FMOD (%s; run the setup wizard's sound step): using audible native skeleton fallback (never silent)\n", err);
+    F = &FMOD_NATIVE_SKELETON;
+    nf_engines_publish_audio(1, 0, err);
 }
 
 static CPU *callback_cpu(void) {

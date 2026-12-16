@@ -306,7 +306,7 @@ if !fm.fileExists(atPath: ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
     print("fmodtest: skipped (no build/fmod_api: run the setup wizard, sound step)")
 } else {
     let fmodStep = ClangStep(name: "fmodtest",
-                             sources: ["-DFMOD_REAL_HEADERS", "-I", "build/fmod_api/inc", "-I", "runtime", "runtime/fmod_test.c", "runtime/fmod.c", "runtime/fmod_stub.c", "runtime/fmod_native.c", "runtime/fmodbank.c", "runtime/fsb5.c", "runtime/stb_vorbis.c", "runtime/rt.c", "runtime/proc.c", "runtime/heap.c", "runtime/hle.c"])
+                             sources: ["-DFMOD_REAL_HEADERS", "-I", "build/fmod_api/inc", "-I", "runtime", "runtime/fmod_test.c", "runtime/fmod.c", "runtime/fmod_native.c", "runtime/fmodbank.c", "runtime/fsb5.c", "runtime/stb_vorbis.c", "runtime/rt.c", "runtime/proc.c", "runtime/heap.c", "runtime/hle.c"])
     let rc0 = runLogged(fmodStep.name, "/usr/bin/env", ["clang"] + ["-O2", "-ffp-contract=off", "-fno-strict-aliasing", "-Wall", "-Wextra", "-Werror"] + fmodStep.sources + ["-o", ROOT + "/build/fmodtest"])
     var okAll = rc0 == 0
     if okAll { okAll = appendLogged(fmodStep.name, ROOT + "/build/fmodtest", []) == 0 }

@@ -171,9 +171,9 @@ it does not automatically synchronize the Windows game's AutoCloud namespace.
 - **"not a supported build"** — your `noita.exe` isn't one of the two verified builds. On Steam:
   Properties → Installed Files → Verify integrity (and leave beta branches). On GOG: download the
   current offline installer. The pipeline is address-bound; a different binary is refused, not guessed.
-- **No sound** — FMOD is optional and user-supplied; the wizard's sound step installs your own
-  FMOD 2.01. Every launch logs `audio: native FMOD backend active` (or the silent-stub line) in
-  `~/Library/Logs/noitaforge.log`.
+- **No sound** — there is no silent backend (stub removed cont85): every launch logs its actual
+  backend (`lifted-fmod`, native, or an honest fallback line) in `~/Library/Logs/noitaforge.log`;
+  an invalid `NOITAFORGE_AUDIO` value warns and falls back audibly, never silently.
 - **The build felt slow the first time** — it compiles ~400 MB of generated C. Later builds reuse
   cached analysis and objects and are close to instant.
 - **Logs** — `~/Library/Logs/noitaforge.log` for the game, `~/Library/Logs/noitaforge/` for setup.

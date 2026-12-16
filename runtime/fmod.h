@@ -126,5 +126,4 @@ typedef struct {
 #undef FMOD_API_FIELD
 } FmodApi;
 
-extern const FmodApi FMOD_STUB;
 extern const FmodApi FMOD_NATIVE_SKELETON;
