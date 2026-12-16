@@ -8,7 +8,7 @@ import Foundation
 enum NFSettings {
     static let audioKey = "NOITAFORGE_AUDIO"
     static let glKey = "NOITAFORGE_GL"
-    static let audioValues: Set<String> = ["native", "fmod"]
+    static let audioValues: Set<String> = ["native", "fmod", "lifted-fmod"]  // cont54/81: persisted choices; factory default flipped to lifted-fmod (soft, artifact-gated) after cont81 witness
     static let glValues: Set<String> = ["gl", "metal"]
 
     static func settingsPath(home: String) -> String {
@@ -100,12 +100,12 @@ enum NFSettings {
     static func resolveAudio(env: [String: String], saved: Parsed) -> (value: String, source: Source) {
         if let v = env[audioKey], !v.isEmpty { return (v, .environment) }
         if let v = saved.audio { return (v, .saved) }
-        return ("native", .default)
+        return ("lifted-fmod", .default)  // cont81 flip: soft default (capability-gated fallback to native in sh/launcher/binary preflight)
     }
     static func resolveGL(env: [String: String], saved: Parsed) -> (value: String, source: Source) {
         if let v = env[glKey], !v.isEmpty { return (v, .environment) }
         if let v = saved.gl { return (v, .saved) }
-        return ("gl", .default)
+        return ("metal", .default)  // cont81 graphics default flip (explicit saved/env gl|metal preserved)
     }
 }
 

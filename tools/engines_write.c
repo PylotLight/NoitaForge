@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
     if (!ename) { fprintf(stderr, "ERR bad key %s\n", key); return 2; }
     int is_audio = !strcmp(key, "audio");
     int valid = !strcmp(value, "default") ||
-        (is_audio && (!strcmp(value, "native") || !strcmp(value, "fmod"))) ||
+        (is_audio && (!strcmp(value, "native") || !strcmp(value, "fmod") || !strcmp(value, "lifted-fmod"))) ||  // cont81
         (!is_audio && (!strcmp(value, "gl") || !strcmp(value, "metal")));
     if (!valid) { fprintf(stderr, "ERR bad value %s for %s\n", value, key); return 2; }
     int remove_key = !strcmp(value, "default");

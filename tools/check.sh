@@ -120,7 +120,7 @@ fi
 # objects still reference (gl_host_fn in gl_gen.c's guard, gl_metal_current in opengl32.c) resolve
 # through tools/gl_metal_stubs.c, inert for this link.
 HLE=$(./build/engine runtime-list | grep -v -e '^main.c$' -e '^glmetal.m$' -e '^gltrans.c$' | sed 's|^|runtime/|')
-if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime runtime/env_test.c runtime/rt.c -framework OpenGL \
+if clang -O2 -ffp-contract=off -fno-strict-aliasing -Wall -Wextra -Werror -I runtime runtime/env_test.c runtime/rt.c -framework OpenGL -framework AudioToolbox -framework CoreAudio -framework CoreFoundation \
         $HLE build/gen_all/gl_gen.c tools/gl_metal_stubs.c -o build/envtest >"$LOG/envtest.log" 2>&1 \
         && build/envtest build/noita/image.bin "$NOITAFORGE_GAME_DIR/msvcp120.dll" >>"$LOG/envtest.log" 2>&1; then
     echo "envtest: ok $(grep -c ' ok ' "$LOG/envtest.log") checks"

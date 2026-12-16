@@ -19,9 +19,16 @@
 
 static NfEnginesStatus g_status;
 
+int nf_audio_lifted_resolved;  // cont56: set once by main.c pre-mapping (see rt.h)
+int nf_audio_lifted_soft;  // cont81: set once by main.c derivation (AUTO_SOFT=lifted-fmod)
+
 void nf_engines_publish_audio(int backend, int source, const char *fallback_reason) {
+    nf_engines_publish_audio_ready(backend, source, fallback_reason, 1);  // cont55: existing publishers unchanged (ready)
+}
+
+void nf_engines_publish_audio_ready(int backend, int source, const char *fallback_reason, int ready) {
     g_status.audio = backend;
-    g_status.audio_ready = 1;
+    g_status.audio_ready = ready ? 1 : 0;  // cont55: lifted id3 stays not-ready until bound
     g_status.audio_source = source;
     g_status.audio_fallback[0] = 0;
     if (fallback_reason && *fallback_reason)
@@ -56,7 +63,7 @@ int nf_engines_request(const char *key, const char *value) {
     if (!is_audio && strcmp(key, "graphics")) return -1;
     char *slot = is_audio ? g_pending_audio : g_pending_gfx;
     if (!strcmp(value, "default")) { slot[0] = 0; return 0; }  // reset: helper already removed the key
-    int valid = (is_audio && (!strcmp(value, "native") || !strcmp(value, "fmod"))) ||
+    int valid = (is_audio && (!strcmp(value, "native") || !strcmp(value, "fmod") || !strcmp(value, "lifted-fmod"))) ||  // cont81: lifted-fmod is a persistable choice
                 (!is_audio && (!strcmp(value, "gl") || !strcmp(value, "metal")));
     if (!valid) return -1;
     snprintf(slot, 32, "%s", value);
