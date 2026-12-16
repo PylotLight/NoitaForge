@@ -134,10 +134,10 @@ func testSaveValidation(_ work: String) {
         try saveTestFm.removeItem(atPath: root + "/save00/world_state.xml")
         try saveTestFm.removeItem(atPath: root + "/save00/persistent")
         let r = try saveValidate(saveRoot: root, slot: nil)
-        check("validate: missing world_state.xml and persistent/ are errors",
-              r.findings.contains { $0.message.contains("missing world_state.xml") } && r.findings.contains { $0.message.contains("missing persistent/") } ? [] : ["got \(r.findings)"])
+        check("validate: missing world_state.xml is an error, missing persistent/ is a warning",
+              r.findings.contains { $0.severity == .error && $0.message.contains("missing world_state.xml") } && r.findings.contains { $0.severity == .warning && $0.message.contains("missing persistent/") } ? [] : ["got \(r.findings)"])
     } catch {
-        check("validate: missing world_state.xml and persistent/ are errors", ["unexpected error: \(error)"])
+        check("validate: missing world_state.xml is an error, missing persistent/ is a warning", ["unexpected error: \(error)"])
     }
 
     // Missing expected slots.
@@ -559,6 +559,57 @@ func testSaveBackup(_ work: String) {
     }
 }
 
+// MARK: - delete-backup + wipe-slot (fixture trees only, fake HOME)
+
+func testSaveDeleteWipe(_ work: String) {
+    do {
+        let root = work + "/wipe-good"
+        try makeGoodSave(root: root)
+        // A second, complete slot to wipe.
+        try saveTestWrite(root + "/save01/player.xml", GOOD_PLAYER_XML)
+        try saveTestWrite(root + "/save01/world_state.xml", GOOD_WORLD_XML)
+        try saveTestWrite(root + "/save01/world/area_-1.bin", "WORLD-DATA")
+        try saveTestWrite(root + "/save01/persistent/flags/placeholder", "")
+
+        // delete-backup lifecycle (default backups root under the fake HOME).
+        let backupDest = try saveCreateBackup(slot: "save01", to: nil, saveRoot: root)
+        let backupName = (backupDest as NSString).lastPathComponent
+        check("delete-backup: the backup is listed before deletion",
+              saveListBackups().map { $0.name }.contains(backupName) ? [] : ["got \(saveListBackups().map { $0.name })"])
+        try saveDeleteBackup(name: backupName)
+        check("delete-backup: deletion removes the backup dir and its listing",
+              !saveTestFm.fileExists(atPath: backupDest) && !saveListBackups().map { $0.name }.contains(backupName) ? [] : ["still there"])
+        expectFault({ try saveDeleteBackup(name: "no-such-backup") },
+                    "delete-backup: deleting a missing name is an error", containing: "does not exist", fault: SaveRuntimeFault.self)
+        expectFault({ try saveDeleteBackup(name: "../escape") },
+                    "delete-backup: a traversal name is a usage fault", containing: "single path component", fault: SaveUsageFault.self)
+        // A sentinel outside the backups root survives a traversal attempt.
+        let sentinel = saveHomeDir() + "/escape-sentinel.txt"
+        try saveTestWrite(sentinel, "keep me")
+        expectFault({ try saveDeleteBackup(name: "../escape-sentinel.txt") },
+                    "delete-backup: traversal never reaches outside files", containing: "single path component", fault: SaveUsageFault.self)
+        check("delete-backup: the outside sentinel is intact",
+              saveTestRead(sentinel) == "keep me" ? [] : ["sentinel was touched"])
+
+        // wipe-slot: snapshot first (whole root), then the slot dir goes;
+        // other slots and the snapshot contents stay intact.
+        let snapName = try saveWipeSlot(slot: "save01", saveRoot: root)
+        let snapDest = saveSnapshotsRoot() + "/" + snapName
+        check("wipe-slot: returns the snapshot name and the snapshot holds the wiped slot",
+              snapName.hasPrefix("pre-wipe-save01") && saveTestRead(snapDest + "/save01/player.xml") == GOOD_PLAYER_XML ? [] : ["got \(snapName)"])
+        check("wipe-slot: the slot dir is removed, other slots intact",
+              !saveTestFm.fileExists(atPath: root + "/save01") && saveTestRead(root + "/save00/player.xml") == GOOD_PLAYER_XML && saveTestFm.fileExists(atPath: root + "/save_shared/config.xml") ? [] : ["tree damaged"])
+        expectFault({ _ = try saveWipeSlot(slot: "bogus", saveRoot: root) },
+                    "wipe-slot: an invalid slot name is a usage fault", containing: "saveNN", fault: SaveUsageFault.self)
+        expectFault({ _ = try saveWipeSlot(slot: "save02", saveRoot: root) },
+                    "wipe-slot: a missing slot is a runtime fault", containing: "does not exist", fault: SaveRuntimeFault.self)
+        check("wipe-slot: refused wipes leave the tree intact",
+              saveTestRead(root + "/save00/player.xml") == GOOD_PLAYER_XML ? [] : ["tree damaged"])
+    } catch {
+        check("delete-backup/wipe-slot: the lifecycle runs", ["unexpected error: \(error)"])
+    }
+}
+
 // MARK: - CLI dispatch (the runSaveCLI surface, offline)
 
 func testSaveCLI(_ work: String) {
@@ -597,6 +648,7 @@ func runSaveTestHarness(_ args: [String]) {
     testSaveRestore(work)
     testSaveRestoreAll(work)
     testSaveBackup(work)
+    testSaveDeleteWipe(work)
     testSaveCLI(work)
 
     print("save_test: \(saveTestPass) passed, \(saveTestFail) failed")

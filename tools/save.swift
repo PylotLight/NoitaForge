@@ -59,6 +59,7 @@ let SAVE_USAGE_LINES: [String] = [
     "                                                root is replaced with the snapshot's",
     "                                                contents.",
     "  delete-snapshot <name>            delete a named snapshot.",
+    "  delete-backup <name>              delete a named backup.",
     "  backup --slot <name> [--to <dir>] export a slot to <dir>/<slot>-<timestamp>",
     "                                                (default: the backups dir) with a",
     "                                                sha256 manifest beside it.",
@@ -66,6 +67,9 @@ let SAVE_USAGE_LINES: [String] = [
     "                                    verify a backup's manifest byte for byte, then",
     "                                                restore the slot from it",
     "                                                (snapshot-first as well).",
+    "  wipe-slot <slot>                  snapshot the whole save first, then delete",
+    "                                                one slot directory (saveNN or",
+    "                                                save_shared).",
     "",
     "The save root resolves like the house tools: $NOITAFORGE_SAVE, else",
     "~/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita.",
@@ -226,6 +230,22 @@ func cmdRestoreAll(_ opts: RestoreAllOpts) throws {
     saveEprint("noitaforge-save: post-restore validation: \(report.valid ? "VALID" : "INVALID (\(report.errorCount) error(s), \(report.warningCount) warning(s))")")
 }
 
+func cmdDeleteBackup(_ args: [String]) throws {
+    guard args.count == 1 else {
+        throw SaveUsageFault("delete-backup: takes exactly one name (run noitaforge-save with no arguments for usage)")
+    }
+    try saveDeleteBackup(name: args[0])
+    saveEprint("noitaforge-save: backup deleted: \(args[0])")
+}
+
+func cmdWipeSlot(_ args: [String]) throws {
+    guard args.count == 1 else {
+        throw SaveUsageFault("wipe-slot: takes exactly one slot name (run noitaforge-save with no arguments for usage)")
+    }
+    let snapshot = try saveWipeSlot(slot: args[0], saveRoot: saveRootDir())
+    saveEprint("noitaforge-save: slot wiped: \(args[0]) (previous save protected at snapshot \(snapshot))")
+}
+
 func cmdDeleteSnapshot(_ args: [String]) throws {
     guard args.count == 1 else {
         throw SaveUsageFault("delete-snapshot: takes exactly one name (run noitaforge-save with no arguments for usage)")
@@ -277,8 +297,10 @@ func runSaveCLI(_ args: [String]) -> Int32 {
         case "restore": try cmdRestore(parseRestoreArgs(rest, "restore"))
         case "restore-all": try cmdRestoreAll(parseRestoreAllArgs(rest))
         case "delete-snapshot": try cmdDeleteSnapshot(rest)
+        case "delete-backup": try cmdDeleteBackup(rest)
         case "backup": try cmdBackup(parseBackupArgs(rest))
         case "restore-backup": try cmdRestoreBackup(parseRestoreArgs(rest, "restore-backup"))
+        case "wipe-slot": try cmdWipeSlot(rest)
         case "help", "--help", "-h":
             printSaveUsage()
         default:

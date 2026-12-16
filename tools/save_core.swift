@@ -325,7 +325,9 @@ func saveFormatEntryLine(_ e: SaveEntryInfo, extra: String = "") -> String {
 // - expected slots: save00 and save_shared (missing = error)
 // - every saveNN slot needs: world/ (a non-empty directory; empty = warning),
 //   player.xml, world_state.xml (regular files, non-empty, well-formed XML),
-//   persistent/ (a directory)
+//   persistent/ (a directory; missing = WARNING — Steam Cloud does not sync
+//   empty folders, so cloud-restored slots often lack it and the game
+//   creates it on first use; present-but-not-a-directory stays an error)
 // - save_shared only needs to exist and be non-empty (warning if empty)
 // - symlinks anywhere in the tree are warnings (the game never writes them)
 // - unexpected files/dirs at the save root are warnings
@@ -464,10 +466,15 @@ func saveValidateSlot(saveRoot: String, slot: String) -> [SaveFinding] {
             err("\(name) is \(problem)")
         }
     }
-    // persistent/ directory
+    // persistent/ directory: missing is only a warning — Steam Cloud does
+    // not sync empty folders, so unplayed/cloud-restored slots legitimately
+    // arrive without it and the game creates it on first use. Present but
+    // not a directory is real corruption and stays an error.
     var persistentIsDir: ObjCBool = false
-    if !saveFm.fileExists(atPath: slotDir + "/persistent", isDirectory: &persistentIsDir) || !persistentIsDir.boolValue {
-        err("missing persistent/ directory")
+    if !saveFm.fileExists(atPath: slotDir + "/persistent", isDirectory: &persistentIsDir) {
+        warn("missing persistent/ directory (Steam Cloud does not sync empty folders; created on first use)")
+    } else if !persistentIsDir.boolValue {
+        err("persistent/ is not a directory")
     }
     // Symlinks anywhere in the slot.
     for e in (try? saveWalkTree(root: slotDir)) ?? [] where e.isSymlink {
@@ -590,6 +597,50 @@ func saveDeleteSnapshot(name: String) throws {
         throw SaveRuntimeFault("refusing to delete a snapshot that resolves outside the snapshots root: \(name)")
     }
     try saveFm.removeItem(atPath: dest)
+}
+
+func saveDeleteBackup(name: String) throws {
+    try saveRequirePathComponentName(name, "delete-backup")
+    let backupsRoot = saveResolvedPath(saveBackupsRoot())
+    let dest = backupsRoot + "/" + name
+    var isDir: ObjCBool = false
+    guard saveFm.fileExists(atPath: dest, isDirectory: &isDir), isDir.boolValue else {
+        throw SaveRuntimeFault("backup \"\(name)\" does not exist")
+    }
+    // Never delete through a symlink out of the backups root (the import
+    // precedent saveDeleteSnapshot follows).
+    guard saveIsUnder(saveResolvedPath(dest), backupsRoot) else {
+        throw SaveRuntimeFault("refusing to delete a backup that resolves outside the backups root: \(name)")
+    }
+    try saveFm.removeItem(atPath: dest)
+}
+
+// Wipe one slot directory: whole-root snapshot first (the house rule —
+// snapshot first, or nothing; a failed snapshot refuses the wipe), then
+// remove the slot. Returns the snapshot NAME (last path component of the
+// snapshot destination) so callers can point at the undo.
+func saveWipeSlot(slot: String, saveRoot: String) throws -> String {
+    try saveRequireSlotName(slot, "wipe-slot")
+    let root = saveResolvedPath(saveRoot)
+    var isDir: ObjCBool = false
+    guard saveFm.fileExists(atPath: root, isDirectory: &isDir), isDir.boolValue else {
+        throw SaveRuntimeFault("the save root does not exist: \(root)")
+    }
+    let slotDir = root + "/" + slot
+    guard saveFm.fileExists(atPath: slotDir, isDirectory: &isDir), isDir.boolValue else {
+        throw SaveRuntimeFault("slot \"\(slot)\" does not exist under \(root)")
+    }
+    // Refuse a symlinked slot directory (removal would act on the link's
+    // target tree, not on a slot we own).
+    guard (try? saveFm.destinationOfSymbolicLink(atPath: slotDir)) == nil else {
+        throw SaveRuntimeFault("refusing to wipe a symlinked slot directory: \(slot)")
+    }
+    guard saveIsUnder(saveResolvedPath(slotDir), root) else {
+        throw SaveRuntimeFault("refusing to wipe a slot that resolves outside the save root: \(slot)")
+    }
+    let dest = try saveCreateSnapshot(name: nil, saveRoot: root, actionPrefix: "pre-wipe-" + slot)
+    try saveFm.removeItem(atPath: slotDir)
+    return (dest as NSString).lastPathComponent
 }
 
 // MARK: - backups (export a slot to a chosen dir, sha256 manifest)
