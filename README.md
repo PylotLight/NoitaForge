@@ -33,11 +33,11 @@ from your files, which is why this project is free and open.
 | --- | --- |
 | 🛠 **Native build** | around 100k functions lifted from x86 to ARM64 and compiled with ThinLTO. A few minutes the first time, seconds afterwards. |
 | 🧙 **Setup without a manual** | point it at Steam, GOG or a folder and it walks you through one step at a time. Command Line Tools is the only thing you ever install by hand. |
-| 🔊 **Sound** | By default the game's own FMOD is translated and drives your output device directly (lifted-fmod, a soft selection) — setup downloads nothing for sound, and if the lifted artifact is unavailable the launch falls back to the native backend audibly, with a logged reason. The native backend and the FMOD library path remain selectable. |
-| 🖥 **Graphics** | Metal by default (the translated renderer now runs on Metal); host OpenGL remains selectable, and a Metal init failure falls back to host GL honestly — every launch logs what it actually used. |
-| ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client. One-time Windows AutoCloud save import (snapshot-first, see Status) and app-managed cloud sync fill the macOS gap the game's own AutoCloud leaves. |
-| 💾 **Saves and mods** | Per-save mod flags, named presets, whole-save snapshots and one-click rollback (Save Manager: validate with full findings, snapshot/restore, backup/delete, snapshot-first slot wipe), plus the one-time Windows save import. |
-| 🧭 **Limits** | every function the game calls is translated. The 51 stubs left in the game's bundled FMOD runtime DLLs are honest `guest_unimpl` stubs — counted and named (address + reason in the chunk sources); the game's own modules carry none. Nothing is ever guessed. |
+| 🔊 **Sound** | The game's own FMOD, translated, drives your output device directly — setup downloads nothing for sound. If the lifted artifact is missing, the launch falls back to the native backend audibly with a logged reason; native and the FMOD library path stay selectable. |
+| 🖥 **Graphics** | Metal by default — the translated renderer runs on Metal, with an honest logged fallback to host OpenGL if init fails. Host GL stays selectable; every launch logs what it actually used. |
+| ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client. A one-time import of your Windows AutoCloud saves, plus app-managed cloud sync, fill the macOS gap the game's own AutoCloud leaves. |
+| 💾 **Saves and mods** | Per-save mod flags, named presets, whole-save snapshots with one-click rollback, and a Save Manager with validate findings, backup/delete and snapshot-first slot wipe. |
+| 🧭 **Limits** | Every function the game calls is translated. The 51 stubs left in the game's bundled FMOD runtime DLLs are counted and named (address + reason); the game's own modules carry none. Nothing is ever guessed. |
 
 ## How it works
 
@@ -77,11 +77,9 @@ pipeline is address-bound, so other builds are refused instead of guessed at.
 
 Pre-1.0, and it works: Setup → build → play end to end on Steam and GOG; saves, mods, cloud sync
 and the one-time Windows AutoCloud import (798 files on the tested account, validates clean) are
-in; Workshop downloads and the in-game overlay are verified. CI gates every push with fixture
-selftests; the full licensed-install gate adds the survey, differencing modes and runtime suites.
+in; Workshop downloads and the in-game overlay are verified.
 
-Still pending: Steam achievements confirmed end to end, Apple notarization (Developer ID), and
-the windowed-letterbox asymmetry — instrumentation is frozen and one owner run decides the fix.
+Still pending: Steam achievements confirmed end to end, and Apple notarization (Developer ID).
 
 ## Development
 
