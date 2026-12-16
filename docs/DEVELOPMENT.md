@@ -81,6 +81,10 @@ lines on stdout drive the glass app's progress bar.
 | `NOITAFORGE_LIFT_AUHAL_GAIN_DB_MILLI` | lifted gain in milli-dB, strictly validated integer in [−24000, 0]; malformed/empty/out-of-range fails closed. Default −6000 production (−24000 diagnostic/null). |
 | `NOITAFORGE_GL` | graphics backend: `metal` is the default since cont81 (unset → Metal, honest GL fallback if Metal init fails); `gl` selects host OpenGL. Saved/env choices preserved. `NOITAFORGE_GL_SOURCE` reports origin (env/saved/default). |
 | `NOITAFORGE_MOUSE_TRACE` | env-gated cursor/present instrumentation (window/drawable/scale, polled motion, cursor hotspot, glViewport, Metal viewport rects, fb=0 present draws). Default off. |
+| `NOITAFORGE_NATIVE_AUDIO_OUT` | lifted-shadow output enable: shadow lifted-FMOD stays silent unless this is set (any value; an explicit user value is respected). The native backend renders only when it is set. |
+| `NOITAFORGE_LIFT_PCM_HASH_FRAMES` | PCM checksum tap limit for offline equivalence checks: unset = full stream, `0`/`off` = off, `>0` = first N frames. |
+| `NOITAFORGE_LIFT_PCM_TAP_FILE` | env-gated WAV tap output path for offline PCM comparison (off by default; opened write/create/truncate when set). |
+| `NOITAFORGE_LIFT_AUHAL_HIGH_WATERMARK_FRAMES` | AUHAL high-watermark experiment knob, clamped [256, 8192]; default 8192 (capacity-bound). |
 
 The wizard writes the game dir to `~/Library/Application Support/noitaforge/noita`, one plain line;
 nothing is ever hand-edited. Setup logs live in `~/Library/Logs/noitaforge/setup.log`; the game logs
@@ -128,10 +132,69 @@ returns a name) and GetQuota segfaults in the client — so quota is handled by 
 deleted); `pull` restores from the manifest (snapshotted first, like save-snapshot's restore);
 `prune --yes` deletes cloud files whose local save is gone; `probe` point-probes names
 read-only. Sync only while the game is closed — the wrapper refuses otherwise. Windows AutoCloud
-names are not visible through the tested macOS RemoteStorage API; see the account-specific
-probe and manual transfer procedure below. Fixture parity covered the wrapper's usage, forwarding,
-probe and game-running guard paths; the Swift dispatcher's `cloud` verb still routes to the retained
-`steam-sync.sh` until dispatcher wiring is migrated.
+files exist server-side but are platform-gated (`platformstosync2=1` in
+`remotecache.vdf`): the RemoteStorage API does not surface them on macOS, and calling
+`ISteamRemoteStorage_SetSyncPlatforms(name, 7)` per file currently returns false with
+`FileExists` still 0 (tested 2026-12-16, see below) — so they are not yet importable
+through the API on this client/dylib pair. Fixture parity covered the wrapper's usage, forwarding,
+probe and game-running guard paths; the Swift dispatcher's `cloud` verb routes to this wrapper
+(`steam-sync-wrapper`, built by `build.swift gui` — there is no shell wrapper left).
+
+### Keychain prompt avoidance (marker file + stable signing identity)
+
+Status reads never touch the Keychain. Presence/age come from a
+non-secret marker at `~/Library/Application Support/noitaforge/cloud-session.json`
+(`{modified, account, service}`, mode 0600), rewritten by every
+successful cookie save/read in `tools/cloudfetch_core.swift` and cleared
+on logout. The Setup app's Steam Cloud card reads only the marker at
+launch/refresh; the actual cookie is touched only on explicit
+login/fetch/download/session actions. Saves set an ACL trusting this
+executable plus its Setup/cloudfetch siblings (dev and bundle layouts),
+so cross-binary reads prompt at most once.
+
+Rebuilds used to re-prompt on every launch because ad-hoc signing
+changes the cdhash each build. `sign()` in `tools/build.swift` and
+`tools/package.swift` now resolves a stable codesigning identity, in
+order: `$NF_SIGNING_IDENTITY` → the dedicated
+`NoitaForge Release Signing` identity → `Lochy Local Code Signing`
+(this machine's older local identity; its private key cannot be
+exported, so it is now only a fallback) → first listed codesigning
+identity → a bootstrap-generated `NoitaForge Local Signing` self-signed
+cert stored only under
+`~/Library/Application Support/noitaforge/signing/` (0600, never in the
+repo; `.gitignore` backstops `*.p12`/`signing/` in-tree) → ad-hoc with
+a warning. The p12 password is used only at import time (CI secret
+input / local `security import`); it is never stored by the build. If
+the release identity's password is lost, regenerate a new identity and
+re-upload the secrets — download users then re-prompt once (new leaf).
+Repository builds on the owner's machine now sign with
+`NoitaForge Release Signing` (leaf SHA-1
+`5B75C113A01CB43E753A80F9654A3EF743EB7587`; verify with
+`codesign -dvv` → `Authority=` plus `security find-identity -p
+codesigning`), dev and bundle alike, stable across rebuilds.
+
+Release CI signs with a dedicated stable identity so download users
+prompt only once, including across updates. One-time owner setup:
+generate a dedicated self-signed `NoitaForge Release Signing`
+code-signing cert (or export any identity whose private key *can* be
+exported — Keychain Access → right-click the certificate → Export;
+the Lochy identity itself refuses export), base64-encode the `.p12`,
+then set the secrets, e.g.
+`ghp secret set NF_SIGNING_P12_BASE64 --repo PylotLight/NoitaForge < signing.p12.b64`
+and `ghp secret set NF_SIGNING_PASSWORD --repo PylotLight/NoitaForge`.
+The workflow imports it into an ephemeral runner keychain (partition
+list set, fingerprint logged without secrets) and `sign()` resolves it
+via job-level `NF_SIGNING_IDENTITY` (repo variable
+`NF_SIGNING_IDENTITY` overrides the default
+`NoitaForge Release Signing`; the exported cert's CN must match). With
+no secrets set, CI generates an ephemeral identity per run and warns —
+users may re-prompt per release until the secrets exist. The app's
+bundle identifier must never change (the designated requirement
+includes it); Developer ID signing with a real team remains the proper
+long-term path. Residual prompts: the first login/fetch after this
+upgrade (old Keychain item ACL), the first codesign use of a freshly
+bootstrapped identity, and any download signed ad-hoc/ephemerally —
+each is a one-time “Always Allow”.
 
 ### Windows save transfer (one-time)
 
@@ -142,13 +205,97 @@ files plus its manifest. The tested Windows AutoCloud names, including
 account. Steam's web Remote Storage page accesses the same server storage; it
 does not provide extra files for this account.
 
+Update (2026-12-16, coordinator-verified): the Windows saves **do exist
+server-side** — `remotecache.vdf` on this machine lists 798
+`Nolla_Games_Noita/…` entries with `root=12` (864 total including our 66
+`nf-` files; the SteamCloudFileManager app lists the same set). The earlier
+`exists=0` probe results were the platform gate, not absence: the files are
+Windows-platform AutoCloud uploads (`platformstosync2=1`) that macOS
+RemoteStorage does not surface. The API path was implemented and proven
+dead on this client/dylib pair (`SetSyncPlatforms` returns false and
+`FileExists` stays 0; the `fetchmany` helper was removed), so
+`steam-sync-wrapper import-cloud` instead drives Steam's own cloud page
+through its CEF debug port (127.0.0.1:8080) — the same CDP strategy the
+external SteamCloudFileManager app uses, implemented natively here in
+the wrapper (no separate app to install or keep running). It opens one
+owned background target, pages through
+`remotestorageapp?appid=881100`, downloads each `WinAppDataLocalLow`
+row's CDN link (default session, curl fallback with retry), and closes
+its target exactly once — Steam's own pre-existing pages are never
+navigated or closed. When the destination is the real save root it
+snapshots the current save first (`pre-import-cloud-<uuid>` under
+`~/Library/Application Support/noitaforge/snapshots/`, verified before
+any write) and refuses unsafe relative paths. After fetching, it creates
+an empty `persistent/` for each save slot it downloaded into that lacks
+one — Steam Cloud does not sync empty folders, so unplayed Windows
+slots arrive without it (the save validator treats a missing
+`persistent/` as a warning, "created on first use"). Loopback CDP traffic
+bypasses any system/env proxy explicitly; the CDN downloads do not go
+through the loopback session. The card also shows how many Windows save
+files Steam's cloud cache (`remotecache.vdf`, `root` 12 entries) currently
+lists — a shared probe in `tools/steam_sync_core.swift` (798 on the tested
+account; the wrapper prints the same count at import start and uses it as
+the progress total) — and, during an import, a progress bar fed by
+per-file `@@ progress:detail` markers the wrapper emits under
+`NOITAFORGE_GUI_PROTOCOL=1`: `N / T · P% · R files/s · ETA ~… · B MB ·
+<current file>`, with a rolling ~10 s smoothed rate (“measuring
+speed…” until at least 5 samples). Cancel, failure, and completion all
+reset the progress state cleanly.
+
+Debug-port prerequisite (handled for you): the port exists only when
+Steam was launched with `-cef-enable-debugging`. The Setup app's
+"Windows Saves" card probes the port every few seconds, and its
+**Prepare Steam (debug)** button launches Steam with the flag when it
+is closed, or — after a consent sheet — asks Steam to quit gracefully,
+relaunches it with the flag, and waits (≤30 s quit + ≤90 s launch;
+never force-killed). The CLI converges on the same shared state machine
+(`tools/steam_sync_core.swift`, linked into both the wrapper and the
+Setup app): `import-cloud` launches a closed Steam automatically, and
+with the port down while Steam runs it stops and names the exact manual
+command (`open -a Steam --args -cef-enable-debugging`) unless
+`--restart-steam-debug` is given, which pre-consents to one graceful
+restart. A port 8080 owned by a foreign app is distinguished by the CDP
+shape check (`webSocketDebuggerUrl`) and named in the error. Note the
+Setup wizard's own Steam step starts Steam without the debug flag, so a
+post-wizard restart prompt is expected, not a bug. There is no
+auto-rollback on a partial download failure (unlike file `import`):
+files already landed stay landed, and the pre-import snapshot is the
+undo (`swift tools/noitaforge.swift snapshot restore <name>`). Tested end-to-end
+on the owner's account (2026-12-16): after a full sweep, the expected
+798 files are all present (0 missing, 0 zero-byte, every `player.xml`
+well-formed) and the tree validates VALID with no warnings. Individual
+sweeps see a varying handful of transient CDN 404s on small
+`save00/persistent` files (4–38 across runs). Downloads run 6-at-a-time
+per page batch (single owned target and page navigation unchanged).
+404 verdicts: if the CDN 404s a file whose local copy already exists
+(size > 0), the sweep keeps the existing copy and counts it as *kept
+existing* (a warning line, and a `@@ progress:keptExisting` marker for
+the GUI summary) instead of failing; files with no local copy get one
+retry pass at the end of the sweep with freshly extracted URLs, and
+only files still missing after that fail the import. Success therefore
+means "nothing missing", reported as e.g. `imported 794 file(s); 4 kept
+existing (CDN 404)`. (Downloads land via a temp file + rename, never
+truncating the destination.) Measured on the final binary: a full
+parallel sweep completed in ~103 s (780 downloaded + 18 kept existing,
+exit 0) versus ~10 minutes sequential.
+
+The Setup app's Save Manager card mirrors the `noitaforge-save` CLI
+(validate with full findings in the card and the Setup log, snapshot,
+backup/restore) plus destructive actions behind confirmations: Delete
+Snapshot and Delete Backup (red styling, alert-confirmed) and Wipe
+Slot… (consent sheet; refused while the game is running). Wipe
+snapshots the whole save first (`pre-wipe-<slot>-…`), then deletes the
+one slot directory — there is no wipe-all. CLI equivalents:
+`noitaforge-save delete-backup <name>`, `noitaforge-save wipe-slot <slot>`.
+
 For a one-time transfer, copy the Windows `Nolla_Games_Noita` directory
 (containing both `save00/` and `save_shared/`) to the Mac, close the game, and
 run:
 
 ```text
-xcrun swiftc -O tools/steam_sync.swift -o build/native/steam-sync-wrapper
+swift tools/build.swift gui   # builds steam-sync-wrapper + noitaforge-save (and the Setup app)
 build/native/steam-sync-wrapper import /path/to/Nolla_Games_Noita
+build/native/steam-sync-wrapper import-cloud   # or the cloud way, no manual copy needed
 ```
 
 Import snapshots the current Mac save root, stages both directories, verifies
@@ -188,3 +335,14 @@ it does not automatically synchronize the Windows game's AutoCloud namespace.
 - Game data lives outside the `.app` by design: the runtime streams `data/` from the game folder at
   play time, and writable state (config, mods, logs) must stay out of any bundle. Bundling read-only
   data into the app is a considered opt-in, not the default.
+- Letterboxing has a known 1117 asymmetry: on a 1728×1117 drawable the computed letterbox viewport
+  can stretch/clip (full-height stretch + top clip); use `NOITAFORGE_MOUSE_TRACE=1` to instrument
+  requested-vs-resulting viewport sizes when diagnosing it.
+- Lifted audio costs more CPU than the native FMOD backend (measured ≈106% vs ≈21% of one core
+  equivalent in the audio passes) — the price of translating the game's own FMOD.
+- Fresh-process model: audio/graphics selection resolves at launch; changing Backends settings
+  applies on next launch (quit Noita first), never mid-session.
+- The slot-generation gate is off; thread-slot generations are not gated (see `runtime/proc.c`).
+- TLS remains a labeled limitation: lifted-module TLS registers templates at thread init, but TLS
+  support is not claimed complete.
+- The AUHAL high watermark defaults to 8192 frames (capacity-bound; `NOITAFORGE_LIFT_AUHAL_HIGH_WATERMARK_FRAMES` clamps it).

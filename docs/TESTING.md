@@ -131,13 +131,21 @@ cp ~/.noitaforge.config.backup \
 ```
 ## Why CI only lints
 
-The verification gate (`tools/check.sh`) lifts from the user's licensed `noita.exe`: every
+The verification gate (`tools/check.swift`) lifts from the user's licensed `noita.exe`: every
 serious test maps the game image, and the assets cannot be redistributed, so no public CI can
 run it. The lint workflow (`.github/workflows/lint.yml`) checks what does not need the game:
-`bash -n` over `tools/*.sh`, `py_compile` over `tools/*.py`, and that every script
-`tools/noitaforge.sh` names actually exists. The full gate runs locally:
+`swiftc -parse` over every `tools/*.swift`, `py_compile` over `tools/*.py`, that every Swift
+file `tools/noitaforge.swift` names actually exists, and the game-free save-side selftest
+(`swift tools/selftest.swift`, on a macOS runner). The full gate runs locally through the
+native dispatcher:
 
 ```bash
-tools/noitaforge.sh test        # tools/check.sh with a printed, repeatable seed
-tools/noitaforge.sh doctor      # deps, game install + pinned sha, saves, app, build freshness
+swift tools/noitaforge.swift test     # tools/check.swift with a printed, repeatable seed
+swift tools/noitaforge.swift doctor   # deps, game install + pinned sha, saves, app, build freshness
+swift tools/selftest.swift            # save-side fixture round-trips, no game needed (CI runs this)
+swift tools/save_test.swift           # (via its -DSAVETEST build; see the file header)
 ```
+
+Tooling is fully native now — there are no shell scripts left in `tools/` (the Swift
+dispatcher `tools/noitaforge.swift` routes `test` to `check.swift` and `doctor` to the
+native dev verbs in `tools/dev.swift`).

@@ -33,9 +33,10 @@ from your files, which is why this project is free and open.
 | --- | --- |
 | 🛠 **Native build** | around 100k functions lifted from x86 to ARM64 and compiled with ThinLTO. A few minutes the first time, seconds afterwards. |
 | 🧙 **Setup without a manual** | point it at Steam, GOG or a folder and it walks you through one step at a time. Command Line Tools is the only thing you ever install by hand. |
-| 🔊 **Sound** | By default the game's own FMOD is translated and drives your output device directly (lifted-fmod) — setup downloads nothing for sound. The native backend and the FMOD library path remain selectable in Settings. |
-| ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client. Cloud saves: see Status. |
-| 💾 **Saves and mods** | per-save mod flags, named presets, whole-save snapshots and one-click rollback. |
+| 🔊 **Sound** | By default the game's own FMOD is translated and drives your output device directly (lifted-fmod, a soft selection) — setup downloads nothing for sound, and if the lifted artifact is unavailable the launch falls back to the native backend audibly, with a logged reason. The native backend and the FMOD library path remain selectable. |
+| 🖥 **Graphics** | Metal by default (the translated renderer now runs on Metal); host OpenGL remains selectable, and a Metal init failure falls back to host GL honestly — every launch logs what it actually used. |
+| ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client. One-time Windows AutoCloud save import (snapshot-first, see Status) and app-managed cloud sync fill the macOS gap the game's own AutoCloud leaves. |
+| 💾 **Saves and mods** | Per-save mod flags, named presets, whole-save snapshots and one-click rollback (Save Manager: validate with full findings, snapshot/restore, backup/delete, snapshot-first slot wipe), plus the one-time Windows save import. |
 | 🧭 **Limits** | every function the game calls is translated. The six stubs left in a bundled runtime DLL have no callers; counted and named. Nothing is ever guessed. |
 
 ## How it works
@@ -46,12 +47,14 @@ from your files, which is why this project is free and open.
 
 <table>
   <tr>
-    <td><img src="assets/screenshot-start.png" alt="First run: the five setup steps, nothing done yet" width="340"></td>
-    <td><img src="assets/screenshot-setup.png" alt="Setup complete: one button to play" width="340"></td>
+    <td><img src="assets/screenshot-setup.png" alt="NoitaForge Setup: setup steps and Backends defaults — Metal (Default) graphics, Lifted FMOD (Default) audio" width="340"></td>
+    <td><img src="assets/screenshot-start.png" alt="Windows Saves card expanded: Steam debug ready, 798 Windows save files detected, Import Windows saves and Refresh" width="340"></td>
+    <td><img src="assets/screenshot-saves.png" alt="Save Manager expanded: slots and snapshots with Validate, Snapshot, Backup, Restore, Delete Snapshot, Delete Backup and Wipe Slot" width="340"></td>
   </tr>
   <tr>
-    <td align="center"><i>first run</i></td>
-    <td align="center"><i>done: one button to play</i></td>
+    <td align="center"><i>setup steps + Metal / lifted-FMOD defaults</i></td>
+    <td align="center"><i>Windows AutoCloud import, ready</i></td>
+    <td align="center"><i>Save Manager</i></td>
   </tr>
 </table>
 
@@ -63,9 +66,10 @@ brew install --cask noitaforge
 ```
 
 or download `NoitaForge-setup.dmg` from [Releases](https://github.com/PylotLight/NoitaForge/releases),
-drag it to Applications, and right-click → Open the first time. The builds are ad-hoc signed while
-the project waits for a developer identity. If Gatekeeper still refuses to open it, clear the
-quarantine flag and it launches like any other app:
+drag it to Applications, and right-click → Open the first time. Builds are signed with the
+project's stable release identity (not Apple-notarized yet — Developer ID remains the long-term
+path). If Gatekeeper still refuses to open it, clear the quarantine flag and it launches like
+any other app:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/NoitaForge.app
@@ -82,24 +86,35 @@ the full licensed-install gate includes the survey, differencing modes and runti
 On the Steam side: Workshop
 mod downloads and the in-game overlay are verified working; achievements are bridged and every
 store is logged, but none confirmed end to end yet. The game's own Steam AutoCloud configuration
-has no macOS sync path; NoitaForge also provides an app-managed cloud sync with its own namespace.
-The app is not notarized yet; that is on the list.
+has no macOS sync path; NoitaForge also provides an app-managed cloud sync with its own namespace,
+and a one-time import of your Windows AutoCloud saves (798 files on the tested account) through
+Steam's own cloud page — snapshot-first, parallel downloads, progress + ETA in the Setup app, and
+the imported tree validates clean. The app is not notarized yet; that is on the list.
 
 ## Development
 
-From source, compile `tools/build.swift` and run its `engine` verb to build the engine. The Swift
-dispatcher is `tools/noitaforge.swift`; its `test` verb currently still routes to the retained
-shell gate. A native `tools/check.swift` gate is in progress. Layout, commands, parity status and
-release mechanics live in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+The tooling is fully native Swift — there are no shell scripts left in `tools/`. From source:
 
-### Metal backend (experimental POC)
+```sh
+swift tools/build.swift engine       # the lifting engine -> build/engine
+swift tools/build.swift gui          # Setup app + native tools -> build/gui, build/native
+./build/engine build                 # lift + compile + link the runtime from your game
+swift tools/package.swift --setup-app  # package build/NoitaForge.app
+swift tools/noitaforge.swift run     # play (dispatcher: run · test · doctor · cloud …)
+swift tools/noitaforge.swift test    # full verification gate (tools/check.swift)
+```
 
-An experimental Metal rendering backend lives on the `poc/metal` branch. The setup app's Backends
-card picks it (or set `NOITAFORGE_GL=metal` / the `~/Library/Application Support/noitaforge/settings`
-file): `metal` for the experimental backend, `gl` for the tested host path; the default stays host
-GL. Audio has the parallel picker; the native option unlocks when the native backend merges,
-until then FMOD stays the library path. The POC is work in progress with known visual defects; the
-current status and the full defect ledger are in [docs/METAL-POC.md](docs/METAL-POC.md).
+Layout, commands, parity status and release mechanics live in
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); testing in [docs/TESTING.md](docs/TESTING.md).
+
+### Graphics and audio defaults
+
+Metal is the default graphics backend (unset `NOITAFORGE_GL` → Metal, with an honest logged
+fallback to host OpenGL if Metal init fails); `gl` remains selectable in the setup app's Backends
+card or via `NOITAFORGE_GL`. Audio defaults to lifted-fmod (the game's own FMOD, translated), with
+the native FMOD backend as the audible fallback in the same launch when the lifted artifact is
+unavailable; explicit selections stay fail-closed. Known visual defects and the full ledger are in
+[docs/METAL-POC.md](docs/METAL-POC.md).
 
 ## License
 

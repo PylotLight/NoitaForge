@@ -7247,3 +7247,10 @@ Pass 65 (cont81): lifted-FMOD productionized — the game's own FMOD
 translated (EVEX lifter, x87 m80, true SRW/CV, pin protocol), soft
 default resolution with native fallback, production AUHAL on the
 default device. Completion record: docs/AUDIO-PASS-65-LIFTED-FMOD.md.
+
+Pass 66 (2026-12-16): Steam saves + signing — Windows AutoCloud import
+via CDP (798 files imported/validated, parallel + kept-existing 404
+semantics), Save Manager delete/wipe/validate findings, Keychain
+marker-list status (no launch prompts), stable dedicated signing
+identity end to end (dev + bundle + CI secrets). Completion record:
+docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md.

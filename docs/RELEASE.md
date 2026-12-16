@@ -3,14 +3,17 @@
 The canonical statement of the app idea, the locked decisions and the MVP definition lives in
 `docs/APP-VISION.md`; this file is the release mechanics that follow from it.
 
-Decisions locked 2026-12-09: **DMG + Homebrew cask**, **unsigned** (right-click → Open until a
-Developer ID exists), **dependencies self-installed** where possible.
+Decisions locked 2026-12-09: **DMG + Homebrew cask**, **dependencies self-installed** where
+possible. Signing has since landed (see “Signing” below): builds are signed with the project's
+stable release identity — not Apple-notarized, so first launch is still right-click → Open (or
+clear quarantine) until a Developer ID exists.
 
 ## What the app is
 
-`tools/package_app.sh --bundle-pipeline` wraps `build/noitaforge` in `Noita.app` **and** ships the
-build pipeline inside it (`Contents/Resources/pipeline`: tools, runtime sources, luajit,
-manifests — no derived artifacts). A clean machine then needs no repo clone:
+`swift tools/package.swift --setup-app` (CI compiles `tools/package.swift` to
+`build/native/package` and runs the same verb) packages the setup app **and** ships the build
+pipeline inside it (`Contents/Resources/pipeline`: tools, runtime sources, manifests, and the
+prebuilt native helpers — no derived game artifacts). A clean machine then needs no repo clone:
 
 1. First launch finds no game install or no build → the wrapper runs the native wizard
    (`Resources/pipeline/build/native/wizard`) behind the glass window; the shipped product runs
@@ -43,14 +46,16 @@ The response is not to fight the agent:
   runner (no DLP agent), packages the setup app and attaches the DMG to the tagged release.
 - **Local testing never mounts an image.** The `.app` bundle in `build/` runs directly; the
   wizard's first-run path is tested against it (bundled engine + SDL, build into the bundle).
-- `tools/make_dmg.sh` remains for machines without a DLP agent (and for CI's convenience);
-  its header carries the warning.
+- DMG creation is the packager's `dmg` verb (`build/native/package dmg <app> <out.dmg>`), run
+  by CI. Locally the packager refuses to create an image unless explicitly overridden
+  (`NOITAFORGE_ALLOW_LOCAL_DMG=1`) — on this DLP-managed machine DMG builds stay CI-only.
 
 ## Asset setup automation (Steam/GOG): status
 
 Upstream PR #8's manual steps (Steam console `download_depot 881100 881101`, ditto to a
-permanent dir, optional Steamworks dylib, GOG installer + innoextract) are automated by
-`tools/first_run.sh` around their edges: depot detection plus a copy somewhere permanent,
+permanent dir, optional Steamworks dylib, GOG installer + innoextract) are automated by the
+native wizard (`tools/wizard.swift`, shipped as `build/native/wizard`) around their edges:
+depot detection plus a copy somewhere permanent,
 `--steam-depot` (the user's *already logged-in Steam client* does the download: the wizard puts
 `download_depot 881100 881101` on the clipboard, opens the console, and waits for the depot to
 land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpacking, and
@@ -71,17 +76,23 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 1. ~~Bundle the interpreter~~ **Done differently: the build pipeline is native now** — `engine build`
    (Swift, vendored capstone) replaces `tools/build_all.py` and the venv entirely; the bundle ships
    `Resources/pipeline/build/engine`, and Command Line Tools are the only external dep. The Python
-   tools stay in-tree as the parity reference (`tools/engine_parity.sh`).
+   tools stay in-tree as the parity reference (`tools/engine_parity.swift` is the native oracle driver).
 2. **Bundle SDL headers+libs** — done for the setup app (`NOITAFORGE_SDL_PREFIX`, which the engine's
    `sdlConfig` honours), dropping Homebrew sdl2 from the build path.
-3. **`tools/make_dmg.sh`:** stage app + a first-run README, `hdiutil create`.
+3. **DMG:** the packager's `dmg` verb stages app + first-run README and runs `hdiutil create`;
+   CI-only on DLP-managed machines (local refusal unless overridden, above).
 4. **Cask formula** — the shared tap `PylotLight/homebrew-tap` (`brew tap PylotLight/tap`, then
    `brew install --cask noitaforge`); `Casks/noitaforge.rb` is regenerated on tagged releases by
-   `tools/update_tap.sh` (CI, when the `HOMEBREW_TAP_TOKEN` secret is set). The DMG can be built
-   without a tag: the release workflow also runs on `workflow_dispatch`, and every run uploads the
-   image as an artifact.
-5. **Signing:** unsigned for now (Gatekeeper: right-click → Open, once). Revisit with a
-   Developer ID + notarization when there is an account for it.
+   the compiled `tools/update_tap.swift` tool (CI, when the `HOMEBREW_TAP_TOKEN` secret is set).
+   The DMG can be built without a tag: the release workflow also runs on `workflow_dispatch`, and
+   every run uploads the image as an artifact.
+5. **Signing:** builds sign with the stable `NoitaForge Release Signing` identity (leaf SHA-1
+   `5B75C113A01CB43E753A80F9654A3EF743EB7587`) so download users prompt only once, including
+   across updates. CI imports it from the `NF_SIGNING_P12_BASE64` + `NF_SIGNING_PASSWORD` secrets
+   into an ephemeral runner keychain (fingerprint logged, secrets never printed); without the
+   secrets it generates an ephemeral identity and warns. One-time owner setup and the full
+   resolution order live in `docs/DEVELOPMENT.md` (“Keychain prompt avoidance”). Developer ID +
+   notarization remains the proper long-term path; until then first launch is right-click → Open.
 6. **Updates:** replace the app; the wizard rebuilds the runtime when `runtime/*.c` is newer
    than the build, so a new app bundle self-heals the derived part on next launch.
 
@@ -90,7 +101,10 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 Updated 2026-12-10, replacing the earlier never-re-tag convention:
 
 - Releases are tagged only on the user's go, cut as patch tags (v0.1.2, v0.1.3, ...). CI
-  regenerates the cask on tag pushes (tools/update_tap.sh).
+  regenerates the cask on tag pushes (compiled `tools/update_tap.swift`).
+- **v0.1.2 is drafted locally, not tagged**: no tag until the owner GUI/Steam review passes
+  (the cont81 defaults below were heard and approved; the remaining gate is owner's live
+  GUI/Steam check). DMG artifacts for review come from `workflow_dispatch` CI runs.
 - Re-tagging is allowed when cleanup or a bug fix needs it. Keep version numbers monotonic and,
   before reusing a number that has a published release, check the release assets and the cask.
 - 2026-12-10 cleanup: v0.1, v0.1.2 and v0.1.3 were unused (no releases, and never pushed to
@@ -142,13 +156,15 @@ Updated 2026-12-10, replacing the earlier never-re-tag convention:
   without the install) and a real Steam-client depot download (needs a logged-in Steam; this
   machine's Steam serves a newer build than the pin, which the sha gate correctly rejects).
   A tagged CI release plus one clean-machine run closes the first; the second needs your Steam.
-## Defaults changed (cont81, draft — pending Astra/Terra review + owner hearing)
+## Defaults changed (cont81, adopted)
 
-- Audio default is now **lifted-fmod (soft)**: the game's own FMOD
+- Audio default is **lifted-fmod (soft)**: the game's own FMOD
   drives the default output device; missing/stale 4-module artifact
   falls back to native audibly in the same launch, logged. Explicit
   env selection stays fail-closed. See docs/AUDIO-PASS-65-LIFTED-FMOD.md.
-- Graphics default is now **Metal** (unset `NOITAFORGE_GL`); saved/env
+- Graphics default is **Metal** (unset `NOITAFORGE_GL`); saved/env
   `gl` preserved; Metal init failure falls back to host GL honestly.
-- Release is HOLD until the coordinator confirms owner hearing on
-  the cont81 witness and Astra/Terra review passes. No tag/merge yet.
+- Owner hearing on the cont81 witness passed and the defaults shipped
+  in current builds (see docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md
+  for the Steam saves + signing completion record). v0.1.2 remains
+  untagged pending the owner's GUI/Steam review gate above.

@@ -8,9 +8,17 @@ as historical migration records; the current status is summarized first.
 
 ## Current migration status
 
-- **Dispatcher:** `tools/noitaforge.swift` is the Swift entry point; the coordinator reports
-  28/28 dispatcher parity cases. It still invokes retained shell scripts for several verbs,
-  including `test`, `cloud`, `bench` and `app`; parity does not mean all routes are native.
+- **Zero shell scripts remain in `tools/`** (verified 2026-12-16): every former `.sh` has a
+  native Swift equivalent — dispatcher `tools/noitaforge.swift`, gate `tools/check.swift`,
+  selftest `tools/selftest.swift`, build driver `tools/build.swift`, packager
+  `tools/package.swift`, tap updater `tools/update_tap.swift`, dev verbs `tools/dev.swift`
+  (doctor/screenshot/perfab/ab-vsync/profile/perfbench/perfprof/playprof/gui-smoke), save
+  manager `tools/save.swift`, mod `tools/mod.swift`, cloud fetch `tools/cloudfetch.swift`,
+  steam sync `tools/steam_sync.swift`, PGO `tools/pgo.swift`, determinism
+  `tools/determinism.swift`. The census tables below are the historical record.
+- **Dispatcher:** `tools/noitaforge.swift` is the Swift entry point and every route is native
+  (`test` → `check.swift`, `cloud` → `steam-sync-wrapper`, `doctor`/`gui-smoke` → dev verbs,
+  `run` execs the built game); no route shells out to a script any more.
 - **Build:** `tools/build.swift` provides `engine`, `gui` and `innoextract`. Removed-output
   builds, signatures and GUI SHA-stamp/cache behavior were checked against the existing outputs.
   The engine test reused vendored Capstone build files.
@@ -22,7 +30,10 @@ as historical migration records; the current status is summarized first.
   gate (parity-proven cont85) and the dispatcher's `test` route runs it.
 - **Steam:** `tools/steam_sync.swift` wraps the native C helper and has fixture parity for
   usage, forwarding, probes and the game-closed guard. Its file import/export paths were tested
-  on fixtures; the dispatcher's `cloud` route runs the native steam-sync-wrapper binary.
+  on fixtures; the dispatcher's `cloud` route runs the native steam-sync-wrapper binary, which
+  also implements the CDP `import-cloud` Windows AutoCloud import (parallel downloads,
+  kept-existing 404 semantics, debug-port handling via shared
+  `tools/steam_sync_core.swift`) — see docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md.
 - **Bench and dev:** `tools/dev.swift` implements native dev verbs, including `perfbench`;
   PGO training invokes the compiled dev binary. Routing and environment dry checks passed;
   these do not establish live-game PGO training parity.
