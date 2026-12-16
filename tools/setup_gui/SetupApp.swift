@@ -75,8 +75,14 @@ final class Setup: ObservableObject {
                 guard abs(f.size.width - targetW) > 4 || abs(f.size.height - targetH) > 4 else { continue }
                 f.size.width = targetW
                 f.size.height = targetH
-                let vf = NSScreen.main?.visibleFrame
-                if let vf {
+                // Hard cap against the screen the window is on: never taller
+                // than its visible frame (8pt margin). Overflow is absorbed
+                // by the ScrollView region (desired shrinks as pinned grows),
+                // so the pinned bottom actions always stay visible.
+                let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: f.midX, y: f.midY)) } ?? NSScreen.main
+                if let vf = screen?.visibleFrame {
+                    let maxH = max(120, vf.height - 8)
+                    if f.size.height > maxH { f.size.height = maxH }
                     if f.maxX > vf.maxX { f.origin.x = vf.maxX - f.size.width }
                     if f.minX < vf.minX { f.origin.x = vf.minX }
                     if f.maxY > vf.maxY { f.origin.y = vf.maxY - f.size.height }
@@ -396,6 +402,7 @@ struct GlassButton: View {
     let system: String
     let action: () -> Void
     var primary = false
+    var destructive = false
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
@@ -406,7 +413,7 @@ struct GlassButton: View {
             .padding(.vertical, 5)
         }
         .buttonStyle(.glassProminent)
-        .tint(primary ? .accentColor : .clear)
+        .tint(primary ? Color.accentColor : (destructive ? Color.red : Color.clear))
     }
 }
 
@@ -451,6 +458,32 @@ enum Backends {
         if let pipe = ProcessInfo.processInfo.environment["NOITAFORGE_PIPELINE"] {
             candidates.append(pipe + "/build/native/engines_write")
         }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+    // steam-sync-wrapper (tools/steam_sync.swift + steam_sync_core.swift,
+    // built by build.swift gui and bundled into pipeline/build/native by
+    // package.swift). Candidate chain mirrors enginesWriteHelper above:
+    // explicit pipeline env (gui-smoke), dev build tree, bundled pipeline,
+    // then the repo the app was compiled from.
+    static func steamSyncWrapper() -> String? {
+        var size = UInt32(0)
+        _ = _NSGetExecutablePath(nil, &size)
+        var buf = [Int8](repeating: 0, count: Int(size))
+        let exePath = _NSGetExecutablePath(&buf, &size) == 0
+            ? URL(fileURLWithPath: String(cString: buf)).resolvingSymlinksInPath().path
+            : CommandLine.arguments[0]
+        let exeDir = (exePath as NSString).deletingLastPathComponent
+        let contentsDir = ((exeDir + "/..") as NSString).standardizingPath
+        var candidates: [String] = []
+        if let pipe = ProcessInfo.processInfo.environment["NOITAFORGE_PIPELINE"] {
+            candidates.append(pipe + "/build/native/steam-sync-wrapper")
+        }
+        candidates.append(contentsOf: [exeDir + "/../native/steam-sync-wrapper",
+                                        exeDir + "/steam-sync-wrapper",
+                                        contentsDir + "/Resources/pipeline/build/native/steam-sync-wrapper"])
+        let repo = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
+        candidates.append(repo + "/build/native/steam-sync-wrapper")
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
     @discardableResult
@@ -588,25 +621,23 @@ final class SteamCloudModel: ObservableObject {
         refreshStatus()
     }
 
+    func refreshSession() {
+        refreshStatus()
+        Setup.append("[\(Setup.stamp())] steam cloud: session status refreshed (\(statusText))\n")
+    }
+
     func refreshStatus() {
-        do {
-            if let entry = try keychainCopy() {
-                hasSession = true
-                if let mod = entry.modified {
-                    statusText = "session stored (\(ageString(mod)))"
-                } else {
-                    statusText = "session stored"
-                }
-            } else {
-                hasSession = false
-                statusText = "no session stored"
-            }
-        } catch let e as RuntimeFault {
+        // Marker-only (non-secret presence/age record): never touches the
+        // Keychain, so launch/refresh can never block on a prompt after a
+        // re-sign. The marker is rewritten by the next explicit
+        // login/fetch/session action that reads or saves the cookie.
+        if let marker = cloudSessionMarker(homeDir: NSHomeDirectory()) {
+            hasSession = true
+            statusText = "session stored (\(ageString(marker.modified)))"
+            if !marker.account.isEmpty { detectedAccount = marker.account }
+        } else {
             hasSession = false
-            statusText = "session unknown: \(e.message)"
-        } catch {
-            hasSession = false
-            statusText = "session unknown: \(error)"
+            statusText = "no session stored (or not checked yet)"
         }
     }
 
@@ -765,7 +796,7 @@ final class SteamCloudModel: ObservableObject {
         switch result {
         case .success(let cookie):
             do {
-                try keychainSave(cookie)
+                try keychainSave(cookie, account: username.isEmpty ? nil : username)
                 password = ""      // never keep it in UI state
                 guardCode = ""
                 qrImage = nil
@@ -808,6 +839,393 @@ final class SteamCloudModel: ObservableObject {
     }
 }
 
+// Windows Saves card state: Steam's CEF debug port (127.0.0.1:8080) +
+// the one-time Windows AutoCloud import. The debug state machine is the
+// shared core (tools/steam_sync_core.swift, compiled into this app AND
+// the steam-sync-wrapper CLI); the import itself is the wrapper
+// subprocess (import-cloud), streamed verbatim into the Setup log.
+// Steam is never force-quit: the restart path is consent-gated (sheet)
+// and asks Steam to quit gracefully, aborting honestly after 30 s.
+enum SteamDebugState: Equatable {
+    case unknown        // first probe not finished yet
+    case probing        // a probe is in flight (initial only; later probes keep last state)
+    case portReady      // 8080 answers CDP shape (webSocketDebuggerUrl present)
+    case steamClosed    // no Steam process
+    case runningNoPort  // Steam up, port not answering (needs launch-flagged restart)
+    case portTaken      // 8080 answers but is not CDP (foreign app owns it)
+    case failed(String) // honest terminal message (timeout, quit timeout, ...)
+    var label: String {
+        switch self {
+        case .unknown, .probing: return "checking"
+        case .portReady: return "debug ready"
+        case .steamClosed: return "Steam not running"
+        case .runningNoPort: return "needs debug restart"
+        case .portTaken: return "port 8080 taken"
+        case .failed: return "prepare failed"
+        }
+    }
+    var canImport: Bool { self == .portReady }
+}
+
+@MainActor
+final class SteamImportModel: ObservableObject {
+    @Published var state: SteamDebugState = .unknown
+    @Published var debugText = "checking Steam's debug port…"
+    @Published var debugBusy = false        // ensure/launch/restart in flight
+    @Published var showDebugSheet = false
+    @Published var sheetModeRestart = true  // true = restart copy, false = start copy
+    @Published var sheetProgress = ""
+    @Published var importBusy = false
+    @Published var importProgress = ""
+    @Published var importResult = ""
+    @Published var lastImportFailed = false
+    @Published var detectedText = ""
+    @Published var importFetched = 0
+    @Published var importTotal = 0
+    @Published var importBytes: Int64 = 0
+    @Published var importCurrentFile = ""
+    @Published var importKeptExisting = 0
+    @Published var importRateFilesPerSec: Double? = nil
+    @Published var importRateBytesPerSec: Double? = nil
+    private var importStart: Date? = nil
+    private var progressSamples: [(time: Date, fetched: Int, bytes: Int64)] = []
+    private static func etaText(_ secs: Int) -> String {
+        if secs < 60 { return "\(secs)s" }
+        let m = secs / 60, s = secs % 60
+        if m < 60 { return String(format: "%dm%02ds", m, s) }
+        return "\(m / 60)h\(m % 60)m"
+    }
+    var progressSummary: String {
+        let pct = importTotal > 0 ? importFetched * 100 / importTotal : 0
+        var s = "\(importFetched) / \(importTotal) · \(pct)%"
+        if let r = importRateFilesPerSec {
+            s += " · \(r >= 1 ? String(format: "%.1f", r) : String(format: "%.2f", r)) files/s"
+            if importTotal > importFetched {
+                s += " · ETA ~\(Self.etaText(Int((Double(importTotal - importFetched) / r).rounded())))"
+            }
+        } else {
+            s += " · measuring speed…"
+        }
+        s += " · \(String(format: "%.1f", Double(importBytes) / 1048576.0)) MB"
+        if importKeptExisting > 0 { s += " · \(importKeptExisting) kept existing (CDN 404)" }
+        if !importCurrentFile.isEmpty {
+            s += " · \((importCurrentFile as NSString).lastPathComponent)"
+        }
+        return s
+    }
+    var onImportFinished: (() -> Void)?     // ContentView wires svm.refresh()
+    var onOutput: ((String) -> Void)?       // ContentView wires Setup.feed (the log pane)
+    private var importProc: Process?
+    private var probeTimer: Timer?
+    private var probing = false
+    private var restartConsented = false    // memoized until the state leaves runningNoPort
+    private var importBuf = ""
+    private var importFilesSeen = 0
+
+    init() {
+        refresh()
+        probeTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tickProbe() }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+    }
+
+    private func tickProbe() {
+        guard !debugBusy, !importBusy else { return }
+        refresh()
+    }
+
+    func refresh() {
+        guard !probing, !debugBusy, !importBusy else { return }
+        probing = true
+        if state == .unknown { state = .probing }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let probe = steamDebugProbe()
+            let running = steamAppRunning()
+            let detected = steamDetectedWindowsSaveCount()
+            DispatchQueue.main.async { self?.applyProbe(probe, running: running, detected: detected) }
+        }
+    }
+
+    private func applyProbe(_ probe: SteamDebugProbe, running: Bool, detected: Int?) {
+        probing = false
+        if let detected {
+            detectedText = "\(detected) Windows save files detected"
+        } else {
+            detectedText = "Steam cloud cache not found — detected count unavailable"
+        }
+        switch probe {
+        case .ready:
+            state = .portReady
+            debugText = "Steam debug ready — port 8080 is answering CDP (127.0.0.1:8080)."
+            restartConsented = false
+        case .foreign:
+            state = .portTaken
+            debugText = "Port 8080 answers but isn't Steam's CDP — another app owns it. Close that app, then Refresh."
+        case .noAnswer:
+            if running {
+                state = .runningNoPort
+                debugText = "Steam is running without the debug port — the port only opens at launch, so Steam must restart with -cef-enable-debugging. Prepare asks first; NoitaForge never force-quits Steam."
+            } else {
+                state = .steamClosed
+                debugText = "Steam isn't running — Prepare starts it with debugging."
+                restartConsented = false
+            }
+        }
+    }
+
+    func prepare() {
+        guard !debugBusy, !importBusy else { return }
+        switch state {
+        case .portReady, .portTaken, .unknown, .probing, .failed:
+            refresh()   // idempotent re-check / retry
+        case .steamClosed:
+            sheetModeRestart = false
+            sheetProgress = ""
+            showDebugSheet = true
+        case .runningNoPort:
+            if restartConsented {
+                runEnsure(restart: true)
+            } else {
+                sheetModeRestart = true
+                sheetProgress = ""
+                showDebugSheet = true
+            }
+        }
+    }
+
+    func confirmSheet() {
+        guard !debugBusy else { return }
+        if sheetModeRestart { restartConsented = true }
+        runEnsure(restart: sheetModeRestart)
+    }
+
+    func dismissSheet() {
+        // Closing the sheet never cancels Steam itself once the quit/launch
+        // has begun; the background ensure keeps running and the card
+        // re-probes when it lands.
+        showDebugSheet = false
+    }
+
+    func runEnsure(restart: Bool) {
+        guard !debugBusy else { return }
+        debugBusy = true
+        sheetProgress = restart ? "asking Steam to quit… (up to 30 s)" : "starting Steam with -cef-enable-debugging… (up to 90 s)"
+        Setup.append("[\(Setup.stamp())] steam import: prepare requested (mode=\(restart ? "restart" : "start"))\n")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var failure: String? = nil
+            do {
+                try ensureSteamDebugPort(allowRestart: restart) { msg in
+                    DispatchQueue.main.async {
+                        self?.sheetProgress = msg
+                        self?.debugText = msg
+                        Setup.append("[\(Setup.stamp())] steam import: \(msg)\n")
+                    }
+                }
+            } catch {
+                failure = error.localizedDescription
+            }
+            DispatchQueue.main.async { self?.finishEnsure(failure: failure, restart: restart) }
+        }
+    }
+
+    private func finishEnsure(failure: String?, restart: Bool) {
+        debugBusy = false
+        showDebugSheet = false
+        sheetProgress = ""
+        if let failure {
+            state = .failed(failure)
+            debugText = failure
+            restartConsented = false
+            Setup.append("[\(Setup.stamp())] steam import: prepare failed: \(failure)\n")
+        } else {
+            Setup.append("[\(Setup.stamp())] steam import: debug port ready\n")
+            refresh()
+        }
+    }
+
+    func startImport() {
+        guard !importBusy, !debugBusy, state.canImport else { return }
+        guard let wrapper = Backends.steamSyncWrapper() else {
+            importResult = "steam-sync-wrapper missing — build it with: swift tools/build.swift gui"
+            lastImportFailed = true
+            Setup.append("[\(Setup.stamp())] steam import: wrapper missing; import unavailable\n")
+            return
+        }
+        importBusy = true
+        importResult = ""
+        importProgress = "importing…"
+        importFilesSeen = 0
+        importFetched = 0
+        importTotal = 0
+        importBytes = 0
+        importCurrentFile = ""
+        importKeptExisting = 0
+        importRateFilesPerSec = nil
+        importRateBytesPerSec = nil
+        progressSamples = []
+        importStart = Date()
+        importBuf = ""
+        lastImportFailed = false
+        Setup.append("[\(Setup.stamp())] steam import: started (\(wrapper) import-cloud)\n")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: wrapper)
+        var runArgs = ["import-cloud"]
+        if restartConsented { runArgs.append("--restart-steam-debug") }
+        p.arguments = runArgs
+        var e = ProcessInfo.processInfo.environment
+        e["NOITAFORGE_GUI_PROTOCOL"] = "1"  // @@ markers for importProgress; human lines stay in the log
+        p.environment = e
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            guard !d.isEmpty, let s = String(data: d, encoding: .utf8) else { return }
+            Task { @MainActor in self?.consumeImport(s) }
+        }
+        p.terminationHandler = { [weak self] proc in
+            let status = proc.terminationStatus
+            let reason = proc.terminationReason
+            Task { @MainActor in self?.finishImport(status: status, reason: reason) }
+        }
+        importProc = p
+        do { try p.run() } catch {
+            importBusy = false
+            importProc = nil
+            lastImportFailed = true
+            importResult = "could not start the import: \(error.localizedDescription)"
+            Setup.append("[\(Setup.stamp())] steam import: spawn failed: \(error.localizedDescription)\n")
+        }
+    }
+
+    func cancelImport() {
+        guard importBusy else { return }
+        importResult = "import cancelled"
+        Setup.append("[\(Setup.stamp())] steam import: cancel requested\n")
+        importProc?.terminate()   // SIGTERM, same semantics as Ctrl-C on the CLI
+    }
+
+    private func consumeImport(_ chunk: String) {
+        importBuf += chunk
+        while let nl = importBuf.firstIndex(of: "\n") {
+            let line = String(importBuf[importBuf.startIndex..<nl])
+            importBuf.removeSubrange(importBuf.startIndex...nl)
+            if let onOutput { onOutput(line + "\n") } else { Setup.append(line + "\n") }
+            handleImportLine(line)
+        }
+    }
+
+    private func handleImportLine(_ line: String) {
+        if line.hasPrefix("@@ progress:keptExisting") {
+            let n = line.dropFirst("@@ progress:keptExisting".count).trimmingCharacters(in: .whitespaces)
+            importKeptExisting = Int(n) ?? importKeptExisting
+        } else if line.hasPrefix("@@ progress:detail") {
+            // @@ progress:detail fetched=N total=T bytes=B file=<name>
+            let body = String(line.dropFirst("@@ progress:detail".count))
+            var fileName = ""
+            if let fr = body.range(of: "file=") { fileName = String(body[fr.upperBound...]) }
+            for tok in body.split(separator: " ") {
+                if tok.hasPrefix("fetched=") { importFetched = Int(tok.dropFirst("fetched=".count)) ?? importFetched }
+                else if tok.hasPrefix("total=") { importTotal = Int(tok.dropFirst("total=".count)) ?? importTotal }
+                else if tok.hasPrefix("bytes=") { importBytes = Int64(tok.dropFirst("bytes=".count)) ?? importBytes }
+            }
+            importCurrentFile = fileName.hasPrefix("Nolla_Games_Noita/")
+                ? String(fileName.dropFirst("Nolla_Games_Noita/".count)) : fileName
+            // Rolling rate over the last ~10 s of (time, fetched, bytes)
+            // samples, EMA-smoothed; ETA = remaining files / rate. Until
+            // >=5 samples spanning >=1 s exist the card shows
+            // "measuring speed…" instead of a whole-run average.
+            let now = Date()
+            progressSamples.append((now, importFetched, importBytes))
+            progressSamples.removeAll { $0.time < now.addingTimeInterval(-30) }
+            if progressSamples.count >= 5, importFetched >= 5,
+               let base = progressSamples.first(where: { $0.time >= now.addingTimeInterval(-10) }) {
+                let dt = now.timeIntervalSince(base.time)
+                let df = Double(importFetched - base.fetched)
+                if dt >= 1.0, df > 0 {
+                    let instF = df / dt
+                    let instB = Double(importBytes - base.bytes) / dt
+                    if let rf = importRateFilesPerSec {
+                        importRateFilesPerSec = rf * 0.65 + instF * 0.35
+                        importRateBytesPerSec = (importRateBytesPerSec ?? instB) * 0.65 + instB * 0.35
+                    } else {
+                        importRateFilesPerSec = instF
+                        importRateBytesPerSec = instB
+                    }
+                }
+            }
+            importProgress = ""
+        } else if line.hasPrefix("@@ progress:page") {
+            let n = line.dropFirst("@@ progress:page".count).trimmingCharacters(in: .whitespaces)
+            importProgress = "page \(n) · \(importFilesSeen) file(s) downloaded"
+        } else if line.hasPrefix("@@ progress:files") {
+            let n = line.dropFirst("@@ progress:files".count).trimmingCharacters(in: .whitespaces)
+            importFilesSeen = Int(n) ?? importFilesSeen
+        } else if line.hasPrefix("@@ state:snapshot") {
+            importProgress = "snapshot taken — importing…"
+        } else if line.hasPrefix("@@ done:imported") {
+            let rest = line.dropFirst("@@ done:imported".count).trimmingCharacters(in: .whitespaces)
+            let parts = rest.split(separator: " ")
+            let n = parts.first.map(String.init) ?? "?"
+            var msg = "imported \(n) file(s)"
+            for p in parts where p.hasPrefix("keptExisting=") {
+                if let k = Int(p.dropFirst("keptExisting=".count)), k > 0 {
+                    importKeptExisting = k
+                    msg += "; \(k) kept existing (CDN 404)"
+                }
+            }
+            importResult = msg
+        } else if line.contains("steam-sync: page ") {
+            importProgress = String(line.dropFirst("steam-sync: ".count))
+        } else if line.contains("download(s) failed") {
+            importResult = line
+        }
+    }
+
+    private func finishImport(status: Int32, reason: Process.TerminationReason) {
+        if !importBuf.isEmpty {
+            let tail = importBuf
+            importBuf = ""
+            if let onOutput { onOutput(tail) } else { Setup.append(tail) }
+            handleImportLine(tail)
+        }
+        (importProc?.standardOutput as? Pipe)?.fileHandleForReading.readabilityHandler = nil
+        importProc = nil
+        importBusy = false
+        importProgress = ""
+        // Clean progress reset on every terminal path (done/fail/cancel):
+        // no stale bar or ETA survives into the next state.
+        importFetched = 0
+        importTotal = 0
+        importBytes = 0
+        importCurrentFile = ""
+        importKeptExisting = 0
+        importRateFilesPerSec = nil
+        importRateBytesPerSec = nil
+        progressSamples = []
+        importStart = nil
+        if reason == .exit && status == 0 {
+            lastImportFailed = false
+            if importResult.isEmpty { importResult = "import finished" }
+            Setup.append("[\(Setup.stamp())] steam import: finished (\(importResult))\n")
+        } else {
+            lastImportFailed = true
+            if importResult.isEmpty || importResult == "import cancelled" {
+                importResult = importResult == "import cancelled"
+                    ? "import cancelled — any snapshot taken is listed under Save Manager"
+                    : "import failed (exit \(status)) — see the log; any snapshot taken is listed under Save Manager"
+            }
+            Setup.append("[\(Setup.stamp())] steam import: failed (exit \(status))\n")
+        }
+        onImportFinished?()
+        refresh()
+    }
+}
+
 // Save Manager card state: the local save system's integrity layer
 // (tools/save_core.swift, compiled into this app too, the cloudfetch_core
 // precedent). Lists slots, snapshots and backups; validate/snapshot/backup/
@@ -825,6 +1243,10 @@ final class SaveManagerModel: ObservableObject {
     @Published var busy = false
     @Published var chosenSlot = ""
     @Published var chosenSnapshot = ""
+    @Published var chosenBackup = ""
+    @Published var showDeleteSnapshotConfirm = false
+    @Published var showDeleteBackupConfirm = false
+    @Published var showWipeSheet = false
 
     init() { refresh() }
 
@@ -843,6 +1265,9 @@ final class SaveManagerModel: ObservableObject {
         }
         if !snapshots.contains(where: { $0.name == chosenSnapshot }) {
             chosenSnapshot = snapshots.last?.name ?? "" // newest (sorted) last
+        }
+        if !backups.contains(where: { $0.name == chosenBackup }) {
+            chosenBackup = backups.last?.name ?? ""
         }
     }
 
@@ -876,10 +1301,10 @@ final class SaveManagerModel: ObservableObject {
 
     func validate() {
         run("validate") {
+            // Full report (findings included), same text the CLI prints:
+            // run() puts it in both the card result and the Setup log.
             let r = try saveValidate(saveRoot: saveRootDir(), slot: nil)
-            return r.valid
-                ? "VALID (\(r.warningCount) warning(s))"
-                : "INVALID: \(r.errorCount) error(s), \(r.warningCount) warning(s); the CLI's validate lists the findings"
+            return saveFormatReport(r)
         }
     }
 
@@ -911,6 +1336,62 @@ final class SaveManagerModel: ObservableObject {
             return "slot \(slot) restored from \"\(snap)\"\(pre)"
         }
     }
+
+    func deleteChosenSnapshot() {
+        guard !chosenSnapshot.isEmpty else { return }
+        let name = chosenSnapshot
+        run("delete snapshot") {
+            try saveDeleteSnapshot(name: name)
+            return "snapshot deleted: \(name)"
+        }
+    }
+
+    func deleteChosenBackup() {
+        guard !chosenBackup.isEmpty else { return }
+        let name = chosenBackup
+        run("delete backup") {
+            try saveDeleteBackup(name: name)
+            return "backup deleted: \(name)"
+        }
+    }
+
+    // The steam-sync game-closed pattern: never wipe under a running game.
+    private func gameIsRunning() -> Bool {
+        for q in [["-x", "noitaforge"], ["-x", "NoitaForge"], ["-f", "MacOS/noitaforge"],
+                  ["-f", "MacOS/NoitaForge"], ["-f", "noita\\.exe"]] {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+            p.arguments = q
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { continue }
+            p.waitUntilExit()
+            if p.terminationStatus == 0 { return true }
+        }
+        return false
+    }
+
+    func wipeChosenSlot() {
+        guard !busy, !chosenSlot.isEmpty else { return }
+        if gameIsRunning() {
+            result = "the game is running — close it first, then wipe a slot"
+            Setup.append("[\(Setup.stamp())] save manager: wipe refused (game running)\n")
+            return
+        }
+        showWipeSheet = true
+    }
+
+    func confirmWipeSlot() {
+        showWipeSheet = false
+        guard !chosenSlot.isEmpty else { return }
+        let slot = chosenSlot
+        run("wipe slot \(slot)") {
+            let snapshot = try saveWipeSlot(slot: slot, saveRoot: saveRootDir())
+            return "slot \(slot) wiped; previous save protected at snapshot \(snapshot)"
+        }
+    }
+
+    func cancelWipe() { showWipeSheet = false }
 }
 
 func benchVerdictColor(_ verdict: String) -> Color {
@@ -1076,21 +1557,81 @@ struct SteamLoginSheet: View {
     }
 }
 
-final class CollapseState: ObservableObject {
-    @Published var expanded = false
+struct SteamDebugSheet: View {
+    @ObservedObject var model: SteamImportModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if model.sheetModeRestart {
+                Text("Restart Steam with debugging?").font(.system(size: 15, weight: .semibold))
+                Text("NoitaForge reads Steam's cloud save pages through Steam's built-in browser (the CEF debug port, 127.0.0.1:8080). Steam is running, but it wasn't started with -cef-enable-debugging, and the port only opens at launch. Pressing Restart asks Steam to quit gracefully, relaunches it with debugging, and waits until it answers (up to ~2 minutes). Nothing is deleted; anything Steam is downloading continues after the relaunch. NoitaForge never force-quits Steam — if it doesn't close by itself within 30 s, quit it manually and press Prepare again.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Start Steam with debugging?").font(.system(size: 15, weight: .semibold))
+                Text("Steam isn't running. NoitaForge will start it with -cef-enable-debugging and wait until the debug port answers (a first launch or an update can take up to 90 s).")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if model.debugBusy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(model.sheetProgress.isEmpty ? "working…" : model.sheetProgress)
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text("Steam is already closing or starting — closing this sheet doesn't stop it; the card re-checks when it finishes.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                GlassButton(title: model.debugBusy ? "Working..." : (model.sheetModeRestart ? "Restart Steam" : "Start Steam"),
+                            system: "bolt.circle", action: { model.confirmSheet() }, primary: true)
+                    .disabled(model.debugBusy)
+                GlassButton(title: "Not now", system: "xmark", action: { model.dismissSheet() })
+            }
+        }
+        .padding(16)
+        .frame(width: 460)
+    }
 }
 
+struct WipeSlotSheet: View {
+    @ObservedObject var svm: SaveManagerModel
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Wipe slot \(svm.chosenSlot)?").font(.system(size: 15, weight: .semibold))
+            Text("This permanently deletes the \(svm.chosenSlot) directory. A snapshot of the whole save is taken first (pre-wipe-\(svm.chosenSlot)-…), so the deletion can be undone afterwards from Snapshots. Close the game first — wiping is refused while it runs.")
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                GlassButton(title: "Wipe Slot", system: "exclamationmark.triangle",
+                            action: { svm.confirmWipeSlot() }, destructive: true)
+                GlassButton(title: "Cancel", system: "xmark", action: { svm.cancelWipe() })
+            }
+        }
+        .padding(16)
+        .frame(width: 460)
+    }
+}
+
+// Accordion: one shared expanded-card binding owned by ContentView, so
+// at most one card is open at a time (expanding every card used to blow
+// the window height up; the pinned section does not scroll). Held in an
+// ObservableObject because this toolchain's swiftc cannot load the
+// SwiftUIMacros plugin behind @State (StateObject wrappers are plain).
+final class AccordionState: ObservableObject {
+    @Published var expandedID: String? = nil
+}
 struct CollapsibleCard<Content: View>: View {
+    let id: String
+    @Binding var expandedCardID: String?
     let title: String
     let summary: String
     let active: Bool
-    @StateObject private var state = CollapseState()
     @ViewBuilder let content: () -> Content
+
+    private var isExpanded: Bool { expandedCardID == id }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.easeInOut(duration: 0.15)) { state.expanded.toggle() }
+                withAnimation(.easeInOut(duration: 0.15)) { expandedCardID = isExpanded ? nil : id }
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: active ? "checkmark.circle.fill" : "circle")
@@ -1105,7 +1646,7 @@ struct CollapsibleCard<Content: View>: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
-                    Image(systemName: state.expanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
                 }
@@ -1113,7 +1654,7 @@ struct CollapsibleCard<Content: View>: View {
             }
             .buttonStyle(.plain)
 
-            if state.expanded {
+            if isExpanded {
                 content()
                     .padding(.top, 2)
             }
@@ -1130,6 +1671,8 @@ struct ContentView: View {
     @StateObject var scm = SteamCloudModel()
     @StateObject var svm = SaveManagerModel()
     @StateObject var bvm = BenchModel()
+    @StateObject var sim = SteamImportModel()
+    @StateObject var accordion = AccordionState()
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             card
@@ -1140,9 +1683,15 @@ struct ContentView: View {
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
             bm.refresh()
+            sim.onOutput = { s.feed($0) }
+            sim.onImportFinished = { svm.refresh() }
+            sim.refresh()
             makeWindowGlass()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { makeWindowGlass() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { makeWindowGlass() }
+        }
+        .onChange(of: sim.importBusy) { _, busy in
+            if busy { withAnimation(.easeInOut(duration: 0.15)) { accordion.expandedID = "windows-saves" } }
         }
         .onChange(of: s.running) { _, isRunning in
             if !isRunning {
@@ -1168,7 +1717,7 @@ struct ContentView: View {
                         .resizable().interpolation(.high)
                         .frame(width: 34, height: 34)
                 }
-                Text("NoitaForge setup").font(.system(size: 17, weight: .semibold))
+                Text("NoitaForge Setup").font(.system(size: 17, weight: .semibold))
             }
             Divider().padding(.vertical, 5)
             ScrollView {
@@ -1305,6 +1854,7 @@ struct ContentView: View {
             .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
             .padding(.top, 6)
             CollapsibleCard(
+                id: "steam-cloud", expandedCardID: $accordion.expandedID,
                 title: "Steam Cloud",
                 summary: scm.hasSession ? (scm.detectedAccount.isEmpty ? "session stored" : scm.detectedAccount) : "not signed in",
                 active: scm.hasSession
@@ -1329,8 +1879,18 @@ struct ContentView: View {
                                     action: { scm.showLogin = true })
                     }
                 }
-                GlassButton(title: "Log in to Steam", system: "person.crop.circle.badge.key",
-                            action: { scm.showLogin = true })
+                if scm.hasSession && !scm.cloudAuthFailed {
+                    GlassButton(title: "Refresh", system: "arrow.clockwise",
+                                action: { scm.refreshSession() })
+                } else if !scm.cloudAuthFailed {
+                    GlassButton(title: "Log in to Steam", system: "person.crop.circle.badge.key",
+                                action: { scm.showLogin = true })
+                }
+                // cloudAuthFailed: the warning block's "Log in again" above
+                // is the single login affordance (deduped).
+                Text("macOS may ask once to allow Keychain access for the cloud session — Always Allow stops repeat prompts.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("Stores only your Steam session cookie in the macOS Keychain for cloudfetch.")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1340,6 +1900,71 @@ struct ContentView: View {
                 SteamLoginSheet(scm: scm)
             }
             CollapsibleCard(
+                id: "windows-saves", expandedCardID: $accordion.expandedID,
+                title: "Windows Saves",
+                summary: sim.importBusy ? (sim.importTotal > 0 ? "\((sim.importFetched + sim.importKeptExisting) * 100 / sim.importTotal)% · importing" : "importing…") : sim.state.label,
+                active: sim.state == .portReady
+            ) {
+                Text(sim.debugText)
+                    .font(.system(size: 11)).foregroundStyle(sim.state == .portTaken || sim.lastImportFailed ? Color.orange : Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !sim.detectedText.isEmpty {
+                    Text(sim.detectedText)
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if sim.importBusy && sim.importTotal > 0 {
+                    ProgressView(value: Double(sim.importFetched), total: Double(sim.importTotal))
+                    Text(sim.progressSummary)
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                if !sim.importProgress.isEmpty {
+                    Text(sim.importProgress)
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !sim.importResult.isEmpty && !sim.importBusy {
+                    Text(sim.importResult)
+                        .font(.system(size: 10)).foregroundStyle(sim.lastImportFailed ? Color.orange : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+                HStack(spacing: 6) {
+                    if sim.debugBusy { ProgressView().controlSize(.small) }
+                    // State-dynamic bar (owner feedback): irrelevant buttons are
+                    // hidden entirely, not shown disabled — space matters.
+                    // Ready: Import (primary) + Refresh/Cancel, no Prepare.
+                    // Not ready: only Prepare (primary), no Import/Refresh.
+                    if sim.importBusy || sim.state == .portReady {
+                        GlassButton(title: sim.importBusy ? "Importing..." : "Import Windows saves",
+                                    system: "square.and.arrow.down",
+                                    action: { sim.startImport() }, primary: true)
+                            .disabled(sim.importBusy || sim.debugBusy)
+                        if sim.importBusy {
+                            GlassButton(title: "Cancel", system: "xmark", action: { sim.cancelImport() })
+                        } else {
+                            GlassButton(title: "Refresh", system: "arrow.clockwise", action: { sim.refresh() })
+                                .disabled(sim.debugBusy)
+                        }
+                    } else {
+                        GlassButton(title: sim.debugBusy ? "Working..." : (sim.state == .steamClosed ? "Start Steam (debug)" : sim.state == .runningNoPort ? "Restart Steam (debug)" : "Prepare Steam (debug)"),
+                                    system: "bolt.circle", action: { sim.prepare() }, primary: true)
+                            .disabled(sim.debugBusy)
+                    }
+                }
+                Text(sim.importBusy || sim.state == .portReady
+                     ? "Snapshots the current save first, then imports the Windows AutoCloud saves. NoitaForge never force-quits Steam."
+                     : "Prepare Steam to enable import. NoitaForge never force-quits it.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 4)
+            .sheet(isPresented: $sim.showDebugSheet) {
+                SteamDebugSheet(model: sim)
+            }
+            CollapsibleCard(
+                id: "save-manager", expandedCardID: $accordion.expandedID,
                 title: "Save Manager",
                 summary: svm.slots.isEmpty ? "no saves" : "\(svm.slots.count) slot(s), \(svm.snapshots.count) snapshot(s)",
                 active: !svm.slots.isEmpty
@@ -1371,6 +1996,11 @@ struct ContentView: View {
                         ForEach(svm.snapshots.map { $0.name }, id: \.self) { Text($0).tag($0) }
                     }
                 }
+                if !svm.backups.isEmpty {
+                    Picker("Backup", selection: $svm.chosenBackup) {
+                        ForEach(svm.backups.map { $0.name }, id: \.self) { Text($0).tag($0) }
+                    }
+                }
                 if !svm.result.isEmpty {
                     Text(svm.result)
                         .font(.system(size: 10)).foregroundStyle(.secondary)
@@ -1385,12 +2015,39 @@ struct ContentView: View {
                     GlassButton(title: "Backup", system: "arrow.down.doc", action: { svm.backupChosen() })
                     GlassButton(title: "Restore", system: "arrow.up.doc", action: { svm.restoreChosen() })
                 }
-                Text("Restore automatically snapshots your current save first.")
+                HStack(spacing: 6) {
+                    GlassButton(title: "Delete Snapshot", system: "trash",
+                                action: { svm.showDeleteSnapshotConfirm = true }, destructive: true)
+                        .disabled(svm.busy || svm.chosenSnapshot.isEmpty)
+                    GlassButton(title: "Delete Backup", system: "trash",
+                                action: { svm.showDeleteBackupConfirm = true }, destructive: true)
+                        .disabled(svm.busy || svm.chosenBackup.isEmpty)
+                }
+                GlassButton(title: "Wipe Slot…", system: "exclamationmark.triangle",
+                            action: { svm.wipeChosenSlot() }, destructive: true)
+                    .disabled(svm.busy || svm.chosenSlot.isEmpty)
+                Text("Restore and Wipe automatically snapshot your current save first.")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.top, 4)
+            .alert("Delete snapshot \(svm.chosenSnapshot)?", isPresented: $svm.showDeleteSnapshotConfirm) {
+                Button("Delete", role: .destructive) { svm.deleteChosenSnapshot() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("This permanently deletes the snapshot. Your saves are not affected.")
+            }
+            .alert("Delete backup \(svm.chosenBackup)?", isPresented: $svm.showDeleteBackupConfirm) {
+                Button("Delete", role: .destructive) { svm.deleteChosenBackup() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("This permanently deletes the backup. Your saves are not affected.")
+            }
+            .sheet(isPresented: $svm.showWipeSheet) {
+                WipeSlotSheet(svm: svm)
+            }
             CollapsibleCard(
+                id: "bench-runs", expandedCardID: $accordion.expandedID,
                 title: "Bench Runs",
                 summary: bvm.runs.isEmpty ? "none recorded" : "\(bvm.runs.count) run(s)",
                 active: !bvm.runs.isEmpty
@@ -1609,7 +2266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static let frameKey = "NoitaForgeSetupFrame"
     func applicationDidFinishLaunching(_ note: Notification) {
         DispatchQueue.main.async {
-            guard let w = NSApp.windows.first(where: { $0.title == "Noita setup" }) else { return }
+            guard let w = NSApp.windows.first(where: { $0.title == "Noita Setup" }) else { return }
             if let s = UserDefaults.standard.string(forKey: AppDelegate.frameKey) {
                 let r = NSRectFromString(s)
                 let vis = NSScreen.main?.visibleFrame ?? w.screen?.visibleFrame ?? w.frame
@@ -1631,7 +2288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct SetupApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     var body: some Scene {
-        WindowGroup("Noita setup") {
+        WindowGroup("Noita Setup") {
             ContentView()
                 .containerBackground(for: .window) { Color.clear }  // let the desktop blur through
         }
