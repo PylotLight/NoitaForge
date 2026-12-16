@@ -114,6 +114,12 @@ Updated 2026-12-16, replacing the earlier never-re-tag convention:
   replacement since v0.1.1 makes it a minor release, not a patch. v0.1.2 was tagged and
   re-cut as v0.2.0 before any publish, so the number stayed monotonic. The tagged CI run
   builds and attaches the DMG; review artifacts come from `workflow_dispatch` CI runs.
+- **v0.2.1 tagged 2026-12-16**: the zero-download Steam release — the vendored
+  Steamworks dylib ships in the bundle (the wizard's Steam step confirms it, the
+  manual pick is repair-only), `noitaforge cloud achievements` lists the game's
+  achievements through it, and the README/docs sweep lands. DMG route: the tag's
+  CI run; if it starves or the packager's image write hangs on Forcepoint
+  containment, the local `NOITAFORGE_ALLOW_LOCAL_DMG=1` retry lands it.
 - Re-tagging is allowed when cleanup or a bug fix needs it. Keep version numbers monotonic and,
   before reusing a number that has a published release, check the release assets and the cask.
 - 2026-12-10 cleanup: v0.1, v0.1.2 and v0.1.3 were unused (no releases, and never pushed to
