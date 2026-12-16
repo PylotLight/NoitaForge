@@ -102,9 +102,10 @@ Updated 2026-12-10, replacing the earlier never-re-tag convention:
 
 - Releases are tagged only on the user's go, cut as patch tags (v0.1.2, v0.1.3, ...). CI
   regenerates the cask on tag pushes (compiled `tools/update_tap.swift`).
-- **v0.1.2 is drafted locally, not tagged**: no tag until the owner GUI/Steam review passes
-  (the cont81 defaults below were heard and approved; the remaining gate is owner's live
-  GUI/Steam check). DMG artifacts for review come from `workflow_dispatch` CI runs.
+- **v0.1.2 tagged 2026-12-16**: the owner's GUI/Steam review passed (the cont81 defaults
+  below were heard and approved; the Windows saves import, Save Manager ops and the Setup
+  GUI were exercised live). The tagged CI run builds and attaches the DMG; review artifacts
+  come from `workflow_dispatch` CI runs.
 - Re-tagging is allowed when cleanup or a bug fix needs it. Keep version numbers monotonic and,
   before reusing a number that has a published release, check the release assets and the cask.
 - 2026-12-10 cleanup: v0.1, v0.1.2 and v0.1.3 were unused (no releases, and never pushed to
@@ -166,5 +167,5 @@ Updated 2026-12-10, replacing the earlier never-re-tag convention:
   `gl` preserved; Metal init failure falls back to host GL honestly.
 - Owner hearing on the cont81 witness passed and the defaults shipped
   in current builds (see docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md
-  for the Steam saves + signing completion record). v0.1.2 remains
-  untagged pending the owner's GUI/Steam review gate above.
+  for the Steam saves + signing completion record). The owner's
+  GUI/Steam review passed; v0.1.2 is tagged 2026-12-16.
