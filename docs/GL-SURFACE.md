@@ -18,7 +18,7 @@ Three instrumented runs and one static pass:
   game compiles, dumped as compiled. The dump is gated on a current GL context (the thunk
   returns early without one), so it only records while the game is rendering.
 - Sessions: a scripted play session (menu, new game, world, movement, wand fire, UI keys) and
-  three perfbench scenes (`SCENE=heavy`, `jungle`, `snow_fire` via tools/perfbench.sh, which
+  three perfbench scenes (`SCENE=heavy`, `jungle`, `snow_fire` via the `bench` verb, which
   start a loaded world directly with `-no_logo_splashes -gamemode 0`; the scenes need
   `tools/perfbench.sh install` first, the benchmark mod is not in a fresh game dir):
   lava/oil/acid floods
