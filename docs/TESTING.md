@@ -10,28 +10,28 @@ Profiles declare the game settings for a benchmark run (window mode, resolution,
 
 **`base`** — standard 60 fps benchmark
 ```bash
-PROFILE=base tools/perfbench.sh run noitaforge
+PROFILE=base tools/noitaforge.swift bench run noitaforge
 ```
 
 **`borderless`** *(recommended for recordings)* — native resolution, vsync on, 60 fps cap
 ```bash
-PROFILE=borderless tools/perfbench.sh run noitaforge
+PROFILE=borderless tools/noitaforge.swift bench run noitaforge
 ```
 Looks nicer in screen recordings and avoids fullscreen-switch delays.
 
 **`windowed`** — windowed mode at native resolution
 ```bash
-PROFILE=windowed tools/perfbench.sh run noitaforge
+PROFILE=windowed tools/noitaforge.swift bench run noitaforge
 ```
 
 **`lowres`** — 640×360 internal resolution, upscaled
 ```bash
-PROFILE=lowres tools/perfbench.sh run noitaforge
+PROFILE=lowres tools/noitaforge.swift bench run noitaforge
 ```
 
 **`uncapped`** — vsync off, framerate limit 1000 (measures CPU headroom)
 ```bash
-PROFILE=uncapped tools/perfbench.sh run noitaforge
+PROFILE=uncapped tools/noitaforge.swift bench run noitaforge
 ```
 
 ### Creating custom profiles
@@ -50,7 +50,7 @@ export NOITAFORGE_TEST_VSYNC=1          # 0=off, 1=on
 
 Then run:
 ```bash
-PROFILE=yourprofile tools/perfbench.sh run noitaforge
+PROFILE=yourprofile tools/noitaforge.swift bench run noitaforge
 ```
 
 ## Measuring Above 120 Hz
@@ -61,7 +61,7 @@ When your optimizations push past the panel's refresh rate (typically 120 Hz on 
 
 1. Disable vsync and raise the framerate limit:
    ```bash
-   PROFILE=uncapped tools/perfbench.sh run noitaforge
+   PROFILE=uncapped tools/noitaforge.swift bench run noitaforge
    ```
 
 2. The frame log now shows the true CPU-side cost:
@@ -72,10 +72,10 @@ When your optimizations push past the panel's refresh rate (typically 120 Hz on 
 3. Compare against the capped baseline:
    ```bash
    # Baseline at 120 Hz
-   PROFILE=base tools/perfbench.sh run noitaforge
+   PROFILE=base tools/noitaforge.swift bench run noitaforge
    
    # Uncapped: shows how much headroom you have
-   PROFILE=uncapped tools/perfbench.sh run noitaforge
+   PROFILE=uncapped tools/noitaforge.swift bench run noitaforge
    ```
 
 ### Interpreting the results
@@ -93,7 +93,7 @@ If an uncapped run produces **similar or fewer frames**, you're still hardware-l
 
 Once-per-second frame statistics:
 ```bash
-NOITAFORGE_FPS=1 tools/perfbench.sh run noitaforge
+NOITAFORGE_FPS=1 tools/noitaforge.swift bench run noitaforge
 ```
 
 Output format:
@@ -103,7 +103,7 @@ Output format:
 
 Per-frame log (machine-readable):
 ```bash
-NOITAFORGE_FRAMELOG=/tmp/frames.txt tools/perfbench.sh run noitaforge
+NOITAFORGE_FRAMELOG=/tmp/frames.txt tools/noitaforge.swift bench run noitaforge
 ```
 
 Format:

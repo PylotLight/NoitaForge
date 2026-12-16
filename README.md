@@ -77,18 +77,20 @@ supported: the pipeline is address-bound, so other builds are refused instead of
 
 ## Status
 
-Pre-1.0. Setup → build → play works end to end on both Steam and GOG, and the test gate (full
-survey, three differencing modes, eleven suites) runs on every change. On the Steam side: Workshop
+Pre-1.0. Setup → build → play works end to end on both Steam and GOG. CI runs fixture selftests;
+the full licensed-install gate includes the survey, differencing modes and runtime suites.
+On the Steam side: Workshop
 mod downloads and the in-game overlay are verified working; achievements are bridged and every
-store is logged, but none confirmed end to end yet; cloud saves cannot work on macOS, because this
-game's Steam cloud config defines no macOS sync path, so the client never sees the native install's
-saves. The app is not notarized yet; that is on the list.
+store is logged, but none confirmed end to end yet. The game's own Steam AutoCloud configuration
+has no macOS sync path; NoitaForge also provides an app-managed cloud sync with its own namespace.
+The app is not notarized yet; that is on the list.
 
 ## Development
 
-From source, `tools/build_engine.sh` builds the engine and `tools/noitaforge.sh test` runs the full
-gate. Layout, the Python parity reference, environment variables and the release mechanics live in
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+From source, compile `tools/build.swift` and run its `engine` verb to build the engine. The Swift
+dispatcher is `tools/noitaforge.swift`; its `test` verb currently still routes to the retained
+shell gate. A native `tools/check.swift` gate is in progress. Layout, commands, parity status and
+release mechanics live in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ### Metal backend (experimental POC)
 

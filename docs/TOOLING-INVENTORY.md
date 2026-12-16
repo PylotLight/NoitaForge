@@ -1,12 +1,42 @@
-# Tooling inventory: tools/*.sh
+# Tooling inventory and native migration
 
 Inventory for queue item 7 (native tooling migration, docs/QUEUE.md), under the
 standing directive: no new sh scripts, Swift for user-facing tools and
 harnesses, C for runtime pieces. Evidence-based from each script's header and
-repo-wide filename references. This document proposes order only; no script
-changes here.
+repo-wide filename references. The original script census and proposed order are retained below
+as historical migration records; the current status is summarized first.
 
-Counts: **25 scripts**: 5 user-facing entry points, 16 build+dev harness,
+## Current migration status
+
+- **Dispatcher:** `tools/noitaforge.swift` is the Swift entry point; the coordinator reports
+  28/28 dispatcher parity cases. It still invokes retained shell scripts for several verbs,
+  including `test`, `cloud`, `bench` and `app`; parity does not mean all routes are native.
+- **Build:** `tools/build.swift` provides `engine`, `gui` and `innoextract`. Removed-output
+  builds, signatures and GUI SHA-stamp/cache behavior were checked against the existing outputs.
+  The engine test reused vendored Capstone build files.
+- **Release:** CI compiles `tools/package.swift` and `tools/update_tap.swift`. An earlier
+  shell/Swift setup comparison found matching 864-entry trees and valid signatures; the bundle
+  subsequently gained build-driver fallback inputs. DMG creation is CI-only on DLP-managed
+  machines and was not locally verified.
+- **Selftest and gate:** CI runs `swift tools/selftest.swift`; `tools/check.swift` is the
+  gate (parity-proven cont85) and the dispatcher's `test` route runs it.
+- **Steam:** `tools/steam_sync.swift` wraps the native C helper and has fixture parity for
+  usage, forwarding, probes and the game-closed guard. Its file import/export paths were tested
+  on fixtures; the dispatcher's `cloud` route runs the native steam-sync-wrapper binary.
+- **Bench and dev:** `tools/dev.swift` implements native dev verbs, including `perfbench`;
+  PGO training invokes the compiled dev binary. Routing and environment dry checks passed;
+  these do not establish live-game PGO training parity.
+- **Oracle and PGO:** `tools/engine_parity.swift` matched the shell oracle's scratch `msvcp120`
+  output and exit status, including existing lift differences. `tools/pgo.swift` matched dry
+  usage and missing-profile paths; training and PGO builds were not run. The Python reference
+  remains in use.
+- **Environment:** `noitaforge_env.sh` deleted in the cont-deletion tranche; its resolution
+  logic lives inline in the Swift tools (determinism/check/noitaforge dispatchers). Root
+  markers are the native .swift files.
+
+## Historical shell census
+
+The original census counted **25 scripts**: 5 user-facing entry points, 16 build+dev harness,
 4 packaging+release. Plus one retirement: save-snapshot.sh (the 26th),
 replaced by the native save manager (queue item 7, first migration; parity
 proven before deletion, see docs/CLOUD-AND-SAVE-HANDOFF.md).
@@ -15,23 +45,23 @@ proven before deletion, see docs/CLOUD-AND-SAVE-HANDOFF.md).
 
 | Script | Purpose | Callers / references | Risk notes |
 | --- | --- | --- | --- |
-| noitaforge.sh (165) | Single entry point over the toolchain; 19 verbs (below); fmod/steam exec the native wizard, mod/snapshot/save/cloudfetch exec their native binaries | README, docs (APP-MAP, APP-VISION, DEVELOPMENT, ROADMAP, TESTING, QUEUE, TRACK3-4), .github/workflows/lint.yml; dispatches to 12 scripts | Verb contract must stay identical; the usage text is the spec |
-| doctor.sh (63) | Read-only install diagnostics: deps, game install + pinned sha, saves, packaged app, build freshness | noitaforge.sh (doctor verb), docs/APP-VISION | Low: changes no state |
+| noitaforge.swift (dispatcher; was noitaforge.sh, deleted cont-deletion) | Single entry point over the toolchain; 19 verbs (below); fmod/steam exec the native wizard, mod/snapshot/save/cloudfetch exec their native binaries | README, docs (APP-MAP, APP-VISION, DEVELOPMENT, ROADMAP, TESTING, QUEUE, TRACK3-4), .github/workflows/lint.yml; dispatches to 12 scripts | Verb contract must stay identical; the usage text is the spec |
+| dev doctor (was doctor.sh, deleted) | Read-only install diagnostics: deps, game install + pinned sha, saves, packaged app, build freshness | noitaforge.sh (doctor verb), docs/APP-VISION | Low: changes no state |
 | mod.swift (466) → build/native/noitaforge-mod | Mod management (native; the retired mod-cli.sh): copy mod dirs into the game, flip per-slot mod_config.xml enabled flags (attribute order preserved), named presets | noitaforge.sh (mod verb execs the binary), selftest.sh, docs (APP-VISION, ROADMAP, QUEUE, TRACK3-4) | Medium: XML fidelity; parity was proven 63/63 byte-for-byte vs the retired sh (tools/mod_parity.swift) before deletion |
 | save-snapshot.sh (RETIRED) | Retired 2026-12-12, the first queue-item-7 migration: whole-save snapshot/restore under ~/Library/Application Support/noitaforge/snapshots/, replaced by build/native/noitaforge-save. The dispatcher's snapshot verb routes its four verbs onto the manager (save=snapshot, restore=restore-all, delete=delete-snapshot, list=list) | selftest.sh (retirement checks), steam-sync.sh (pull snapshots, now via the manager), docs (SAVE-SYSTEM, CLOUD-AND-SAVE-HANDOFF, QUEUE item 7) | Deletion gated on a side-by-side parity transcript (25 matched, 0 diffed; accepted differences documented): docs/CLOUD-AND-SAVE-HANDOFF.md appendix |
-| screenshot.sh (32) | Run the launcher, wait for its window, screencapture -l; kills the launcher on every exit path | noitaforge.sh (shot verb), glsnap.swift, winlist.c, docs (MOD-API, PLAN, PLAN2, QUEUE) | Low: window-wait + cleanup must be reproduced exactly |
-| steam-sync.sh (116) | Thin wrapper over build/native/steam-sync (tools/steam_sync.c): env/build guards, refuses while the game runs, passes verbs through | noitaforge.sh (cloud verb), docs (DEVELOPMENT, ROADMAP, QUEUE), steam_sync.c | Low: the engine is already native; migrate the wrapper logic into the binary |
+| dev screenshot (was screenshot.sh, deleted) | Run the launcher, wait for its window, screencapture -l; kills the launcher on every exit path | noitaforge.sh (shot verb), glsnap.swift, winlist.c, docs (MOD-API, PLAN, PLAN2, QUEUE) | Low: window-wait + cleanup must be reproduced exactly |
+| steam-sync-wrapper (was steam-sync.sh, deleted) | Thin wrapper over build/native/steam-sync (tools/steam_sync.c): env/build guards, refuses while the game runs, passes verbs through | noitaforge.sh (cloud verb), docs (DEVELOPMENT, ROADMAP, QUEUE), steam_sync.c | Low: the engine is already native; migrate the wrapper logic into the binary |
 
 ## Build + dev harness (16)
 
 | Script | Purpose | Callers / references | Risk notes |
 | --- | --- | --- | --- |
-| build_engine.sh (36) | Compile vendored capstone + engine/ Swift into build/engine, ad-hoc signed | noitaforge.sh (build verb), check.sh, engine_parity.sh, package_app.sh, wizard.swift, README, docs | Low: already builds Swift sources |
-| build_setup_gui.sh (25) | sha-gated incremental compile of SetupApp.swift → build/gui/Setup, wizard.swift → build/native/wizard, launcher.swift → build/native/Launcher; codesign; no -O on purpose | noitaforge.sh (fmod/steam), package_app.sh, steam-sync.sh, wizard.swift, docs | Medium: keep the incremental cache and the no -O lesson |
+| build.swift engine (was build_engine.sh, deleted) | Compile vendored capstone + engine/ Swift into build/engine, ad-hoc signed | noitaforge.sh (build verb), check.sh, engine_parity.sh, package_app.sh, wizard.swift, README, docs | Low: already builds Swift sources |
+| build.swift gui (was build_setup_gui.sh, deleted) | sha-gated incremental compile of SetupApp.swift → build/gui/Setup, wizard.swift → build/native/wizard, launcher.swift → build/native/Launcher; codesign; no -O on purpose | noitaforge.sh (fmod/steam), package_app.sh, steam-sync.sh, wizard.swift, docs | Medium: keep the incremental cache and the no -O lesson |
 
 Beyond the sh inventory: the native save manager (build/native/noitaforge-save,
 sources tools/save_core.swift + tools/save.swift, offline harness
-tools/save_test.swift) is built by build_setup_gui.sh via compile_pair_changed
+tools/save_test.swift) is built by the `gui` verb of `tools/build.swift`
 and shares tools/save_core.swift with the setup app's Save Manager card; see
 docs/SAVE-SYSTEM.md. Both native CLIs (noitaforge-save, noitaforge-cloudfetch)
 are reachable through the noitaforge.sh entry point (the save/cloudfetch
@@ -41,31 +71,31 @@ docs/CLOUD-AND-SAVE-HANDOFF.md. The setup app's Bench view card shares
 tools/bench_core.swift (a read-only parser of the bench store that benchrun
 writes on poc/system-improve; cross-checked against the C reader, offline
 harness tools/bench_test.swift); the CLI wiring lands with that merge.
-| build_innoextract.sh (33) | Compile vendored innoextract into build/native/innoextract (static boost) | package_app.sh, wizard.swift | Low: one-shot build |
-| check.sh (210) | Full verification gate against a licensed install (tools/check.sh [seed]) | noitaforge.sh (test verb), docs (TESTING, APP-MAP, DEVELOPMENT, PLAN*, QUEUE), runtime/README | High: largest gate, most-referenced harness; migrate last of the harnesses |
-| selftest.sh (291) | Game-independent half of the suite: save-side round-trips plus the save/cloudfetch entry-point verbs plus the save-snapshot.sh retirement checks, all offline, on a throwaway fixture tree | check.sh, .github/workflows/lint.yml, docs (APP-MAP, DEVELOPMENT) | Medium: it is the parity oracle for the mod/snapshot migrations; 28 checks |
+| build.swift innoextract (was build_innoextract.sh, deleted) | Compile vendored innoextract into build/native/innoextract (static boost) | package_app.sh, wizard.swift | Low: one-shot build |
+| check.swift (was check.sh, deleted) | Full verification gate against a licensed install (tools/check.sh [seed]) | noitaforge.sh (test verb), docs (TESTING, APP-MAP, DEVELOPMENT, PLAN*, QUEUE), runtime/README | High: largest gate, most-referenced harness; migrate last of the harnesses |
+| selftest.swift (was selftest.sh, deleted) | Game-independent half of the suite: save-side round-trips plus the save/cloudfetch entry-point verbs plus the save-snapshot.sh retirement checks, all offline, on a throwaway fixture tree | check.sh, .github/workflows/lint.yml, docs (APP-MAP, DEVELOPMENT) | Medium: it is the parity oracle for the mod/snapshot migrations; 28 checks |
 | perfbench.sh (166) | 1800-frame benchmark scene; install/undo the bench mod; fps summary in <game dir>/perfbench.txt | noitaforge.sh (bench verb), ab_vsync, perfab, perfprof, pgo, determinism, mod-cli, package_app, screenshot, many docs | High: drives the live game; queue item 5 rebuilds this natively on runtime/bench.c |
-| perfab.sh (45) | Interleaved A/B benchmark of two binaries over perfbench runs | noitaforge.sh (ab verb), ab_vsync.sh, docs (PROFILE, VSYNC-AB, PLAN3/5) | Medium |
-| ab_vsync.sh (64) | A/B of NOITAFORGE_VSYNC modes (late vs sdl) on top of perfab, with load gates | docs (VSYNC-AB, APP-VISION), perfab.sh | Medium: env-var pinning wrappers |
-| perfprof.sh (34) | Sample a perfbench scene (macOS sample + tools/perfprof.py bucket summary) | noitaforge.sh (prof verb), playprof.sh, runtime/thread.c, docs (PROFILE, PLAN3-5) | Medium |
-| playprof.sh (21) | Sample the running game while it is slow; summarize via perfprof.py | noitaforge.sh (play verb), package_app.sh (build freshness), docs/PLAN5 | Low-medium |
-| pgo.sh (41) | IR PGO pipeline (gen/train/merge/order/use); profile comes from the user's game, never committed | engine/build.swift, tools/build_all.py, docs (PROFILE, PLAN3, QUEUE) | Medium: clang toolchain steps |
-| engine_parity.sh (101) | Prove the native engine matches the Python reference byte-for-byte (dump diffs) | docs (APP-MAP, DEVELOPMENT, RELEASE), engine_ref.py | Medium: diff-based, stable outputs |
-| determinism.sh (119) | Seed determinism: install/remove the seedprint mod per game, diff fingerprints | check.sh, noitaforge.sh (determinism verb), package_app.sh, seedprint/init.lua, docs (ROADMAP, PLAN2/3, TRACK3-4) | Medium: flips the mod sandbox flag in the game dir |
-| gui_smoke.sh (83) | Drive the setup window with synthetic input; proves button→wizard wiring | docs (APP-MAP, RELEASE) | Medium: needs Accessibility trust; reports partial results honestly |
-| noitaforge_env.sh (21) | Sourced env contract: game-dir resolution (env → recorded file → app-managed default), exports NOITAFORGE_GAME_DIR/SAVE/ROOT | sourced by 10 scripts; runtime/main.c and tools/pe.py mirror the precedence; docs/TRACK3-4 | High leverage: contract duplicated in C and Python; migrate last, with the last consumer |
-| noitaforge_profile.sh (84) | Sourced test-profile loader (PROFILE= selects tools/test-profiles/) | perfbench.sh, noitaforge_env.sh (sourced first), docs (ROADMAP, TRACK3-4) | Low: data-file driven |
+| dev perfab (was perfab.sh, deleted) | Interleaved A/B benchmark of two binaries over perfbench runs | noitaforge.sh (ab verb), ab_vsync.sh, docs (PROFILE, VSYNC-AB, PLAN3/5) | Medium |
+| dev ab-vsync (was ab_vsync.sh, deleted) | A/B of NOITAFORGE_VSYNC modes (late vs sdl) on top of perfab, with load gates | docs (VSYNC-AB, APP-VISION), perfab.sh | Medium: env-var pinning wrappers |
+| dev perfprof (was perfprof.sh, deleted) | Sample a perfbench scene (macOS sample + tools/perfprof.py bucket summary) | noitaforge.sh (prof verb), playprof.sh, runtime/thread.c, docs (PROFILE, PLAN3-5) | Medium |
+| dev playprof (was playprof.sh, deleted) | Sample the running game while it is slow; summarize via perfprof.py | noitaforge.sh (play verb), package_app.sh (build freshness), docs/PLAN5 | Low-medium |
+| pgo binary (was pgo.sh, deleted) | IR PGO pipeline (gen/train/merge/order/use); profile comes from the user's game, never committed | engine/build.swift, tools/build_all.py, docs (PROFILE, PLAN3, QUEUE) | Medium: clang toolchain steps |
+| engine_parity.swift (was engine_parity.sh, deleted) | Prove the native engine matches the Python reference byte-for-byte (dump diffs) | docs (APP-MAP, DEVELOPMENT, RELEASE), engine_ref.py | Medium: diff-based, stable outputs |
+| determinism.swift (was determinism.sh, deleted) | Seed determinism: install/remove the seedprint mod per game, diff fingerprints | check.sh, noitaforge.sh (determinism verb), package_app.sh, seedprint/init.lua, docs (ROADMAP, PLAN2/3, TRACK3-4) | Medium: flips the mod sandbox flag in the game dir |
+| dev gui-smoke (was gui_smoke.sh, deleted) | Drive the setup window with synthetic input; proves button→wizard wiring | docs (APP-MAP, RELEASE) | Medium: needs Accessibility trust; reports partial results honestly |
+| (deleted) noitaforge_env.sh — resolution inlined in Swift tools | Sourced env contract: game-dir resolution (env → recorded file → app-managed default), exports NOITAFORGE_GAME_DIR/SAVE/ROOT | sourced by 10 scripts; runtime/main.c and tools/pe.py mirror the precedence; docs/TRACK3-4 | High leverage: contract duplicated in C and Python; migrate last, with the last consumer |
+| dev profile (was noitaforge_profile.sh, deleted) | Sourced test-profile loader (PROFILE= selects tools/test-profiles/) | perfbench.sh, noitaforge_env.sh (sourced first), docs (ROADMAP, TRACK3-4) | Low: data-file driven |
 
 ## Packaging + release (4)
 
 | Script | Purpose | Callers / references | Risk notes |
 | --- | --- | --- | --- |
-| package_app.sh (236) | Build the runtime from a licensed install and wrap it in NoitaForge.app (bundle runs the install in place); flags --no-build/--fps/--telemetry/--bundle-pipeline/--setup-app | .github/workflows/release.yml, noitaforge.sh (app verb), build_all.py, docs (RELEASE, APP-MAP, APP-VISION, PLAN2-5, QUEUE, TRACK3-4) | High: biggest packaging surface, CI + docs references |
-| make_dmg.sh (42) | Stage app + first-run README into a DMG (the release artifact); hdiutil blocked on DLP machines, CI is canonical | .github/workflows/release.yml, package_app.sh, docs (RELEASE, APP-VISION, QUEUE) | Low-medium: CI-dependent |
-| update_tap.sh (39) | Point the Homebrew tap at a fresh DMG; CI runs it on tag pushes with HOMEBREW_TAP_TOKEN; dry-run without the token | .github/workflows/release.yml, docs (RELEASE, DEVELOPMENT) | Low: CI-facing |
+| package_app.sh (236) | Legacy bundle packager; `tools/package.swift` is the current CI path | Retained shell dispatcher app verb and historical docs | Swift setup-bundle tree/signature comparison passed; local-game paths need broader coverage |
+| make_dmg.sh (42) | Legacy DMG packager; `tools/package.swift` provides the CI `dmg` verb | Historical docs | DLP blocks local image creation; CI is canonical |
+| update_tap.sh (39) | Legacy tap updater; CI compiles `tools/update_tap.swift` on tag pushes | Historical docs | Swift dry-run parity; token and network writes remain CI-controlled |
 | make_icon.sh (15) | Full macOS icon set + .icns from assets/icon-source.png (iconutil) | package_app.sh | Low |
 
-## noitaforge.sh verbs
+## Historical noitaforge.sh verbs
 
 From its dispatch logic (tools/noitaforge.sh): build, run, test, doctor, bench,
 ab, prof, play, mod, snapshot, cloud, save, cloudfetch, shot, determinism, app,
@@ -89,7 +119,7 @@ exists (NOITAFORGE_RAW=1 forces the raw bin).
 - Pattern already set: the sh layer is often a thin wrapper (steam-sync.sh over
   build/native/steam-sync; noitaforge.sh fmod/steam over build/native/wizard).
 
-## Proposed migration order
+## Original proposed migration order
 
 Parity rules throughout (queue item 7): behavior identical, proven by running
 both and diffing outputs; the script is deleted only when its replacement is

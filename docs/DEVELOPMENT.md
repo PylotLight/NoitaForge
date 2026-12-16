@@ -6,33 +6,53 @@ Everything the README promises works without reading this; this is for changing 
 
 | Path | What |
 | --- | --- |
-| `engine/` | the native pipeline in Swift: PE parsing, discovery, memory-ordering audit, register-preservation summaries, lifter, SDL2/OpenGL bridge generators, build orchestration. Built by `tools/build_engine.sh` against vendored capstone 5.0.7. |
+| `engine/` | the native pipeline in Swift: PE parsing, discovery, memory-ordering audit, register-preservation summaries, lifter, SDL2/OpenGL bridge generators, build orchestration. Built by the `engine` verb of `tools/build.swift` against vendored capstone. |
 | `runtime/` | the C runtime the lifted code calls into: CPU state, filesystem HLE, SDL2 bridge, launcher |
-| `tools/` | the CLI (`noitaforge.sh`), native setup wizard (`wizard.swift`), glass setup app (`setup_gui/`), native launcher (`launcher.swift`), packaging, DMG, tests |
+| `tools/` | the Swift CLI (`noitaforge.swift`), setup wizard (`wizard.swift`), glass setup app (`setup_gui/`), launcher (`launcher.swift`), packaging, DMG, tests, and retained shell compatibility scripts |
 | `third_party/` | luajit (built at build time), capstone (submodule), Khronos gl.xml |
 
 ## Build & verify
 
 ```sh
-bash tools/build_engine.sh        # build the engine (needs swiftc from Command Line Tools)
+mkdir -p build/native
+xcrun swiftc -O tools/build.swift -o build/native/build
+build/native/build engine          # build the engine (needs swiftc from Command Line Tools)
 ./build/engine build              # lift + compile + link the runtime from your game (cached)
 ./build/engine build msvcp120     # one module
-bash tools/selftest.sh            # save-side round-trips on fixtures; no game needed (CI runs it)
-tools/noitaforge.sh test          # the full gate: survey, difftest x3 modes, reg/atomic/import/load/env tests
-tools/engine_parity.sh            # native vs the Python reference, byte for byte, on the real install
+swift tools/selftest.swift        # save-side fixture round-trips; no game needed (CI runs it)
+xcrun swiftc -O tools/noitaforge.swift -o build/native/noitaforge
+build/native/noitaforge test      # full gate; delegates to tools/check.swift (parity-proven cont85)
+xcrun swiftc -O tools/engine_parity.swift -o build/native/engine-parity
+build/native/engine-parity        # native vs Python reference on the real install
 ```
 
 The Python tools under `tools/*.py` are kept in-tree as the **parity reference** for the engine:
 `tools/engine_ref.py` dumps discovery, the memory-ordering audit, regsum summaries and every lifted
-function, and the harness diffs both sides on your install. The engine must stay byte-identical to
-them; when it isn't, the Python side is the ground truth.
+function, and the harness diffs both sides on your install. A scratch `msvcp120` comparison matched
+the shell oracle's output and exit status: instruction, memory-order and register dumps matched,
+while lift differences remain. The oracle reports those differences; wrapper parity does not mean
+that the implementations are byte-identical.
+
+The Swift build driver's removed-output checks and an earlier setup packager bundle-tree/signature
+comparison passed against their shell counterparts. The bundle subsequently gained build-driver
+fallback inputs, so that tree comparison predates the current bundle layout. The coordinator
+reports 28/28 dispatcher parity cases, but
+the current Swift dispatcher intentionally still invokes shell targets for several verbs. The
+shell scripts are retained pending the deletion tranche; see [TOOLING-INVENTORY.md](TOOLING-INVENTORY.md).
 
 The full gate lifts from your licensed `noita.exe`, so it can't run in public CI; run it against the
 Steam install with:
 
 ```sh
-NOITAFORGE_GAME_DIR="$HOME/Library/Application Support/noitaforge/game-steam-backup" bash tools/check.sh
+NOITAFORGE_GAME_DIR="$HOME/Library/Application Support/noitaforge/game-steam-backup" swift tools/check.swift
 ```
+
+`check.swift` is the native full gate (wiring + gate parity complete cont85); the dispatcher's `test` verb routes to it.
+
+For benchmark tooling, compile `tools/dev.swift` to `build/native/dev` and use
+`build/native/dev perfbench <install|remove|run> <target> [out]`. The native dev verbs use their
+internal benchmark runner; `tools/pgo.swift` invokes the compiled dev binary for training.
+PGO routing was checked with fixture helpers, not a live training run.
 
 ## How the build works
 
@@ -73,12 +93,14 @@ Tag `v*` → CI (`.github/workflows/release.yml`) packages the setup app, attach
 (`PylotLight/homebrew-tap`, cask `noitaforge`). Local `hdiutil create` is blocked by Forcepoint DLP
 on dev machines, so CI is the canonical image builder; the same workflow also runs on
 `workflow_dispatch`, and every run uploads the DMG as an artifact — test the image without a tag
-from **Actions → release → Run workflow**.
+from **Actions → release → Run workflow**. CI compiles `tools/build.swift` for prerequisites and
+`tools/package.swift` for the setup bundle and `dmg` verb; the packager refuses local DMG creation
+unless explicitly overridden with `NOITAFORGE_ALLOW_LOCAL_DMG=1`.
 
-The tap cask is generated by `tools/update_tap.sh <dmg>`, which CI runs on tag pushes when the
+The tap cask is generated by the compiled `tools/update_tap.swift` tool, which CI runs on tag pushes when the
 `HOMEBREW_TAP_TOKEN` secret is set (a token with access to the tap repo); without the secret it
-prints the version/sha and leaves the tap alone. `Actions → release → Run workflow` with
-`verify_tap` probes that token (read+write against the tap) without building anything.
+prints the version/sha and leaves the tap alone. Use its `--dry-run` option to inspect the cask
+without a network write.
 
 The release runner needs a macOS 26 SDK: the setup window uses `.glassEffect`, which macOS 15's
 SDK predates. Hence `runs-on: macos-26`.
@@ -93,7 +115,8 @@ the launcher sets DYLD_INSERT_LIBRARIES to the client's gameoverlayrenderer.dyli
 caffeinate drops DYLD_* variables. The game's own AutoCloud does not work on macOS — its Steam
 cloud config defines no macOS sync path, so the client never syncs the native install's saves.
 
-App-managed cloud sync fills that gap (`tools/steam-sync.sh`, verb `tools/noitaforge.sh cloud`):
+App-managed cloud sync fills that gap (`tools/steam_sync.swift`, compiled as
+`build/native/steam-sync-wrapper`):
 a standalone native helper (tools/steam_sync.c) dlopens the same user-supplied dylib, initializes
 Steamworks for appid 881100 on its own (the SteamAppId/SteamGameId env vars carry the appid; no
 steam_appid.txt needed), and mirrors the save directory through ISteamRemoteStorage. The game and
@@ -104,30 +127,44 @@ returns a name) and GetQuota segfaults in the client — so quota is handled by 
 `list` reflects the manifest. `sync` is a pull-first merge (downloads before uploads, nothing
 deleted); `pull` restores from the manifest (snapshotted first, like save-snapshot's restore);
 `prune --yes` deletes cloud files whose local save is gone; `probe` point-probes names
-read-only. Sync only while the game is closed — the wrapper refuses otherwise. What does NOT work
-from macOS: Noita's own AutoCloud uploads (names like `Nolla_Games_Noita/save00/...`, from a
-Windows install) exist server-side but are platform-gated — the client logs "Skipping download ...
-to our platform" — and the RemoteStorage API does not surface them (FileExists/FileRead empty).
-Getting those saves onto a Mac means going through a Windows machine once; NoitaForge's own sync
-then carries them from there.
+read-only. Sync only while the game is closed — the wrapper refuses otherwise. Windows AutoCloud
+names are not visible through the tested macOS RemoteStorage API; see the account-specific
+probe and manual transfer procedure below. Fixture parity covered the wrapper's usage, forwarding,
+probe and game-running guard paths; the Swift dispatcher's `cloud` verb still routes to the retained
+`steam-sync.sh` until dispatcher wiring is migrated.
 
 ### Windows save transfer (one-time)
 
-Mac and Windows AutoCloud storage are separate and platform-gated: the saves a
-Windows install uploaded exist server-side, but the macOS client never downloads
-them (the platform skip above) and the RemoteStorage API does not surface them.
-Pre-existing Windows saves therefore need a one-time manual transfer:
+On 2026-12-16, a read-only probe of the tested account found 65 NoitaForge `nf-`
+files plus its manifest. The tested Windows AutoCloud names, including
+`Nolla_Games_Noita/save00/player.xml` and `save_shared/config.xml`, all returned
+`exists=0`. This is account-specific evidence, not proof about every Windows
+account. Steam's web Remote Storage page accesses the same server storage; it
+does not provide extra files for this account.
 
-1. Sign in with the same Steam account on a Windows machine.
-2. Let AutoCloud download the saves; launch the Windows game if needed to
-   populate them.
-3. Copy the Windows Noita save folder over to the Mac save location NoitaForge
-   uses: `~/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita`
-   (the default `NOITAFORGE_SAVE` root, the dir holding `save00`).
-4. From there on, NoitaForge's own cloud sync (`tools/noitaforge.sh cloud`,
-   pull-first) carries the saves.
+For a one-time transfer, copy the Windows `Nolla_Games_Noita` directory
+(containing both `save00/` and `save_shared/`) to the Mac, close the game, and
+run:
 
-The transfer is one-time; after it, the app-managed sync is the path.
+```text
+xcrun swiftc -O tools/steam_sync.swift -o build/native/steam-sync-wrapper
+build/native/steam-sync-wrapper import /path/to/Nolla_Games_Noita
+```
+
+Import snapshots the current Mac save root, stages both directories, verifies
+file counts and sizes, then replaces those directories. The snapshot is retained;
+the tool attempts rollback if installation fails. The existing native
+`build/native/noitaforge-save` snapshot helper must be built first (for example,
+with `build/native/build gui`). To transfer the other way:
+
+```text
+build/native/steam-sync-wrapper export /path/to/destination-folder
+```
+
+Export creates `Nolla_Games_Noita` inside that folder and refuses to overwrite
+an existing one. Both commands require the game to be closed. After the one-time
+file transfer, use NoitaForge's app-managed cloud sync for subsequent Mac saves;
+it does not automatically synchronize the Windows game's AutoCloud namespace.
 
 ## Troubleshooting
 
