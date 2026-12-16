@@ -3,8 +3,8 @@
 A structured brainstorm for the next phase of NoitaForge, written 2026-12-16. The owner's asks,
 in order: (1) Steam integration without an account and without the dylib download dance;
 (2) performance; (3) app/UI ("good foundation with good installation"); (4) a better modding
-platform — the owner wants to build a **survival RPG mod** (dialogue/NPCs/crafting/melee/
-discovery); (5) AI integration; (6) graphics quality; (7) multiplayer ("there's already an MP
+platform — the flagship is the owner's **survival RPG mod** (design: the local NoitaMod
+repo; section 4); (5) AI integration; (6) graphics quality; (7) multiplayer ("there's already an MP
 mod") and other big swings; (8) everything else that makes Noita more interesting.
 
 How to read it: one H2 per ask, pitch IDs (`P#.n`) referenced from the prioritisation matrix
@@ -34,7 +34,7 @@ moddable while Noita 2 arrives.**
 1. [Steam integration, zero-download](#1-steam-integration-zero-download)
 2. [Performance](#2-performance)
 3. [App/UI](#3-appui)
-4. [Modding platform + the survival RPG mod](#4-modding-platform--the-survival-rpg-mod)
+4. [Modding platform](#4-modding-platform)
 5. [AI integration](#5-ai-integration)
 6. [Graphics quality](#6-graphics-quality)
 7. [Multiplayer + other big swings](#7-multiplayer--other-big-swings)
@@ -95,7 +95,7 @@ Two facts make this decisive:
 | P1.2 | First-run auto-download from the mirror | The Steam step fetches the raw mirror URL on first run (with sha check) when no dylib is present — keeps the mirror as the refresh/escape hatch and the SDK current between app releases | Makes P1.1 current without re-shipping the app; the URL + contract already exist in the wizard | S-M | One HTTP fetch + the existing `installSteam` validation; offline machines fall through to "plays fully offline" (the honest path already exists) | **next** (fallback to P1.1's pin; prefer P1.1's copy when present) |
 | P1.3 | Borrow Steam.app's dylib | — | — | — | **doesn't exist** (see above) | **skip** |
 | P1.4 | Dylib-free routes extended | CDP/web routes already prove Steam without the dylib: cloudfetch (web pages, CLOUD-AND-SAVE-HANDOFF.md) and `import-cloud` (CEF debug port, DEVELOPMENT.md:217-243). Extend the pattern: workshop browsing and achievements via Steam's web pages; sync writes via the wrapper | The dylib-free path de-risks machines without SDK downloads; but the **overlay and in-game Steam input need the real dylib** (client injection + the game's own imports) — so this is a complement, not a replacement | M | The CDP state machine + shared `steam_sync_core.swift` already exist; each new web surface is a new page-scrape to maintain | **someday** (complement; P1.1 removes the urgency) |
-| P1.5 | Achievements end-to-end confirmation | README.md:87-88: achievements are bridged, every store logged, "none confirmed end to end yet". With a vendored dylib the test is reproducible on any machine: trigger a store, see it land | The last "unconfirmed" Steam claim; cheap once P1.1 exists | S | `SteamAPI_RunCallbacks` is already pumped (7.6K calls/session, ENGINE-SURVEY.md:198); userstats interface bridged (DEVELOPMENT.md:115-116) | **next — LANDED 2026-12-16** (probe proof: init + userstats + real achievement names/states through the bundled dylib — 7 achieved on the tested account; one-off scratch probe, not a shipped verb) |
+| P1.5 | Achievements end-to-end confirmation | README.md:87-88: achievements are bridged, every store logged, "none confirmed end to end yet". With a vendored dylib the test is reproducible on any machine: trigger a store, see it land | The last "unconfirmed" Steam claim; cheap once P1.1 exists | S | `SteamAPI_RunCallbacks` is already pumped (7.6K calls/session, ENGINE-SURVEY.md:198); userstats interface bridged (DEVELOPMENT.md:115-116) | **LANDED 2026-12-16** (shipped as `noitaforge cloud achievements` — the steam-sync helper's cmd_achievements lists names + achieved states through the vendored dylib; 7 of 14 on the tested account) |
 | P1.6 | GOG/Galaxy parity work | Galaxy is a NULL stub (ENGINE-SURVEY.md:53); the GOG route is verified end to end (RELEASE.md:126-134) | Nothing broken | — | GOG users simply skip Steam | **skip** (already fine) |
 
 ### Recommendation (decided)
@@ -218,7 +218,7 @@ Sparkle is a dependency for a pre-1.0 app whose release cadence is owner-gated a
 
 ---
 
-## 4. Modding platform + the survival RPG mod
+## 4. Modding platform
 
 ### The existing Lua surface (grounded)
 
@@ -465,7 +465,7 @@ rides). Verdicts as above.
 | P7.2 | Host net service | M | M | H | next |
 | P7.3 | Co-op survival-RPG server | H | L | H | someday |
 | P7.4 | SteamNetworking/lobbies | M | M | H | someday |
-| P7.5 | Achievements end-to-end (=P1.5) | M | S | H | next |
+| P7.5 | Achievements end-to-end (=P1.5) | M | S | H | LANDED 2026-12-16 |
 | P7.6 | Steam leaderboards | M | S-M | H | someday |
 | P7.7 | Developer ID + notarization (=P3.4) | H | M | H | next |
 | P7.8 | Game Center | — | — | — | skip |
