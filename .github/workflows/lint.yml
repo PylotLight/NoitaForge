@@ -1,10 +1,13 @@
 name: lint
 on: [push, pull_request]
 jobs:
-  lint:
-    runs-on: macos-15
+  syntax:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: swift-actions/setup-swift@v2
+        with:
+          swift-version: "6.0"
       - name: swift syntax
         run: |
           rc=0
@@ -12,8 +15,6 @@ jobs:
           exit $rc
       - name: python syntax
         run: python3 -m py_compile tools/*.py
-      - name: save-side selftest (fixtures, no game)
-        run: swift tools/selftest.swift
       - name: dispatcher targets exist
         run: |
           rc=0
@@ -23,3 +24,13 @@ jobs:
             [ -f "$f" ] || { echo "missing $f"; rc=1; }
           done
           exit $rc
+  lint:
+    # Selftest stays on macOS (Security-framework cores), but on the Intel
+    # pool: hosted macOS arm64 runners currently starve in the queue and
+    # jobs get cancelled after ~15 min before acquiring a runner.
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: save-side selftest (fixtures, no game)
+        run: swift tools/selftest.swift
