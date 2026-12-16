@@ -55,6 +55,12 @@ lines on stdout drive the glass app's progress bar.
 | `NOITAFORGE_FMOD` | directory to dlopen the FMOD dylibs from (the bundle's Frameworks; the runtime also looks beside the binary) |
 | `NOITAFORGE_STEAM` | directory to dlopen `libsteam_api.dylib` from; `off` disables the Steam bridge |
 | `NOITAFORGE_VSYNC` | `late` (default: our own display-link pacing) or `sdl` (SDL's pacing, escape hatch) |
+| `NOITAFORGE_AUDIO` | engine choice: `lifted-fmod` (USB default since cont81: the game's own FMOD, translated, to the default output device), `native`, `fmod`. Unset resolves lifted-fmod **soft**: sh/launcher/binary preflight fall back to native with a logged reason when the 4-module artifact is unavailable. An explicit env value is **hard** (fail-closed). Saved settings keep their meaning. |
+| `NOITAFORGE_AUDIO_MODE` / `NOITAFORGE_AUDIO_SOFT` | derived keys the resolvers re-derive on every launch (never inherited): `lifted-fmod` mode + `SOFT=lifted-fmod` marks the soft production path (default output device, uncapped, gain default −6 dB). Stale exported values are cleared and rederived. |
+| `NOITAFORGE_LIFT_OUTPUT` | diagnostic lifted output only: `m4b-auhal` + `NOITAFORGE_LIFT_AUHAL_DEVICE_UID|_DEVICE_ID` + `NOITAFORGE_LIFT_SUPERVISOR_DEADLINE_S` [5,300] + optional `NOITAFORGE_LIFT_AUHAL_SESSION_CAP_S` [1,300] (default 60). Unset in production (soft path needs none of these). |
+| `NOITAFORGE_LIFT_AUHAL_GAIN_DB_MILLI` | lifted gain in milli-dB, strictly validated integer in [−24000, 0]; malformed/empty/out-of-range fails closed. Default −6000 production (−24000 diagnostic/null). |
+| `NOITAFORGE_GL` | graphics backend: `metal` is the default since cont81 (unset → Metal, honest GL fallback if Metal init fails); `gl` selects host OpenGL. Saved/env choices preserved. `NOITAFORGE_GL_SOURCE` reports origin (env/saved/default). |
+| `NOITAFORGE_MOUSE_TRACE` | env-gated cursor/present instrumentation (window/drawable/scale, polled motion, cursor hotspot, glViewport, Metal viewport rects, fb=0 present draws). Default off. |
 
 The wizard writes the game dir to `~/Library/Application Support/noitaforge/noita`, one plain line;
 nothing is ever hand-edited. Setup logs live in `~/Library/Logs/noitaforge/setup.log`; the game logs

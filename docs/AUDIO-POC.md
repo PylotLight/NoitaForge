@@ -7242,3 +7242,8 @@ Scratch spike evidence (S1 binding witness, attach/COM/init
 primitives, census runs) is archived out of tree in
 `archive-pass53/evidence-lift-vertical.tar.gz`; forecasts
 are planning ranges, not spend authorization.
+
+Pass 65 (cont81): lifted-FMOD productionized — the game's own FMOD
+translated (EVEX lifter, x87 m80, true SRW/CV, pin protocol), soft
+default resolution with native fallback, production AUHAL on the
+default device. Completion record: docs/AUDIO-PASS-65-LIFTED-FMOD.md.

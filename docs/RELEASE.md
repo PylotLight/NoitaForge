@@ -142,3 +142,13 @@ Updated 2026-12-10, replacing the earlier never-re-tag convention:
   without the install) and a real Steam-client depot download (needs a logged-in Steam; this
   machine's Steam serves a newer build than the pin, which the sha gate correctly rejects).
   A tagged CI release plus one clean-machine run closes the first; the second needs your Steam.
+## Defaults changed (cont81, draft — pending Astra/Terra review + owner hearing)
+
+- Audio default is now **lifted-fmod (soft)**: the game's own FMOD
+  drives the default output device; missing/stale 4-module artifact
+  falls back to native audibly in the same launch, logged. Explicit
+  env selection stays fail-closed. See docs/AUDIO-PASS-65-LIFTED-FMOD.md.
+- Graphics default is now **Metal** (unset `NOITAFORGE_GL`); saved/env
+  `gl` preserved; Metal init failure falls back to host GL honestly.
+- Release is HOLD until the coordinator confirms owner hearing on
+  the cont81 witness and Astra/Terra review passes. No tag/merge yet.
