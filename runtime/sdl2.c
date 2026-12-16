@@ -621,6 +621,17 @@ HOST_CDECL(SDL2, SDL_GetWindowSize) {  // hand-written (cont83)
         if (ww != lw || wh != lh) { lw = ww; lh = wh; fprintf(stderr, "[mouse-trace] GetWindowSize -> %dx%d flags=%#x\n", ww, wh, SDL_GetWindowFlags(w)); }
     }
 }
+HOST_CDECL(SDL2, SDL_GL_GetDrawableSize) {  // hand-written (cont86-letterbox): guest drawable-size reads (cont83: never observed called)
+    SDL_Window *w = sdl_host(ARG(0));
+    int dw = 0, dh = 0;
+    SDL_GL_GetDrawableSize(w, &dw, &dh);
+    if (ARG(1)) wr32(ARG(1), (uint32_t)dw);
+    if (ARG(2)) wr32(ARG(2), (uint32_t)dh);
+    if (mouse_trace_on()) {
+        static int lw = -1, lh = -1;
+        if (dw != lw || dh != lh) { lw = dw; lh = dh; fprintf(stderr, "[mouse-trace] GetDrawableSize -> %dx%d\n", dw, dh); }
+    }
+}
 HOST_CDECL(SDL2, SDL_GetCurrentDisplayMode) {  // hand-written (cont83)
     SDL_DisplayMode m;
     int r = SDL_GetCurrentDisplayMode((int)ARG(0), &m);

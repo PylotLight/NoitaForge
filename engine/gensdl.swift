@@ -5,7 +5,7 @@ let SDL_HAND: Set<String> = ["SDL_PollEvent", "SDL_FreeSurface", "SDL_GL_SwapWin
                              "SDL_GL_CreateContext", "SDL_GL_DeleteContext", "SDL_GL_SetAttribute",
                              "SDL_SetWindowFullscreen", "SDL_GetNumDisplayModes", "SDL_GetDisplayMode",
                              "SDL_CreateWindow", "SDL_CreateColorCursor",
-                             "SDL_GetWindowSize", "SDL_GetCurrentDisplayMode"]  // cont77/83: hand-written for mouse-trace size-query logging
+                             "SDL_GetWindowSize", "SDL_GetCurrentDisplayMode", "SDL_GL_GetDrawableSize"]  // cont86-letterbox: drawable getter trace  // cont77/83: hand-written for mouse-trace size-query logging
 let SDL_EXTRA: Set<String> = ["SDL_GetVersion", "SDL_GetTicks"]  // not imported by the game; for runtime/sdl_test.c
 let SDL_OPAQUE: Set<String> = ["SDL_RWops"]
 let SDL_HANDLE_TYPEDEFS: Set<String> = ["SDL_GLContext"]

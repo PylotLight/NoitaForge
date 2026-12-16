@@ -1677,6 +1677,18 @@ void gl_metal_present(void) {
         NSRect b = [ST.view bounds];
         if (!NSEqualRects([ST.layer frame], b)) [ST.layer setFrame:b];
     }
+    if (mt_trace_on() && ST.layer) {  // cont86-letterbox (§3 item 5): Metal layer record at present, change-only
+        static NSRect lfr; static double ldw, ldh, lcs; static int lseen;
+        NSRect fr = [ST.layer frame];
+        double dw2 = ST.layer.drawableSize.width, dh2 = ST.layer.drawableSize.height, cs2 = ST.layer.contentsScale;
+        NSRect vb = ST.view ? [ST.view bounds] : NSZeroRect;
+        if (!lseen || !NSEqualRects(fr, lfr) || dw2 != ldw || dh2 != ldh || cs2 != lcs) {
+            lseen = 1; lfr = fr; ldw = dw2; ldh = dh2; lcs = cs2;
+            fprintf(stderr, "[mouse-trace] metal-present frame=(%.0f,%.0f,%.0fx%.0f) drawable=%.0fx%.0f contentsScale=%.2f view=(%.0fx%.0f) vp=(%d,%d,%d,%d)\n",
+                    fr.origin.x, fr.origin.y, fr.size.width, fr.size.height, dw2, dh2, cs2, vb.size.width, vb.size.height,
+                    ST.vp[0], ST.vp[1], ST.vp[2], ST.vp[3]);
+        }
+    }
     if (!ST.frame_draws && !pclr_pending(0)) return;  // nothing drawn and no drawable clear pending (FBO pendings persist)
     if (!ST.layer) return;
     if (!ST.cb) begin_pass(nil);  // clear-only flush: consumes pending clear for fbo 0 if present
