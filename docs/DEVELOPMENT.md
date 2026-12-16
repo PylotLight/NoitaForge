@@ -132,7 +132,11 @@ returns a name) and GetQuota segfaults in the client — so quota is handled by 
 `list` reflects the manifest. `sync` is a pull-first merge (downloads before uploads, nothing
 deleted); `pull` restores from the manifest (snapshotted first, like save-snapshot's restore);
 `prune --yes` deletes cloud files whose local save is gone; `probe` point-probes names
-read-only. Sync only while the game is closed — the wrapper refuses otherwise. Windows AutoCloud
+read-only; `achievements` lists the game's achievements and their achieved states (read-only —
+the shipped P1.5 proof: `GetNumAchievements`/`GetAchievementName`/`GetAchievement` via the
+dylib's exports, `RequestCurrentStats` best-effort through the interface's vtable slot 0, which
+this dylib has no top-level export for). Sync only while the game is closed — the wrapper
+refuses otherwise. Windows AutoCloud
 files exist server-side but are platform-gated (`platformstosync2=1` in
 `remotecache.vdf`): the RemoteStorage API does not surface them on macOS, and calling
 `ISteamRemoteStorage_SetSyncPlatforms(name, 7)` per file currently returns false with

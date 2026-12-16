@@ -14,6 +14,7 @@
 //   steam-sync list             what the cloud holds for this app
 //   steam-sync probe [names]    read-only point probes (how to find what AutoCloud left up there)
 //   steam-sync prune --yes      delete cloud files whose local save is gone
+//   steam-sync achievements     the game's achievements + achieved states (read-only)
 //
 // Env: NOITAFORGE_SAVE (the save directory), NOITAFORGE_STEAM (directory holding
 // libsteam_api.dylib). The tools/steam-sync.sh wrapper resolves both and enforces the
@@ -88,6 +89,12 @@ static struct {
     fn_platforms set_platforms;
     fn_count file_count;
     fn_timestamp timestamp;
+    // userstats surface — the achievements verb (P1.5). Resolved with OPTSYM
+    // below: optional, because a dylib without them still serves every other verb.
+    void *(*stats_v013)(void);
+    int (*num_achievements)(void *);
+    const char *(*get_name)(void *, int);
+    bool (*get_ach)(void *, const char *, bool *);
 } S = {0};
 
 static char ERR[512];
@@ -102,6 +109,10 @@ static int DEBUG;  // STEAM_SYNC_DEBUG=1: flushed trace of every cloud call, for
         S.field = (typeof(S.field))dlsym(lib, name);                                                  \
         if (!S.field) return snprintf(ERR, sizeof ERR, "%s has no %s", path, name), ERR;               \
     } while (0)
+
+// Non-fatal sibling of SYM: stores the symbol or leaves it NULL; the verb that
+// needs it reports the absence itself.
+#define OPTSYM(field, name) S.field = (typeof(S.field))dlsym(lib, name)
 
 static const char *steam_init(void) {
     static char path[PATH_MAX];
@@ -131,6 +142,10 @@ static const char *steam_init(void) {
     SYM(set_platforms, "SteamAPI_ISteamRemoteStorage_SetSyncPlatforms");
     SYM(file_count, "SteamAPI_ISteamRemoteStorage_GetFileCount");
     SYM(timestamp, "SteamAPI_ISteamRemoteStorage_GetFileTimestamp");
+    OPTSYM(stats_v013, "SteamAPI_SteamUserStats_v013");
+    OPTSYM(num_achievements, "SteamAPI_ISteamUserStats_GetNumAchievements");
+    OPTSYM(get_name, "SteamAPI_ISteamUserStats_GetAchievementName");
+    OPTSYM(get_ach, "SteamAPI_ISteamUserStats_GetAchievement");
     if (S.is_running && !S.is_running()) return "Steam does not appear to be running — start it, log in, and re-run";
     if (!S.init_safe())
         return "SteamAPI_Init failed for appid " NOITA_APP_ID " — is Steam running, logged in, and does the account own Noita?";
@@ -922,11 +937,60 @@ static int cmd_prune(bool yes) {
     free(cloudm.v), free(local.v);
     return 0;
 }
+
+// P1.5 — the shipped achievements proof (was a scratch probe against the
+// vendored dylib). The probe quirks this keeps:
+//   - RequestCurrentStats has no top-level export in this dylib (the export
+//     list jumps over it); it is vtable slot 0 of ISteamUserStats
+//     (runtime/steam_gen.h, generated from the SDK headers) and runtime/steam.c
+//     calls it the same way, through the interface's vtable. Best-effort here:
+//     the enumeration below reads the client's cached stats either way (the
+//     probe proved that on a warm client), so a false return is not an error.
+//   - GetAchievementName returns the name through its return value (the probe's
+//     caller-buffer arguments are ignored by the API); NULL or empty ends it.
+//   - The enumeration caps at ACH_CAP; the summary says so when the cap bites.
+#define ACH_CAP 300
+
+static int cmd_achievements(void) {
+    if (!S.stats_v013 || !S.get_name || !S.get_ach) {
+        printf("steam-sync: achievements: this libsteam_api.dylib exports no userstats surface (SteamAPI_SteamUserStats_v013 / GetAchievementName / GetAchievement)\n");
+        return 3;
+    }
+    void *stats = S.stats_v013();
+    if (!stats) {
+        printf("steam-sync: achievements: SteamUserStats interface is null\n");
+        return 3;
+    }
+    void **vtable = *(void ***)stats;  // the object's vptr — the access runtime/steam.c's NATIVE macro uses
+    bool (*req)(void *) = (bool (*)(void *))vtable[0];  // slot 0 = RequestCurrentStats
+    if (req) req(stats);
+    int total = S.num_achievements ? S.num_achievements(stats) : -1;
+    if (total > 0) printf("steam-sync: achievements: %d defined for app " NOITA_APP_ID "\n", total);
+    int shown = 0, achieved = 0, capped = 0;
+    for (int i = 0; total < 0 || i < total; i++) {
+        if (shown >= ACH_CAP) { capped = 1; break; }
+        const char *nm = S.get_name(stats, i);
+        if (!nm || !nm[0]) break;
+        bool a = false;
+        S.get_ach(stats, nm, &a);
+        printf("  %-48s %s\n", nm, a ? "achieved" : "not achieved");
+        if (a) achieved++;
+        shown++;
+    }
+    if (total <= 0) total = shown;  // no GetNumAchievements export: the enumeration is the count
+    if (capped)
+        printf("steam-sync: achievements: showing %d of %d (cap %d hit — the list may be longer); %d achieved\n", shown, total, ACH_CAP, achieved);
+    else
+        printf("steam-sync: achievements: %d of %d achieved\n", achieved, total);
+    return 0;
+}
+
 static void usage(void) {
     fprintf(stderr,
-            "usage: steam-sync <test|sync|pull|list|probe [names...]|prune [--yes]>\n"
+            "usage: steam-sync <test|sync|pull|list|probe [names...]|prune [--yes]|achievements>\n"
             "  sync: pull-first merge of the save dir and the cloud (downloads run before uploads)\n"
             "  probe: read-only point probes of cloud names (--peek N reads first N bytes)\n"
+            "  achievements: the game's achievements + achieved states (read-only)\n"
             "  Env: NOITAFORGE_SAVE (save dir), NOITAFORGE_STEAM (libsteam_api.dylib dir)\n");
     exit(2);
 }
@@ -954,6 +1018,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(cmd, "list")) rc = cmd_list();
     else if (!strcmp(cmd, "probe")) rc = cmd_probe(argc - 2, argv + 2);
     else if (!strcmp(cmd, "prune")) rc = cmd_prune(yes);
+    else if (!strcmp(cmd, "achievements")) rc = cmd_achievements();
     else usage();
     steam_done();
     return rc;

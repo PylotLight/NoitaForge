@@ -62,8 +62,10 @@ STATE
                          save|restore|list|delete (the legacy whole-save contract,
                          mapped onto the manager: save=snapshot, restore=restore-all,
                          delete=delete-snapshot; the manager's other verbs pass through)
-  cloud <command>         steam-sync-wrapper (test|sync|pull|list|probe|prune|import|export): sync the save
-                         dir through Steam RemoteStorage (app-managed; game must be closed)
+  cloud <command>         steam-sync-wrapper (test|sync|pull|list|probe|prune|import|export|
+                         import-cloud|achievements): sync the save dir through Steam RemoteStorage
+                         (app-managed; game must be closed) — achievements lists the game's
+                         achievements and their states, read-only
   save <command>          build/native/noitaforge-save (list|validate|snapshot|restore|
                          delete-snapshot|backup|restore-backup): the local save system:
                          validate the save tree, snapshot it, back a slot up (sha256-

@@ -80,8 +80,8 @@ and the one-time Windows AutoCloud import (798 files on the tested account, vali
 in; Workshop downloads and the in-game overlay are verified, and the Steamworks dylib ships with
 the app (no SDK download step — `third_party/steam`).
 
-Still pending: Apple notarization (Developer ID). Steam achievements are confirmed end to end
-(probe: real names + states through the bundled dylib).
+Still pending: Apple notarization (Developer ID). Steam achievements are confirmed end to end —
+`noitaforge cloud achievements` lists them, real names + states through the bundled dylib.
 
 ## Development
 

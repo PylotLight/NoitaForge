@@ -15,11 +15,13 @@ is docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md.
   CDP/state-machine logic) is the LIVE Steam Cloud sync: app-managed,
   the "nf-*" namespaced files, appid 881100, sync only while the game is
   closed. Pull and sync snapshot the save first. Its verbs: test/sync/pull/
-  list/probe/prune for the live sync, plus import/export (file transfer)
-  and import-cloud — the one-time Windows AutoCloud import that drives
-  Steam's own cloud page over its CEF debug port (798 root-12 files on the
-  tested account; snapshot-first; docs/DEVELOPMENT.md "Windows save
-  transfer"). Its live end-to-end validation is QUEUE item 2 and needs the
+  list/probe/prune for the live sync, plus import/export (file transfer),
+  import-cloud — the one-time Windows AutoCloud import that drives Steam's
+  own cloud page over its CEF debug port (798 root-12 files on the tested
+  account; snapshot-first; docs/DEVELOPMENT.md "Windows save transfer") —
+  and achievements, the read-only listing of the game's achievements and
+  their achieved states (P1.5's shipped proof; 7 of 14 on the tested
+  account). Its live end-to-end validation is QUEUE item 2 and needs the
   game.
 - **cloudfetch** (`tools/noitaforge.swift cloudfetch ...`, over
   build/native/noitaforge-cloudfetch) is the LEGACY Windows-era AutoCloud
@@ -61,7 +63,7 @@ swift tools/noitaforge.swift save <command>      # list|validate|snapshot|restor
                                                  # restore-backup|wipe-slot
 swift tools/noitaforge.swift cloudfetch <command> # login|session|list|fetch|import
 swift tools/noitaforge.swift cloud <command>      # test|sync|pull|list|probe|prune|
-                                                 # import|export|import-cloud
+                                                 # import|export|import-cloud|achievements
 ```
 
 The `snapshot` verb keeps the retired save-snapshot.sh's four verb names,

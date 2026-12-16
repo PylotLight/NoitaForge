@@ -39,6 +39,7 @@ func usage() -> Never {
       steam-sync-wrapper pull           download cloud saves over the local ones (snapshots first)
       steam-sync-wrapper list           list the cloud files NoitaForge owns
       steam-sync-wrapper probe [names]  read-only probes; no names: the client's own cloud cache
+      steam-sync-wrapper achievements   the game's achievements + achieved states (read-only)
       steam-sync-wrapper prune --yes    delete cloud files whose local save is gone
       steam-sync-wrapper import <folder>  import Windows save00 and save_shared (snapshot first)
       steam-sync-wrapper export <folder> export to <folder>/Nolla_Games_Noita
@@ -48,8 +49,9 @@ func usage() -> Never {
                                         -cef-enable-debugging when it is closed; --restart-steam-debug consents
                                         to one graceful quit+relaunch when Steam runs without the port.
 
-    Requires Steam running and logged in, and the user-supplied libsteam_api.dylib
-    (tools/noitaforge.sh steam <dylib> installs it). Sync only while the game is closed.
+    Requires Steam running and logged in. The app vendors the Steamworks dylib
+    (third_party/steam — the wizard's Steam step confirms it; 'noitaforge.swift
+    steam <dylib>' repairs a bad copy). Sync only while the game is closed.
     """)
     exit(2)
 }
@@ -829,7 +831,7 @@ do {
         let snap = home + "/Library/Application Support/noitaforge/snapshots"
         var name = base, i = 1
         while fm.fileExists(atPath: snap + "/" + name) { i += 1; name = "\(base)-\(i)" }
-        print("steam-sync: snapshotting current saves first (undo: tools/noitaforge.sh snapshot restore \(name))")
+        print("steam-sync: snapshotting current saves first (undo: noitaforge.swift snapshot restore \(name))")
         fflush(stdout)
         let snapshotBin = root + "/build/native/noitaforge-save"
         if !fm.isExecutableFile(atPath: snapshotBin) {
