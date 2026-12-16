@@ -383,7 +383,7 @@ func cmdLogin(_ args: [String]) throws {
     } else {
         outcome = try runLoginFlow(usernameArg: username, deps: realLoginDeps())
     }
-    try keychainSave(outcome.cookie)
+    try keychainSave(outcome.cookie, account: outcome.username.isEmpty ? nil : outcome.username)
     let who = outcome.username.isEmpty ? "" : " for \(outcome.username)"
     eprint("cloudfetch: login succeeded\(who); the session is stored in the Keychain (service \"\(keychainService())\", account \"\(KEYCHAIN_ACCOUNT)\")")
     print(sessionStatusText()) // presence + cookie age, never the value

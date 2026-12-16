@@ -42,7 +42,98 @@ func mkdir(_ p: String) throws { try fm.createDirectory(atPath: p, withIntermedi
 func write(_ p: String, _ text: String) throws {
     try text.write(toFile: p, atomically: true, encoding: .utf8)
 }
-func sign(_ p: String) throws { try run("codesign", ["-s", "-", "-f", p]) }
+// Stable signing identity (ad-hoc re-signs change the cdhash every build,
+// which makes macOS re-prompt for Keychain access on every launch).
+// Resolution order: $NF_SIGNING_IDENTITY (CI) -> the dedicated
+// "NoitaForge Release Signing" -> the owner's existing local
+// "Lochy Local Code Signing" -> first listed codesigning identity ->
+// bootstrap-generate "NoitaForge Local Signing" under
+// ~/Library/Application Support/noitaforge/signing/ (0600, never the repo;
+// ephemeral per machine/runner) -> ad-hoc with one warning line.
+let NF_RELEASE_IDENTITY = "NoitaForge Release Signing"
+let NF_PREFERRED_IDENTITY = "Lochy Local Code Signing"
+let NF_BOOTSTRAP_IDENTITY = "NoitaForge Local Signing"
+var nfSignCache: String? = nil
+func nfCodeSigningIdentities() -> [String] {
+    // Non-verbose listing on purpose: codesign -s <name> works with an
+    // imported-but-untrusted identity too (-v would hide CI-imported certs
+    // whose trust settings didn't take on the ephemeral runner).
+    let out = (try? run("security", ["find-identity", "-p", "codesigning"], capture: true)) ?? ""
+    var names: [String] = []
+    var rest = out[out.startIndex...]
+    while let q1 = rest.firstIndex(of: "\""), let q2 = rest[rest.index(after: q1)...].firstIndex(of: "\"") {
+        names.append(String(rest[rest.index(after: q1)..<q2]))
+        rest = rest[rest.index(after: q2)...]
+    }
+    return names
+}
+func nfBootstrapSigning(homeDir: String) {
+    let dir = homeDir + "/Library/Application Support/noitaforge/signing"
+    let p12 = dir + "/identity.p12"
+    let pwFile = dir + "/password.txt"
+    if !fm.fileExists(atPath: p12) {
+        try? mkdir(dir)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir)
+        let pw = UUID().uuidString.replacingOccurrences(of: "-", with: "") + UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        try? write(pwFile, pw + "\n")
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pwFile)
+        let cnf = dir + "/signing.cnf"
+        try? write(cnf, "[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=v3\n[dn]\nCN=NoitaForge Local Signing\n[v3]\nextendedKeyUsage=codeSigning\nkeyUsage=digitalSignature\nbasicConstraints=critical,CA:false\n")
+        _ = try? run("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", dir + "/key.pem", "-out", dir + "/cert.pem", "-days", "3650", "-nodes", "-config", cnf])
+        // -legacy: OpenSSL 3+/4 default PKCS#12 (PBKDF2/AES) is rejected by
+        // macOS Security's importer; traditional PBE imports everywhere.
+        // Fall back to the plain export where -legacy is unknown (LibreSSL).
+        _ = try? run("openssl", ["pkcs12", "-export", "-inkey", dir + "/key.pem", "-in", dir + "/cert.pem", "-name", NF_BOOTSTRAP_IDENTITY, "-out", p12, "-passout", "file:" + pwFile, "-legacy"])
+        if !fm.fileExists(atPath: p12) {
+            _ = try? run("openssl", ["pkcs12", "-export", "-inkey", dir + "/key.pem", "-in", dir + "/cert.pem", "-name", NF_BOOTSTRAP_IDENTITY, "-out", p12, "-passout", "file:" + pwFile])
+        }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p12)
+        try? fm.removeItem(atPath: dir + "/key.pem")
+        print("note: generated ephemeral signing identity \(NF_BOOTSTRAP_IDENTITY) under \(dir) (0600, never in the repo); on CI set NF_SIGNING_P12_BASE64/NF_SIGNING_PASSWORD for a stable release identity, otherwise users may re-prompt per release")
+    }
+    guard let pwRaw = try? String(contentsOfFile: pwFile, encoding: .utf8) else { return }
+    let pw = pwRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+    _ = try? run("security", ["import", p12, "-k", "login.keychain-db", "-T", "/usr/bin/codesign", "-P", pw])
+    let cert = dir + "/cert.pem"
+    if fm.fileExists(atPath: cert) {
+        // add-trusted-cert wants DER (it rejects PEM on current macOS).
+        let der = dir + "/cert.der"
+        _ = try? run("openssl", ["x509", "-in", cert, "-outform", "DER", "-out", der])
+        if fm.fileExists(atPath: der) {
+            _ = try? run("security", ["add-trusted-cert", "-r", "trustRoot", "-k", "login.keychain-db", der])
+            try? fm.removeItem(atPath: der)
+        }
+    }
+}
+func nfSigningIdentity() -> String {
+    if let c = nfSignCache { return c }
+    let ids = nfCodeSigningIdentities()
+    let envId = childEnv["NF_SIGNING_IDENTITY"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !envId.isEmpty, ids.contains(envId) { nfSignCache = envId; return envId }
+    if ids.contains(NF_RELEASE_IDENTITY) { nfSignCache = NF_RELEASE_IDENTITY; return NF_RELEASE_IDENTITY }
+    if ids.contains(NF_PREFERRED_IDENTITY) { nfSignCache = NF_PREFERRED_IDENTITY; return NF_PREFERRED_IDENTITY }
+    if let first = ids.first { nfSignCache = first; return first }
+    nfBootstrapSigning(homeDir: home)
+    let ids2 = nfCodeSigningIdentities()
+    if !envId.isEmpty, ids2.contains(envId) { nfSignCache = envId; return envId }
+    if ids2.contains(NF_RELEASE_IDENTITY) { nfSignCache = NF_RELEASE_IDENTITY; return NF_RELEASE_IDENTITY }
+    if ids2.contains(NF_BOOTSTRAP_IDENTITY) { nfSignCache = NF_BOOTSTRAP_IDENTITY; return NF_BOOTSTRAP_IDENTITY }
+    if let first = ids2.first { nfSignCache = first; return first }
+    print("warning: no stable signing identity available; falling back to ad-hoc signing (macOS may re-prompt for Keychain access after every rebuild)")
+    nfSignCache = "-"
+    return "-"
+}
+func sign(_ p: String) throws {
+    let id = nfSigningIdentity()
+    if id != "-" {
+        do { try run("codesign", ["-s", id, "-f", p]); return }
+        catch {
+            print("warning: codesign -s \(id) failed for \(p); falling back to ad-hoc signing")
+            nfSignCache = "-"
+        }
+    }
+    try run("codesign", ["-s", "-", "-f", p])
+}
 func firstFile(_ directory: String, name: String, executable: Bool = false) -> String? {
     guard let e = fm.enumerator(atPath: directory) else { return nil }
     for case let entry as String in e {
@@ -123,7 +214,7 @@ func buildIfChanged(_ output: String, sources: [String], combined: Bool,
 }
 func gui() throws {
     try mkdir("build/gui"); try mkdir("build/native")
-    try buildIfChanged("build/gui/Setup", sources: ["tools/setup_gui/SetupApp.swift", "tools/cloudfetch_core.swift", "tools/save_core.swift", "tools/bench_core.swift", "tools/settings_resolver.swift"], combined: true, swiftFlags: ["-parse-as-library"])
+    try buildIfChanged("build/gui/Setup", sources: ["tools/setup_gui/SetupApp.swift", "tools/cloudfetch_core.swift", "tools/save_core.swift", "tools/bench_core.swift", "tools/settings_resolver.swift", "tools/steam_sync_core.swift"], combined: true, swiftFlags: ["-parse-as-library"])
     for (name, src) in [("wizard", "tools/wizard.swift"), ("Launcher", "tools/launcher.swift")] {
         try buildIfChanged("build/native/" + name, sources: [src, "tools/settings_resolver.swift"], combined: true, staged: true)
     }
@@ -133,6 +224,9 @@ func gui() throws {
     try buildIfChanged("build/native/noitaforge-mod", sources: ["tools/mod.swift"], combined: false)
     try buildIfChanged("build/native/noitaforge-cloudfetch", sources: ["tools/cloudfetch_core.swift", "tools/cloudfetch.swift"], combined: true, swiftFlags: ["-parse-as-library"])
     try buildIfChanged("build/native/noitaforge-save", sources: ["tools/save_core.swift", "tools/save.swift"], combined: true, swiftFlags: ["-parse-as-library"])
+    // Top-level script: staged renames steam_sync.swift to main.swift so the
+    // shared core can link beside it. -O matches the former manual command.
+    try buildIfChanged("build/native/steam-sync-wrapper", sources: ["tools/steam_sync.swift", "tools/steam_sync_core.swift"], combined: true, staged: true, swiftFlags: ["-O"])
 }
 func innoextract() throws {
     let boost = try run("brew", ["--prefix", "boost"], capture: true).trimmingCharacters(in: .whitespacesAndNewlines)

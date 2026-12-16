@@ -88,7 +88,11 @@ func keychainCopy() throws -> KeychainEntry? {
               let value = String(data: data, encoding: .utf8) else {
             throw RuntimeFault("the Keychain entry is unreadable (OSStatus \(status))")
         }
-        return KeychainEntry(value: value, modified: dict[kSecAttrModificationDate as String] as? Date)
+        let entry = KeychainEntry(value: value, modified: dict[kSecAttrModificationDate as String] as? Date)
+        // A successful read is an explicit action (login/fetch/session):
+        // refresh the non-secret marker so status paths stay prompt-free.
+        writeCloudSessionMarker(homeDir: cloudKeychainHomeDir(), modified: entry.modified ?? Date(), account: nil)
+        return entry
     case errSecItemNotFound:
         return nil
     default:
@@ -96,18 +100,115 @@ func keychainCopy() throws -> KeychainEntry? {
     }
 }
 
-func keychainSave(_ value: String) throws {
+func keychainSave(_ value: String, account: String? = nil) throws {
     var q = keychainQueryBase()
     SecItemDelete(q as CFDictionary) // clear any previous value first; result ignored
     q[kSecValueData as String] = Data(value.utf8)
+    if let access = keychainAccessWithTrustedApps() {
+        q[kSecAttrAccess as String] = access
+    }
     let status = SecItemAdd(q as CFDictionary, nil)
     guard status == errSecSuccess else {
         throw RuntimeFault("Keychain write failed with OSStatus \(status); is the login keychain unlocked?")
     }
+    writeCloudSessionMarker(homeDir: cloudKeychainHomeDir(), modified: Date(), account: account)
 }
 
 func keychainDelete() -> OSStatus {
-    SecItemDelete(keychainQueryBase() as CFDictionary)
+    let status = SecItemDelete(keychainQueryBase() as CFDictionary)
+    if status == errSecSuccess || status == errSecItemNotFound {
+        clearCloudSessionMarker(homeDir: cloudKeychainHomeDir())
+    }
+    return status
+}
+
+// MARK: - cloud-session marker (non-secret presence/age record)
+//
+// The Keychain item is the only secret store, but reading it at app
+// launch prompts whenever the binary's cdhash changed (ad-hoc re-signs).
+// Status paths therefore read only this marker file ({modified, account,
+// service}); the Keychain is touched solely on explicit login/fetch/
+// download/session actions, and every successful save/read rewrites the
+// marker. The service tag keeps test-service writes from ever satisfying
+// the real reader (and vice versa).
+
+func cloudKeychainHomeDir() -> String {
+    nonEmpty(ProcessInfo.processInfo.environment["HOME"]) ?? NSHomeDirectory()
+}
+
+func cloudSessionMarkerPath(homeDir: String) -> String {
+    homeDir + "/Library/Application Support/noitaforge/cloud-session.json"
+}
+
+struct CloudSessionMarker {
+    let modified: Date
+    let account: String
+}
+
+func cloudSessionMarker(homeDir: String) -> CloudSessionMarker? {
+    let path = cloudSessionMarkerPath(homeDir: homeDir)
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+          let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let ts = obj["modified"] as? TimeInterval else { return nil }
+    if let svc = obj["service"] as? String, svc != keychainService() { return nil }
+    return CloudSessionMarker(modified: Date(timeIntervalSince1970: ts),
+                               account: obj["account"] as? String ?? "")
+}
+
+func writeCloudSessionMarker(homeDir: String, modified: Date, account: String?) {
+    let acct = nonEmpty(account) ?? cloudSessionMarker(homeDir: homeDir)?.account ?? ""
+    let obj: [String: Any] = ["modified": modified.timeIntervalSince1970,
+                              "account": acct,
+                              "service": keychainService()]
+    guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+    let path = cloudSessionMarkerPath(homeDir: homeDir)
+    let dir = (path as NSString).deletingLastPathComponent
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    try? data.write(to: URL(fileURLWithPath: path), options: [.atomic])
+    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+}
+
+func clearCloudSessionMarker(homeDir: String) {
+    let path = cloudSessionMarkerPath(homeDir: homeDir)
+    // Only clear a marker belonging to the current service.
+    if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let svc = obj["service"] as? String, svc != keychainService() {
+        return
+    }
+    try? FileManager.default.removeItem(atPath: path)
+}
+
+// Trusted applications for the item ACL: this executable plus whichever
+// siblings exist (dev tree and bundle layouts), so the Setup app and the
+// cloudfetch CLI can both read the cookie without repeat prompts after a
+// re-sign. Resolved at save time; the next save rewrites the ACL.
+func keychainAccessWithTrustedApps() -> SecAccess? {
+    let fm = FileManager.default
+    var trusted: [SecTrustedApplication] = []
+    func add(_ path: String) {
+        let p = (path as NSString).standardizingPath
+        guard fm.fileExists(atPath: p) else { return }
+        var app: SecTrustedApplication?
+        let ok = p.withCString { SecTrustedApplicationCreateFromPath($0, &app) } == errSecSuccess
+        if ok, let app = app { trusted.append(app) }
+    }
+    let selfPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
+    let selfAbs = selfPath.hasPrefix("/") ? selfPath : fm.currentDirectoryPath + "/" + selfPath
+    add(selfAbs)
+    let exeDir = (selfAbs as NSString).deletingLastPathComponent
+    for cand in [exeDir + "/noitaforge-cloudfetch",
+                 exeDir + "/../native/noitaforge-cloudfetch",
+                 exeDir + "/../Resources/pipeline/build/native/noitaforge-cloudfetch",
+                 exeDir + "/Setup",
+                 exeDir + "/../gui/Setup",
+                 exeDir + "/../../../../MacOS/Setup"] {
+        add(cand)
+    }
+    guard !trusted.isEmpty else { return nil }
+    var access: SecAccess?
+    guard SecAccessCreate("" as CFString, trusted as CFArray, &access) == errSecSuccess, let access = access else { return nil }
+    return access
 }
 
 func ageString(_ then: Date, now: Date = Date()) -> String {

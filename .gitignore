@@ -1,4 +1,13 @@
 build/
+# Signing material: never commit key material (see docs/DEVELOPMENT.md
+# "Signing identity"). The bootstrap stores under ~/Library/Application
+# Support/noitaforge/signing/ (outside the repo); these patterns are a
+# backstop if anything signing-shaped ever lands in-tree.
+*.p12
+*.pfx
+signing/
+*.keychain-db
+*.keychain
 .mina4macrc
 .venv/
 __pycache__/
