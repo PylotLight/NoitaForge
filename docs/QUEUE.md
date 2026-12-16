@@ -65,8 +65,8 @@ docs/ROADMAP.md.
 Status 2026-12-11: done through pass 11 and merged into main (poc/audio2 fast-forward at 83413c2).
 The native backend is the shipped default (NOITAFORGE_AUDIO unset = native, =fmod opt-in fallback)
 and was live-verified against the FMOD oracle (menu beats 92/92 identical, scatterer children,
-key22-gated ambience, cast pair). Remaining gaps are documented in docs/AUDIO-POC.md: static bus
-chains, per-voice send routing, per-bus summing stage, SPIB u_a/gate39 semantics.
+key22-gated ambience, cast pair). Remaining gaps: static bus chains,
+per-voice send routing, per-bus summing stage, SPIB u_a/gate39 semantics.
 
 Status 2026-12-11 (later): the owner ear-test found a silence bug: 991 of 2764 timeline clips are
 loop beds (window longer than sample) and the voice producer idled at sample EOF, so every bed

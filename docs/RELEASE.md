@@ -171,11 +171,10 @@ Updated 2026-12-16, replacing the earlier never-re-tag convention:
 - Audio default is **lifted-fmod (soft)**: the game's own FMOD
   drives the default output device; missing/stale 4-module artifact
   falls back to native audibly in the same launch, logged. Explicit
-  env selection stays fail-closed. See docs/AUDIO-PASS-65-LIFTED-FMOD.md.
+  env selection stays fail-closed.
 - Graphics default is **Metal** (unset `NOITAFORGE_GL`); saved/env
   `gl` preserved; Metal init failure falls back to host GL honestly.
 - Owner hearing on the cont81 witness passed and the defaults shipped
-  in current builds (see docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md
-  for the Steam saves + signing completion record). The owner's
-  GUI/Steam review passed; v0.2.0 is tagged 2026-12-16 (minor bump on the
-  owner's call — the engine replacement since v0.1.1).
+  in current builds. The owner's GUI/Steam review passed; v0.2.0 is
+  tagged 2026-12-16 (minor bump on the owner's call — the engine
+  replacement since v0.1.1).
