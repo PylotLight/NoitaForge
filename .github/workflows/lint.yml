@@ -5,19 +5,21 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
-      - name: shell syntax
+      - name: swift syntax
         run: |
           rc=0
-          for f in tools/*.sh; do bash -n "$f" || rc=1; done
+          for f in tools/*.swift; do swiftc -parse "$f" || rc=1; done
           exit $rc
       - name: python syntax
         run: python3 -m py_compile tools/*.py
       - name: save-side selftest (fixtures, no game)
-        run: bash tools/selftest.sh
+        run: swift tools/selftest.swift
       - name: dispatcher targets exist
         run: |
           rc=0
-          for f in $(grep -oE 'tools/[A-Za-z0-9_-]+\.sh' tools/noitaforge.sh | sort -u); do
+          targets=$(grep -oE 'tools/[A-Za-z0-9_-]+\.swift' tools/noitaforge.swift | sort -u)
+          [ -n "$targets" ] || { echo "no dispatcher targets found"; exit 1; }
+          for f in $targets; do
             [ -f "$f" ] || { echo "missing $f"; rc=1; }
           done
           exit $rc

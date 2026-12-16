@@ -5,7 +5,7 @@ import Darwin
 // and exit codes (the usage text below is the spec, reproduced from the sh header).
 // mod_config.xml is edited with targeted line scans only — never parsed and
 // reserialised — and every rewrite is atomic (temp file in the same dir + rename).
-// Env resolution reimplements the tools/noitaforge_env.sh slice inside the tool:
+// Env resolution reimplements the tools/former env contract slice inside the tool:
 // NOITAFORGE_GAME_DIR / NOITA_DIR, then the recorded ~/Library/Application
 // Support/noitaforge/noita file, then the default game dir; NOITAFORGE_SAVE and
 // NOITAFORGE_PRESET_DIR override the save and preset dirs.
@@ -47,7 +47,7 @@ func usage() -> Never {
     exit(2)
 }
 
-// MARK: - env resolution (the noitaforge_env.sh slice; relative values are cwd-relative)
+// MARK: - env resolution (the former env contract slice; relative values are cwd-relative)
 
 func nonEmpty(_ s: String?) -> String? {
     guard let s = s, !s.isEmpty else { return nil }

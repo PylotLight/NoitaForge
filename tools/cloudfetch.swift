@@ -1185,7 +1185,7 @@ func isUnder(_ path: String, _ root: String) -> Bool {
     path == root || path.hasPrefix(root + "/")
 }
 
-// The game dir resolves like noitaforge_env.sh / mod.swift / wak.swift:
+// The game dir resolves like mod.swift / wak.swift:
 // $NOITAFORGE_GAME_DIR (or the deprecated $NOITA_DIR), else the wizard's
 // recorded file, else the default install.
 func gameDirValue() -> String {

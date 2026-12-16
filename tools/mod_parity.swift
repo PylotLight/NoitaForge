@@ -201,15 +201,15 @@ func editBoth(_ label: String, _ edit: (String) -> Void) {
 
 // MARK: - preflight: the selftest oracle this harness mirrors must still say what we mirror
 
-guard let selftestText = try? String(contentsOfFile: repoRoot + "/tools/selftest.sh", encoding: .utf8) else {
-    dieH("cannot read \(repoRoot)/tools/selftest.sh")
+guard let selftestText = try? String(contentsOfFile: repoRoot + "/tools/selftest.swift", encoding: .utf8) else {
+    dieH("cannot read \(repoRoot)/tools/selftest.swift")
 }
 var markerDiffs: [String] = []
 for m in ["noitaforge-mod install copies mod dirs", "noitaforge-mod enable flips the flag",
           "noitaforge-mod disable clears the flag", "noitaforge-mod save-preset writes",
           "noitaforge-mod load-preset restores", "noitaforge-mod list reports",
           "noitaforge-mod remove drops the dir", "noitaforge-mod rejects invalid mod names"] {
-    if !selftestText.contains(m) { markerDiffs.append("selftest.sh no longer contains oracle marker: '\(m)'") }
+    if !selftestText.contains(m) { markerDiffs.append("selftest.swift no longer contains oracle marker: '\(m)'") }
 }
 check("selftest mod-case oracle markers present", markerDiffs)
 
