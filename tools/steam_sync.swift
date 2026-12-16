@@ -34,14 +34,19 @@ env["NOITAFORGE_ROOT"] = root
 func usage() -> Never {
     print("""
     Usage:
-      tools/steam-sync.sh test           prove the Steam connection + a remote round-trip
-      tools/steam-sync.sh sync           pull-first merge: cloud down, local up, nothing deleted
-      tools/steam-sync.sh pull           download cloud saves over the local ones (snapshots first)
-      tools/steam-sync.sh list           list the cloud files NoitaForge owns
-      tools/steam-sync.sh probe [names]  read-only probes; no names: the client's own cloud cache
-      tools/steam-sync.sh prune --yes    delete cloud files whose local save is gone
+      steam-sync-wrapper test           prove the Steam connection + a remote round-trip
+      steam-sync-wrapper sync           pull-first merge: cloud down, local up, nothing deleted
+      steam-sync-wrapper pull           download cloud saves over the local ones (snapshots first)
+      steam-sync-wrapper list           list the cloud files NoitaForge owns
+      steam-sync-wrapper probe [names]  read-only probes; no names: the client's own cloud cache
+      steam-sync-wrapper prune --yes    delete cloud files whose local save is gone
       steam-sync-wrapper import <folder>  import Windows save00 and save_shared (snapshot first)
       steam-sync-wrapper export <folder> export to <folder>/Nolla_Games_Noita
+      steam-sync-wrapper import-cloud [--limit N] [--dest DIR] [--restart-steam-debug]
+                                        import Windows AutoCloud saves via Steam's cloud page (snapshot first when dest is the real save root)
+                                        Needs Steam's CEF debug port (127.0.0.1:8080): launches Steam with
+                                        -cef-enable-debugging when it is closed; --restart-steam-debug consents
+                                        to one graceful quit+relaunch when Steam runs without the port.
 
     Requires Steam running and logged in, and the user-supplied libsteam_api.dylib
     (tools/noitaforge.sh steam <dylib> installs it). Sync only while the game is closed.
@@ -201,6 +206,538 @@ func transfer(_ verb: String, _ argument: String) throws {
     reportDiff(before, after)
     print("steam-sync: imported \(save)" + (snapshot.isEmpty ? " (no previous save)" : "; snapshot \(snapshot)"))
 }
+// CDP helpers for import-cloud (Steam CEF debug port, 127.0.0.1:8080).
+/// Loopback CDP session: explicitly no proxies (upstream `.proxy(None)`).
+let cdpSession: URLSession = {
+    let c = URLSessionConfiguration.ephemeral
+    c.connectionProxyDictionary = ["AutoDetectEnable": false, "HTTPEnable": false,
+                                    "HTTPSEnable": false, "SOCKSEnable": false, "FTPEnable": false]
+    return URLSession(configuration: c)
+}()
+
+func httpSync(_ url: URL, method: String = "GET", timeout: TimeInterval = 30) -> (Int, Data)? {
+    var req = URLRequest(url: url)
+    req.httpMethod = method
+    req.timeoutInterval = timeout
+    let sem = DispatchSemaphore(value: 0)
+    var outData: Data? = nil
+    var outCode = -1
+    let t = cdpSession.dataTask(with: req) { d, r, _ in
+        outData = d
+        outCode = (r as? HTTPURLResponse)?.statusCode ?? -1
+        sem.signal()
+    }
+    t.resume()
+    if sem.wait(timeout: .now() + timeout) == .timedOut { return nil }
+    guard outCode == 200, let outData else { return nil }
+    return (outCode, outData)
+}
+func cdpListTargets() -> [[String: Any]]? {
+    guard let (_, data) = httpSync(URL(string: "http://127.0.0.1:8080/json/list")!),
+          let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+    return arr
+}
+final class CDPSocket {
+    let task: URLSessionWebSocketTask
+    let lock = NSLock()
+    var buffer: [String] = []
+    var nextId = 1
+    init(url: URL) {
+        task = cdpSession.webSocketTask(with: url)
+        task.resume()
+        receiveLoop()
+    }
+    func receiveLoop() {
+        task.receive { result in
+            guard case .success(let msg) = result else { return }
+            let s: String
+            switch msg {
+            case .string(let str): s = str
+            case .data(let d): s = String(data: d, encoding: .utf8) ?? ""
+            @unknown default: s = ""
+            }
+            self.lock.lock(); self.buffer.append(s); self.lock.unlock()
+            self.receiveLoop()
+        }
+    }
+    func evaluate(_ expr: String, timeout: TimeInterval) throws -> String {
+        let id = nextId; nextId += 1
+        let payload: [String: Any] = ["id": id, "method": "Runtime.evaluate",
+                                      "params": ["expression": expr, "returnByValue": true, "awaitPromise": true]]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let sem = DispatchSemaphore(value: 0)
+        task.send(.string(String(data: data, encoding: .utf8)!)) { _ in sem.signal() }
+        _ = sem.wait(timeout: .now() + 10)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock(); let msgs = buffer; buffer.removeAll(); lock.unlock()
+            for m in msgs {
+                guard let obj = try? JSONSerialization.jsonObject(with: Data(m.utf8)) as? [String: Any],
+                      let rid = obj["id"] as? Int, rid == id else { continue }
+                guard let result = obj["result"] as? [String: Any] else { continue }
+                if let exc = result["exceptionDetails"] as? [String: Any] {
+                    throw failure("CDP evaluate failed: \((exc["text"] as? String) ?? "unknown")")
+                }
+                if let r = result["result"] as? [String: Any], let v = r["value"] as? String { return v }
+                return ""
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        throw failure("CDP Runtime.evaluate timed out")
+    }
+    func rpc(_ method: String, _ params: [String: Any], timeout: TimeInterval = 15) throws -> [String: Any] {
+        let id = nextId; nextId += 1
+        let payload: [String: Any] = ["id": id, "method": method, "params": params]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let sem = DispatchSemaphore(value: 0)
+        task.send(.string(String(data: data, encoding: .utf8)!)) { _ in sem.signal() }
+        _ = sem.wait(timeout: .now() + 10)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            lock.lock(); let msgs = buffer; buffer.removeAll(); lock.unlock()
+            for m in msgs {
+                guard let obj = try? JSONSerialization.jsonObject(with: Data(m.utf8)) as? [String: Any],
+                      let rid = obj["id"] as? Int, rid == id else { continue }
+                if let errObj = obj["error"] as? [String: Any] {
+                    throw failure("CDP \(method) failed: \((errObj["message"] as? String) ?? "unknown error")")
+                }
+                if let result = obj["result"] as? [String: Any] { return result }
+                return [:]
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        throw failure("CDP \(method) timed out")
+    }
+    func close() { task.cancel(with: .goingAway, reason: nil) }
+}
+func isSafeRel(_ name: String) -> Bool {
+    if name.isEmpty || name.hasPrefix("/") { return false }
+    for comp in name.split(separator: "/", omittingEmptySubsequences: false) {
+        if comp.isEmpty || comp == ".." { return false }
+    }
+    return true
+}
+func downloadCloudFile(urlStr: String, destPath: String) throws {
+    guard let url = URL(string: urlStr) else { throw failure("bad download URL \(urlStr)") }
+    let parent = (destPath as NSString).deletingLastPathComponent
+    try fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
+    // Download to a temp sibling and rename over the destination only on
+    // success: a failed attempt (e.g. curl -o on an HTTP error, which may
+    // truncate its output) must never clobber a good file already there —
+    // reruns are idempotent overwrites and rely on that.
+    let tmpPath = parent + "/.noitaforge-download-" + UUID().uuidString
+    defer { try? fm.removeItem(atPath: tmpPath) }
+    func installTmp() throws {
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: destPath, isDirectory: &isDir) {
+            guard !isDir.boolValue else { throw failure("destination is a directory: \(destPath)") }
+            try fm.removeItem(atPath: destPath)
+        }
+        try fm.moveItem(atPath: tmpPath, toPath: destPath)
+    }
+    var lastErr = "no attempt"
+    // URLSession then curl, twice (CDN tokens occasionally 404 transiently
+    // under load — observed 35/798 in the first full sweep).
+    for attempt in 0..<2 {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 120
+        let sem = DispatchSemaphore(value: 0)
+        var data: Data? = nil
+        var code = -1
+        var urlErr: Error? = nil
+        let t = URLSession.shared.dataTask(with: req) { d, r, e in
+            data = d; urlErr = e; code = (r as? HTTPURLResponse)?.statusCode ?? -1; sem.signal()
+        }
+        t.resume()
+        _ = sem.wait(timeout: .now() + 130)
+        if code == 200, let data {
+            try data.write(to: URL(fileURLWithPath: tmpPath))
+            try installTmp()
+            return
+        }
+        lastErr = urlErr?.localizedDescription ?? "HTTP \(code)"
+        let r = try run("/usr/bin/curl", ["-fsSL", "-o", tmpPath, urlStr])
+        if r.status == 0 {
+            try installTmp()
+            return
+        }
+        lastErr += "; curl exit \(r.status)"
+        if attempt == 0 { Thread.sleep(forTimeInterval: 1.0) }
+    }
+    throw failure("download failed (\(lastErr))")
+}
+struct CloudRow { var folder: String; var name: String; var url: String }
+
+func importCloud(_ rest: [String]) throws {
+    var limit: Int? = nil
+    var destArg: String? = nil
+    var restartDebug = false
+    let guiProtocol = env["NOITAFORGE_GUI_PROTOCOL"] == "1"
+    func marker(_ s: String) {
+        if guiProtocol { print("@@ \(s)"); fflush(stdout) }
+    }
+    var i = 0
+    while i < rest.count {
+        switch rest[i] {
+        case "--limit":
+            guard i + 1 < rest.count, let n = Int(rest[i + 1]), n > 0 else {
+                err("usage: steam-sync-wrapper import-cloud [--limit N] [--dest DIR] [--restart-steam-debug]"); exit(2)
+            }
+            limit = n; i += 2
+        case "--dest":
+            guard i + 1 < rest.count else {
+                err("usage: steam-sync-wrapper import-cloud [--limit N] [--dest DIR] [--restart-steam-debug]"); exit(2)
+            }
+            destArg = rest[i + 1]; i += 2
+        case "--restart-steam-debug":
+            restartDebug = true; i += 1
+        default:
+            err("usage: steam-sync-wrapper import-cloud [--limit N] [--dest DIR] [--restart-steam-debug]"); exit(2)
+        }
+    }
+    try gameClosed()
+    // Names already carry the "Nolla_Games_Noita/" prefix, so the default
+    // dest is the save root's parent (LocalLow): files land at
+    // <dest>/Nolla_Games_Noita/... matching the existing save layout.
+    let saveParent = (save as NSString).deletingLastPathComponent
+    let dest = absolute(destArg ?? saveParent)
+    let isRealSaveDest = URL(fileURLWithPath: dest).resolvingSymlinksInPath().standardizedFileURL.path
+        == URL(fileURLWithPath: saveParent).resolvingSymlinksInPath().standardizedFileURL.path
+    // Detected-count line (shared vdf probe): used as the progress total
+    // for @@ progress:detail markers. Never a gate — the sweep's own
+    // page walk + end verification stay authoritative.
+    let detectedCount = steamDetectedWindowsSaveCount()
+    if let detectedCount {
+        print("steam-sync: detected \(detectedCount) Windows save file(s) in Steam's cloud cache")
+    } else {
+        print("steam-sync: no Steam cloud cache (remotecache.vdf) found — detected count unknown, progress total estimated from pages as they arrive")
+    }
+    fflush(stdout)
+    var progressTotal = detectedCount ?? 0
+    var downloadedBytes: Int64 = 0
+    // Steam CEF debug port must be reachable before any snapshot/write.
+    // Shared state machine (tools/steam_sync_core.swift): ready = no-op;
+    // Steam closed = launch with -cef-enable-debugging; Steam running
+    // without the port = graceful restart only with --restart-steam-debug.
+    // Never force-kills Steam. Throws naming port 8080 on any failure.
+    try ensureSteamDebugPort(allowRestart: restartDebug) { msg in
+        print("steam-sync: \(msg)"); fflush(stdout)
+    }
+    // Reuse-first scan (Qwen delta): never navigate/close a pre-existing
+    // Steam page; our sweep always uses its own single owned target below.
+    if let targets = cdpListTargets(),
+       let existing = targets.first(where: { (($0["url"] as? String) ?? "").contains("remotestorageapp") }),
+       let eid = existing["id"] as? String {
+        print("steam-sync: existing remotestorage page \(eid.prefix(8)) present — leaving it untouched, using owned sweep target")
+        fflush(stdout)
+    }
+    func pageURL(_ index: Int) -> String {
+        "https://store.steampowered.com/account/remotestorageapp/?appid=881100&index=\(index)"
+    }
+    // ONE owned target for the whole sweep (never per-page windows, never
+    // touching pre-existing Steam targets): prefer browser-level
+    // Target.createTarget background:true via /json/version; fall back to a
+    // single foreground HTTP /json/new target. Caller closes exactly once.
+    func openSweepTarget() throws -> (tid: String, mode: String, pageSock: CDPSocket, browserSock: CDPSocket?) {
+        let firstURL = pageURL(0)
+        if let (code, data) = httpSync(URL(string: "http://127.0.0.1:8080/json/version")!),
+           code == 200,
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let browserWS = obj["webSocketDebuggerUrl"] as? String,
+           let browserURL = URL(string: browserWS) {
+            let browser = CDPSocket(url: browserURL)
+            if let res = try? browser.rpc("Target.createTarget", ["url": firstURL, "background": true], timeout: 15),
+               let tid = res["targetId"] as? String {
+                var modeStr = "background"
+                if let wi = try? browser.rpc("Browser.getWindowForTarget", ["targetId": tid], timeout: 5),
+                   let wid = wi["windowId"] as? Int {
+                    if (try? browser.rpc("Browser.setWindowBounds",
+                                          ["windowId": wid, "bounds": ["windowState": "minimized"]], timeout: 5)) != nil {
+                        modeStr = "background-minimized"
+                    }
+                }
+                let deadline = Date().addingTimeInterval(10)
+                while Date() < deadline {
+                    if let targets = cdpListTargets(),
+                       let t = targets.first(where: { $0["id"] as? String == tid }),
+                       let ws = t["webSocketDebuggerUrl"] as? String, let wsURL = URL(string: ws) {
+                        return (tid, modeStr, CDPSocket(url: wsURL), browser)
+                    }
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+                _ = try? browser.rpc("Target.closeTarget", ["targetId": tid], timeout: 5)
+            }
+            browser.close()
+        }
+        var cs = CharacterSet.alphanumerics
+        cs.insert(charactersIn: "-._~")
+        let enc = firstURL.addingPercentEncoding(withAllowedCharacters: cs) ?? firstURL
+        guard let res = httpSync(URL(string: "http://127.0.0.1:8080/json/new?" + enc)!, method: "PUT"),
+              let obj = try? JSONSerialization.jsonObject(with: res.1) as? [String: Any],
+              let tid = obj["id"] as? String,
+              let wsStr = obj["webSocketDebuggerUrl"] as? String, let wsURL = URL(string: wsStr) else {
+            throw failure("CDP target creation failed (browser createTarget and /json/new both refused)")
+        }
+        return (tid, "foreground", CDPSocket(url: wsURL), nil)
+    }
+    func pollRows(sock: CDPSocket, prevSig: String?) throws -> (rows: [CloudRow], sig: String) {
+        let expr = #"JSON.stringify(Array.from(document.querySelectorAll('.accountTable tr')).map(tr => { const td = tr.querySelectorAll('td'); if (!td.length) return null; const a = tr.querySelector('a[href*="steamusercontent"]'); return {folder: (td[0] ? td[0].innerText.trim() : ''), name: (td[1] ? td[1].innerText.trim() : ''), size: (td[2] ? td[2].innerText.trim() : ''), url: a ? a.href : ''}; }).filter(Boolean))"#
+        let deadline = Date().addingTimeInterval(30)
+        var sawEmptyAfterComplete = false
+        while Date() < deadline {
+            if let path = try? sock.evaluate("location.pathname", timeout: 5), path.contains("/login") {
+                throw failure("Steam is showing a login page — log in to Steam first, then re-run import-cloud")
+            }
+            if let s = try? sock.evaluate(expr, timeout: 10),
+               let data = s.data(using: .utf8),
+               let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+                if !arr.isEmpty {
+                    let rows = arr.map { CloudRow(folder: $0["folder"] as? String ?? "",
+                                                   name: $0["name"] as? String ?? "",
+                                                   url: $0["url"] as? String ?? "") }
+                    let sig = (rows.first?.name ?? "") + "|" + (rows.first?.url ?? "")
+                    if prevSig == nil || sig != prevSig { return (rows, sig) }
+                } else if (try? sock.evaluate("document.readyState", timeout: 5)) == "complete" {
+                    sawEmptyAfterComplete = true
+                }
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        if sawEmptyAfterComplete { return ([], "") }
+        throw failure("timed out waiting for remotestorage rows")
+    }
+    var snapshot = ""
+    var isDir: ObjCBool = false
+    if isRealSaveDest, fm.fileExists(atPath: save, isDirectory: &isDir), isDir.boolValue {
+        let before = try inventory(save)
+        let snapRoot = home + "/Library/Application Support/noitaforge/snapshots"
+        let name = "pre-import-cloud-" + UUID().uuidString
+        let helper = root + "/build/native/noitaforge-save"
+        if !fm.isExecutableFile(atPath: helper) {
+            // Same on-demand build as the sync/pull snapshot path below:
+            // tools/ ships in the bundle, so this also covers a bundle that
+            // missed the prebuilt helper.
+            err("steam-sync: building the snapshot helper (build.swift gui)")
+            let build = try run("swift", [root + "/tools/build.swift", "gui"], capture: true)
+            guard build.status == 0, fm.isExecutableFile(atPath: helper) else {
+                throw failure("snapshot helper missing and could not be built: \(helper)")
+            }
+        }
+        print("steam-sync: snapshotting current saves first"); fflush(stdout)
+        guard try run(helper, ["snapshot", name]).status == 0 else { throw failure("snapshot failed; import refused") }
+        snapshot = snapRoot + "/" + name
+        guard try inventory(snapshot) == before else { throw failure("snapshot verification failed; import refused") }
+        marker("state:snapshot \(snapshot)")
+    }
+    let sweep = try openSweepTarget()
+    print("steam-sync: CDP owned target \(sweep.tid.prefix(8)) created (\(sweep.mode))")
+    fflush(stdout)
+    var sweepClosed = false
+    defer {
+        if !sweepClosed {
+            sweepClosed = true
+            sweep.pageSock.close()
+            if let b = sweep.browserSock {
+                _ = try? b.rpc("Target.closeTarget", ["targetId": sweep.tid], timeout: 5)
+                b.close()
+            }
+            _ = httpSync(URL(string: "http://127.0.0.1:8080/json/close/\(sweep.tid)")!, method: "PUT", timeout: 10)
+            print("steam-sync: CDP owned target \(sweep.tid.prefix(8)) closed")
+            fflush(stdout)
+        }
+    }
+    var fetched = 0
+    var failures: [String] = []   // true failures only: unsafe paths + non-404 download errors
+    var seen = Set<String>()
+    var totalKept = 0
+    var reachedEnd = false
+    var downloadedNames: [String] = []
+    var keptExistingCount = 0     // CDN-404 downloads satisfied by a local copy (size > 0)
+    var keptExistingNames: [String] = []
+    var missingNames: [String] = [] // CDN-404 with no local copy: one retry pass at the end
+    var pageIndexByName: [String: Int] = [:]
+    var pageIndex = 0
+    var pageNo = 0
+    var prevSig: String? = nil
+
+    func isCDN404(_ error: Error) -> Bool {
+        let d = error.localizedDescription
+        return d.contains("HTTP 404") || d.contains("curl exit 22")
+    }
+    func existingFileSize(_ path: String) -> Int64? {
+        guard let a = try? fm.attributesOfItem(atPath: path),
+              (a[.type] as? FileAttributeType) == .typeRegular else { return nil }
+        let sz = (a[.size] as? NSNumber)?.int64Value ?? 0
+        return sz > 0 ? sz : nil
+    }
+    // Bounded-concurrency batch download (6 in flight): counters and
+    // @@ markers serialize on one lock; downloadCloudFile is thread-safe
+    // (unique temp sibling per file, one curl process per attempt).
+    // 404 verdicts: local copy present (size > 0) -> keptExisting; no
+    // local copy -> missingNames for the end-of-sweep retry pass.
+    func runBatch(_ jobs: [(name: String, url: String)]) {
+        let group = DispatchGroup()
+        let sem = DispatchSemaphore(value: 6)
+        let lock = NSLock()
+        for job in jobs {
+            sem.wait()
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { sem.signal(); group.leave() }
+                let destPath = dest + "/" + job.name
+                do {
+                    try downloadCloudFile(urlStr: job.url, destPath: destPath)
+                    let size = ((try? fm.attributesOfItem(atPath: destPath))?[.size] as? NSNumber)?.int64Value ?? 0
+                    lock.lock()
+                    fetched += 1
+                    downloadedBytes += size
+                    downloadedNames.append(job.name)
+                    marker("progress:detail fetched=\(fetched) total=\(progressTotal) bytes=\(downloadedBytes) file=\(job.name)")
+                    lock.unlock()
+                } catch {
+                    lock.lock()
+                    if isCDN404(error), let sz = existingFileSize(destPath) {
+                        keptExistingCount += 1
+                        keptExistingNames.append(job.name)
+                        marker("progress:keptExisting \(keptExistingCount)")
+                        err("steam-sync: kept existing \(job.name) (CDN 404; local copy \(sz) bytes)")
+                    } else if isCDN404(error) {
+                        missingNames.append(job.name)
+                    } else {
+                        failures.append("\(job.name): \(error.localizedDescription)")
+                    }
+                    lock.unlock()
+                }
+            }
+        }
+        group.wait()
+    }
+    paging: while true {
+        pageNo += 1
+        if pageIndex > 0 {
+            _ = try sweep.pageSock.rpc("Page.navigate", ["url": pageURL(pageIndex)], timeout: 15)
+        }
+        let (rows, sig) = try pollRows(sock: sweep.pageSock, prevSig: prevSig)
+        if !sig.isEmpty { prevSig = sig }
+        let keptRows = rows.filter { $0.folder == "WinAppDataLocalLow" && $0.name.hasPrefix("Nolla_Games_Noita/") && !$0.url.isEmpty }
+        print("steam-sync: page \(pageNo) (index=\(pageIndex)): \(rows.count) row(s), \(keptRows.count) Windows save(s)")
+        fflush(stdout)
+        marker("progress:page \(pageNo)")
+        if detectedCount == nil { progressTotal = max(progressTotal, pageIndex + rows.count) }
+        // Queue this page's batch first (so --limit still stops at exactly
+        // N accounted files: fetched + keptExisting), then run it at
+        // bounded concurrency.
+        var jobs: [(name: String, url: String)] = []
+        for row in keptRows {
+            if let limit, fetched + keptExistingCount + jobs.count >= limit { break }
+            if seen.contains(row.name) { continue }
+            seen.insert(row.name)
+            totalKept += 1
+            guard isSafeRel(row.name) else {
+                failures.append("\(row.name): unsafe path")
+                continue
+            }
+            pageIndexByName[row.name] = pageIndex
+            jobs.append((row.name, row.url))
+        }
+        runBatch(jobs)
+        marker("progress:files \(fetched)")
+        if let limit, fetched + keptExistingCount >= limit { break }
+        if rows.count < 50 { reachedEnd = true; break }
+        pageIndex += 50
+    }
+    // One retry pass for CDN-404 files that had no local copy: re-extract
+    // their pages once (fresh CDN URLs), then download again. The sweep
+    // target is still open (closed by the defer at scope exit). Only as
+    // many missing files as are still needed to reach the expected count
+    // are retried (in --limit runs a 404 surplus past the limit is not a
+    // failure once the limit is accounted; in a full run every missing
+    // file is needed).
+    let expectedPreRetry = reachedEnd ? totalKept : (limit ?? totalKept)
+    let neededCount = expectedPreRetry - (fetched + keptExistingCount)
+    if !missingNames.isEmpty && neededCount > 0 {
+        let retryNames = Array(missingNames.prefix(neededCount))
+        print("steam-sync: retrying \(retryNames.count) missing file(s) with freshly extracted URLs")
+        fflush(stdout)
+        var stillMissing: [String] = []
+        let byPage = Dictionary(grouping: retryNames, by: { pageIndexByName[$0] ?? 0 })
+        for page in byPage.keys.sorted() {
+            let names = byPage[page] ?? []
+            _ = try sweep.pageSock.rpc("Page.navigate", ["url": pageURL(page)], timeout: 15)
+            let (rows2, _) = try pollRows(sock: sweep.pageSock, prevSig: page == pageIndex ? "__retry__" : prevSig)
+            let fresh = Dictionary(uniqueKeysWithValues: rows2.filter { names.contains($0.name) }.map { ($0.name, $0.url) })
+            for name in names {
+                guard let url = fresh[name], !url.isEmpty else { stillMissing.append(name); continue }
+                let destPath = dest + "/" + name
+                do {
+                    try downloadCloudFile(urlStr: url, destPath: destPath)
+                    fetched += 1
+                    downloadedNames.append(name)
+                    let size = ((try? fm.attributesOfItem(atPath: destPath))?[.size] as? NSNumber)?.int64Value ?? 0
+                    downloadedBytes += size
+                    marker("progress:detail fetched=\(fetched) total=\(progressTotal) bytes=\(downloadedBytes) file=\(name)")
+                } catch {
+                    if isCDN404(error), let sz = existingFileSize(destPath) {
+                        keptExistingCount += 1
+                        keptExistingNames.append(name)
+                        marker("progress:keptExisting \(keptExistingCount)")
+                        err("steam-sync: kept existing \(name) (CDN 404 on retry; local copy \(sz) bytes)")
+                    } else {
+                        stillMissing.append(name)
+                    }
+                }
+            }
+        }
+        missingNames = stillMissing
+    } else if !missingNames.isEmpty {
+        // Limit already accounted by later rows: surplus 404s past the
+        // limit are not failures (sequential --limit semantics).
+        missingNames = []
+    }
+    // Steam Cloud does not sync empty folders, so slots that were never
+    // played on Windows land without persistent/ (the save validator
+    // warns on that and the game creates it on first use). Mirror the
+    // Windows local layout now for every slot we actually downloaded into.
+    var filledSlots = Set<String>()
+    for n in downloadedNames + keptExistingNames {
+        let comps = n.split(separator: "/")
+        if comps.count >= 2, comps[1].hasPrefix("save"),
+           comps[1].dropFirst(4).allSatisfy({ $0.isNumber }) {
+            filledSlots.insert(String(comps[1]))
+        }
+    }
+    for slot in filledSlots.sorted() {
+        let pdir = dest + "/Nolla_Games_Noita/" + slot + "/persistent"
+        var isDir: ObjCBool = false
+        if !fm.fileExists(atPath: pdir, isDirectory: &isDir) {
+            do {
+                try fm.createDirectory(atPath: pdir, withIntermediateDirectories: true)
+                print("steam-sync: created missing persistent/ for \(slot) (Steam Cloud does not sync empty folders)")
+                fflush(stdout)
+            } catch {
+                err("steam-sync: could not create persistent/ for \(slot): \(error.localizedDescription)")
+            }
+        }
+    }
+    if !failures.isEmpty {
+        throw failure("import-cloud: \(failures.count) download(s) failed, first: \(failures.prefix(3).joined(separator: "; "))")
+    }
+    if !missingNames.isEmpty {
+        throw failure("import-cloud: \(missingNames.count) file(s) still missing after retry (CDN 404, no local copy), first: \(missingNames.prefix(3).joined(separator: "; "))")
+    }
+    let expected = reachedEnd ? totalKept : (limit ?? totalKept)
+    guard fetched + keptExistingCount == expected else {
+        throw failure("verification failed: fetched \(fetched) + kept existing \(keptExistingCount) of \(expected) expected file(s)")
+    }
+    var present = 0
+    for n in downloadedNames + keptExistingNames where fm.fileExists(atPath: dest + "/" + n) { present += 1 }
+    guard present == fetched + keptExistingCount else {
+        throw failure("verification failed: \(present) of \(fetched + keptExistingCount) accounted files present under \(dest)")
+    }
+    marker("done:imported \(fetched) keptExisting=\(keptExistingCount)")
+    print("steam-sync: imported \(fetched) file(s) into \(dest)" + (keptExistingCount > 0 ? "; \(keptExistingCount) kept existing (CDN 404)" : "") + (snapshot.isEmpty ? "" : "; snapshot \(snapshot)"))
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 guard let cmd = args.first else { usage() }
 let source = root + "/tools/steam_sync.c"
@@ -209,6 +746,12 @@ do {
     if cmd == "import" || cmd == "export" {
         guard args.count == 2 else { err("usage: steam-sync-wrapper \(cmd) <folder>"); exit(2) }
         try transfer(cmd, args[1])
+        exit(0)
+    }
+    // import-cloud is CDP-only: handle it BEFORE the C-helper build and the
+    // libsteam_api.dylib guard below (neither is needed on this path).
+    if cmd == "import-cloud" {
+        try importCloud(Array(args.dropFirst()))
         exit(0)
     }
     try fm.createDirectory(atPath: (bin as NSString).deletingLastPathComponent, withIntermediateDirectories: true)

@@ -30,9 +30,14 @@
 // reported, not pre-checked; and GetFileNameAndSize never returns a name pointer, so the cloud
 // cannot be enumerated by name — hence the nm-files manifest above. Noita's own AutoCloud
 // uploads (names like "Nolla_Games_Noita/save00/...") are a separate matter: they exist
-// server-side but are platform-gated to Windows — the client logs "Skipping download ... to our
-// platform" — and the RemoteStorage API does not surface them on macOS at all (probe shows
-// FileExists/FileRead empty for those names). This tool never touches them.
+// server-side (798 root=12 entries in the owner's remotecache.vdf, 2026-12-16) but are
+// platform-gated to Windows — the client logs "Skipping download ... to our platform".
+// Proven dead end 2026-12-16: ISteamRemoteStorage_SetSyncPlatforms(name, 7) returns
+// false and FileExists/FileRead stay 0 through this API with the current client/dylib
+// pair, so those files cannot be read via RemoteStorage at all. The Swift wrapper's
+// import-cloud verb retrieves them instead via the Steam client's CEF debug port
+// (CDP page scrape + CDN links — same mechanism class as SteamCloudFileManager).
+// sync/pull above only ever touch our own nf- namespace.
 #include <dlfcn.h>
 #include <errno.h>
 #include <fts.h>
