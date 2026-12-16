@@ -13,8 +13,13 @@ jobs:
         with:
           submodules: recursive
       - run: brew install sdl2 sdl3 boost
-      - run: tools/package_app.sh --setup-app
-      - run: tools/make_dmg.sh build/NoitaForge.app build/NoitaForge-setup.dmg
+      - run: mkdir -p build/native && xcrun swiftc -O tools/build.swift -o build/native/build
+      - run: build/native/build engine
+      - run: build/native/build gui
+      - run: build/native/build innoextract
+      - run: mkdir -p build/native && xcrun swiftc -O tools/package.swift -o build/native/package
+      - run: build/native/package --setup-app
+      - run: build/native/package dmg build/NoitaForge.app build/NoitaForge-setup.dmg
       - name: upload DMG
         uses: actions/upload-artifact@v7
         with:
@@ -31,4 +36,6 @@ jobs:
         continue-on-error: true
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: bash tools/update_tap.sh build/NoitaForge-setup.dmg
+        run: |
+          mkdir -p build/native && xcrun swiftc -O tools/update_tap.swift -o build/native/update_tap
+          build/native/update_tap build/NoitaForge-setup.dmg

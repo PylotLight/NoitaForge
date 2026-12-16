@@ -160,8 +160,18 @@ while i < args.count {
 
 // Honor an inherited $HOME (tests/sandboxed first-install runs); normal
 // launches inherit the login home, so this changes nothing for users.
-let HOME = envAll["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+let HOME = envAll["HOME"] ?? NSHomeDirectory()
 let GAME_PERSIST = HOME + "/Library/Application Support/noitaforge/game"
+let recordedEnvironmentGame = (try? String(contentsOfFile: HOME + "/Library/Application Support/noitaforge/noita", encoding: .utf8))?
+    .replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "") ?? ""
+let environmentGame = envAll["NOITAFORGE_GAME_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+    ?? envAll["NOITA_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+    ?? (recordedEnvironmentGame.isEmpty ? GAME_PERSIST : recordedEnvironmentGame)
+let environmentSave = envAll["NOITAFORGE_SAVE"].flatMap { $0.isEmpty ? nil : $0 }
+    ?? HOME + "/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita"
+setenv("NOITAFORGE_GAME_DIR", environmentGame.hasPrefix("/") ? environmentGame : ROOT + "/" + environmentGame, 1)
+setenv("NOITAFORGE_SAVE", environmentSave.hasPrefix("/") ? environmentSave : ROOT + "/" + environmentSave, 1)
+setenv("NOITAFORGE_ROOT", ROOT, 1)
 let STEAM_DEPOT_DIRS = [
     HOME + "/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101",
     HOME + "/Library/Application Support/Steam/steamapps/content/app_881100/depot_881101"]
@@ -222,14 +232,7 @@ func steamDownload() -> String? {
 }
 
 func resolveGameDir() -> String {
-    for k in ["NOITAFORGE_GAME_DIR", "NOITA_DIR"] {
-        if let e = envAll[k], !e.isEmpty { return e }
-    }
-    if let p = try? String(contentsOfFile: HOME + "/Library/Application Support/noitaforge/noita", encoding: .utf8) {
-        let t = p.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !t.isEmpty { return t }
-    }
-    return ""
+    environmentGame.hasPrefix("/") ? environmentGame : ROOT + "/" + environmentGame
 }
 
 func stepGame() {
@@ -382,22 +385,27 @@ func installFmod(_ dmg: String) -> Bool {
 }
 
 func stepSound() {
-    // pass 32: presence is not validity - probe the pair (files, arch, dlopen smoke)
-    let probe = FMODProbe.validate(dir: ROOT + "/build/fmod_api/lib", helperPath: exeDir + "/fmodprobe")
-    if probe.ok {
-        say("sound: FMOD \(probe.reason); native backend is the default, FMOD the fallback")
-        progress("sound", "done"); return
-    }
-    if fileExists(ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
-        say("sound: existing FMOD pair invalid (\(probe.reason)); reinstalling if you provide the dmg")
-    }
     if !FMOD_ARG.isEmpty {
         guard fileExists(FMOD_ARG) else { die("no file at \(FMOD_ARG)") }
         guard installFmod(FMOD_ARG) else { die("setup_fmod failed") }
         progress("sound", "done"); return
     }
+    let audioRes = NFSettings.resolveAudio(env: envAll, saved: NFSettings.read(home: HOME).parsed)
+    if audioRes.value != "fmod" {
+        say("sound: \(audioRes.value) backend active (\(audioRes.source.rawValue)); skipping FMOD dylib setup")
+        progress("sound", "done"); return
+    }
+    // pass 32: presence is not validity - probe the pair (files, arch, dlopen smoke)
+    let probe = FMODProbe.validate(dir: ROOT + "/build/fmod_api/lib", helperPath: exeDir + "/fmodprobe")
+    if probe.ok {
+        say("sound: FMOD \(probe.reason); FMOD dylib ready")
+        progress("sound", "done"); return
+    }
+    if fileExists(ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
+        say("sound: existing FMOD pair invalid (\(probe.reason)); reinstalling if you provide the dmg")
+    }
     if YES || NI {
-        say("sound: native backend active (default); no FMOD install (pick the FMOD dmg under Advanced for the fallback)")
+        say("sound: FMOD dylib not installed; falling back to native (pick the FMOD dmg under Advanced for FMOD)")
         progress("sound", "done"); return
     }
     var dmg = ""
@@ -820,13 +828,13 @@ guard which("clang") != nil else {
 var ENGINE = ""
 if FileManager.default.isExecutableFile(atPath: PIPE + "/build/engine") { ENGINE = PIPE + "/build/engine" }
 else if FileManager.default.isExecutableFile(atPath: ROOT + "/build/engine") { ENGINE = ROOT + "/build/engine" }
-else if fileExists(ROOT + "/tools/build_engine.sh") {
+else if FileManager.default.isExecutableFile(atPath: ROOT + "/build/native/build") {
     say("building the engine (one time)...")
-    let r = run(["/bin/bash", ROOT + "/tools/build_engine.sh"])
+    let r = run([ROOT + "/build/native/build", "engine"], cwd: ROOT, capture: false)
     if r.code != 0 { die("engine build failed (needs Xcode's swiftc)") }
-    ENGINE = ROOT + "/build/engine"
+    if FileManager.default.isExecutableFile(atPath: ROOT + "/build/engine") { ENGINE = ROOT + "/build/engine" }
 }
-guard !ENGINE.isEmpty else { die("no engine: run tools/build_engine.sh, or re-package the app") }
+guard !ENGINE.isEmpty else { die("no engine: run the native build driver, or re-package the app") }
 if fileExists(PIPE + "/sdl/include") { setenv("NOITAFORGE_SDL_PREFIX", PIPE + "/sdl", 1) }
 say("deps ok (clang; engine: \(ENGINE))")
 
