@@ -99,6 +99,118 @@ int main(void) {
     GL(glClear, GL_COLOR_BUFFER_BIT);
     CHECK("clear red", pixel(5, 5), 0xff0000ff);
 
+    /* Cont80 guest-class FBO present (bridge discriminator): solid red FBO
+     * 64x36 presented as a fullscreen-NDC textured quad to fb=0 under a
+     * centered letterbox viewport (0,14,64,36) in the 64x64 drawable.
+     * Default-FB readback rows (GL bottom-origin) must show 14-row clear
+     * bars at BOTH ends if bridge+host present is faithful. Post-swap
+     * readback is printed (CGL may invalidate the back buffer on swap). */
+    {
+        uint32_t tids = heap_calloc(4, 4), fids = heap_calloc(4, 4);
+        GL(glGenTextures, 1, tids);
+        uint32_t t2 = rd32(tids);
+        GL(glBindTexture, GL_TEXTURE_2D, t2);
+        GL(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        GL(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GL(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA8, 64, 36, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+        GL(glGenFramebuffers, 1, fids);
+        uint32_t fb2 = rd32(fids);
+        GL(glBindFramebuffer, GL_FRAMEBUFFER, fb2);
+        GL(glFramebufferTexture2D, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t2, 0);
+        GL(glViewport, 0, 0, 64, 36);
+        GL(glClearColor, f(1), f(0), f(0), f(1));
+        GL(glClear, GL_COLOR_BUFFER_BIT);
+        GL(glBindFramebuffer, GL_FRAMEBUFFER, 0);
+        GL(glViewport, 0, 14, 64, 36);
+        GL(glMatrixMode, GL_PROJECTION); GL0(glLoadIdentity);
+        GL(glMatrixMode, GL_MODELVIEW); GL0(glLoadIdentity);
+        GL(glClearColor, f(0), f(0), f(0), f(1));
+        GL(glClear, GL_COLOR_BUFFER_BIT);
+        GL(glEnable, GL_TEXTURE_2D);
+        GL(glBindTexture, GL_TEXTURE_2D, t2);
+        GL(glBegin, GL_QUADS);
+        GL(glTexCoord2f, f(0), f(0)); GL(glVertex2f, f(-1), f(-1));
+        GL(glTexCoord2f, f(1), f(0)); GL(glVertex2f, f(1), f(-1));
+        GL(glTexCoord2f, f(1), f(1)); GL(glVertex2f, f(1), f(1));
+        GL(glTexCoord2f, f(0), f(1)); GL(glVertex2f, f(-1), f(1));
+        GL(glEnd);
+        GL(glDisable, GL_TEXTURE_2D);
+        CHECK("fbo-present: bar GLrow2", pixel(32, 2), 0xff000000);
+        CHECK("fbo-present: content GLrow20", pixel(32, 20), 0xff0000ff);
+        CHECK("fbo-present: content GLrow32", pixel(32, 32), 0xff0000ff);
+        CHECK("fbo-present: content GLrow49", pixel(32, 49), 0xff0000ff);
+        CHECK("fbo-present: bar GLrow55", pixel(32, 55), 0xff000000);
+        SDL_GL_SwapWindow(win);
+        printf("post-swap readback GLrows 2/20/32/49/55: %08x %08x %08x %08x %08x\n",
+               pixel(32, 2), pixel(32, 20), pixel(32, 32), pixel(32, 49), pixel(32, 55));
+        // CGL invalidates the back buffer on swap (post-swap zeros above are
+        // undefined contents, not displacement): restore the red clear the
+        // tests below assume, full viewport restored.
+        GL(glViewport, 0, 0, W, H);
+        GL(glClearColor, f(1), f(0), f(0), f(1));
+        GL(glClear, GL_COLOR_BUFFER_BIT);
+        GL(glMatrixMode, GL_PROJECTION); GL0(glLoadIdentity);  // restore ortho the tests below assume
+        GL(glOrtho, lo(0), hi(0), lo(W), hi(W), lo(0), hi(0), lo(H), hi(H), lo(-1), hi(-1), lo(1), hi(1));
+        GL(glMatrixMode, GL_MODELVIEW); GL0(glLoadIdentity);
+        GL(glBindFramebuffer, GL_FRAMEBUFFER, rd32(ids));  // restore original FBO/texture bindings
+        GL(glBindTexture, GL_TEXTURE_2D, tex);
+    }
+
+    /* Cont80 addendum variant B (guest-screenshot mechanism): scene pass
+     * into a 64x64 FBO with viewport (0,0,64,36) — bottom-anchored in
+     * texture GL coords — then a standard fullscreen present quad under
+     * full viewport (0,0,64,64) UV 0..1. Readback must show the
+     * screenshot signature (content bottom-anchored, bar at top):
+     * GLrow2 red, GLrow32 red, GLrow55 clear. Proves the guest-style
+     * sequence alone reproduces the displacement through bridge+host. */
+    {
+        uint32_t tids = heap_calloc(4, 4), fids = heap_calloc(4, 4);
+        GL(glGenTextures, 1, tids);
+        uint32_t t3 = rd32(tids);
+        GL(glBindTexture, GL_TEXTURE_2D, t3);
+        GL(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        GL(glTexParameteri, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        GL(glTexImage2D, GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+        GL(glGenFramebuffers, 1, fids);
+        GL(glBindFramebuffer, GL_FRAMEBUFFER, rd32(fids));
+        GL(glFramebufferTexture2D, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t3, 0);
+        GL(glViewport, 0, 0, 64, 64);  // scene pass: FBO starts black, red drawn bottom-anchored rows 0..35 via scissor
+        GL(glClearColor, f(0), f(0), f(0), f(1));
+        GL(glClear, GL_COLOR_BUFFER_BIT);
+        GL(glViewport, 0, 0, 64, 36);
+        GL(glEnable, GL_SCISSOR_TEST);
+        GL(glScissor, 0, 0, 64, 36);
+        GL(glClearColor, f(1), f(0), f(0), f(1));
+        GL(glClear, GL_COLOR_BUFFER_BIT);
+        GL(glDisable, GL_SCISSOR_TEST);
+        GL(glBindFramebuffer, GL_FRAMEBUFFER, 0);
+        GL(glViewport, 0, 0, 64, 64);  // present pass: full window (guided3 calls=2)
+        GL(glMatrixMode, GL_PROJECTION); GL0(glLoadIdentity);
+        GL(glMatrixMode, GL_MODELVIEW); GL0(glLoadIdentity);
+        GL(glClearColor, f(0), f(0), f(0), f(1));
+        GL(glClear, GL_COLOR_BUFFER_BIT);
+        GL(glEnable, GL_TEXTURE_2D);
+        GL(glBindTexture, GL_TEXTURE_2D, t3);
+        GL(glBegin, GL_QUADS);
+        GL(glTexCoord2f, f(0), f(0)); GL(glVertex2f, f(-1), f(-1));
+        GL(glTexCoord2f, f(1), f(0)); GL(glVertex2f, f(1), f(-1));
+        GL(glTexCoord2f, f(1), f(1)); GL(glVertex2f, f(1), f(1));
+        GL(glTexCoord2f, f(0), f(1)); GL(glVertex2f, f(-1), f(1));
+        GL(glEnd);
+        GL(glDisable, GL_TEXTURE_2D);
+        CHECK("fbo-presentB: content GLrow2", pixel(32, 2), 0xff0000ff);
+        CHECK("fbo-presentB: content GLrow32", pixel(32, 32), 0xff0000ff);
+        CHECK("fbo-presentB: bar GLrow55", pixel(32, 55), 0xff000000);
+        GL(glViewport, 0, 0, W, H);
+        GL(glClearColor, f(1), f(0), f(0), f(1));
+        GL(glClear, GL_COLOR_BUFFER_BIT);
+        GL(glMatrixMode, GL_PROJECTION); GL0(glLoadIdentity);
+        GL(glOrtho, lo(0), hi(0), lo(W), hi(W), lo(0), hi(0), lo(H), hi(H), lo(-1), hi(-1), lo(1), hi(1));
+        GL(glMatrixMode, GL_MODELVIEW); GL0(glLoadIdentity);
+        GL(glBindFramebuffer, GL_FRAMEBUFFER, rd32(ids));
+        GL(glBindTexture, GL_TEXTURE_2D, tex);
+    }
+
     float tri[] = {0, 0, W, 0, 0, H};  // lower-left half
     uint8_t col[] = {0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255};
     GL(glEnableClientState, GL_VERTEX_ARRAY);
