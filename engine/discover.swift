@@ -28,8 +28,8 @@ let junkMn: Set<String> = ["in", "out", "insb", "insw", "insd", "outsb", "outsw"
                            "lcall", "ljmp", "cli", "sti", "pushal", "popal", "popaw", "pushaw", "xlatb", "loope", "loopne",
                            "sldt", "str", "lsl", "lar"]
 
-func isCallMn(_ mn: String) -> Bool { mn == "call" || mn == "lcall" }  // capstone groups far calls with calls
-func isJumpMn(_ mn: String) -> Bool { mn == "jmp" || mn == "ljmp" || (mn.count >= 2 && mn.hasPrefix("j")) }
+func isCallMn(_ mn: String) -> Bool { mn == "call" || mn == "lcall" || mn == "bnd call" }  // capstone groups far calls with calls; bnd = MPX prefix (lift spike)
+func isJumpMn(_ mn: String) -> Bool { mn == "jmp" || mn == "ljmp" || (mn.count >= 2 && mn.hasPrefix("j")) || mn.hasPrefix("bnd j") }
 
 struct Disc {
     var insns: [UInt32: (size: UInt32, mn: String, op: String)] = [:]

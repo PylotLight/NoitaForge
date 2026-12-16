@@ -429,10 +429,53 @@ static void dual_compare_ret(const char *op, uint32_t pair, int pret, int sret) 
     dual_freeze("RET_MISMATCH", "op=%s pair=%u primary_ret=%d shadow_ret=%d", op, pair, pret, sret);
 }
 
+/* Cont56: lifted selection comes ONLY from main.c's single pre-mapping
+ * derivation (nf_audio_lifted_resolved) — fmod.c never re-reads env for
+ * selection. AUDIO_SOFT is read solely to label the status source
+ * (2=saved) vs env-resolved (1). */
+static int nf_lifted_selected(int *src_out) {
+    const char *soft0 = getenv("NOITAFORGE_AUDIO_SOFT");
+    if (src_out) *src_out = (soft0 && !strcmp(soft0, "lifted-fmod")) ? 2 : 1;
+    return nf_audio_lifted_resolved != 0;
+}
+
+/* Cont56 status semantics: guest Initialize rc=0 alone is NOT ready — the
+ * endpoint decision (null plugin bound / AUHAL backend started) must
+ * complete first. Consumers (sdl2 title, lua51 rows) read !audio_ready as
+ * "unknown", so a not-ready id3 can never masquerade as a live backend. */
+void nf_audio_lifted_initialized(void) {
+    int src = 0;
+    if (!nf_lifted_selected(&src)) return;
+    nf_engines_publish_audio_ready(3, src, "lifted-fmod initialized (endpoint pending)", 0);
+    fprintf(stderr, "[noitaforge] audio: lifted-fmod initialized (engine id=3 ready=0 endpoint-pending)\n");
+}
+
+void nf_audio_lifted_endpoint_ready(void) {
+    int src = 0;
+    if (!nf_lifted_selected(&src)) return;
+    nf_engines_publish_audio_ready(3, src, "", 1);
+    fprintf(stderr, "[noitaforge] audio: lifted-fmod endpoint ready (engine id=3 ready=1)\n");
+}
+
 static void select_backend(void) {
     if (F) return;
     trace_open();
     pair_open();
+    /* Cont56 STATUS-ONLY lifted branch: lifted-fmod guest routing is
+     * main.c's bind-time job (lift_null GA wrappers) — this F-table
+     * selector must NEVER engage for it. Selection is main.c's single
+     * pre-mapping derivation (nf_audio_lifted_resolved; env conflicts
+     * die in main before mapping). Publishes engine id 3 ready=0 and
+     * returns WITHOUT setting F (no guest objects enter this table;
+     * F-table entry fails closed at create). */
+    {
+        int src = 0;
+        if (nf_lifted_selected(&src)) {
+            nf_engines_publish_audio_ready(3, src, "lifted-fmod not-bound", 0);
+            fprintf(stderr, "[noitaforge] audio: lifted-fmod selected (status-only in fmod.c, ready=0 not-bound; guest routing is main.c binding)\n");
+            return;
+        }
+    }
     const char *mode = getenv("NOITAFORGE_AUDIO");
     int explicit_override = mode != NULL; /* pass 32: any explicit env clears soft requests */
     if (mode && strcmp(mode, "stub") && strcmp(mode, "fmod") && strcmp(mode, "native")) {
@@ -456,6 +499,12 @@ static void select_backend(void) {
             F = &FMOD_NATIVE_SKELETON;
             nf_engines_publish_audio(1, 2, "");
             fprintf(stderr, "[noitaforge] audio: native backend active (saved selection)\n");
+            return;
+        }
+        if (soft && !strcmp(soft, "lifted-fallback")) {  // cont82: binary-level soft fallback (artifact failed AFTER resolver capability pass)
+            F = &FMOD_NATIVE_SKELETON;
+            nf_engines_publish_audio(1, 2, "lifted-fmod artifact unavailable (soft fallback)");
+            fprintf(stderr, "[noitaforge] audio: native backend active (lifted-fmod soft fallback, artifact unavailable; source=native-fallback)\n");
             return;
         }
         if (soft && !strcmp(soft, "fallback")) {  // saved FMOD, launcher probe already failed
@@ -735,6 +784,12 @@ HOST(fmod, cc_setVolume, "?setVolume@ChannelControl@FMOD@@QAG?AW4FMOD_RESULT@@M@
 
 HOST(fmodstudio, create, "?create@System@Studio@FMOD@@SG?AW4FMOD_RESULT@@PAPAV123@I@Z", 8) {
     select_backend();
+    if (!F) {  // cont55 fail-closed: lifted (or any F-less) selection must never null-deref the F-table
+        fprintf(stderr, "[noitaforge] audio: FMOD create refused: no backend table bound (lifted routing is main.c bind-time; F-table entry is a mixed-routing error)\n");
+        out32(ARG(0), 0);
+        RET(FM_ERR_INVALID_HANDLE);
+        return;
+    }
     FMOD_STUDIO_SYSTEM *s = NULL;
     FMOD_RESULT r = F->Studio_System_Create(&s, ARG(1));
     if (!DUAL_TRIED) dual_init();
@@ -755,8 +810,17 @@ HOST(fmodstudio, sys_initialize, "?initialize@System@Studio@FMOD@@QAG?AW4FMOD_RE
     void *extra = GP(4);  // the WAV writer's file name, if the game chose that output
     const char *wav = getenv("NOITAFORGE_AUDIO_WAV");  // record the mix instead of playing it, to check audio without ears
     FMOD_SYSTEM *core = NULL;
-    if (wav && F->Studio_System_GetCoreSystem(o, &core) == FM_OK && F->System_SetOutput(core, FM_OUTPUTTYPE_WAVWRITER) == FM_OK)
+    /* Cont62 FAIL-CLOSED (was fail-open): if the silent WAVWRITER output
+     * cannot be selected, abort BEFORE Initialize — never fall through
+     * to the game's automatic device output. No device fallback. */
+    if (wav) {
+        if (F->Studio_System_GetCoreSystem(o, &core) != FM_OK || F->System_SetOutput(core, FM_OUTPUTTYPE_WAVWRITER) != FM_OK) {
+            fprintf(stderr, "[noitaforge] NOITAFORGE_AUDIO_WAV: WAVWRITER selection failed (GetCoreSystem/SetOutput); aborting before Initialize (fail-closed, NO device output opened)\n");
+            RET(FM_ERR_INVALID_PARAM);
+            return;
+        }
         extra = (void *)wav;
+    }
     FMOD_RESULT r = F->Studio_System_Initialize(o, (int32_t)ARG(1), ARG(2), ARG(3), extra);
     tracef("sys_initialize channels=%d flags=%#x coreflags=%#x -> %d", (int32_t)ARG(1), ARG(2), ARG(3), r);
     pair_log("sys_initialize", "\"ret\":%d", (int)r);

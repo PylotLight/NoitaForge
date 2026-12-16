@@ -9,6 +9,10 @@
 // rt.c owns the hook variable so heap.c and msvcr120.c reach it without crash.c being in their
 // link: the harness, bench and test binaries keep the variable NULL and skip every report.
 extern void (*rt_crash_hook)(const char *what, CPU *c, uint32_t caller);
+// Async-signal-safe hard-mute hook for the audio backend (REV6-tranche):
+// called from crash.c's fatal-signal handler before re-raise. The hook
+// must only perform lock-free atomic stores (no locks/alloc/stdio).
+extern void (*rt_signal_mute_hook)(void);
 
 void crash_init(void);  // signal handlers; the launcher's main() calls it before any guest code
 

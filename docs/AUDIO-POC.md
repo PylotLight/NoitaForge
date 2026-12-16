@@ -7211,3 +7211,39 @@ if glitches persist post-fix); residuals from
 Pass 60 unchanged (loop_fill demote-skip overflow
 edge, unlocked control reads). Blind listen 0/4.
 
+
+## Passes 62-64 (2026-12-15, poc/integration): lifted-FMOD route - map, milestone review, S2/S3 protocols
+
+Standalone documents (docs-only commits, [skip ci]):
+
+- Pass 62 `AUDIO-PASS-62-LIFTED-FMOD-IMPLEMENTATION-MAP.md`
+  (`30c3b2e`): complexity-ranked implementation map for
+  the lifted game-owned FMOD route (selective guest
+  registration, COM endpoint-notification gate first,
+  NOSOUND_NRT -> custom direct-output plugin -> worker
+  -> AUHAL ring, realtime-NOSOUND + DSP tap fallback).
+  Cumulative forecasts from S0: silent init 18-44,
+  silent event 30-70, audible 46-108, playable 84-200+.
+- Pass 63 `AUDIO-PASS-63-LIFT-ATTACH-COM-REVIEW.md`
+  (`82b935a`): milestone review of attach-complete and
+  notification-only COM pass; corrects the S1 measuring
+  instrument (no `FMOD_System_GetDSPClock`; use
+  master group + ChannelGroup_GetDSPClock, separate
+  slots, 64-update protocol, three separate verdicts);
+  rules MXCSR rounding fixed before S1 qualification.
+- Pass 64 `AUDIO-PASS-64-LIFT-S2-S3-PROTOCOLS.md`
+  (`66df72e`): conditional S2 silent bank-event and S3
+  audible-output witness protocols, reconciled with the
+  static EH/threading-TLS/bank census (first event
+  `event:/ui/button_click` in `ui.bank`, 594 ms, non-3D;
+  dynamic TLS the one confirmed WP2 gap).
+
+Scratch spike evidence (S1 binding witness, attach/COM/init
+primitives, census runs) is archived out of tree in
+`archive-pass53/evidence-lift-vertical.tar.gz`; forecasts
+are planning ranges, not spend authorization.
+
+Pass 65 (cont81): lifted-FMOD productionized — the game's own FMOD
+translated (EVEX lifter, x87 m80, true SRW/CV, pin protocol), soft
+default resolution with native fallback, production AUHAL on the
+default device. Completion record: docs/AUDIO-PASS-65-LIFTED-FMOD.md.

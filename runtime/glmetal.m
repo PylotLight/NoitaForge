@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "glmetal.h"
+#include "glmetal_viewport.h"  // cont80: nf_metal_viewport rect math (unit-tested)
 #include "gltrans.h"
 #include "opengl32.h"
 
@@ -907,21 +908,57 @@ static GLsizei vec_bytes(int ty) {
     }
 }
 
+static int mt_trace_on(void) {  // cont79: same NOITAFORGE_MOUSE_TRACE gate as sdl2.c/opengl32.c (default off)
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("NOITAFORGE_MOUSE_TRACE"); on = e && *e && strcmp(e, "0"); }
+    return on;
+}
 static void set_viewport(void) {
     Tex *ft = cur_target();
     int w = ft ? ft->w : gl_dbg_rt ? (int)gl_dbg_rt.width : (int)ST.layer.drawableSize.width;
     int h = ft ? ft->h : gl_dbg_rt ? (int)gl_dbg_rt.height : (int)ST.layer.drawableSize.height;
-    float sx = ST.vp[2] > 0 ? (float)w / ST.vp[2] : 1, sy = ST.vp[3] > 0 ? (float)h / ST.vp[3] : 1;
-    MTLViewport v = {ST.vp[0] * sx, h - (ST.vp[1] + ST.vp[3]) * sy, ST.vp[2] * sx, ST.vp[3] * sy, 0, 1};
+    // Cont79 FIX (was: rescale by drawable/guest-vp — for the guest's centered
+    // letterbox viewport (0,72,1728,972) on a 1728x1117 drawable that computed
+    // sy=1.14918, metal y=-82, height=1117: full-height stretch + top clip).
+    // Guest glViewport args are in WINDOW POINTS (the guest sizes its viewport
+    // from SDL_GetWindowSize: (0,30,960,540) in a 960x600 window), while the
+    // drawable is in pixels — the correct scale is drawable/window =
+    // layer.contentsScale (1.0 at scale-1, 2.0 Retina), NOT drawable/vp.
+    // FBO targets are already in texture pixels: scale 1. Transform in
+    // glmetal_viewport.h (nf_metal_viewport). Cont80: zero-size guest
+    // viewport -> ZERO-AREA Metal viewport + matching zero scissor (was a
+    // full-target substitution fallback, Terra-S3 cont79 review).
+    double s = 1.0;
+    if (!ft) {
+        double cs = ST.layer.contentsScale;
+        if (cs >= 0.25 && cs <= 8.0) s = cs;
+    }
+    NFMetalRect mr;
+    int vp_zero = 0;
+    nf_metal_viewport(ST.vp, h, s, &mr, &vp_zero);
+    double mx = mr.x, my = mr.y, mw = mr.w, mh = mr.h;
+    MTLViewport v = {mx, my, mw, mh, 0, 1};
     [ST.enc setViewport:v];
-    // GL_SCISSOR_TEST: GL rect is window coords (origin bottom-left); scale like the viewport
-    // (sx/sy against current vp), convert Y to Metal top-origin, clamp to the target.
+    if (mt_trace_on()) {  // cont79/80: computed-rect record (change-only) for the GL-vs-Metal viewport matrix
+        static double lx, ly, lw, lh; static int seen;
+        if (!seen || mx != lx || my != ly || mw != lw || mh != lh) {
+            seen = 1; lx = mx; ly = my; lw = mw; lh = mh;
+            fprintf(stderr, "[mouse-trace] metal-viewport guest=(%d,%d,%d,%d) metal=(%.0f,%.0f,%.0f,%.0f) scale=%.2f zero=%d target=%s %dx%d\n",
+                    ST.vp[0], ST.vp[1], ST.vp[2], ST.vp[3], mx, my, mw, mh, s, vp_zero, ft ? "fbo" : "drawable", w, h);
+        }
+    }
+    // GL_SCISSOR_TEST: GL rect is window coords (origin bottom-left); scale
+    // like the viewport (cont79: contentsScale for drawable, 1 for FBO),
+    // convert Y to Metal top-origin, clamp to the target. Cont80: a
+    // zero-area guest viewport forces a matching zero-area scissor.
     MTLScissorRect sr;
-    if (!ST.sc_on) {
+    if (vp_zero) {
+        sr = (MTLScissorRect){0, 0, 0, 0};
+    } else if (!ST.sc_on) {
         sr = (MTLScissorRect){0, 0, (NSUInteger)w, (NSUInteger)h};
     } else {
-        double x0 = ST.sc[0] * sx, x1 = (ST.sc[0] + ST.sc[2]) * sx;
-        double y0 = h - (ST.sc[1] + ST.sc[3]) * sy, y1 = h - ST.sc[1] * sy;
+        double x0 = ST.sc[0] * s, x1 = (ST.sc[0] + ST.sc[2]) * s;
+        double y0 = h - (ST.sc[1] + ST.sc[3]) * s, y1 = h - ST.sc[1] * s;
         if (x0 < 0) x0 = 0;
         if (y0 < 0) y0 = 0;
         if (x1 > w) x1 = w;

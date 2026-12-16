@@ -2,13 +2,13 @@ import Foundation
 
 let LAUNCHER = ["main.c", "heap.c", "proc.c", "crash.c", "msvcr120.c", "msvcr120_stdio.c", "msvcr120_string.c", "kernel32.c",
                 "kernel32_file.c", "undname.c", "msvcr120_concrt.c", "sync.c", "hle.c", "msvcr120_math.c",
-                "shlwapi.c", "shell32.c", "galaxy.c", "steam.c", "wininet.c", "ws2_32.c", "user32.c", "fmod.c",
+                "shlwapi.c", "shell32.c", "ole32.c", "lift_null.c", "lift_auhal.c", "galaxy.c", "steam.c", "wininet.c", "ws2_32.c", "user32.c", "fmod.c",
                 "fmod_stub.c", "fmod_native.c", "fmodbank.c", "fsb5.c", "stb_vorbis.c", "opengl32.c", "glmetal.m", "gltrans.c", "thread.c", "sdl2_stdlib.c", "joblog.c", "sched.c", "engine_settings.c"]
 let SDL_FILES = ["sdl2.c"]  // runtime files of the SDL2 bridge (launcher only; host SDL2's flags)
 let LUA_FILES = ["lua51.c", "devkit.c"]  // the LuaJIT bridge + mod/dev kit (launcher only; LUA_CFLAGS, LUAJIT_LIB)
 let CHUNKS = 128
 
-let LIFT_VERSION = 2
+let LIFT_VERSION = 40  // cont78: x87 m80 fld/fstp (rdf80/wrf80) + frndint; cont37: KTEST ZF independent
 
 func bprog(_ pct: Int, _ stage: String, _ detail: String) {
     FileHandle.standardOutput.write("@@build \(pct) \(stage) \(detail)\n".data(using: .utf8)!)
@@ -156,7 +156,7 @@ func engineBuild(_ args: [String]) {
         }
         i += 1
     }
-    if modArgs.isEmpty { modArgs = ["noita", "msvcp120"] }
+    if modArgs.isEmpty { modArgs = ["noita", "msvcp120", "fmod", "fmodstudio"] }  // cont81: default build is the 4-module artifact (wizard/sh pass no modules)
     for m in modArgs where modules[m] == nil { fail("build: unknown module: \(m)") }
     guard slots == "off" else { fail("build: --slots \(slots) is not ported to the engine yet (Python: tools/build_all.py)") }
 
@@ -219,7 +219,11 @@ func engineBuild(_ args: [String]) {
         let fm = FileManager.default
         let startsKey = sha8(ms.map { String(format: "%08x", $0) }.joined())
         let icHash8 = (icArg == "none" || !fm.fileExists(atPath: icPath)) ? "noic" : (fileSha8(icPath) ?? "noic")
-        let keyBody = "\(LIFT_VERSION) \(startsKey) \(chunking) \(sync) \(icHash8)"
+        // Cont59 cache-key binding: the guest DLL's SHA256 is part of the key,
+        // so chunks lifted from a different DLL build can never satisfy the
+        // cache under this build's manifest (old-format keys simply miss).
+        let dllSha = fileSha(gameDir() + "/" + modules[m]!.file) ?? "missing"
+        let keyBody = "\(LIFT_VERSION) \(startsKey) \(chunking) \(sync) \(icHash8) dllsha=\(dllSha)"
         let keyFile = buildDir(m) + "/lift.key"
         let oldKey = (try? String(contentsOfFile: keyFile, encoding: .utf8)) ?? ""
         let keyLines = oldKey.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
@@ -374,9 +378,24 @@ func engineBuild(_ args: [String]) {
         let stem = stemOf(s)
         let sdl = stem.hasPrefix("sdl2") && stem != "sdl2_stdlib" ? sdlConfig("--cflags") : []
         let lua = LUA_FILES.contains((s as NSString).lastPathComponent) ? luaCFlags : []
+        // REV6 test hook: env-gated fake-stall define for lift_auhal.c + lift_null.c (fake trap trigger).
+        let fakeStall = ((stem == "lift_auhal" || stem == "lift_null") &&
+                         ProcessInfo.processInfo.environment["LIFT_AUHAL_TEST_FAKE_STALL"] == "1")
+            ? ["-DLIFT_AUHAL_TEST_FAKE_STALL=1"] : []
+        // Slot generation gate (default off = identical monotonic behavior).
+        // Cont65: crash.c also decodes THREAD_SLOT (TID decoder) — it must
+        // carry the same define or gate-on builds mix TID encodings.
+        let slotReuse = ((stem == "proc" || stem == "thread" || stem == "joblog" || stem == "crash") &&
+                         ProcessInfo.processInfo.environment["LIFT_THREAD_SLOT_REUSE"] == "1")
+            ? ["-DLIFT_THREAD_SLOT_REUSE=1"] : []
         return sha8("-\(opt) " + ltoFlags.joined(separator: " ") + " " + pgoFlags.joined(separator: " ") +
-                    " " + sdl.joined(separator: " ") + " " + lua.joined(separator: " "))
+                    " " + sdl.joined(separator: " ") + " " + lua.joined(separator: " ") + " " + fakeStall.joined(separator: " ") + " " + slotReuse.joined(separator: " "))
     }
+    // Cont58 embedded-manifest phase 1: placeholder header so main.c
+    // compiles in the pool below; the real combined hash is written
+    // post-pool and main.o recompiled against it (see phase 2 at t2).
+    writeTextFile(genDir + "/lifted_manifest.h",
+        "#pragma once\n#define NF_LIFTED_MANIFEST_SHA256 \"pending-cont58\"\n#define NF_LIFTED_MANIFEST_STAMP \"engine-lift39-cont58\"\n")
     var jobs: [[String]] = []
     var cachedObjs = 0
     for s in srcs {
@@ -386,16 +405,60 @@ func engineBuild(_ args: [String]) {
         let stem = stemOf(s)
         let sdl = stem.hasPrefix("sdl2") && stem != "sdl2_stdlib" ? sdlConfig("--cflags") : []
         let lua = LUA_FILES.contains((s as NSString).lastPathComponent) ? luaCFlags : []
+        let fakeStall = ((stem == "lift_auhal" || stem == "lift_null") &&
+                         ProcessInfo.processInfo.environment["LIFT_AUHAL_TEST_FAKE_STALL"] == "1")
+            ? ["-DLIFT_AUHAL_TEST_FAKE_STALL=1"] : []
+        let slotReuse = ((stem == "proc" || stem == "thread" || stem == "joblog" || stem == "crash") &&  // cont65: keep flagsKey == job flags
+                         ProcessInfo.processInfo.environment["LIFT_THREAD_SLOT_REUSE"] == "1")
+            ? ["-DLIFT_THREAD_SLOT_REUSE=1"] : []
         let obj = objOf(s, flagsKey: flagsKeyFor(s))
         if FileManager.default.fileExists(atPath: obj) { cachedObjs += 1; continue }
         jobs.append(["clang", "-c", "-\(opt)", "-ffp-contract=off", "-fno-strict-aliasing", "-w"]
-            + sdl + lua + extra + ["-I", root + "/runtime", "-I", genDir, s, "-o", obj])
+            + sdl + lua + fakeStall + slotReuse + extra + ["-I", root + "/runtime", "-I", genDir, s, "-o", obj])
     }
     bprog(60, "compile", "\(jobs.count) objects" + (cachedObjs > 0 ? ", \(cachedObjs) cached" : ""))
     runPool(jobs, width: ProcessInfo.processInfo.activeProcessorCount) { done, total in
         bprog(60 + 30 * done / max(total, 1), "compile", "\(done)/\(total)")
     }
     let t2 = Date()
+
+    // Cont58 embedded-manifest phase 2: combined SHA256 over canonical
+    // "<path>  <sha256>" lines (sorted unique paths) covering both guest
+    // DLLs and every generated chunk .c/.o. The header is rewritten with
+    // the real hash and main.o recompiled against it (memoized depkeys
+    // bypassed) so the LINKED binary embeds the binding; runtime lifted
+    // mode recomputes over present files and compares to this constant
+    // (the provenance sidecar is a human-readable mirror only).
+    do {
+        var entries: [(String, String)] = []
+        for m in ["fmod", "fmodstudio"] where modArgs.contains(m) {
+            let dllName = m == "fmod" ? "fmod.dll" : "fmodstudio.dll"
+            if let h = fileSha(gameDir() + "/" + dllName) { entries.append((dllName, h)) }
+            let g = buildDir(m) + "/gen"
+            for n in ((try? FileManager.default.contentsOfDirectory(atPath: g)) ?? [])
+                .filter({ $0.hasPrefix("chunk") && ($0.hasSuffix(".c") || $0.hasSuffix(".o")) }) {
+                if let h = fileSha(g + "/" + n) { entries.append(("\(m)/gen/\(n)", h)) }
+            }
+        }
+        entries.sort { $0.0 < $1.0 }
+        let canonical = entries.map { "\($0.0)  \($0.1)\n" }.joined()
+        let manifestHash = sha256(Data(canonical.utf8))
+        writeTextFile(genDir + "/lifted_manifest.h",
+            "#pragma once\n#define NF_LIFTED_MANIFEST_SHA256 \"\(manifestHash)\"\n#define NF_LIFTED_MANIFEST_STAMP \"engine-lift39-cont58\"\n")
+        bprog(91, "manifest", "embedded sha256 \(manifestHash.prefix(12)) over \(entries.count) files")
+        headerHashCache.removeValue(forKey: genDir + "/lifted_manifest.h")
+        depKeyCache.removeValue(forKey: root + "/runtime/main.c")
+        let mainSrc = root + "/runtime/main.c"
+        let mainObj = objOf(mainSrc, flagsKey: flagsKeyFor(mainSrc))
+        if !FileManager.default.fileExists(atPath: mainObj) {
+            var extra: [String] = []
+            if pgo == "gen" || pgo == "use" { extra += pgoFlags }
+            extra += ltoFlags
+            let r = runProc(["clang", "-c", "-\(opt)", "-ffp-contract=off", "-fno-strict-aliasing", "-w"]
+                + extra + ["-I", root + "/runtime", "-I", genDir, mainSrc, "-o", mainObj])
+            guard r.code == 0 else { fail("manifest: main.c recompile failed:\n" + String(r.err.suffix(2000))) }
+        }
+    }
 
     bprog(90, "luajit", "building")
     let luaLib = buildLuajit()
@@ -432,11 +495,30 @@ func engineBuild(_ args: [String]) {
     let launcherObjs = launcherNames.map { objByStem[stemOf($0)]! }
     let r3 = runProc(link + common + launcherObjs + [luaLib] + sdlConfig("--libs")
         + ["-framework", "OpenGL", "-framework", "CoreVideo", "-framework", "Metal", "-framework", "QuartzCore",
-           "-framework", "AppKit", "-o", launcher])
+           "-framework", "AppKit", "-framework", "AudioToolbox", "-framework", "CoreAudio", "-framework", "CoreFoundation", "-o", launcher])
     guard r3.code == 0 else { fail("link noitaforge failed:\n" + String(r3.err.suffix(2000))) }
     for target in [launcher, exe, bench, benchrun, tsangate] where FileManager.default.fileExists(atPath: target) {
         let sg = runProc(["codesign", "-s", "-", "-f", target])
         guard sg.code == 0 else { fail("codesign \(target) failed:\n" + String(sg.err.suffix(500))) }
+    }
+    // Cont57 build-time provenance for lifted guest modules: per-file SHA256
+    // of every generated chunk source+object in build/<mod>/gen plus the
+    // source guest DLL SHA256. main.c verifies this sidecar (and the pinned
+    // DLL MD5s) at lifted startup, before mapping. Residual TOCTOU: checks
+    // then map reads are not atomic vs a same-uid writer swapping artifact
+    // files mid-window, and a consistent binary+gen swap is indistinguishable
+    // by construction — this binds linked-code inputs to the shipped DLLs
+    // against accident/corruption/drift, it is not a signature.
+    for m in modArgs where m == "fmod" || m == "fmodstudio" {
+        let gen = buildDir(m) + "/gen"
+        let dllName = m == "fmod" ? "fmod.dll" : "fmodstudio.dll"
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: gen)) ?? [])
+            .filter { $0.hasPrefix("chunk") && ($0.hasSuffix(".c") || $0.hasSuffix(".o")) }.sorted()
+        var lines = ["# module=\(m)", "# dll_sha256=\(fileSha(gameDir() + "/" + dllName) ?? "missing")",
+                     "# lift_version=\(LIFT_VERSION)"]
+        for n in names { if let h = fileSha(gen + "/" + n) { lines.append("\(h)  \(n)") } }
+        writeTextFile(gen + "/provenance.txt", lines.joined(separator: "\n") + "\n")
+        bprog(99, "provenance", "\(m): \(names.count) files")
     }
     let t3 = Date()
 

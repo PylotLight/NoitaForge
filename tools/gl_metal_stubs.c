@@ -10,6 +10,7 @@
  * and Mach-O coalesces the two without a duplicate-symbol error. gl_ctx_set (GLECTX) follows
  * the same pattern: sdltest links no opengl32.c, so the stub stands in for the cache there. */
 #include <stddef.h>
+#include <stdint.h>
 
 #include "glmetal.h"
 
@@ -18,6 +19,20 @@ __attribute__((weak)) int gl_backend_metal;  /* the extern glmetal.h declares; 0
 __attribute__((weak)) void gl_ctx_set(int on) {
     (void)on; /* GLECTX: no cache to write in the links that lack opengl32.c */
 }
+
+/* Cont56: sdltest links sdl2.c (weak lift_null_dsp_clock_snapshot reference)
+ * without lift_null.c; Mach-O ld will not zero the undefined weak, so this
+ * weak stub stands in (real definition in runtime/lift_null.c; envtest
+ * links lift_null.c too and coalesces weak+strong). Always "no sample". */
+__attribute__((weak)) int lift_null_dsp_clock_snapshot(uint64_t *dsp_frames, uint64_t *mono_ns) {
+    (void)dsp_frames; (void)mono_ns;
+    return 0;
+}
+
+/* Cont59: lift_null.c verdict reads sdl2-owned event maxima weakly; test
+ * links without sdl2.c (envtest) resolve to these zero stubs. */
+__attribute__((weak)) uint64_t nf_input_max_dwell_ms(void) { return 0; }
+__attribute__((weak)) uint64_t nf_input_max_sample_age_ms(void) { return 0; }
 
 int gl_metal_current(void) {
     return 0;

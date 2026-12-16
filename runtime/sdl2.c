@@ -21,6 +21,7 @@
 #include "joblog.h"
 
 __attribute__((weak)) void gl_ctx_set(int);  // GLECTX cache in opengl32.c; stubbed for the test links
+__attribute__((weak)) int lift_null_dsp_clock_snapshot(uint64_t *, uint64_t *);  // cont55: lift_null.c (launcher link); NULL in sdltest links
 
 enum { HDR = 16, MAGIC = 0x484c4453 /* "SDLH" */ };
 enum { K_OPAQUE, K_SURFACE, K_FORMAT, K_PALETTE };
@@ -213,11 +214,17 @@ __attribute__((constructor)) static void sdl_hints(void) {
     SDL_SetHintWithPriority("SDL_MAC_PRESS_AND_HOLD", "0", SDL_HINT_DEFAULT);
 }
 
+static int mouse_trace_on(void);  // cont83 fwd (defined with mouse-trace block below)
 HOST_CDECL(SDL2, SDL_SetWindowFullscreen) {  // int SDL_SetWindowFullscreen(SDL_Window *window, Uint32 flags)
     SDL_Window *w = sdl_host(ARG(0));
     uint32_t flags = ARG(1);
+    if (mouse_trace_on()) {  // cont83: requested vs resulting size (1080-vs-1117 discriminator)
+        int pw = 0, ph = 0;
+        SDL_GetWindowSize(w, &pw, &ph);
+        fprintf(stderr, "[mouse-trace] SetWindowFullscreen req_flags=%#x pre=%dx%d\n", flags, pw, ph);
+    }
     if (flags & SDL_WINDOW_FULLSCREEN) {
-        flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;  // cont83 H1 tested+reverted: guest never requests exclusive non-desktop sizes in observed sessions; desktop conversion unchanged
         int ww, wh, cur = SDL_GetWindowDisplayIndex(w);
         SDL_DisplayMode m;
         SDL_GetWindowSize(w, &ww, &wh);
@@ -228,7 +235,14 @@ HOST_CDECL(SDL2, SDL_SetWindowFullscreen) {  // int SDL_SetWindowFullscreen(SDL_
                     break;
                 }
     }
-    ret_i32(c, (uint32_t)SDL_SetWindowFullscreen(w, flags));
+    int fsr = SDL_SetWindowFullscreen(w, flags);
+    if (mouse_trace_on()) {  // cont83: resulting actual size after the call
+        int aw = 0, ah = 0, dw = 0, dh = 0;
+        SDL_GetWindowSize(w, &aw, &ah);
+        SDL_GL_GetDrawableSize(w, &dw, &dh);
+        fprintf(stderr, "[mouse-trace] SetWindowFullscreen rc=%d post window=%dx%d drawable=%dx%d flags=%#x\n", fsr, aw, ah, dw, dh, SDL_GetWindowFlags(w));
+    }
+    ret_i32(c, (uint32_t)fsr);
 }
 
 static int fitting_mode(int display, int i, SDL_DisplayMode *out) {  // host index of guest mode i, or -1
@@ -260,6 +274,15 @@ HOST_CDECL(SDL2, SDL_GetDisplayMode) {  // int SDL_GetDisplayMode(int displayInd
         wr32(g + G_SDL_DisplayMode_h, (uint32_t)m.h);
         wr32(g + G_SDL_DisplayMode_refresh_rate, (uint32_t)m.refresh_rate);
         wr32(g + G_SDL_DisplayMode_driverdata, sdl_handle(m.driverdata));
+    }
+    if (mouse_trace_on()) {  // cont83: what the guest is told display modes are
+        static int seen_idx = -99, seen_w, seen_h;
+        int idx = (int)ARG(1);
+        if (idx != seen_idx || m.w != seen_w || m.h != seen_h) {
+            seen_idx = idx; seen_w = m.w; seen_h = m.h;
+            fprintf(stderr, "[mouse-trace] GetDisplayMode display=%d index=%d -> %dx%d@%dHz\n",
+                    (int)ARG(0), idx, (int)m.w, (int)m.h, (int)m.refresh_rate);
+        }
     }
     ret_i32(c, 0);
 }
@@ -303,29 +326,71 @@ static int scripted_logged(void) {
     return on;
 }
 
-static void push_scripted(SDL_Event *e) {
+/* Cont59 true event times: a LiftStamp pairs the last completed worker
+ * DSP sample (seqlock; dsp + its worker-side sample mono) with an ACTUAL
+ * clock_gettime(CLOCK_MONOTONIC) capture taken at the capture moment.
+ * Labels are literal above all: actual_* fields are only capture monos
+ * (actual_entry_mono_ns / actual_fire_mono_ns / actual_mono_ns);
+ * dsp_clock values are always sampled_* (last worker sample, with its
+ * age = capture_mono - sample_mono computed at capture/fire). Delayed
+ * dwell_ms is the true fire-entry capture-mono difference. */
+typedef struct { uint64_t dsp, sample_mono, capture_mono; int has_dsp; } LiftStamp;
+static uint64_t nf_max_dwell_ms, nf_max_sample_age_ms;  // cont59 verdict-max trackers (sdl2-owned)
+uint64_t nf_input_max_dwell_ms(void) { return nf_max_dwell_ms; }
+uint64_t nf_input_max_sample_age_ms(void) { return nf_max_sample_age_ms; }
+static uint64_t lift_stamp_age_ms(const LiftStamp *s) {
+    return (s->has_dsp && s->capture_mono >= s->sample_mono) ? (s->capture_mono - s->sample_mono) / 1000000ull : 0;
+}
+static LiftStamp capture_lift_stamp(void) {
+    LiftStamp s = {0};
+    uint64_t d = 0, t = 0;
+    if (lift_null_dsp_clock_snapshot && lift_null_dsp_clock_snapshot(&d, &t)) { s.dsp = d, s.sample_mono = t, s.has_dsp = 1; }
+    struct timespec ts;
+    if (!clock_gettime(CLOCK_MONOTONIC, &ts)) s.capture_mono = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    uint64_t age = lift_stamp_age_ms(&s);
+    if (s.has_dsp && age > nf_max_sample_age_ms) nf_max_sample_age_ms = age;
+    return s;
+}
+
+static void push_scripted(SDL_Event *e, LiftStamp entry, LiftStamp fire, int is_delayed) {
     SDL_PushEvent(e);
     if (!scripted_logged()) return;
+    char stamp[320] = "";
+    size_t off = 0;
+    if (is_delayed) {
+        uint64_t dwell_ms = (entry.capture_mono && fire.capture_mono >= entry.capture_mono) ? (fire.capture_mono - entry.capture_mono) / 1000000ull : 0;
+        if (entry.capture_mono && fire.capture_mono && dwell_ms > nf_max_dwell_ms) nf_max_dwell_ms = dwell_ms;
+        if (entry.capture_mono) off += (size_t)snprintf(stamp + off, sizeof stamp - off, " actual_entry_mono_ns=%llu", (unsigned long long)entry.capture_mono);
+        if (entry.has_dsp) off += (size_t)snprintf(stamp + off, sizeof stamp - off, " sampled_entry_dsp_clock=%llu entry_sample_age_ms=%llu", (unsigned long long)entry.dsp, (unsigned long long)lift_stamp_age_ms(&entry));
+        if (fire.capture_mono) off += (size_t)snprintf(stamp + off, sizeof stamp - off, " actual_fire_mono_ns=%llu", (unsigned long long)fire.capture_mono);
+        if (fire.has_dsp) off += (size_t)snprintf(stamp + off, sizeof stamp - off, " sampled_fire_dsp_clock=%llu fire_sample_age_ms=%llu", (unsigned long long)fire.dsp, (unsigned long long)lift_stamp_age_ms(&fire));
+        if (entry.capture_mono && fire.capture_mono) off += (size_t)snprintf(stamp + off, sizeof stamp - off, " dwell_ms=%llu", (unsigned long long)dwell_ms);
+    } else {
+        if (fire.capture_mono) off += (size_t)snprintf(stamp + off, sizeof stamp - off, " actual_mono_ns=%llu", (unsigned long long)fire.capture_mono);
+        if (fire.has_dsp) off += (size_t)snprintf(stamp + off, sizeof stamp - off, " sampled_dsp_clock=%llu sample_age_ms=%llu", (unsigned long long)fire.dsp, (unsigned long long)lift_stamp_age_ms(&fire));
+        off += (size_t)snprintf(stamp + off, sizeof stamp - off, " dwell_ms=0");
+    }
+    (void)off;
     switch (e->type) {
     case SDL_MOUSEMOTION:
-        fprintf(stderr, "[input] push motion (%d,%d) windowID %u\n", e->motion.x, e->motion.y, e->motion.windowID);
+        fprintf(stderr, "[input] push motion (%d,%d) windowID %u%s\n", e->motion.x, e->motion.y, e->motion.windowID, stamp);
         break;
     case SDL_MOUSEBUTTONDOWN:
-        fprintf(stderr, "[input] push press (%d,%d) windowID %u%s\n", e->button.x, e->button.y, e->button.windowID,
-                e->button.windowID ? "" : " (no current window)");
+        fprintf(stderr, "[input] push press (%d,%d) windowID %u%s%s\n", e->button.x, e->button.y, e->button.windowID,
+                e->button.windowID ? "" : " (no current window)", stamp);
         break;
     case SDL_MOUSEBUTTONUP:
-        fprintf(stderr, "[input] push release (%d,%d) windowID %u\n", e->button.x, e->button.y, e->button.windowID);
+        fprintf(stderr, "[input] push release (%d,%d) windowID %u%s\n", e->button.x, e->button.y, e->button.windowID, stamp);
         break;
     case SDL_KEYDOWN: case SDL_KEYUP: {
         const char *name = SDL_GetKeyName(e->key.keysym.sym);
-        fprintf(stderr, "[input] push %s %s (scancode %d, sym %d) windowID %u\n",
+        fprintf(stderr, "[input] push %s %s (scancode %d, sym %d) windowID %u%s\n",
                 e->type == SDL_KEYDOWN ? "keydown" : "keyup", name && *name ? name : "?",
-                (int)e->key.keysym.scancode, (int)e->key.keysym.sym, e->key.windowID);
+                (int)e->key.keysym.scancode, (int)e->key.keysym.sym, e->key.windowID, stamp);
         break;
     }
     case SDL_QUIT:
-        fprintf(stderr, "[input] push quit\n");
+        fprintf(stderr, "[input] push quit%s\n", stamp);
         break;
     default:
         break;
@@ -370,7 +435,7 @@ static SDL_Event key_event(Uint32 type, Uint32 windowID, SDL_Keycode sym, SDL_Sc
 // Delayed scripted events, fired one per SDL_PollEvent call, due events before new script
 // entries (the order the click press/release pair always had). `follow` is queued when the
 // event fires (a click's release, 100 ms after its press actually fired).
-typedef struct { uint32_t due; SDL_Event e, follow; int has_follow; } Delayed;
+typedef struct { uint32_t due; SDL_Event e, follow; int has_follow; LiftStamp entry; } Delayed;  // cont59: queue-entry stamp (actual mono + sampled DSP)
 static Delayed delayed[16];
 static int ndelayed;
 
@@ -379,7 +444,8 @@ static void queue_delayed(const SDL_Event *e, uint32_t due, const SDL_Event *fol
         if (scripted_logged()) fprintf(stderr, "[input] scripted queue full, dropping an event\n");
         return;
     }
-    delayed[ndelayed++] = (Delayed){due, *e, follow ? *follow : (SDL_Event){0}, follow != NULL};
+    LiftStamp entry = capture_lift_stamp();  // cont59: true entry mono + sampled DSP, captured before queue wait
+    delayed[ndelayed++] = (Delayed){due, *e, follow ? *follow : (SDL_Event){0}, follow != NULL, entry};
 }
 
 static const char *advance_entry(const char *s) { return strchr(s, ';') ? strchr(s, ';') + 1 : ""; }
@@ -403,11 +469,12 @@ static void fire_key(const char *name, int mode, Uint32 windowID) {  // mode: 0 
     }
     if (mode == 2) {
         SDL_Event up = key_event(SDL_KEYUP, windowID, sym, scan);
-        push_scripted(&up);
+        LiftStamp st = capture_lift_stamp();
+        push_scripted(&up, st, st, 0);
         return;
     }
     SDL_Event down = key_event(SDL_KEYDOWN, windowID, sym, scan);
-    push_scripted(&down);
+    { LiftStamp st = capture_lift_stamp(); push_scripted(&down, st, st, 0); }
     if (!mode) {  // a tap releases 100 ms later, the same shape as a click
         SDL_Event up = key_event(SDL_KEYUP, windowID, sym, scan);
         queue_delayed(&up, SDL_GetTicks() + 100, NULL);
@@ -418,7 +485,8 @@ static void fire_action(char *action, int from_keys, Uint32 windowID) {
     if (strcmp(action, "quit") == 0) {
         SDL_Event e = {0};
         e.type = SDL_QUIT;
-        push_scripted(&e);
+        LiftStamp st = capture_lift_stamp();
+        push_scripted(&e, st, st, 0);
         return;
     }
     const char *kname = NULL;
@@ -443,7 +511,7 @@ static void fire_action(char *action, int from_keys, Uint32 windowID) {
     e.button.windowID = windowID;
     e.button.button = SDL_BUTTON_LEFT;
     e.type = SDL_MOUSEMOTION, e.motion.x = x, e.motion.y = y;
-    push_scripted(&e);
+    { LiftStamp st = capture_lift_stamp(); push_scripted(&e, st, st, 0); }
     // some widgets (dialog buttons) only take a press they were hovered before: the press
     // follows the motion by 100 ms, its release by another 100 ms.
     e.type = SDL_MOUSEBUTTONDOWN, e.button.x = x, e.button.y = y, e.button.state = SDL_PRESSED, e.button.clicks = 1;
@@ -479,7 +547,8 @@ static void scripted_input(void) {
         if (SDL_GetTicks() < delayed[0].due) return;
         Delayed d = delayed[0];
         memmove(delayed, delayed + 1, --ndelayed * sizeof *delayed);
-        push_scripted(&d.e);
+        { LiftStamp fire = capture_lift_stamp();  // cont59 actual fire mono + sampled DSP, immediately before the push
+          push_scripted(&d.e, d.entry, fire, 1); }
         if (d.has_follow) queue_delayed(&d.follow, SDL_GetTicks() + 100, NULL);
         return;
     }
@@ -496,19 +565,94 @@ static void scripted_input(void) {
     fire_action(use_keys ? ak : ac, use_keys, w ? SDL_GetWindowID(w) : 0);
 }
 
+/* Cont77 env-gated mouse-offset instrumentation (default OFF; behavior
+ * unchanged when unset): window/drawable/scale/display records at
+ * create+resize, throttled polled-motion logging (distinct
+ * [mouse-trace] prefix from scripted [input] logs), and custom-cursor
+ * hotspot records. Guided owner measurement protocol: see S1-REPORT
+ * Continuation 77. */
+static int mouse_trace_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("NOITAFORGE_MOUSE_TRACE"); on = e && *e && strcmp(e, "0"); }
+    return on;
+}
+static void mouse_trace_window(const char *where, SDL_Window *w) {
+    if (!w || !mouse_trace_on()) return;
+    int ww = 0, wh = 0, dw = 0, dh = 0;
+    SDL_GetWindowSize(w, &ww, &wh);
+    SDL_GL_GetDrawableSize(w, &dw, &dh);
+    int di = SDL_GetWindowDisplayIndex(w);
+    SDL_DisplayMode dm = {0};
+    int dstat = di >= 0 ? SDL_GetCurrentDisplayMode(di, &dm) : -1;
+    fprintf(stderr, "[mouse-trace] %s window=%dx%d drawable=%dx%d scale=%.4f/%.4f display=%d mode=%dx%d@%dHz flags=%#x backend=%s\n",
+            where, ww, wh, dw, dh, ww ? (double)dw / ww : 0, wh ? (double)dh / wh : 0,
+            di, dstat == 0 ? (int)dm.w : 0, dstat == 0 ? (int)dm.h : 0, dstat == 0 ? (int)dm.refresh_rate : 0,
+            SDL_GetWindowFlags(w), gl_backend_metal ? "metal" : "gl");
+}
+HOST_CDECL(SDL2, SDL_CreateWindow) {  // hand-written (cont77): gen marshalling replicated + trace record
+    SDL_Window *r = SDL_CreateWindow(ARG_STR(0), (int)ARG(1), (int)ARG(2), (int)ARG(3), (int)ARG(4), (Uint32)ARG(5));
+    if (mouse_trace_on()) {
+        fprintf(stderr, "[mouse-trace] create requested %dx%d at (%d,%d) flags=%#x title='%s'\n",
+                (int)ARG(3), (int)ARG(4), (int)ARG(1), (int)ARG(2), (unsigned)ARG(5), ARG_STR(0) ? ARG_STR(0) : "");
+        mouse_trace_window("create", r);
+    }
+    ret_i32(c, sdl_handle(r));
+}
+HOST_CDECL(SDL2, SDL_CreateColorCursor) {  // hand-written (cont77): gen marshalling replicated + hotspot record
+    SDL_Surface *s0 = sdl_surface_host(ARG(0));
+    SDL_Cursor *r = SDL_CreateColorCursor(s0, (int)ARG(1), (int)ARG(2));
+    if (mouse_trace_on())
+        fprintf(stderr, "[mouse-trace] CreateColorCursor surface=%dx%d hotspot=(%d,%d)\n",
+                s0 ? s0->w : 0, s0 ? s0->h : 0, (int)ARG(1), (int)ARG(2));
+    sdl_surface_sync(s0);
+    ret_i32(c, sdl_handle(r));
+}
+
+/* Cont83 size-query records (gen marshalling replicated): what the guest
+ * is told the window/display sizes are, change-only under mouse-trace. */
+HOST_CDECL(SDL2, SDL_GetWindowSize) {  // hand-written (cont83)
+    SDL_Window *w = sdl_host(ARG(0));
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(w, &ww, &wh);
+    if (ARG(1)) wr32(ARG(1), (uint32_t)ww);
+    if (ARG(2)) wr32(ARG(2), (uint32_t)wh);
+    if (mouse_trace_on()) {
+        static int lw = -1, lh = -1;
+        if (ww != lw || wh != lh) { lw = ww; lh = wh; fprintf(stderr, "[mouse-trace] GetWindowSize -> %dx%d flags=%#x\n", ww, wh, SDL_GetWindowFlags(w)); }
+    }
+}
+HOST_CDECL(SDL2, SDL_GetCurrentDisplayMode) {  // hand-written (cont83)
+    SDL_DisplayMode m;
+    int r = SDL_GetCurrentDisplayMode((int)ARG(0), &m);
+    uint32_t g = ARG(1);
+    if (r == 0 && g) {
+        wr32(g + G_SDL_DisplayMode_format, m.format);
+        wr32(g + G_SDL_DisplayMode_w, (uint32_t)m.w);
+        wr32(g + G_SDL_DisplayMode_h, (uint32_t)m.h);
+        wr32(g + G_SDL_DisplayMode_refresh_rate, (uint32_t)m.refresh_rate);
+        wr32(g + G_SDL_DisplayMode_driverdata, sdl_handle(m.driverdata));
+    }
+    if (mouse_trace_on() && r == 0) {
+        static int lw = -1, lh = -1;
+        if (m.w != lw || m.h != lh) { lw = m.w; lh = m.h; fprintf(stderr, "[mouse-trace] GetCurrentDisplayMode display=%d -> %dx%d@%dHz\n", (int)ARG(0), (int)m.w, (int)m.h, (int)m.refresh_rate); }
+    }
+    ret_i32(c, (uint32_t)(int32_t)r);
+}
+
 static void trace_window_event(const SDL_Event *e) {
     SDL_Window *w = SDL_GetWindowFromID(e->window.windowID);
     int ww = 0, wh = 0, dw = 0, dh = 0;
     if (w) SDL_GetWindowSize(w, &ww, &wh), SDL_GL_GetDrawableSize(w, &dw, &dh);
     fprintf(stderr, "[sdl] %u SDL_WINDOWEVENT %d (%d, %d): window %dx%d, drawable %dx%d, flags %#x\n", SDL_GetTicks(),
             e->window.event, e->window.data1, e->window.data2, ww, wh, dw, dh, w ? SDL_GetWindowFlags(w) : 0);
+    if (mouse_trace_on()) mouse_trace_window("windowevent", w);  // cont77 extended record (scale/display/backend)
 }
 
 HOST_CDECL(SDL2, SDL_PollEvent) {  // int SDL_PollEvent(SDL_Event *event)
     scripted_input();
     SDL_Event e;
     static int trace = -1;
-    if (trace < 0) trace = rt_traced("SDL2", "SDL_WINDOWEVENT");
+    if (trace < 0) trace = rt_traced("SDL2", "SDL_WINDOWEVENT") || mouse_trace_on();  // cont77: mouse-trace also enables windowevent records
     if (noitaforge_take_exit()) {  // a mod raised noitaforge_exit: SDL_QUIT, the event the close button sends
         memset(&e, 0, sizeof e);  // SDL_QUIT carries no other members; the guest sees a well-formed event
         e.type = SDL_QUIT;
@@ -517,13 +661,31 @@ HOST_CDECL(SDL2, SDL_PollEvent) {  // int SDL_PollEvent(SDL_Event *event)
         return;
     }
     int r = SDL_PollEvent(ARG(0) ? &e : NULL);
-    if (r && e.type == SDL_WINDOWEVENT && ARG(0) && trace) trace_window_event(&e);
-    if (r && scripted_logged() && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)) {
+    /* Cont78: when the guest passes NULL, host SDL_PollEvent discards the
+     * event and `e` stays uninitialized — every trace/log branch below is
+     * guarded on ARG(0) so a NULL poll with a queued event neither reads
+     * uninitialized memory nor fabricates a polled-event log line. */
+    if (r && ARG(0) && e.type == SDL_WINDOWEVENT && trace) trace_window_event(&e);
+    /* Cont77 passive polled-motion trace (distinct from scripted
+     * [input] logs): motion throttled to 10/s, button events always. */
+    if (r && ARG(0) && mouse_trace_on() && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP)) {
+        static uint32_t last_ms;
+        uint32_t now = SDL_GetTicks();
+        if (e.type != SDL_MOUSEMOTION || now - last_ms >= 100) {
+            last_ms = now;
+            fprintf(stderr, "[mouse-trace] polled %s (%d,%d) windowID %u t=%u\n",
+                    e.type == SDL_MOUSEMOTION ? "motion" : e.type == SDL_MOUSEBUTTONDOWN ? "press" : "release",
+                    e.type == SDL_MOUSEMOTION ? e.motion.x : e.button.x,
+                    e.type == SDL_MOUSEMOTION ? e.motion.y : e.button.y,
+                    e.type == SDL_MOUSEMOTION ? e.motion.windowID : e.button.windowID, now);
+        }
+    }
+    if (r && ARG(0) && scripted_logged() && (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP)) {
         const char *name = SDL_GetKeyName(e.key.keysym.sym);
         fprintf(stderr, "[input] guest polled %s %s (scancode %d, sym %d) windowID %u\n",
                 e.type == SDL_KEYDOWN ? "keydown" : "keyup", name && *name ? name : "?",
                 (int)e.key.keysym.scancode, (int)e.key.keysym.sym, e.key.windowID);
-    } else if (r && scripted_logged() && (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP ||
+    } else if (r && ARG(0) && scripted_logged() && (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP ||
                                           e.type == SDL_MOUSEMOTION || e.type == SDL_QUIT))
         fprintf(stderr, "[input] guest polled %s (%d,%d) windowID %u\n",
                 e.type == SDL_QUIT ? "quit" : e.type == SDL_MOUSEMOTION ? "motion"
@@ -582,7 +744,7 @@ static void count_frame(SDL_Window *w, double work, double cpu) {
             snprintf(title, sizeof title, "%.*s", bar ? (int)(bar - cur) : (int)strlen(cur), cur);
         }
         const NfEnginesStatus *st = nf_engines_read();
-        const char *an = !st->audio_ready ? "UNKNOWN" : st->audio == 2 ? "FMOD" : st->audio == 1 ? "NATIVE" : "STUB";
+        const char *an = !st->audio_ready ? "UNKNOWN" : st->audio == 3 ? "LIFTED" : st->audio == 2 ? "FMOD" : st->audio == 1 ? "NATIVE" : "STUB";  // cont55: id3 lifted (ready only when bound)
         const char *gn = !st->gfx_ready ? "UNKNOWN" : st->gfx_metal ? "METAL" : "GL";
         char buf[384];
         if (fps_on())
@@ -636,14 +798,17 @@ static void pace_follow(void) {
                          ? 1000.0 * (double)p.timeValue / (double)p.timeScale : 1000.0 / 60;
 }
 
+/* Cont76: return codes distinguish failure stages for the fallback log:
+ * 0 ok, -1 create failed, -2 start failed, -3 forced (test hook). */
 static int pace_start(void) {
     if (!PACE.link) {
+        if (getenv("NOITAFORGE_VSYNC_FORCE_FAIL")) return -3;  // cont76 test hook: deterministic displaylink failure (inert unless set)
         if (CVDisplayLinkCreateWithActiveCGDisplays(&PACE.link) != kCVReturnSuccess) return PACE.link = NULL, -1;
         CVDisplayLinkSetOutputCallback(PACE.link, pace_tick, NULL);
         pace_follow();
         if (CVDisplayLinkStart(PACE.link) != kCVReturnSuccess) {  // release it, so the next call tries again
             CVDisplayLinkRelease(PACE.link);
-            return PACE.link = NULL, -1;
+            return PACE.link = NULL, -2;
         }
     }
     pthread_mutex_lock(&PACE.mu);
@@ -691,10 +856,26 @@ HOST_CDECL(SDL2, SDL_GL_SetSwapInterval) {  // int SDL_GL_SetSwapInterval(int in
     PACE.on = 0;
     if (gl_backend_metal) {
         r = 0;  // pacing is ours; there is no GL swap interval to set
-        if (want > 0 && !strcmp(mode, "late")) pace_start();
+        if (want > 0 && !strcmp(mode, "late")) {
+            int pr = pace_start();
+            if (pr < 0) fprintf(stderr, "[vsync] displaylink unavailable reason=%s: unpaced fallback (metal, interval n/a)\n",
+                                pr == -1 ? "create-failed" : pr == -2 ? "start-failed" : "forced-fail");
+        }
     } else if (want > 0 && !strcmp(mode, "late")) {
         r = SDL_GL_SetSwapInterval(0);
-        if (r == 0 && pace_start() < 0) r = SDL_GL_SetSwapInterval(want);
+        if (r == 0) {
+            int pr = pace_start();
+            /* Cont76 fallback (Terra cont66 item5 decision): when the
+             * displaylink is unavailable, stay UNPACED at interval 0
+             * instead of enabling SDL hardware vsync — in affected
+             * sessions SDL's own vsync wait then blocks SwapWindow
+             * forever (cont66 hang evidence). Behavior is identical
+             * whenever displaylink creation succeeds (GUI sessions).
+             * NOITAFORGE_VSYNC=sdl remains the explicit opt-in to SDL
+             * pacing (else-branch below, unchanged). */
+            if (pr < 0) fprintf(stderr, "[vsync] displaylink unavailable reason=%s: unpaced fallback (interval=0)\n",
+                                pr == -1 ? "create-failed" : pr == -2 ? "start-failed" : "forced-fail");
+        }
     } else {
         r = SDL_GL_SetSwapInterval(want);
     }

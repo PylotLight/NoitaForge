@@ -6,6 +6,14 @@
 #include "heap.h"
 #include "opengl32.h"
 
+/* Cont80 present-pass audit state: current guest viewport + default-FB
+ * draw target, maintained by the hand-written glViewport/
+ * glBindFramebuffer thunks below (read by the fb=0 draw trace). */
+static GLint NF_CUR_VP[4] = {0, 0, 0, 0};
+static GLuint NF_CUR_FB;  // GL_FRAMEBUFFER/DRAW_FRAMEBUFFER binding (0 = default)
+static GLint NF_CUR_FB_W, NF_CUR_FB_H;
+static void nf_fb_size_at_draw(void);  // cont83 fwd (defined with draw logging below)
+
 int gl_backend_metal;
 __attribute__((weak)) int gl_metal_current(void);
 
@@ -120,6 +128,7 @@ HOST_STDCALL(opengl32, glShaderSource, 16) {
 }
 
 static void multi_draw(uint32_t argp, int base_vertex) {
+    nf_fb_size_at_draw();  // cont83: scene-pass FBO sizes at draw time
     GLsizei n = (GLsizei)ARG(4);
     const void *idx[256];
     if (n > 256) n = 256;  // not expected
@@ -129,6 +138,470 @@ static void multi_draw(uint32_t argp, int base_vertex) {
 }
 HOST_STDCALL(opengl32, glMultiDrawElements, 20) { if (GL_CTX) multi_draw(argp, 0); }
 HOST_STDCALL(opengl32, glMultiDrawElementsBaseVertex, 24) { if (GL_CTX) multi_draw(argp, 1); }
+
+/* Cont78 mouse-trace viewport record (NOITAFORGE_MOUSE_TRACE=1, same gate
+ * as sdl2.c; default off, behavior unchanged when unset): hand-written
+ * glViewport (GL_HAND in genGl.swift) replicating the generated thunk's
+ * GL_CTX gate + Metal guard-stub semantics exactly, plus a change-only
+ * [mouse-trace] line logging the guest's viewport args so the letterbox
+ * analysis can see which layer computes the content Y offset. */
+__attribute__((weak)) void *gl_host_fn(const char *name);  // libGL lookup, defined in glmetal.m; absent in GL-only binaries
+static int nf_viewport_trace_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("NOITAFORGE_MOUSE_TRACE"); on = e && *e && strcmp(e, "0"); }
+    return on;
+}
+HOST_STDCALL(opengl32, glViewport, 16) {
+    GLint vx = (GLint)ARG(0), vy = (GLint)ARG(1);
+    GLsizei vw = (GLsizei)ARG(2), vh = (GLsizei)ARG(3);
+    NF_CUR_VP[0] = vx; NF_CUR_VP[1] = vy; NF_CUR_VP[2] = vw; NF_CUR_VP[3] = vh;  // cont80 draw-time viewport record
+    if (nf_viewport_trace_on()) {  // cont79: cumulative call count (per-frame repeats visible, changes still logged once)
+        static GLint lx, ly; static GLsizei lw, lh; static int seen;
+        static unsigned calls;
+        calls++;
+        if (!seen || vx != lx || vy != ly || vw != lw || vh != lh) {
+            seen = 1; lx = vx; ly = vy; lw = vw; lh = vh;
+            fprintf(stderr, "[mouse-trace] glViewport x=%d y=%d w=%d h=%d backend=%s calls=%u\n",
+                    vx, vy, vw, vh, gl_backend_metal ? "metal" : "gl", calls);
+        } else if (calls % 300 == 0) {
+            fprintf(stderr, "[mouse-trace] glViewport calls=%u last=(%d,%d,%d,%d) backend=%s\n",
+                    calls, vx, vy, vw, vh, gl_backend_metal ? "metal" : "gl");
+        }
+    }
+    if (!GL_CTX) return;
+    static int mok_glViewport = -1;
+    static int logged_glViewport;
+    int stub = 0;
+    if (gl_backend_metal) {
+        if (mok_glViewport < 0)
+            mok_glViewport = gl_host_fn ? ((void *)&glViewport != gl_host_fn("glViewport")) : 1;
+        if (!mok_glViewport) {
+            stub = 1;
+            if (!logged_glViewport) {
+                logged_glViewport = 1;
+                fprintf(stderr, "glmetal: %s not implemented in Metal mode (guard stub)\n", "glViewport");
+            }
+        }
+    }
+    if (!stub) glViewport(vx, vy, vw, vh);
+}
+
+/* Cont79 present-path audit (same trace gate): hand-written FBO bind/blit
+ * replicating the generated thunks' GL_CTX + Metal guard-stub semantics,
+ * plus bounded [mouse-trace] records — bind target changes and the first
+ * 20 blit rects — so the final-present path (FBO -> default framebuffer)
+ * is visible during menu runs without flooding the log. */
+HOST_STDCALL(opengl32, glBindFramebuffer, 8) {
+    GLenum target = (GLenum)ARG(0);
+    GLuint fb = (GLuint)ARG(1);
+    if (nf_viewport_trace_on()) {
+        static GLenum lt; static GLuint lfb; static int seen;
+        if (!seen || target != lt || fb != lfb) {
+            seen = 1; lt = target; lfb = fb;
+            fprintf(stderr, "[mouse-trace] glBindFramebuffer target=%#x fb=%u backend=%s\n",
+                    target, fb, gl_backend_metal ? "metal" : "gl");
+        }
+    }
+    if (!GL_CTX) return;
+    static int mok_glBindFramebuffer = -1;
+    static int logged_glBindFramebuffer;
+    int stub = 0;
+    if (gl_backend_metal) {
+        if (mok_glBindFramebuffer < 0)
+            mok_glBindFramebuffer = gl_host_fn ? ((void *)&glBindFramebuffer != gl_host_fn("glBindFramebuffer")) : 1;
+        if (!mok_glBindFramebuffer) {
+            stub = 1;
+            if (!logged_glBindFramebuffer) {
+                logged_glBindFramebuffer = 1;
+                fprintf(stderr, "glmetal: %s not implemented in Metal mode (guard stub)\n", "glBindFramebuffer");
+            }
+        }
+    }
+    if (!stub) glBindFramebuffer(target, fb);
+    /* Cont80: draw-target tracking + FBO size record (GL backend; the
+     * Metal shim's fb ids are shim-managed, no host query there). */
+    if (!stub && target != GL_READ_FRAMEBUFFER) {
+        NF_CUR_FB = fb; NF_CUR_FB_W = NF_CUR_FB_H = 0;
+        if (fb && GL_CTX && !gl_backend_metal && nf_viewport_trace_on()) {
+            GLint qw = 0, qh = 0, tex = 0, otype = 0, prev = 0;
+            glGetFramebufferAttachmentParameteriv(target, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &otype);
+            glGetFramebufferAttachmentParameteriv(target, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &tex);
+            if (tex && otype == GL_RENDERBUFFER) {  // cont80: renderbuffer attachment size
+                glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev);
+                glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)tex);
+                glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &qw);
+                glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &qh);
+                glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev);
+            } else if (tex) {  // size via bound-texture level query (binding restored after)
+                glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+                glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+                glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &qw);
+                glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &qh);
+                glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+            }
+            NF_CUR_FB_W = qw; NF_CUR_FB_H = qh;
+            fprintf(stderr, "[mouse-trace] glBindFramebuffer fb=%u size=%dx%d backend=gl\n", fb, qw, qh);
+        }
+    }
+}
+HOST_STDCALL(opengl32, glBlitFramebuffer, 40) {
+    GLint sx0 = (GLint)ARG(0), sy0 = (GLint)ARG(1), sx1 = (GLint)ARG(2), sy1 = (GLint)ARG(3);
+    GLint dx0 = (GLint)ARG(4), dy0 = (GLint)ARG(5), dx1 = (GLint)ARG(6), dy1 = (GLint)ARG(7);
+    GLbitfield mask = (GLbitfield)ARG(8);
+    GLenum filter = (GLenum)ARG(9);
+    if (nf_viewport_trace_on()) {
+        static unsigned blits;
+        if (++blits <= 20)
+            fprintf(stderr, "[mouse-trace] glBlitFramebuffer src=(%d,%d,%d,%d) dst=(%d,%d,%d,%d) mask=%#x filter=%#x backend=%s\n",
+                    sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter, gl_backend_metal ? "metal" : "gl");
+    }
+    if (!GL_CTX) return;
+    static int mok_glBlitFramebuffer = -1;
+    static int logged_glBlitFramebuffer;
+    int stub = 0;
+    if (gl_backend_metal) {
+        if (mok_glBlitFramebuffer < 0)
+            mok_glBlitFramebuffer = gl_host_fn ? ((void *)&glBlitFramebuffer != gl_host_fn("glBlitFramebuffer")) : 1;
+        if (!mok_glBlitFramebuffer) {
+            stub = 1;
+            if (!logged_glBlitFramebuffer) {
+                logged_glBlitFramebuffer = 1;
+                fprintf(stderr, "glmetal: %s not implemented in Metal mode (guard stub)\n", "glBlitFramebuffer");
+            }
+        }
+    }
+    if (!stub) glBlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter);
+}
+
+/* Cont80 final-present discriminator: hand-written draw thunks (gen
+ * GL_CTX + Metal guard semantics replicated; element pointers via
+ * gl_buf_ptr like the generated thunks) logging DEFAULT-framebuffer
+ * draws only — the guest's present pass — with the viewport active at
+ * draw time and cheap vertex/index ranges. Bounded: first 30 fb=0
+ * draws + every 300th, trace env only. */
+/* Cont83: log each nonzero FBO's attachment size at first draw (bind-time
+ * query reads 0 because the guest binds before attaching). */
+static void nf_fb_size_at_draw(void) {
+    if (!nf_viewport_trace_on() || NF_CUR_FB == 0 || gl_backend_metal) return;
+    static GLuint seen[128];
+    static int nseen;
+    for (int i = 0; i < nseen; i++) if (seen[i] == NF_CUR_FB) return;
+    if (nseen >= 128) return;
+    seen[nseen++] = NF_CUR_FB;
+    GLint tex = 0, otype = 0, qw = 0, qh = 0, prev = 0;
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &otype);
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &tex);
+    if (tex && otype == GL_RENDERBUFFER) {
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &prev);
+        glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)tex);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &qw);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &qh);
+        glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prev);
+    } else if (tex) {
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)tex);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &qw);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &qh);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)prev);
+    }
+    fprintf(stderr, "[mouse-trace] fb-draw fb=%u size=%dx%d type=%#x vp=(%d,%d,%d,%d) backend=gl\n",
+            NF_CUR_FB, qw, qh, otype, NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]);
+}
+static int nf_fb0_draw_log(void) {
+    if (!nf_viewport_trace_on() || NF_CUR_FB != 0) return 0;
+    static unsigned n;
+    n++;
+    return n <= 30 || n % 300 == 0;
+}
+static void nf_fb0_draw_note(const char *what, unsigned mode, long long a, long long b) {
+    fprintf(stderr, "[mouse-trace] fb0-draw %s mode=%#x a=%lld b=%lld vp=(%d,%d,%d,%d) backend=%s\n",
+            what, mode, a, b, NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3],
+            gl_backend_metal ? "metal" : "gl");
+    /* Cont83: present-pass sampled texture size (scene FBO dims), once. */
+    static int tex_logged;
+    if (!tex_logged && !gl_backend_metal && GL_CTX) {
+        GLint tex = 0, qw = 0, qh = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        if (tex) {
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &qw);
+            glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &qh);
+            tex_logged = 1;
+            fprintf(stderr, "[mouse-trace] fb0-present texture=%d size=%dx%d (scene FBO dims at first present draw)\n", tex, qw, qh);
+        }
+    }
+}
+/* Cont80: dump the first <=4 vertex positions of an fb=0 DrawArrays when
+ * they live in host-readable client arrays (guest memory via the bridge;
+ * VBO-resident positions are not host-readable and are reported as such).
+ * GL backend only (Metal attrib pointers are shim-internal). */
+static void nf_dump_quad_verts(GLint first, GLsizei count) {
+    if (gl_backend_metal || !GL_CTX) return;
+    { GLint vao = 0; glGetIntegerv(0x85B5 /*GL_VERTEX_ARRAY_BINDING*/, &vao);
+      fprintf(stderr, "  vao=%d\n", vao); }  // cont83: bound VAO at draw call
+    /* cont80: dump EVERY enabled generic attrib slot (guest position may
+     * not be slot 0), values only for client-array (host-readable) slots. */
+    for (int slot = 0; slot < 8; slot++) {
+        GLint en = 0;
+        glGetVertexAttribiv(slot, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &en);
+        if (!en) continue;
+        void *p = NULL;
+        glGetVertexAttribPointerv(slot, GL_VERTEX_ATTRIB_ARRAY_POINTER, &p);
+        GLint sz = 0, typ = 0, stride = 0, vb = 0;
+        glGetVertexAttribiv(slot, GL_VERTEX_ATTRIB_ARRAY_SIZE, &sz);
+        glGetVertexAttribiv(slot, GL_VERTEX_ATTRIB_ARRAY_TYPE, &typ);
+        glGetVertexAttribiv(slot, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
+        glGetVertexAttribiv(slot, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &vb);
+        const char *base = NULL;
+        if (!vb && p && (uintptr_t)p >= (uintptr_t)MEM && (uintptr_t)p < (uintptr_t)MEM + (1ull << 32)) base = (const char *)p;
+        fprintf(stderr, "  attrib%d size=%d type=%#x stride=%d buffer=%d values=%s\n", slot, sz, typ, stride, vb, base ? "readable" : "vbo-or-foreign");
+        if (base && typ == GL_FLOAT && sz >= 2 && stride > 0 && stride <= 256) {
+            int n = count < 4 ? (int)count : 4;
+            for (int i = 0; i < n; i++) {
+                const float *v = (const float *)(base + (size_t)(first + i) * (size_t)stride);
+                fprintf(stderr, "    a%d v%d=(%.4f,%.4f,%.4f,%.4f)\n", slot, first + i,
+                        v[0], sz > 1 ? v[1] : 0.0f, sz > 2 ? v[2] : 0.0f, sz > 3 ? v[3] : 0.0f);
+            }
+        }
+    }
+    /* Classic vertex array fallback (only when no generic attrib enabled). */
+    {
+        GLint any = 0;
+        for (int slot = 0; slot < 8 && !any; slot++) {
+            glGetVertexAttribiv(slot, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &any);
+        }
+        if (any) return;
+        void *p = NULL;
+        glGetPointerv(GL_VERTEX_ARRAY_POINTER, &p);
+        GLint vb = 0;
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &vb);
+        const char *base = NULL;
+        if (!vb && p && (uintptr_t)p >= (uintptr_t)MEM && (uintptr_t)p < (uintptr_t)MEM + (1ull << 32)) base = (const char *)p;
+        fprintf(stderr, "  vertex-array (assumed vec2 float stride8) ptr=%p buffer=%d values=%s\n", p, vb, base ? "readable" : "vbo-or-foreign");
+        if (!base) return;
+        int n = count < 4 ? (int)count : 4;
+        for (int i = 0; i < n; i++) {
+            const float *v = (const float *)(base + (size_t)(first + i) * 8u);
+            fprintf(stderr, "    v%d=(%.4f,%.4f)\n", first + i, v[0], v[1]);
+        }
+    }
+}
+static void nf_idx_range(GLenum type, const void *p, GLsizei count, unsigned *mn, unsigned *mx, int *ok) {
+    *ok = 0; *mn = 0; *mx = 0;
+    if (!p || count <= 0 || count > 65536) return;
+    unsigned lo = 0xffffffffu, hi = 0;
+    for (GLsizei i = 0; i < count; i++) {
+        unsigned v;
+        if (type == GL_UNSIGNED_BYTE) v = ((const uint8_t *)p)[i];
+        else if (type == GL_UNSIGNED_SHORT) v = ((const uint16_t *)p)[i];
+        else if (type == GL_UNSIGNED_INT) v = ((const uint32_t *)p)[i];
+        else return;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    *mn = lo; *mx = hi; *ok = 1;
+}
+HOST_STDCALL(opengl32, glDrawArrays, 12) {
+    GLenum mode = (GLenum)ARG(0);
+    GLint first = (GLint)ARG(1);
+    GLsizei count = (GLsizei)ARG(2);
+    if (!GL_CTX) return;
+    static int mok_glDrawArrays = -1;
+    static int logged_glDrawArrays;
+    int stub = 0;
+    if (gl_backend_metal) {
+        if (mok_glDrawArrays < 0)
+            mok_glDrawArrays = gl_host_fn ? ((void *)&glDrawArrays != gl_host_fn("glDrawArrays")) : 1;
+        if (!mok_glDrawArrays) {
+            stub = 1;
+            if (!logged_glDrawArrays) {
+                logged_glDrawArrays = 1;
+                fprintf(stderr, "glmetal: %s not implemented in Metal mode (guard stub)\n", "glDrawArrays");
+            }
+        }
+    }
+    if (!stub) {
+        nf_fb_size_at_draw();  // cont83
+        int logged = nf_fb0_draw_log();
+        if (logged) {  // cont83: dump BEFORE the draw (guest VAO still bound)
+            nf_fb0_draw_note("glDrawArrays", mode, first, count);
+            nf_dump_quad_verts(first, count);
+        }
+        glDrawArrays(mode, first, count);
+    }
+}
+HOST_STDCALL(opengl32, glDrawElements, 16) {
+    GLenum mode = (GLenum)ARG(0);
+    GLsizei count = (GLsizei)ARG(1);
+    GLenum type = (GLenum)ARG(2);
+    const void *idx = gl_buf_ptr(GL_ELEMENT_ARRAY_BUFFER_BINDING, ARG(3));
+    if (!GL_CTX) return;
+    static int mok_glDrawElements = -1;
+    static int logged_glDrawElements;
+    int stub = 0;
+    if (gl_backend_metal) {
+        if (mok_glDrawElements < 0)
+            mok_glDrawElements = gl_host_fn ? ((void *)&glDrawElements != gl_host_fn("glDrawElements")) : 1;
+        if (!mok_glDrawElements) {
+            stub = 1;
+            if (!logged_glDrawElements) {
+                logged_glDrawElements = 1;
+                fprintf(stderr, "glmetal: %s not implemented in Metal mode (guard stub)\n", "glDrawElements");
+            }
+        }
+    }
+    if (!stub) {
+        nf_fb_size_at_draw();  // cont83
+        glDrawElements(mode, count, type, idx);
+        if (nf_fb0_draw_log()) {
+            unsigned mn, mx; int ok;
+            GLint eb = 0;
+            glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &eb);
+            if (eb) { ok = 0; mn = mx = 0; }  // VBO offset: not host-readable, no scan
+            else nf_idx_range(type, idx, count, &mn, &mx, &ok);
+            fprintf(stderr, "[mouse-trace] fb0-draw glDrawElements mode=%#x count=%d type=%#x idx=%s%u..%u vp=(%d,%d,%d,%d) backend=%s\n",
+                    mode, count, type, ok ? "" : "(unreadable) ", mn, mx,
+                    NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3], gl_backend_metal ? "metal" : "gl");
+        }
+    }
+}
+HOST_STDCALL(opengl32, glDrawElementsBaseVertex, 20) {
+    GLenum mode = (GLenum)ARG(0);
+    GLsizei count = (GLsizei)ARG(1);
+    GLenum type = (GLenum)ARG(2);
+    const void *idx = gl_buf_ptr(GL_ELEMENT_ARRAY_BUFFER_BINDING, ARG(3));
+    GLint base = (GLint)ARG(4);
+    if (!GL_CTX) return;
+    static int mok_glDrawElementsBaseVertex = -1;
+    static int logged_glDrawElementsBaseVertex;
+    int stub = 0;
+    if (gl_backend_metal) {
+        if (mok_glDrawElementsBaseVertex < 0)
+            mok_glDrawElementsBaseVertex = gl_host_fn ? ((void *)&glDrawElementsBaseVertex != gl_host_fn("glDrawElementsBaseVertex")) : 1;
+        if (!mok_glDrawElementsBaseVertex) {
+            stub = 1;
+            if (!logged_glDrawElementsBaseVertex) {
+                logged_glDrawElementsBaseVertex = 1;
+                fprintf(stderr, "glmetal: %s not implemented in Metal mode (guard stub)\n", "glDrawElementsBaseVertex");
+            }
+        }
+    }
+    if (!stub) {
+        nf_fb_size_at_draw();  // cont83
+        glDrawElementsBaseVertex(mode, count, type, idx, base);
+        if (nf_fb0_draw_log()) nf_fb0_draw_note("glDrawElementsBaseVertex", mode, count, base);
+    }
+}
+
+
+/* Cont83 query/uniform records (gen semantics replicated for the
+ * hand-written set): GL_VIEWPORT gets the guest reads, and uniform
+ * values set while the default framebuffer is bound (present-pass
+ * shader inputs). Trace-gated, bounded. */
+static int nf_uniform_log_on(void) {  // cont83: fb=0-bound uniform sets only
+    if (!nf_viewport_trace_on() || NF_CUR_FB != 0) return 0;
+    static unsigned n;
+    return ++n <= 300;
+}
+HOST_STDCALL(opengl32, glGetIntegerv, 8) {
+    GLenum pname = (GLenum)ARG(0);
+    void *params = ARG_PTR(1);
+    if (!GL_CTX) return;
+    static int mok_glGetIntegerv = -1;
+    static int logged_glGetIntegerv;
+    int stub = 0;
+    if (gl_backend_metal) {
+        if (mok_glGetIntegerv < 0)
+            mok_glGetIntegerv = gl_host_fn ? ((void *)&glGetIntegerv != gl_host_fn("glGetIntegerv")) : 1;
+        if (!mok_glGetIntegerv) {
+            stub = 1;
+            if (!logged_glGetIntegerv) {
+                logged_glGetIntegerv = 1;
+                fprintf(stderr, "glmetal: %s not implemented in Metal mode (guard stub)\n", "glGetIntegerv");
+            }
+        }
+    }
+    if (!stub) {
+        glGetIntegerv(pname, (GLint *)params);
+        if (pname == GL_VIEWPORT && nf_viewport_trace_on() && ARG(1)) {
+            static GLint last[4]; static int seen;
+            GLint v0 = (GLint)rd32(ARG(1)), v1 = (GLint)rd32(ARG(1) + 4), v2 = (GLint)rd32(ARG(1) + 8), v3 = (GLint)rd32(ARG(1) + 12);
+            if (!seen || v0 != last[0] || v1 != last[1] || v2 != last[2] || v3 != last[3]) {
+                seen = 1; last[0]=v0; last[1]=v1; last[2]=v2; last[3]=v3;
+                fprintf(stderr, "[mouse-trace] glGetIntegerv(GL_VIEWPORT) -> (%d,%d,%d,%d) fb=%u backend=%s\n",
+                        v0, v1, v2, v3, NF_CUR_FB, gl_backend_metal ? "metal" : "gl");
+            }
+        }
+    }
+}
+#define NF_UNIFORM_GUARD(name) \
+    if (!GL_CTX) return; \
+    static int mok_##name = -1; \
+    static int logged_##name; \
+    int stub = 0; \
+    if (gl_backend_metal) { \
+        if (mok_##name < 0) \
+            mok_##name = gl_host_fn ? ((void *)&name != gl_host_fn(#name)) : 1; \
+        if (!mok_##name) { \
+            stub = 1; \
+            if (!logged_##name) { logged_##name = 1; fprintf(stderr, "glmetal: %s not implemented in Metal mode (guard stub)\n", #name); } \
+        } \
+    }
+HOST_STDCALL(opengl32, glUniform1f, 8) {
+    GLint loc = (GLint)ARG(0); GLfloat x = ARG_F32(1);
+    NF_UNIFORM_GUARD(glUniform1f)
+    if (!stub) { glUniform1f(loc, x); if (nf_uniform_log_on()) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform1f loc=%d v=%.6g vp=(%d,%d,%d,%d)\n", loc, x, NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+HOST_STDCALL(opengl32, glUniform2f, 12) {
+    GLint loc = (GLint)ARG(0); GLfloat x = ARG_F32(1), y = ARG_F32(2);
+    NF_UNIFORM_GUARD(glUniform2f)
+    if (!stub) { glUniform2f(loc, x, y); if (nf_uniform_log_on()) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform2f loc=%d v=(%.6g,%.6g) vp=(%d,%d,%d,%d)\n", loc, x, y, NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+HOST_STDCALL(opengl32, glUniform3f, 16) {
+    GLint loc = (GLint)ARG(0); GLfloat x = ARG_F32(1), y = ARG_F32(2), z = ARG_F32(3);
+    NF_UNIFORM_GUARD(glUniform3f)
+    if (!stub) { glUniform3f(loc, x, y, z); if (nf_uniform_log_on()) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform3f loc=%d v=(%.6g,%.6g,%.6g) vp=(%d,%d,%d,%d)\n", loc, x, y, z, NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+HOST_STDCALL(opengl32, glUniform4f, 20) {
+    GLint loc = (GLint)ARG(0); GLfloat x = ARG_F32(1), y = ARG_F32(2), z = ARG_F32(3), w = ARG_F32(4);
+    NF_UNIFORM_GUARD(glUniform4f)
+    if (!stub) { glUniform4f(loc, x, y, z, w); if (nf_uniform_log_on()) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform4f loc=%d v=(%.6g,%.6g,%.6g,%.6g) vp=(%d,%d,%d,%d)\n", loc, x, y, z, w, NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+HOST_STDCALL(opengl32, glUniform1i, 8) {
+    GLint loc = (GLint)ARG(0); GLint x = (GLint)ARG(1);
+    NF_UNIFORM_GUARD(glUniform1i)
+    if (!stub) { glUniform1i(loc, x); if (nf_uniform_log_on()) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform1i loc=%d v=%d vp=(%d,%d,%d,%d)\n", loc, x, NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+HOST_STDCALL(opengl32, glUniform2i, 12) {
+    GLint loc = (GLint)ARG(0); GLint x = (GLint)ARG(1), y = (GLint)ARG(2);
+    NF_UNIFORM_GUARD(glUniform2i)
+    if (!stub) { glUniform2i(loc, x, y); if (nf_uniform_log_on()) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform2i loc=%d v=(%d,%d) vp=(%d,%d,%d,%d)\n", loc, x, y, NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+HOST_STDCALL(opengl32, glUniform4i, 20) {
+    GLint loc = (GLint)ARG(0); GLint x = (GLint)ARG(1), y = (GLint)ARG(2), z = (GLint)ARG(3), w = (GLint)ARG(4);
+    NF_UNIFORM_GUARD(glUniform4i)
+    if (!stub) { glUniform4i(loc, x, y, z, w); if (nf_uniform_log_on()) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform4i loc=%d v=(%d,%d,%d,%d) vp=(%d,%d,%d,%d)\n", loc, x, y, z, w, NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+HOST_STDCALL(opengl32, glUniform1fv, 12) {
+    GLint loc = (GLint)ARG(0); GLsizei count = (GLsizei)ARG(1); const GLfloat *v = ARG_PTR(2);
+    NF_UNIFORM_GUARD(glUniform1fv)
+    if (!stub) { glUniform1fv(loc, count, v); if (nf_uniform_log_on() && v) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform1fv loc=%d count=%d v0=%.6g vp=(%d,%d,%d,%d)\n", loc, count, (double)v[0], NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+HOST_STDCALL(opengl32, glUniform2fv, 12) {
+    GLint loc = (GLint)ARG(0); GLsizei count = (GLsizei)ARG(1); const GLfloat *v = ARG_PTR(2);
+    NF_UNIFORM_GUARD(glUniform2fv)
+    if (!stub) { glUniform2fv(loc, count, v); if (nf_uniform_log_on() && v) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform2fv loc=%d count=%d v0=(%.6g,%.6g) vp=(%d,%d,%d,%d)\n", loc, count, (double)v[0], (double)v[1], NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+HOST_STDCALL(opengl32, glUniform3fv, 12) {
+    GLint loc = (GLint)ARG(0); GLsizei count = (GLsizei)ARG(1); const GLfloat *v = ARG_PTR(2);
+    NF_UNIFORM_GUARD(glUniform3fv)
+    if (!stub) { glUniform3fv(loc, count, v); if (nf_uniform_log_on() && v) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform3fv loc=%d count=%d v0=(%.6g,%.6g,%.6g) vp=(%d,%d,%d,%d)\n", loc, count, (double)v[0], (double)v[1], (double)v[2], NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+HOST_STDCALL(opengl32, glUniform4fv, 12) {
+    GLint loc = (GLint)ARG(0); GLsizei count = (GLsizei)ARG(1); const GLfloat *v = ARG_PTR(2);
+    NF_UNIFORM_GUARD(glUniform4fv)
+    if (!stub) { glUniform4fv(loc, count, v); if (nf_uniform_log_on() && v) fprintf(stderr, "[mouse-trace] fb0-uniform glUniform4fv loc=%d count=%d v0=(%.6g,%.6g,%.6g,%.6g) vp=(%d,%d,%d,%d)\n", loc, count, (double)v[0], (double)v[1], (double)v[2], (double)v[3], NF_CUR_VP[0], NF_CUR_VP[1], NF_CUR_VP[2], NF_CUR_VP[3]); }
+}
+#undef NF_UNIFORM_GUARD
 
 HOST_STDCALL(opengl32, glGetString, 4) {
     static uint32_t cache[8];

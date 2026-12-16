@@ -143,6 +143,15 @@ int main(void) {
     CHECK("  windowID", rd32(ev + G_SDL_KeyboardEvent_windowID), 3);
     CHECK("  keysym.sym", rd32(ev + G_SDL_KeyboardEvent_keysym + 4), SDLK_a);
     CHECK("PollEvent(NULL): empty", SDL("SDL_PollEvent", 0), 0);
+    // Cont78: queued event + NULL poll reports 1 without consuming (SDL peek
+    // semantics) and must not read the uninitialized event struct — run
+    // under NOITAFORGE_MOUSE_TRACE on/off in suites.
+    e = (SDL_Event){.key = {.type = SDL_KEYDOWN, .windowID = 5, .keysym = {.scancode = SDL_SCANCODE_C, .sym = SDLK_c}}};
+    SDL_PushEvent(&e);
+    CHECK("PollEvent(NULL): queued reports", SDL("SDL_PollEvent", 0), 1);
+    CHECK("PollEvent(NULL): event intact", SDL("SDL_PollEvent", ev), 1);
+    CHECK("  type", rd32(ev), SDL_KEYDOWN);
+    CHECK("  keysym.sym", rd32(ev + G_SDL_KeyboardEvent_keysym + 4), SDLK_c);
 
     e = (SDL_Event){.key = {.type = SDL_KEYDOWN, .windowID = 4, .keysym = {.scancode = SDL_SCANCODE_B, .sym = SDLK_b}}};
     SDL_PushEvent(&e);
@@ -150,7 +159,8 @@ int main(void) {
     CHECK("PollEvent: exit request", SDL("SDL_PollEvent", ev), 1);
     CHECK("  type", rd32(ev), SDL_QUIT);
     CHECK("  request consumed", exit_requested, 0);
-    CHECK("PollEvent: queue resumes", SDL("SDL_PollEvent", ev), 1);
+    { int g2 = 0; for (int i = 0; i < 8 && !g2; i++) g2 = SDL("SDL_PollEvent", ev);  // cont78: same one-poll lag tolerance as scripted sections below
+      CHECK("PollEvent: queue resumes", g2, 1); }
     CHECK("  type", rd32(ev), SDL_KEYDOWN);
 
     // SDL_PollEvent can lag a just-pushed event by a call (the game polls in a loop, so live

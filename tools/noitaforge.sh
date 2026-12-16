@@ -10,8 +10,8 @@ usage() {
 tools/noitaforge.sh <command> [args]
 
 BUILD
-  build [module ...]      compile the lift pipeline (build/engine build; default: noita + msvcp120,
-                         the modules the launcher needs)
+  build [module ...]      compile the lift pipeline (build/engine build; default: the 4-module
+                         artifact noita + msvcp120 + fmod + fmodstudio, cont81)
 RUN
   run [game args]         run the game with the given arguments; through ~/Applications/Noita.app when it
                          exists (menu-bar handle "Noita"), else build/noitaforge; NOITAFORGE_RAW=1 forces the
@@ -59,6 +59,23 @@ EOF
 
 die() { echo "noitaforge: $*" >&2; exit 1; }
 
+# Cont55 lifted capability gate: module gen dirs + executable are NOT enough
+# — the binary must carry the capability marker (pre-cont55 binaries fail
+# here with an honest reason instead of a late routing failure).
+nf_lifted_fail_reason=""
+nf_lifted_capable() {
+    nf_lifted_fail_reason=""
+    if [ ! -d "$ROOT/build/fmod/gen" ] || [ ! -d "$ROOT/build/fmodstudio/gen" ] || [ ! -x "$ROOT/build/noitaforge" ]; then
+        nf_lifted_fail_reason="4-module artifact missing (build/fmod/gen + build/fmodstudio/gen + build/noitaforge)"
+        return 1
+    fi
+    if ! grep -a -q -F "NOITAFORGE_LIFTED_FMOD_CAPABLE_V1" "$ROOT/build/noitaforge" 2>/dev/null; then
+        nf_lifted_fail_reason="binary lacks lifted capability marker NOITAFORGE_LIFTED_FMOD_CAPABLE_V1 (pre-cont55 binary; rebuild the 4-module artifact)"
+        return 1
+    fi
+    return 0
+}
+
 cmd=${1:-}
 [ $# -gt 0 ] || { usage; exit 2; }
 shift
@@ -78,9 +95,11 @@ run)
     if [ -d "$app" ] && [ -z "${NOITAFORGE_RAW:-}" ]; then
         echo "noitaforge: launching $app (menu-bar handle \"Noita\"); NOITAFORGE_RAW=1 runs build/noitaforge directly" >&2
         # pass 32: forward explicit overrides; the installed launcher
-        # itself reads saved settings fresh at launch
+        # itself reads saved settings fresh at launch. Cont55: private
+        # derived keys (AUDIO_MODE/AUDIO_SOFT/NATIVE_AUDIO_OUT) are NEVER
+        # forwarded — the launcher resolver clears+rederives them itself.
         open_env=()
-        for kv in NOITAFORGE_AUDIO NOITAFORGE_GL NOITAFORGE_FMOD; do
+        for kv in NOITAFORGE_AUDIO NOITAFORGE_GL NOITAFORGE_FMOD NOITAFORGE_GAME_DIR; do
             v="${!kv:-}"
             [ -n "$v" ] && open_env+=(--env "$kv=$v")
         done
@@ -93,6 +112,13 @@ run)
     # Pass 32 raw settings resolver (mirrors tools/settings_resolver.swift
     # and tools/launcher.swift): original env > saved settings >
     # defaults (native/gl). Literal key=value parse, no evaluation.
+    # Cont55 (Terra cont54 review): capture this-launch explicit intent,
+    # then CLEAR inherited private derived keys — AUDIO_MODE/AUDIO_SOFT are
+    # rederived below on EVERY path (saved fmod/native/lifted, hard env,
+    # default), so a stale exported value can never authorize a backend.
+    nf_explicit_native_out=0
+    [ -n "${NOITAFORGE_NATIVE_AUDIO_OUT+x}" ] && nf_explicit_native_out=1
+    unset NOITAFORGE_AUDIO_MODE NOITAFORGE_AUDIO_SOFT || true
     nf_settings="$HOME/Library/Application Support/noitaforge/settings"
     nf_saved_audio=""; nf_saved_gl=""
     if [ -f "$nf_settings" ]; then
@@ -101,7 +127,7 @@ run)
             k=$(printf '%s' "$k" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
             case "$k" in
                 NOITAFORGE_AUDIO)
-                    case "$v" in native|fmod) nf_saved_audio="$v" ;;
+                    case "$v" in native|fmod|lifted-fmod) nf_saved_audio="$v" ;;
                     *) echo "noitaforge: ignoring invalid saved NOITAFORGE_AUDIO=$v" >&2 ;; esac ;;
                 NOITAFORGE_GL)
                     case "$v" in gl|metal) nf_saved_gl="$v" ;;
@@ -143,29 +169,76 @@ run)
                 export NOITAFORGE_AUDIO_SOFT=fallback  # title/Mod Settings read the fallback, not "default"
                 echo "[noitaforge] launch audio: FMOD unavailable: $nf_reason. Using Native (source=saved)" >&2
             fi
+        elif [ "$nf_saved_audio" = "lifted-fmod" ]; then
+            # cont54/55: lifted-fmod needs the verified 4-module artifact
+            # (gen dirs + capability-marked binary); NEVER the Mac-dylib
+            # FMODProbe path. Unavailable -> honest native fallback.
+            if nf_lifted_capable; then
+                nf_eff_audio="lifted-fmod"
+                export NOITAFORGE_AUDIO_SOFT=lifted-fmod NOITAFORGE_AUDIO_MODE=lifted-fmod
+                echo "[noitaforge] launch audio: effective=lifted-fmod source=saved artifact=$ROOT/build" >&2
+            else
+                nf_eff_audio="native"
+                export NOITAFORGE_AUDIO_SOFT=fallback
+                echo "[noitaforge] launch audio: lifted-fmod unavailable: $nf_lifted_fail_reason. Using Native (source=saved)" >&2
+            fi
         else
             nf_eff_audio="native"
             export NOITAFORGE_AUDIO_SOFT=native  # saved native, distinct from the default in the status model
             echo "[noitaforge] launch audio: effective=native source=saved" >&2
         fi
     fi
+    # cont81 factory default (no env, no saved): lifted-fmod SOFT,
+    # artifact-gated -> honest native fallback with visible reason.
+    if [ "$nf_audio_src" = "default" ] && [ -z "$nf_eff_audio" ]; then
+        if nf_lifted_capable; then
+            nf_eff_audio="lifted-fmod"
+            export NOITAFORGE_AUDIO_SOFT=lifted-fmod NOITAFORGE_AUDIO_MODE=lifted-fmod
+        else
+            nf_eff_audio="native"
+            export NOITAFORGE_AUDIO_SOFT=fallback
+            echo "[noitaforge] launch audio: lifted-fmod unavailable: $nf_lifted_fail_reason. Using Native (source=default)" >&2
+        fi
+    fi
     [ -z "$nf_eff_audio" ] && nf_eff_audio="native"
+    # cont54/55 hard lifted (env-selected): verified capability required,
+    # fail closed honestly (never silent native substitution). AUDIO_SOFT
+    # was cleared at resolver start and stays cleared here (hard env is
+    # conveyed by AUDIO_MODE + the explicit AUDIO value, source=env).
+    if [ "$nf_audio_src" = "environment" ] && [ "$nf_eff_audio" = "lifted-fmod" ]; then
+        if nf_lifted_capable; then
+            export NOITAFORGE_AUDIO_MODE=lifted-fmod
+        else
+            die "lifted-fmod requested via NOITAFORGE_AUDIO but $nf_lifted_fail_reason; rebuild the 4-module artifact first (fail-closed, no fallback)"
+        fi
+    fi
+    [ "$nf_eff_audio" != "lifted-fmod" ] && unset NOITAFORGE_AUDIO_MODE || true  # stale private mode never authorizes (belt over the resolver-start clear)
     if [ "$nf_audio_src" = "environment" ]; then
         echo "[noitaforge] launch audio: effective=$nf_eff_audio source=environment" >&2
     elif [ "$nf_audio_src" = "default" ]; then
-        echo "[noitaforge] launch audio: effective=native source=default" >&2
+        echo "[noitaforge] launch audio: effective=$nf_eff_audio source=default" >&2
     fi
     nf_eff_gl="${NOITAFORGE_GL:-$nf_saved_gl}"
     nf_gl_src="default"
     [ -n "${NOITAFORGE_GL:-}" ] && nf_gl_src="environment"
     [ -z "${NOITAFORGE_GL:-}" ] && [ -n "$nf_saved_gl" ] && nf_gl_src="saved"
+    [ -z "$nf_eff_gl" ] && nf_eff_gl="metal"  # cont81 graphics default flip (explicit env/saved preserved above)
     [ -n "$nf_eff_gl" ] && export NOITAFORGE_GL="$nf_eff_gl"
     export NOITAFORGE_GL_SOURCE="$nf_gl_src"  # private origin for the shared engine status model
-    echo "[noitaforge] launch gl: effective=${nf_eff_gl:-gl} source=$nf_gl_src" >&2
+    echo "[noitaforge] launch gl: effective=${nf_eff_gl:-metal} source=$nf_gl_src" >&2
     # the native backend mixes but only opens the audio device when asked;
     # ask for native and for soft FMOD requests (fallback stays audible)
+    # cont54/55 NATIVE_AUDIO_OUT policy: a lifted run never auto-enables it,
+    # and a non-explicit (inherited/derived) value is UNSET for lifted so
+    # no HLE device can open from a stale setting. Only a value explicitly
+    # present in THIS launch's environment (captured at resolver start,
+    # before defaults) is honored in lifted mode.
+    if [ "$nf_eff_audio" = "lifted-fmod" ] && [ "$nf_explicit_native_out" != "1" ]; then
+        unset NOITAFORGE_NATIVE_AUDIO_OUT || true
+    fi
+    # native out only for effective native or Mac-FMOD soft fallback.
     if [ -z "${NOITAFORGE_NATIVE_AUDIO_OUT:-}" ] &&
-       { [ "$nf_eff_audio" = "native" ] || [ -n "${NOITAFORGE_AUDIO_SOFT:-}" ]; }; then
+       { [ "$nf_eff_audio" = "native" ] || [ "${NOITAFORGE_AUDIO_SOFT:-}" = "fallback" ] || [ "${NOITAFORGE_AUDIO_SOFT:-}" = "fmod" ]; }; then
         export NOITAFORGE_NATIVE_AUDIO_OUT=1
     fi
     "$ROOT/build/noitaforge" "$@"

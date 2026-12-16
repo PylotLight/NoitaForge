@@ -8,6 +8,22 @@ func absoluteExecutablePath() -> String {
     return URL(fileURLWithPath: String(cString: buf)).resolvingSymlinksInPath().path
 }
 
+// Cont55 lifted capability gate: module gen dirs + executable are NOT
+// enough — the game binary must carry the capability marker (pre-cont55
+// binaries fail here with an honest reason). Returns nil when capable.
+func liftedCapabilityFailure(binDir: String, bin: String) -> String? {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: binDir + "/fmod/gen"), fm.fileExists(atPath: binDir + "/fmodstudio/gen"),
+          fm.isExecutableFile(atPath: bin) else {
+        return "4-module artifact missing (build/fmod/gen + build/fmodstudio/gen + game binary)"
+    }
+    let marker = Data("NOITAFORGE_LIFTED_FMOD_CAPABLE_V1".utf8)
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: bin)), data.range(of: marker) != nil else {
+        return "game binary lacks lifted capability marker NOITAFORGE_LIFTED_FMOD_CAPABLE_V1 (pre-cont55 binary; rebuild the 4-module artifact)"
+    }
+    return nil
+}
+
 let fm = FileManager.default
 let home = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()  // honor inherited $HOME (tests); normal launches unchanged
 let exeDir = (absoluteExecutablePath() as NSString).deletingLastPathComponent  // .../Contents/MacOS
@@ -18,6 +34,14 @@ if !fm.isExecutableFile(atPath: BIN), fm.isExecutableFile(atPath: exeDir + "/noi
 }
 let SETUP = C + "/MacOS/Setup"
 let env = ProcessInfo.processInfo.environment
+// Cont55 (Terra cont54 review): this-launch explicit intent is captured in
+// the `env` snapshot above; inherited private derived keys are then CLEARED
+// and rederived by the resolver below on EVERY path (saved fmod incl. its
+// bypass branch, saved native/lifted, hard env, default), so a stale
+// exported AUDIO_MODE/AUDIO_SOFT can never authorize a backend.
+let explicitNativeOut = env["NOITAFORGE_NATIVE_AUDIO_OUT"]  // snapshot = this-launch explicit only
+unsetenv("NOITAFORGE_AUDIO_MODE")
+unsetenv("NOITAFORGE_AUDIO_SOFT")
 
 func pointer() -> String {
     (try? String(contentsOfFile: home + "/Library/Application Support/noitaforge/noita", encoding: .utf8))?
@@ -34,16 +58,19 @@ if D.isEmpty { D = home + "/Library/Application Support/noitaforge/game" }
 // overwrite saved choices - the old loops checked only the original
 // env snapshot, so baked won over settings).
 let backendKeys: Set<String> = [NFSettings.audioKey, NFSettings.glKey]
+// Cont54: derived private keys are set ONLY by the resolver below; never
+// generic-exported from settings/baked env (a stale value must not authorize).
+let derivedKeys: Set<String> = ["NOITAFORGE_AUDIO_MODE", "NOITAFORGE_AUDIO_SOFT"]
 if let settings = try? String(contentsOfFile: home + "/Library/Application Support/noitaforge/settings", encoding: .utf8) {
     for line in settings.split(separator: "\n") {
         let kv = line.split(separator: "=", maxSplits: 1)
-        if kv.count == 2, env[String(kv[0])] == nil, !backendKeys.contains(String(kv[0])) { setenv(String(kv[0]), String(kv[1]), 1) }
+        if kv.count == 2, env[String(kv[0])] == nil, !backendKeys.contains(String(kv[0])), !derivedKeys.contains(String(kv[0])) { setenv(String(kv[0]), String(kv[1]), 1) }
     }
 }
 if let baked = try? String(contentsOfFile: C + "/Resources/baked-env", encoding: .utf8) {
     for line in baked.split(separator: "\n") {
         let kv = line.split(separator: "=", maxSplits: 1)
-        if kv.count == 2, env[String(kv[0])] == nil, !backendKeys.contains(String(kv[0])) { setenv(String(kv[0]), String(kv[1]), 1) }
+        if kv.count == 2, env[String(kv[0])] == nil, !backendKeys.contains(String(kv[0])), !derivedKeys.contains(String(kv[0])) { setenv(String(kv[0]), String(kv[1]), 1) }
     }
 }
 
@@ -103,7 +130,33 @@ if audioRes.value == "fmod" && audioRes.source == .saved {
         launchLog.append("[noitaforge] launch audio: FMOD unavailable: \(probe.reason). Using Native (source=saved)")
         FileHandle.standardError.write(("[noitaforge] saved FMOD unavailable (\(probe.reason)): using native backend\n").data(using: .utf8)!)
     }
+} else if audioRes.value == "lifted-fmod" {
+    // Cont54/55: lifted-fmod capability = verified 4-module artifact beside
+    // BIN (gen dirs + capability-marked binary); NEVER the Mac-dylib
+    // FMODProbe path. Saved: honest native fallback on preflight failure.
+    // Hard (env): fail closed visibly, no substitution.
+    let binDir = (BIN as NSString).deletingLastPathComponent
+    if let failReason = liftedCapabilityFailure(binDir: binDir, bin: BIN) {
+        if audioRes.source == .saved || audioRes.source == .default {  // cont81: default is soft too (factory default lifted-fmod)
+            effectiveAudio = "native"
+            unsetenv("NOITAFORGE_AUDIO")
+            setenv("NOITAFORGE_AUDIO_SOFT", "fallback", 1)
+            launchLog.append("[noitaforge] launch audio: lifted-fmod unavailable: \(failReason). Using Native (source=\(audioRes.source.rawValue))")
+            FileHandle.standardError.write(("[noitaforge] \(audioRes.source.rawValue) lifted-fmod unavailable (\(failReason)): using native backend\n").data(using: .utf8)!)
+        } else {
+            launchLog.append("[noitaforge] launch audio: lifted-fmod requested but \(failReason) (fail-closed)")
+            for l in launchLog { FileHandle.standardError.write((l + "\n").data(using: .utf8)!) }
+            alert("Lifted FMOD unavailable", "The requested lifted-fmod capability is missing beside the game binary: \(failReason). Build the 4-module artifact first.")
+            exit(1)
+        }
+    } else {
+        if audioRes.source == .saved || audioRes.source == .default { setenv("NOITAFORGE_AUDIO_SOFT", "lifted-fmod", 1) }  // cont81: soft for saved + factory default
+        setenv("NOITAFORGE_AUDIO_MODE", "lifted-fmod", 1)
+        launchLog.append("[noitaforge] launch audio: effective=lifted-fmod source=\(audioRes.source.rawValue) artifact=\(binDir)")
+    }
 } else {
+    unsetenv("NOITAFORGE_AUDIO_MODE")  // cont54/55: stale private keys never authorize a non-lifted run (cleared at start; belt here)
+    unsetenv("NOITAFORGE_AUDIO_SOFT")
     if audioRes.source == .saved && audioRes.value == "native" {
         setenv("NOITAFORGE_AUDIO_SOFT", "native", 1)  // saved native, distinct from the default in the status model
     }
@@ -116,8 +169,15 @@ setenv("NOITAFORGE_GL_SOURCE", glRes.source.rawValue, 1)  // private origin for 
 launchLog.append("[noitaforge] launch gl: effective=\(glRes.value) source=\(glRes.source.rawValue)")
 // the native backend mixes by default but only opens the audio device when asked; the
 // packaged game asks for it whenever native is effective or a soft FMOD
-// request may fall back to it (pass 32), unless explicitly overridden
-if env["NOITAFORGE_NATIVE_AUDIO_OUT"] == nil && (effectiveAudio == "native" || softRequest) {
+// request may fall back to it (pass 32), unless explicitly overridden.
+// Cont55: the absent-check reads the POST-EXPORT environment (settings/
+// baked generic exports may have set it), not the original snapshot.
+// Lifted runs never auto-enable it, and a non-explicit (inherited/derived)
+// value is UNSET for lifted; only a this-launch explicit value (original
+// snapshot) is honored.
+if effectiveAudio == "lifted-fmod" {
+    if explicitNativeOut == nil { unsetenv("NOITAFORGE_NATIVE_AUDIO_OUT") }
+} else if ProcessInfo.processInfo.environment["NOITAFORGE_NATIVE_AUDIO_OUT"] == nil && (effectiveAudio == "native" || softRequest) {
     setenv("NOITAFORGE_NATIVE_AUDIO_OUT", "1", 1)
 }
 if fm.fileExists(atPath: C + "/Frameworks/libsteam_api.dylib"), env["NOITAFORGE_STEAM"] == nil {

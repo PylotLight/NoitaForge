@@ -123,10 +123,10 @@ final class Program {
                     }
                     break
                 }
-                if mn.hasPrefix("j") || mn == "loop" || mn == "jecxz" {
+                if mn.hasPrefix("j") || mn.hasPrefix("bnd j") || mn == "loop" || mn == "jecxz" {
                     work.append(UInt32(op.dropFirst(2), radix: 16) ?? 0)
                 }
-                if mn == "ret" || mn == "int3" || mn == "ud2" || mn == "hlt" || mn.hasPrefix("ret") || isNoreturnCall(a) {
+                if mn == "ret" || mn == "bnd ret" || mn == "int3" || mn == "ud2" || mn == "hlt" || mn.hasPrefix("ret") || isNoreturnCall(a) {
                     break
                 }
                 a = nxt
@@ -221,6 +221,30 @@ final class FnLifter {
         xmmUsed.insert(k)
         return "x\(k)"
     }
+
+    // Cont34: AVX-512 opmask registers k0-k7 (Capstone names "k0"..."k7").
+    // Mask state lives directly in c->k[] (not a synced local): writes are
+    // visible across calls exactly like guest volatile mask registers.
+    func isKReg(_ o: cs_x86_op) -> Bool {
+        guard o.type == X86_OP_REG else { return false }
+        let n = regName(o.reg)
+        return n.count == 2 && n.first == "k" && ("0"..."7").contains(n.last!)
+    }
+    func kIndex(_ o: cs_x86_op) throws -> Int {
+        guard isKReg(o) else { try uns("k reg") }
+        return Int(regName(o.reg).last!.asciiValue! - 48)
+    }
+    func kVal(_ o: cs_x86_op) throws -> String { "c->k[\(try kIndex(o))]" }
+    func kWidthBytes(_ m: String) throws -> Int {
+        switch m.last {
+        case "b": return 1
+        case "w": return 2
+        case "d": return 4
+        case "q": return 8
+        default: try uns("k width \(m)")
+        }
+    }
+    func kMask64(_ bytes: Int) -> String { bytes >= 8 ? "~0ull" : "0x\(String((UInt64(1) << UInt64(8 * bytes)) - 1, radix: 16))ull" }
 
     func emit(_ s: String) { lines.append(.code("  " + s)) }
 
@@ -345,6 +369,7 @@ final class FnLifter {
             prefix = String(m[m.startIndex..<sp])
             m = String(m[m.index(after: sp)...])
         }
+        if m.hasPrefix("bnd ") { m = String(m.dropFirst(4)) }  // MPX prefix: plain insn semantics (lift spike)
         if m.hasPrefix("lock ") {
             try liftLocked(String(m.dropFirst(5)), ops)
             return
@@ -354,6 +379,7 @@ final class FnLifter {
             return
         }
         if m == "nop" || m == "wait" { return }
+        if ["prefetcht0", "prefetcht1", "prefetcht2", "prefetchnta"].contains(m) { return }  // lift spike #35: prefetch hints are NOPs architecturally
         if m == "mov" {
             try wr(ops[0], try rd(ops[1], size: Int(ops[0].size)))
         } else if m == "movzx" || m == "movsx" {
@@ -516,6 +542,8 @@ final class FnLifter {
             let a = try addr(ops[0].mem)
             emit("{ uint64_t m_ = rd64(\(a)); zf = m_ == (((uint64_t)edx << 32) | eax);")
             emit("if (zf) wr64(\(a), ((uint64_t)ecx << 32) | ebx); else { eax = (uint32_t)m_; edx = (uint32_t)(m_ >> 32); } }")
+        } else if m == "xgetbv" {
+            emit("eax = 3u; edx = 0;")  // lift spike: XCR0 = x87+SSE, matching cpuid_fixed (no OSXSAVE/AVX advertised)
         } else if m == "cpuid" {
             emit("cpuid_fixed(eax, &eax, &ebx, &ecx, &edx);")
         } else if m == "bswap" {
@@ -545,6 +573,10 @@ final class FnLifter {
             emit("{ uint32_t h_ = eax >> 8; sf = (h_>>7)&1; zf = (h_>>6)&1; pf = (h_>>2)&1; cf = h_&1; }")
         } else if m == "leave" {
             emit("esp = ebp; ebp = rd32(esp); esp += 4;")
+        } else if m == "std" {
+            emit("df = 1;")
+        } else if m == "cld" {
+            emit("df = 0;")
         } else if ["movsd", "stosd", "stosb", "stosw", "movsb", "movsw"].contains(m) && fixedStr(x.op_str, 160).contains("es:[edi]") {
             try stringOp(m, prefix: prefix)
         } else if m == "jmp" {
@@ -564,6 +596,26 @@ final class FnLifter {
             emit("return;")
         } else if ["int3", "ud2", "hlt", "int"].contains(m) {
             emit("guest_unimpl(c, \(hex(UInt64(x.address)))u, \"\(m)\");")
+        } else if ["bt", "bts", "btr", "btc"].contains(m) {  // lift spike primitive: bit test/set/reset/complement, CF = selected bit
+            let idx = ops.count > 1 ? try rd(ops[1], size: 1) : "0"
+            if ops[0].type == X86_OP_MEM {
+                let ea = try addr(ops[0].mem)
+                emit("{ int32_t bi_ = (int32_t)(\(idx)); uint32_t ba_ = (\(ea)) + (uint32_t)(bi_ >> 3); unsigned bb_ = (unsigned)bi_ & 7; uint8_t old_ = rd8(ba_); cf = (old_ >> bb_) & 1;")
+                if m == "bts" { emit("wr8(ba_, (uint8_t)(old_ | (1u << bb_))); }") }
+                else if m == "btr" { emit("wr8(ba_, (uint8_t)(old_ & ~(1u << bb_))); }") }
+                else if m == "btc" { emit("wr8(ba_, (uint8_t)(old_ ^ (1u << bb_))); }") }
+                else { emit("}") }
+            } else {
+                let sz = Int(ops[0].size)
+                emit("{ \(UT(sz)) a_ = \(try rd(ops[0])); unsigned bit_ = (unsigned)(\(idx)) & \(8 * sz - 1); cf = (a_ >> bit_) & 1;")
+                if m == "bt" { emit("}") }
+                else {
+                    let expr = m == "bts" ? "(a_ | (\(UT(sz)))(1u << bit_))" : m == "btr" ? "(a_ & ~(\(UT(sz)))(1u << bit_))" : "(a_ ^ (\(UT(sz)))(1u << bit_))"
+                    emit("\(UT(sz)) r_ = \(expr);")
+                    try wr(ops[0], "r_")
+                    emit("}")
+                }
+            }
         } else if m.hasPrefix("f") && m != "fs" {
             try liftX87(m, ops)
         } else {
@@ -619,9 +671,10 @@ final class FnLifter {
 
     func stringOp(_ m: String, prefix: String) throws {
         let sz = ["b": 1, "w": 2, "d": 4][String(m.last!)]!
+        let step = "df ? -\(sz) : \(sz)"  // lift spike: DF-aware (std/cld); ABI leaves DF=0 across calls
         let body = m.hasPrefix("movs")
-            ? "\(WR(sz))(edi, \(RD(sz))(esi)); esi += \(sz); edi += \(sz);"
-            : "\(WR(sz))(edi, (\(UT(sz)))eax); edi += \(sz);"
+            ? "\(WR(sz))(edi, \(RD(sz))(esi)); esi += \(step); edi += \(step);"
+            : "\(WR(sz))(edi, (\(UT(sz)))eax); edi += \(step);"
         if prefix == "rep" {
             emit("while (ecx) { \(body) ecx--; }")
         } else if !prefix.isEmpty {
@@ -674,6 +727,7 @@ final class FnLifter {
 
     func fmem(_ o: cs_x86_op) throws -> String {
         let a = try addr(o.mem)
+        if o.size == 10 { return "rdf80(\(a))" }  // cont78: x87 m80 load (fld/fadd/... m80)
         return o.size == 4 ? "(double)rdf32(\(a))" : "rdf64(\(a))"
     }
     func fimem(_ o: cs_x86_op) throws -> String {
@@ -693,8 +747,7 @@ final class FnLifter {
             if isst(ops[0]) {
                 emit("st_push(c, ST(\(try stIndex(ops[0]))));")
             } else {
-                if m == "fld" && ops[0].size == 10 { try uns("fld m80") }
-                emit("st_push(c, \(m == "fld" ? try fmem(ops[0]) : try fimem(ops[0])));")
+                emit("st_push(c, \(m == "fld" ? try fmem(ops[0]) : try fimem(ops[0])));")  // cont78: fld m80 via rdf80 in fmem
             }
         } else if m == "fldz" || m == "fld1" {
             emit("st_push(c, \(m == "fldz" ? "0.0" : "1.0"));")
@@ -705,8 +758,10 @@ final class FnLifter {
                 emit("wrf32(\(try addr(ops[0].mem)), (float)ST(0));")
             } else if ops[0].size == 8 {
                 emit("wrf64(\(try addr(ops[0].mem)), ST(0));")
+            } else if ops[0].size == 10 {
+                emit("wrf80(\(try addr(ops[0].mem)), ST(0));")  // cont78: fstp/fst m80 spill (trap site 0x185ed640)
             } else {
-                try uns("fstp m80")
+                try uns("fstp store size \(ops[0].size)")
             }
             if m == "fstp" { emit("st_pop(c);") }
         } else if m == "fist" || m == "fistp" || m == "fisttp" {
@@ -737,6 +792,12 @@ final class FnLifter {
         } else if m == "fchs" || m == "fabs" || m == "fsqrt" {
             let f = ["fchs": "-ST(0)", "fabs": "__builtin_fabs(ST(0))", "fsqrt": "__builtin_sqrt(ST(0))"][m]!
             emit("ST(0) = \(f);")
+        } else if m == "frndint" {  // cont78: same-function sibling of the fstp-m80 trap site; rounds per guest CW RC bits (fpu_round)
+            emit("ST(0) = fpu_round(c, ST(0));")
+        } else if m == "fxsave" {  // lift spike #33 (M1, function-scoped): see fxsave_store in cpu.h; fxrstor intentionally unimplemented
+            emit("fxsave_store(c, \(try addr(ops[0].mem)));")
+        } else if m == "fpatan" {  // lift spike #25: ST(1) = atan2(ST(1), ST(0)), pop once
+            emit("{ double y_ = ST(1), x_ = ST(0); st_pop(c); ST(0) = atan2(y_, x_); }")
         } else if m == "fxch" {
             let k = ops.isEmpty ? 1 : try stIndex(ops[ops.count - 1])
             emit("{ double t_ = ST(0); ST(0) = ST(\(k)); ST(\(k)) = t_; }")
@@ -808,6 +869,79 @@ extension FnLifter {
                 return
             }
         }
+        if m.hasPrefix("cmp") && (m.hasSuffix("ps") || m.hasSuffix("pd")) {  // lift spike: packed compares (all-ones lane masks)
+            let predName = String(m.dropFirst(3).dropLast(2))
+            if let pred = cmpPred[predName] {
+                let ps = m.hasSuffix("ps")
+                let f = ps ? "f32" : "f64"
+                let lanePred = pred.replacingOccurrences(of: "a_", with: "a_.\(f)[k_]")
+                    .replacingOccurrences(of: "b_", with: "b_.\(f)[k_]")
+                let mask = ps ? "0xffffffffu" : "~0ull"
+                try lanes(ps ? 4 : 2, ps ? "u32" : "u64", "(\(lanePred)) ? \(mask) : 0")
+                return
+            }
+        }
+        // Cont34: AVX-512 opmask moves/logic (kmovb/w/d/q, kand/kor/kxor/
+        // kandn/knot, kortest/ktest flags, kshiftl/r). Width = mnemonic suffix;
+        // values masked to width. No such logic forms occur in the FMOD insn
+        // inventories (only kmovb), but they are cheap and probe-verified.
+        func kBase(_ mm: String) -> String? {
+            for b in ["kortest", "kshiftl", "kshiftr", "kandn", "ktest", "kand", "kor", "kxor", "knot"] {
+                if mm.hasPrefix(b) && mm.count == b.count + 1 { return b }
+            }
+            return nil
+        }
+        if m.hasPrefix("kmov") {
+            let bytes = try kWidthBytes(m)
+            let mask = kMask64(bytes)
+            if isKReg(ops[0]) {
+                let v: String
+                if isKReg(ops[1]) { v = "(\(try kVal(ops[1]))) & \(mask)" }
+                else { v = "(uint64_t)(\(try rd(ops[1], size: bytes)))" }
+                emit("\(try kVal(ops[0])) = \(v);")
+            } else {
+                guard isKReg(ops[1]) else { try uns("kmov src") }
+                let v = "(\(UT(bytes)))(\(try kVal(ops[1])))"
+                let dsz = ops[0].type == X86_OP_MEM ? bytes : Int(ops[0].size)
+                try wr(ops[0], v, size: dsz)
+            }
+            return
+        }
+        if let kb = kBase(m) {
+            let bytes = try kWidthBytes(m)
+            let mask = kMask64(bytes)
+            if ["kand", "kandn", "kor", "kxor"].contains(kb) {
+                guard ops.count == 3, isKReg(ops[0]), isKReg(ops[1]), isKReg(ops[2]) else { try uns("\(m) operands") }
+                let a1 = try kVal(ops[1]), b2 = try kVal(ops[2])
+                let expr: String
+                switch kb {
+                case "kand": expr = "(\(a1) & \(b2))"
+                case "kandn": expr = "(~\(a1) & \(b2))"  // cont35 Terra-S3: KANDN dst,src1,src2 = ~src1 & src2 (clang-scalarization verified)
+                case "kor": expr = "(\(a1) | \(b2))"
+                default: expr = "(\(a1) ^ \(b2))"
+                }
+                emit("\(try kVal(ops[0])) = \(expr) & \(mask);")
+            } else if kb == "knot" {
+                guard ops.count == 2, isKReg(ops[0]), isKReg(ops[1]) else { try uns("\(m) operands") }
+                emit("\(try kVal(ops[0])) = ~\(try kVal(ops[1])) & \(mask);")
+            } else if kb == "kortest" || kb == "ktest" {
+                guard ops.count == 2, isKReg(ops[0]), isKReg(ops[1]) else { try uns("\(m) operands") }
+                // Cont37 Terra-S3 exact flags (felixcloutier/SDM): KTEST is the
+                // subset test CF=1 iff (src2 & ~src1)==0 with ZF INDEPENDENT
+                // (ZF=1 iff (src1&src2)==0; cont36's ZF=NOT CF superseded).
+                // KORTEST CF=1 iff (src1|src2)==all-ones(width), ZF iff ==0.
+                // OF/SF/PF cleared. Semantics live in cpu.h helpers (unit-tested).
+                let fn = kb == "ktest" ? "ktest_flags" : "kortest_flags"
+                emit("{ uint32_t cf_, zf_; \(fn)(\(try kVal(ops[0])), \(try kVal(ops[1])), \(mask), &cf_, &zf_); cf = cf_; zf = zf_; of = 0; sf = 0; pf = 0; }")
+            } else {
+                guard ops.count == 3, isKReg(ops[0]), isKReg(ops[1]), ops[2].type == X86_OP_IMM else { try uns("\(m) operands") }
+                let n = UInt64(bitPattern: ops[2].imm) & 0xff
+                let bits = UInt64(bytes * 8)
+                let shiftOp = kb == "kshiftl" ? "<<" : ">>"
+                emit("\(try kVal(ops[0])) = (\(n) >= \(bits) ? 0ull : ((\(try kVal(ops[1])) & \(mask)) \(shiftOp) \(n))) & \(mask);")
+            }
+            return
+        }
         let packedInt: [String: (Int, String, String)] = [
             "paddb": (16, "b", "a_.b[k_] + b_.b[k_]"),
             "paddw": (8, "u16", "a_.u16[k_] + b_.u16[k_]"),
@@ -817,15 +951,38 @@ extension FnLifter {
             "psubd": (4, "u32", "a_.u32[k_] - b_.u32[k_]"),
             "psubq": (2, "u64", "a_.u64[k_] - b_.u64[k_]"),
             "pcmpgtd": (4, "u32", "a_.i32[k_] > b_.i32[k_] ? 0xffffffffu : 0"),
+            "pcmpeqd": (4, "u32", "a_.u32[k_] == b_.u32[k_] ? 0xffffffffu : 0"),  // lift spike #34 cont.
+            "pcmpeqw": (8, "u16", "a_.u16[k_] == b_.u16[k_] ? 0xffffu : 0"),
+            "pcmpeqb": (16, "b", "a_.b[k_] == b_.b[k_] ? 0xffu : 0"),
+            "pcmpgtw": (8, "i16", "a_.i16[k_] > b_.i16[k_] ? 0xffffu : 0"),
+            "pcmpgtb": (16, "i8", "a_.i8[k_] > b_.i8[k_] ? 0xffu : 0"),
             "pabsd": (4, "u32", "b_.i32[k_] < 0 ? -b_.u32[k_] : b_.u32[k_]"),
             "pmulhw": (8, "u16", "(uint16_t)(((int32_t)a_.i16[k_] * b_.i16[k_]) >> 16)"),
+            "pmulld": (4, "u32", "a_.u32[k_] * b_.u32[k_]"),  // lift spike
+            "pmuludq": (2, "u64", "(uint64_t)a_.u32[2 * k_] * b_.u32[2 * k_]"),  // lift spike
             "pmaddwd": (4, "u32", "(uint32_t)((int32_t)a_.i16[2*k_] * b_.i16[2*k_]) + (uint32_t)((int32_t)a_.i16[2*k_+1] * b_.i16[2*k_+1])"),
+            "psubb": (16, "b", "a_.b[k_] - b_.b[k_]"),  // lift spike #34: packed-int completion (bank-parse path)
+            "pmaxsw": (8, "i16", "a_.i16[k_] > b_.i16[k_] ? a_.i16[k_] : b_.i16[k_]"),
+            "pminsw": (8, "i16", "a_.i16[k_] < b_.i16[k_] ? a_.i16[k_] : b_.i16[k_]"),
+            "pmaxub": (16, "b", "a_.b[k_] > b_.b[k_] ? a_.b[k_] : b_.b[k_]"),
+            "pminub": (16, "b", "a_.b[k_] < b_.b[k_] ? a_.b[k_] : b_.b[k_]"),
+            "packsswb": (16, "i8", "sat8(k_ < 8 ? a_.i16[k_] : b_.i16[k_ - 8])"),
+            "pmulhuw": (8, "u16", "(uint16_t)(((uint32_t)a_.u16[k_] * b_.u16[k_]) >> 16)"),
+            "pavgw": (8, "u16", "(a_.u16[k_] + b_.u16[k_] + 1) >> 1"),
+            "pavgb": (16, "b", "(a_.b[k_] + b_.b[k_] + 1) >> 1"),
+            "punpcklbw": (16, "b", "k_ & 1 ? b_.b[k_ / 2] : a_.b[k_ / 2]"),
+            "punpckhbw": (16, "b", "k_ & 1 ? b_.b[8 + k_ / 2] : a_.b[8 + k_ / 2]"),
+            "punpcklwd": (8, "u16", "k_ & 1 ? b_.u16[k_ / 2] : a_.u16[k_ / 2]"),
+            "punpckhwd": (8, "u16", "k_ & 1 ? b_.u16[4 + k_ / 2] : a_.u16[4 + k_ / 2]"),
+            "punpckldq": (4, "u32", "k_ & 1 ? b_.u32[k_ / 2] : a_.u32[k_ / 2]"),
+            "punpckhdq": (4, "u32", "k_ & 1 ? b_.u32[2 + k_ / 2] : a_.u32[2 + k_ / 2]"),
             "packssdw": (8, "i16", "sat16(k_ < 4 ? a_.i32[k_] : b_.i32[k_ - 4])"),
             "packuswb": (16, "b", "usat8(k_ < 8 ? a_.i16[k_] : b_.i16[k_ - 8])"),
         ]
         let shifts: [String: (Int, String, String, Int)] = [
             "psllw": (8, "u16", "<<", 16), "psrlw": (8, "u16", ">>", 16), "psraw": (8, "i16", ">>", 16),
             "psrad": (4, "i32", ">>", 32), "psllq": (2, "u64", "<<", 64), "psrlq": (2, "u64", ">>", 64),
+            "pslld": (4, "u32", "<<", 32), "psrld": (4, "u32", ">>", 32),  // lift spike
         ]
         if let v = packedInt[m] { try lanes(v.0, v.1, v.2); return }
         if let v = shifts[m] {
@@ -836,7 +993,164 @@ extension FnLifter {
             emit("{ uint64_t n_ = \(try shiftCount(ops[1])); for (int k_ = 0; k_ < \(n); k_++) \(try X(ops[0])).\(f)[k_] = \(val); }")
             return
         }
-        if m == "movss" {
+        if ["vcvttps2qq", "vcvttps2uqq", "vcvttpd2qq", "vcvttpd2uqq"].contains(m) {  // cont34: EVEX truncating float->i64/u64, xmm dest (2 lanes); masked forms merge or zero per EVEX.{z}
+            if Int(ops[0].size) != 16 { try uns("ymm/zmm EVEX dest not modeled") }
+            if curOp.contains("sae") || curOp.contains("1to") { try uns("EVEX SAE/broadcast form") }
+            var maskOp: cs_x86_op? = nil
+            var srcOp = ops[1]
+            if ops.count == 3 { maskOp = ops[1]; srcOp = ops[2] }
+            else if ops.count != 2 { try uns("vcvtqq operands") }
+            let unsignedCvt = m.contains("2uqq")
+            let fromPD = m.contains("pd2")
+            let zeroing = maskOp?.avx_zero_opmask ?? false
+            let dst = try X(ops[0])
+            emit("{ Xmm s_ = {0}, d_ = \(zeroing || maskOp == nil ? "{0}" : dst);")
+            // Cont35 Terra-S3: masked-off memory lanes must NOT be dereferenced.
+            // Register sources snapshot freely; memory sources load per-lane
+            // inside the mask guard (address arithmetic alone is safe).
+            func convExpr(_ srcLane: String) -> String {
+                if unsignedCvt { return fromPD ? "cvt_d_u_mx((double)(\(srcLane)), &c->mxcsr, 1, 1)" : "cvt_f32_u_mx(\(srcLane), &c->mxcsr, 1, 1)" }
+                return fromPD ? "cvt_f64_i64_mx(\(srcLane), &c->mxcsr, 1)" : "cvt_f32_i64_mx(\(srcLane), &c->mxcsr, 1)"
+            }
+            if isx(srcOp) {
+                emit("s_ = \(try src128(srcOp));")
+                for lane in 0..<2 {
+                    let srcLane = fromPD ? "s_.f64[\(lane)]" : "s_.f32[\(lane)]"
+                    let conv = convExpr(srcLane)
+                    if let mo = maskOp {
+                        emit("if ((c->k[\(try kIndex(mo))] >> \(lane)) & 1) d_.u64[\(lane)] = \(conv);")
+                    } else {
+                        emit("d_.u64[\(lane)] = \(conv);")
+                    }
+                }
+            } else {
+                let a = try addr(srcOp.mem)
+                for lane in 0..<2 {
+                    let load: String
+                    if fromPD {
+                        load = lane == 0 ? "rdf64(\(a))" : "rdf64((\(a)) + 8)"
+                    } else {
+                        load = lane == 0 ? "f32_from_bits(rd32(\(a)))" : "f32_from_bits(rd32((\(a)) + 4))"
+                    }
+                    let conv = convExpr(load)
+                    if let mo = maskOp {
+                        emit("if ((c->k[\(try kIndex(mo))] >> \(lane)) & 1) d_.u64[\(lane)] = \(conv);")
+                    } else {
+                        emit("d_.u64[\(lane)] = \(conv);")
+                    }
+                }
+            }
+            emit("\(dst) = d_; }")
+        } else if m == "vcvtuqq2pd" {  // lift spike #37: 128-bit unsigned qword -> double lanes, RC-honoring helper
+            if ops.count != 2 || ops.contains(where: { $0.avx_zero_opmask }) { try uns("masked/extra-operand EVEX form (A6 guard)") }
+            emit("{ Xmm s_ = \(try src128(ops[1]));")
+            for k in 0..<2 { emit("\(try X(ops[0])).f64[\(k)] = cvt_u64_f64_mx(s_.u64[\(k)], &c->mxcsr);") }
+            emit("}")
+        } else if m == "vcvtqq2pd" {  // lift spike #32 (Terra-2 fence): 128-bit signed qword -> double lanes, RC-honoring helper
+            if ops.count != 2 || ops.contains(where: { $0.avx_zero_opmask }) { try uns("masked/extra-operand EVEX form (A6 guard)") }
+            emit("{ Xmm s_ = \(try src128(ops[1]));")
+            for k in 0..<2 { emit("\(try X(ops[0])).f64[\(k)] = cvt_i64_f64_mx((int64_t)s_.u64[\(k)], &c->mxcsr);") }
+            emit("}")
+        } else if ["cvtps2dq", "cvttps2dq", "cvtpd2dq", "cvttpd2dq", "cvtps2pd", "cvtpd2ps", "cvtdq2ps", "cvtdq2pd"].contains(m) {  // lift spike: packed conversions, MXCSR-correct (Pass 63 WP7)
+            let trunc = m.hasPrefix("cvtt")
+            if m == "cvtps2pd" || m == "cvtdq2pd" {
+                // 64-bit source only (reg low lane or m64): never a blanket src128 load
+                let s0 = isx(ops[1]) ? "\(try X(ops[1])).u64[0]" : "rd64(\(try addr(ops[1].mem)))"
+                emit("{ Xmm s_; s_.u64[0] = \(s0);")
+                if m == "cvtps2pd" {
+                    for k in 0..<2 {
+                        emit("\(try X(ops[0])).f64[\(k)] = cvt_f32_f64_mx(s_.f32[\(k)], &c->mxcsr);")
+                    }
+                } else {
+                    for k in 0..<2 { emit("\(try X(ops[0])).f64[\(k)] = (double)s_.i32[\(k)];") }
+                }
+                emit("}")
+            } else {
+                emit("{ Xmm s_ = \(try src128(ops[1]));")
+                if m == "cvtps2dq" || m == "cvttps2dq" {
+                    for k in 0..<4 { emit("\(try X(ops[0])).u32[\(k)] = cvt_f32_i32_mx(s_.f32[\(k)], &c->mxcsr, \(trunc ? 1 : 0));") }
+                } else if m == "cvtpd2dq" || m == "cvttpd2dq" {
+                    for k in 0..<2 { emit("\(try X(ops[0])).u32[\(k)] = cvt_f64_i32_mx(s_.f64[\(k)], &c->mxcsr, \(trunc ? 1 : 0));") }
+                    emit("\(try X(ops[0])).u32[2] = 0; \(try X(ops[0])).u32[3] = 0;")
+                } else if m == "cvtpd2ps" {
+                    for k in 0..<2 { emit("\(try X(ops[0])).u32[\(k)] = cvt_f64_f32_mx(s_.f64[\(k)], &c->mxcsr);") }
+                    emit("\(try X(ops[0])).u64[1] = 0;")
+                } else if m == "cvtdq2ps" {
+                    for k in 0..<4 { emit("\(try X(ops[0])).u32[\(k)] = cvt_i32_f32_mx(s_.i32[\(k)], &c->mxcsr);") }
+                }
+                emit("}")
+            }
+
+        } else if m == "blendvps" || m == "blendvpd" || m == "pblendvb" {  // lift spike: variable blend, control = sign bits (implicit xmm0 or explicit ops[2])
+            let ctrl: String
+            if ops.count > 2 { ctrl = try X(ops[2]) } else { xmmUsed.insert(0); ctrl = "x0" }
+            if m == "pblendvb" {
+                emit("{ Xmm s_ = \(try src128(ops[1])), c_ = \(ctrl);" +
+                     " for (int k_ = 0; k_ < 16; k_++) if (c_.b[k_] < 0) \(try X(ops[0])).b[k_] = s_.b[k_]; }")
+            } else {
+                let ps = m == "blendvps"
+                let f = ps ? "f32" : "f64"
+                let uf = ps ? "u32" : "u64"
+                let sh = ps ? 31 : 63
+                emit("{ Xmm s_ = \(try src128(ops[1])), c_ = \(ctrl);" +
+                     " for (int k_ = 0; k_ < \(ps ? 4 : 2); k_++) if ((c_.\(uf)[k_] >> \(sh)) & 1) \(try X(ops[0]) + "." + f)[k_] = s_.\(f)[k_]; }")
+            }
+        } else if m == "pmovmskb" || m == "pmovmskdb" || m == "pmovmskqw" {  // lift spike #34 cont.: packed sign-bit movemask to GPR
+            let (n, f, sh): (Int, String, Int) = m == "pmovmskb" ? (16, "b", 7) : m == "pmovmskdb" ? (4, "u32", 31) : (2, "u64", 63)
+            var expr = "0u"
+            for k in 0..<n { expr = "\(expr) | (((\(try X(ops[1])).\(f)[\(k)] >> \(sh)) & 1u) << \(k))" }
+            try wr(ops[0], expr)
+        } else if ["movhlps", "movlhps", "movlps", "movhps"].contains(m) {  // lift spike #36 (WP7): partial-lane moves, other lane preserved
+            if (m == "movhlps" || m == "movlhps") && isx(ops[1]) {
+                if m == "movhlps" { emit("\(try X(ops[0])).f64[1] = \(try X(ops[1])).f64[0];") }
+                else { emit("\(try X(ops[0])).f64[0] = \(try X(ops[1])).f64[1];") }
+            } else if isx(ops[0]) {
+                let lane = m == "movhps" ? 1 : 0
+                emit("\(try X(ops[0])).f64[\(lane)] = rd64(\(try addr(ops[1].mem)));")
+            } else {
+                let lane = m == "movhps" ? 1 : 0
+                emit("wr64(\(try addr(ops[0].mem)), \(try X(ops[1])).f64[\(lane)]);")
+            }
+        } else if m == "movmskps" || m == "movmskpd" {  // lift spike: sign-bit movemask
+            let n = m == "movmskps" ? 4 : 2
+            let f = m == "movmskps" ? "u32" : "u64"
+            var expr = "0u"
+            for k in 0..<n { expr = "(\(expr)) | ((\(try X(ops[1])).\(f)[\(k)] >> \(m == "movmskps" ? 31 : 63)) & 1u) << \(k)" }
+            try wr(ops[0], expr)
+        } else if m == "pextrw" {  // lift spike: extract word (reg or mem16 destination)
+            let idx = ops.count > 2 ? try rd(ops[2], size: 1) : "0"
+            let v = "(\(try X(ops[1])).u16[(\(idx)) & 7])"
+            if ops[0].type == X86_OP_MEM { emit("wr16(\(try addr(ops[0].mem)), (uint16_t)\(v));") }
+            else { try wr(ops[0], v, size: 2) }
+        } else if m == "pinsrw" {  // lift spike: insert word from reg/mem16
+            let idx = ops.count > 2 ? try rd(ops[2], size: 1) : "0"
+            let sv = ops[1].type == X86_OP_MEM ? "rd16(\(try addr(ops[1].mem)))" : try rd(ops[1], size: 2)
+            emit("\(try X(ops[0])).u16[(\(idx)) & 7] = (uint16_t)(\(sv));")
+        } else if m == "pextrd" || m == "pextrq" || m == "vpextrd" || m == "vpextrq" {  // lift spike: extract dword/qword (reg zero-extended or mem); cont34: VEX forms reached after EVEX converts
+            let idx = ops.count > 2 ? try rd(ops[2], size: 1) : "0"
+            let isD = m.hasSuffix("rd")
+            let lane = isD ? "(\(idx) & 3)" : "(\(idx) & 1)"
+            let f = isD ? "u32" : "u64"
+            let v = "(\(try X(ops[1])).\(f)[\(lane)])"
+            if ops[0].type == X86_OP_MEM { emit("wr\(isD ? 32 : 64)(\(try addr(ops[0].mem)), \(v));") }
+            else { try wr(ops[0], v, size: isD ? 4 : 8) }
+        } else if m == "pinsrd" || m == "pinsrq" {  // lift spike: insert dword/qword
+            let idx = ops.count > 2 ? try rd(ops[2], size: 1) : "0"
+            let lane = m == "pinsrd" ? "(\(idx) & 3)" : "(\(idx) & 1)"
+            let f = m == "pinsrd" ? "u32" : "u64"
+            let sv = ops[1].type == X86_OP_MEM
+                ? (m == "pinsrd" ? "rd32(\(try addr(ops[1].mem)))" : "rd64(\(try addr(ops[1].mem)))")
+                : try rd(ops[1], size: m == "pinsrd" ? 4 : 8)
+            emit("\(try X(ops[0])).\(f)[\(lane)] = \(sv);")
+        } else if m == "palignr" {  // lift spike: SSSE3 byte align (dst:src concat, shift right imm bytes)
+            let imm = UInt64(bitPattern: ops[2].imm) & 0xff
+            emit("{ Xmm a_ = \(try X(ops[0])), b_ = \(try src128(ops[1]));" +
+                 " for (int k_ = 0; k_ < 16; k_++) { unsigned s_ = (unsigned)k_ + \(imm)u;" +
+                 " \(try X(ops[0])).b[k_] = s_ < 16 ? a_.b[s_] : s_ < 32 ? b_.b[s_ - 16] : 0; } }")
+        } else if m == "pshufb" {  // lift spike: SSSE3 byte shuffle (index high bit -> zero)
+            emit("{ Xmm a_ = \(try X(ops[0])), b_ = \(try src128(ops[1]));" +
+                 " for (int k_ = 0; k_ < 16; k_++) \(try X(ops[0])).b[k_] = (b_.b[k_] & 0x80) ? 0 : a_.b[b_.b[k_] & 15]; }")
+        } else if m == "movss" {
             if isx(ops[0]) && isx(ops[1]) {
                 emit("\(try X(ops[0])).f32[0] = \(try X(ops[1])).f32[0];")
             } else if isx(ops[0]) {
@@ -858,6 +1172,18 @@ extension FnLifter {
             } else {
                 emit("memcpy(P(\(try addr(ops[0].mem))), &\(try X(ops[1])), 16);")
             }
+        } else if m == "vpinsrd" {  // lift spike #31 (Terra fence): dst = src1 with dword lane[imm&3] = src2 (zero-extended); snapshot src1 for dst==src1 aliasing
+            let lane = UInt64(bitPattern: ops[3].imm) & 3
+            emit("{ Xmm a_ = \(try X(ops[1])); \(try X(ops[0])) = a_; \(try X(ops[0])).u32[\(lane)] = \(try rd(ops[2], size: 4)); }")
+        } else if m == "vmovd" || m == "vmovq" {  // lift spike #29: VEX movd/movq (zero-extend into xmm low lane)
+            let sz = m == "vmovd" ? 4 : 8
+            let f = m == "vmovd" ? "u32" : "u64"
+            if isx(ops[0]) {
+                let s = isx(ops[1]) ? try X(ops[1]) + ".u64[0]" : try rd(ops[1], size: sz)
+                emit("\(try X(ops[0])).u64[1] = 0; \(try X(ops[0])).\(f)[0] = (\(UT(sz)))(\(s));")
+            } else {
+                try wr(ops[0], try X(ops[1]) + ".u64[0]", size: sz)
+            }
         } else if m == "movd" {
             if isx(ops[0]) {
                 emit("\(try X(ops[0])).u64[1] = 0; \(try X(ops[0])).u64[0] = \(try rd(ops[1], size: 4));")
@@ -871,12 +1197,39 @@ extension FnLifter {
             } else {
                 emit("wr64(\(try addr(ops[0].mem)), \(try X(ops[1])).u64[0]);")
             }
+        } else if ["minss", "maxss", "minsd", "maxsd"].contains(m) {  // lift spike (Pass 63 WP7 + A4): MXCSR-aware helper — DAZ flush, SNaN IE, src2 wins unordered/equal incl signed zeros
+            let ss = m.hasSuffix("ss")
+            let a = try X(ops[0]) + (ss ? ".f32[0]" : ".f64[0]")
+            let b = ss ? try src32f(ops[1]) : try src64f(ops[1])
+            let fn = m == "minss" ? "mx_minss" : m == "maxss" ? "mx_maxss" : m == "minsd" ? "mx_minsd" : "mx_maxsd"
+            emit("\(a) = \(fn)(\(a), \(b), &c->mxcsr);")
+        } else if ["sqrtss", "sqrtsd"].contains(m) {  // lift spike + A4: MXCSR-aware helper — DAZ/FTZ, SNaN IE, indefinite QNaN on negative
+            let ss = m.hasSuffix("ss")
+            let b = ss ? try src32f(ops[1]) : try src64f(ops[1])
+            let a = try X(ops[0]) + (ss ? ".f32[0]" : ".f64[0]")
+            emit("\(a) = \(ss ? "mx_sqrtss" : "mx_sqrtsd")(\(b), &c->mxcsr);")
+        } else if ["sqrtps", "sqrtpd"].contains(m) {  // lift spike + A4: packed MXCSR-aware sqrt per lane
+            let ps = m.hasSuffix("ps")
+            let n = ps ? 4 : 2
+            let f = ps ? "f32" : "f64"
+            emit("{ Xmm s_ = \(try src128(ops[1])); for (int k_ = 0; k_ < \(n); k_++) { \(try X(ops[0]) + "." + f)[k_] = \(ps ? "mx_sqrtss" : "mx_sqrtsd")(s_.\(f)[k_], &c->mxcsr); } }")
         } else if ["addss", "subss", "mulss", "divss"].contains(m) {
             let o = ["add": "+", "sub": "-", "mul": "*", "div": "/"][String(m.prefix(3))]!
             emit("\(try X(ops[0])).f32[0] = \(try X(ops[0])).f32[0] \(o) \(try src32f(ops[1]));")
         } else if ["addsd", "subsd", "mulsd", "divsd"].contains(m) {
             let o = ["add": "+", "sub": "-", "mul": "*", "div": "/"][String(m.prefix(3))]!
             emit("\(try X(ops[0])).f64[0] = \(try X(ops[0])).f64[0] \(o) \(try src64f(ops[1]));")
+        } else if ["addps", "addpd", "subps", "subpd", "mulps", "mulpd", "divps", "divpd", "minps", "minpd", "maxps", "maxpd"].contains(m) {  // lift spike: packed FP arith (NaN -> src2 for min/max)
+            let n = m.hasSuffix("ps") ? 4 : 2
+            let f = n == 4 ? "f32" : "f64"
+            let expr: String
+            if m.hasPrefix("min") { expr = "a_.\(f)[k_] < b_.\(f)[k_] ? a_.\(f)[k_] : b_.\(f)[k_]" }
+            else if m.hasPrefix("max") { expr = "a_.\(f)[k_] > b_.\(f)[k_] ? a_.\(f)[k_] : b_.\(f)[k_]" }
+            else {
+                let o = ["add": "+", "sub": "-", "mul": "*", "div": "/"][String(m.prefix(3))]!
+                expr = "a_.\(f)[k_] \(o) b_.\(f)[k_]"
+            }
+            try lanes(n, f, expr)
         } else if ["mulps", "subps", "mulpd", "subpd", "maxps"].contains(m) {
             let n = m.hasSuffix("ps") ? 4 : 2
             let f = n == 4 ? "f32" : "f64"
@@ -890,16 +1243,16 @@ extension FnLifter {
                 }
             }
             emit("}")
-        } else if ["xorps", "xorpd", "andpd", "orps", "pxor", "pand", "por", "pandn"].contains(m) {
-            let o = ["xorps": "^", "xorpd": "^", "pxor": "^", "andpd": "&", "pand": "&", "pandn": "&",
-                     "orps": "|", "por": "|"][m]!
+        } else if ["xorps", "xorpd", "andps", "andpd", "andnps", "andnpd", "orps", "orpd", "pxor", "pand", "por", "pandn"].contains(m) {  // lift spike: +andps/andnps/andnpd/orpd
+            let o = ["xorps": "^", "xorpd": "^", "pxor": "^", "andps": "&", "andpd": "&", "andnps": "&", "andnpd": "&", "pand": "&", "pandn": "&",
+                     "orps": "|", "orpd": "|", "por": "|"][m]!
             if isx(ops[1]) && ops[0].reg == ops[1].reg && o == "^" {
                 emit("\(try X(ops[0])).u64[0] = 0; \(try X(ops[0])).u64[1] = 0;")
             } else {
                 emit("{ Xmm s_ = \(try src128(ops[1]));")
                 for k in 0..<2 {
                     let d = try X(ops[0]) + ".u64[\(k)]"
-                    emit("\(d) = \(m == "pandn" ? "~" + d : d) \(o) s_.u64[\(k)];")
+                    emit("\(d) = \(m == "pandn" || m.hasPrefix("andn") ? "~" + d : d) \(o) s_.u64[\(k)];")
                 }
                 emit("}")
             }
@@ -910,14 +1263,37 @@ extension FnLifter {
             else { a = try X(ops[0]) + ".f64[0]"; b = try src64f(ops[1]) }
             emit("{ __typeof__(\(a)) a_ = \(a), b_ = \(b); int un_ = a_ != a_ || b_ != b_;" +
                  " zf = un_ || a_ == b_; pf = un_; cf = un_ || a_ < b_; of = 0; sf = 0; }")
+        } else if ["vcvttss2usi", "vcvttsd2usi", "vcvtss2usi", "vcvtsd2usi"].contains(m) {  // lift spike #35: EVEX scalar unsigned converts (no mask operands in reached forms)
+            if ops.count != 2 || ops.contains(where: { $0.avx_zero_opmask }) { try uns("masked/extra-operand EVEX form (A6 guard)") }
+            let trunc = m.hasPrefix("vcvtt")
+            let src = m.contains("sd2usi") ? try src64f(ops[1]) : try src32f(ops[1])
+            let bits64 = Int(ops[0].size) == 8 ? 1 : 0
+            // Cont35 Terra-S3: ss (f32) sources flush DAZ in f32 precision first.
+            let conv = m.contains("sd2usi")
+                ? "cvt_d_u_mx((double)(\(src)), &c->mxcsr, \(trunc ? 1 : 0), \(bits64))"
+                : "cvt_f32_u_mx(\(src), &c->mxcsr, \(trunc ? 1 : 0), \(bits64))"
+            try wr(ops[0], conv, size: Int(ops[0].size))
+        } else if m == "cmc" || m == "clc" || m == "stc" {  // lift spike: carry-flag ops
+            emit(m == "cmc" ? "cf = !cf;" : m == "clc" ? "cf = 0;" : "cf = 1;")
+        } else if m == "stmxcsr" {  // lift spike (Pass 63 WP7): guest MXCSR state
+            emit("wr32(\(try addr(ops[0].mem)), c->mxcsr);")
+        } else if m == "ldmxcsr" {
+            emit("{ uint32_t v_ = rd32(\(try addr(ops[0].mem))); if (v_ & 0xffff0000u) guest_unimpl(c, \(hex(UInt64(curAddr)))u, \"ldmxcsr reserved bits\"); else c->mxcsr = v_; }")
         } else if m == "cvttss2si" {
-            try wr(ops[0], "cvtt_f32_i32(\(try src32f(ops[1])))")
+            try wr(ops[0], "cvt_f32_i32_mx(\(try src32f(ops[1])), &c->mxcsr, 1)")
         } else if m == "cvttsd2si" {
-            try wr(ops[0], "cvtt_f64_i32(\(try src64f(ops[1])))")
+            try wr(ops[0], "cvt_f64_i32_mx(\(try src64f(ops[1])), &c->mxcsr, 1)")
+        } else if m == "cvtss2si" {
+            try wr(ops[0], "cvt_f32_i32_mx(\(try src32f(ops[1])), &c->mxcsr, 0)")
+        } else if m == "cvtsd2si" {
+            try wr(ops[0], "cvt_f64_i32_mx(\(try src64f(ops[1])), &c->mxcsr, 0)")
         } else if m == "cvtss2sd" {
-            emit("\(try X(ops[0])).f64[0] = (double)\(try src32f(ops[1]));")
+            let s = try src32f(ops[1])
+            emit("\(try X(ops[0])).f64[0] = cvt_f32_f64_mx(\(s), &c->mxcsr);")
         } else if m == "cvtsd2ss" {
-            emit("\(try X(ops[0])).f32[0] = (float)\(try src64f(ops[1]));")
+            emit("\(try X(ops[0])).u32[0] = cvt_f64_f32_mx(\(try src64f(ops[1])), &c->mxcsr);")
+        } else if m == "cvtsi2ss" {
+            emit("\(try X(ops[0])).u32[0] = cvt_i32_f32_mx((int32_t)(\(try rd(ops[1], size: 4))), &c->mxcsr);")
         } else if m == "cvtsi2sd" {
             emit("\(try X(ops[0])).f64[0] = (double)(int32_t)\(try rd(ops[1], size: 4));")
         } else if m == "cvtdq2ps" {
@@ -1047,7 +1423,7 @@ func gotoTargets(_ line: String) -> [UInt32] {
 extension FnLifter {
     func prologue() -> [String] {
         var out = ["  uint32_t eax=c->eax, ecx=c->ecx, edx=c->edx, ebx=c->ebx, esp=c->esp, ebp=c->ebp, esi=c->esi, edi=c->edi;",
-                   "  uint8_t cf=0, zf=0, sf=0, of=0, pf=0; (void)cf; (void)zf; (void)sf; (void)of; (void)pf;"]
+                   "  uint8_t cf=0, zf=0, sf=0, of=0, pf=0, df=0; (void)cf; (void)zf; (void)sf; (void)of; (void)pf; (void)df;"]
         if !xmmUsed.isEmpty {
             out.append("  Xmm " + xmmUsed.sorted().map { "x\($0)=c->xmm[\($0)]" }.joined(separator: ", ") + ";")
         }
@@ -1138,6 +1514,7 @@ extension FnLifter {
             cur = ip.pointee
             let x = ip.pointee
             curMn = fixedStr(x.mnemonic, 32)
+            if curMn.hasPrefix("bnd ") { curMn = String(curMn.dropFirst(4)) }  // lift spike
             curOp = fixedStr(x.op_str, 160)
             if let pf = prevFallsTo, pf != a { emit(try goto(pf)) }
             first[a] = lines.count

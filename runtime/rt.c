@@ -12,6 +12,7 @@
 // Set by runtime/crash.c when it is linked (the launcher); NULL in the harness, bench and test
 // builds, which skip every report. The honest exits below check before calling.
 void (*rt_crash_hook)(const char *what, CPU *c, uint32_t caller);
+void (*rt_signal_mute_hook)(void);  // set by lift_null when an audio backend is live
 
 uint8_t *guest_mem = (uint8_t *)MEM_HOST_BASE_DEFAULT;
 
@@ -213,6 +214,9 @@ uint32_t rt_export(uint32_t base, const char *name) {
     return base + f;
 }
 
+uint32_t (*rt_import_wrap_hook)(uint32_t importer_base, const char *dll,
+                                const char *name, uint32_t resolved);
+
 int rt_bind_imports(uint32_t base) {
     uint32_t nt = base + rd32(base + 0x3c);
     if (rd32(nt) != 0x4550 || rd16(nt + 24) != 0x10b) { fprintf(stderr, "%#x: not a PE32 image\n", base); exit(2); }
@@ -228,6 +232,10 @@ int rt_bind_imports(uint32_t base) {
             if (e & 0x80000000u) snprintf(ord, sizeof ord, "#%u", e & 0xffff);
             else name = (const char *)P(base + e + 2);  // IMAGE_IMPORT_BY_NAME: hint, name
             uint32_t a = mod ? rt_export(mod, name) : rt_thunk(dll, name);
+            if (rt_import_wrap_hook) {
+                uint32_t ov = rt_import_wrap_hook(base, dll, name, a);
+                if (ov) a = ov;
+            }
             if (!a) { fprintf(stderr, "%s has no export %s\n", dll, name); exit(2); }
             wr32(iat + 4 * k, a);
             n++;
@@ -256,18 +264,29 @@ int rt_traced(const char *dll, const char *name) {
 static uint64_t CALLS[MAX_THUNKS];
 static const char *COUNT_PATH;
 
-static void write_counts(void) {
+static int write_counts(void) { /* 0 ok, -1 open/write fail, -2 close fail */
     FILE *f = fopen(COUNT_PATH, "w");
-    if (!f) { perror(COUNT_PATH); return; }
+    if (!f) { perror(COUNT_PATH); return -1; }
     for (int i = 0, n = __atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE); i < n; i++)
-        fprintf(f, "%llu\t%s!%s\n", (unsigned long long)__atomic_load_n(&CALLS[i], __ATOMIC_RELAXED), THUNKS[i].dll,
-                THUNKS[i].name);
-    fclose(f);
+        if (fprintf(f, "%llu\t%s!%s\n", (unsigned long long)__atomic_load_n(&CALLS[i], __ATOMIC_RELAXED), THUNKS[i].dll,
+                    THUNKS[i].name) < 0) { fclose(f); return -1; }
+    if (fflush(f) != 0 || fclose(f) != 0) return -2;
+    return 0;
 }
+
+static void write_counts_at_exit(void) { (void)write_counts(); }
 
 void rt_count_imports(const char *path) {
     COUNT_PATH = strdup(path);
-    atexit(write_counts);
+    atexit(write_counts_at_exit);
+}
+
+/* Evidence flush before potentially hanging detach. Returns 0 on success
+ * (including no COUNT_PATH configured: nothing to flush), -1/-2 on failure
+ * when a path IS configured. Callers must check before detach (main.c). */
+int rt_flush_counts(void) {
+    if (!COUNT_PATH) return 0;
+    return write_counts();
 }
 
 // GL state survey (NOITAFORGE_GLSURVEY=<file>): every opengl32.dll call's first 8 raw stack slots,

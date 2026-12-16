@@ -24,7 +24,6 @@ struct Explain: Identifiable {
 
 let kSteps: [Step] = [
     Step(id: "game", title: "Get your game files"),
-    Step(id: "sound", title: "Sound"),
     Step(id: "steam", title: "Steam features — optional (dylib)"),
     Step(id: "build", title: "Build the runtime"),
     Step(id: "install", title: "Add Noita to Applications"),
@@ -70,7 +69,7 @@ final class Setup: ObservableObject {
             let tall = (NSScreen.main?.visibleFrame.height ?? 1080) - 40
             let desired = min(self.flowH, max(120, tall - fixed))
             let targetH = min(fixed + desired + 60, tall)
-            let targetW: CGFloat = self.showLog ? 1000 : 380
+            let targetW: CGFloat = self.showLog ? 1120 : 500
             for w in NSApp.windows where w.isVisible {
                 var f = w.frame
                 guard abs(f.size.width - targetW) > 4 || abs(f.size.height - targetH) > 4 else { continue }
@@ -343,23 +342,30 @@ struct BackendChoice: View {
     @Binding var sel: String
     let enabled: Bool
     @Binding var writeFailed: Bool
+    var onUnavailableTap: (() -> Void)? = nil
     var body: some View {
         Button {
+            if !enabled {
+                onUnavailableTap?()
+                return
+            }
             let prev = sel
             sel = value
             writeFailed = !Backends.write(key, value)
             if writeFailed { sel = prev }
         } label: {
             Text(title)
-                .font(.system(size: 11))
-                .padding(.vertical, 3)
-                .padding(.horizontal, 8)
-                .background(sel == value ? Color.accentColor.opacity(0.8) : Color.white.opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: 5))
+                .font(.system(size: 11, weight: sel == value ? .medium : .regular))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.vertical, 4)
+                .padding(.horizontal, 10)
+                .background(sel == value ? Color.accentColor.opacity(0.85) : Color.white.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(sel == value ? Color.white : Color.secondary)
-        .disabled(!enabled)
+        .foregroundStyle(sel == value ? Color.white : (enabled ? Color.secondary : Color.secondary.opacity(0.75)))
+        .disabled(!enabled && onUnavailableTap == nil)
         .help(writeFailed ? "Could not save the choice - reverted" : "")
     }
 }
@@ -488,8 +494,8 @@ enum Backends {
 }
 
 final class BackendsModel: ObservableObject {
-    @Published var gl = "gl"
-    @Published var audio = "native"  // runtime default: NOITAFORGE_AUDIO unset is native
+    @Published var gl = "metal"  // cont81 graphics default flip
+    @Published var audio = "lifted-fmod"  // cont81 runtime default: unset resolves lifted-fmod (soft, artifact-gated)
     @Published var savedAudio: String? = nil
     @Published var savedGL: String? = nil
     @Published var fmodOK = false
@@ -498,6 +504,20 @@ final class BackendsModel: ObservableObject {
     @Published var envAudio: String? = nil
     @Published var envGL: String? = nil
     @Published var writeFailed = false
+    @Published var pendingFMODSelect = false
+
+    var audioLabel: String {
+        switch audio {
+        case "lifted-fmod": return "Lifted FMOD"
+        case "fmod": return "FMOD Dylib"
+        case "native": return "Native"
+        default: return audio
+        }
+    }
+
+    var glLabel: String {
+        gl == "metal" ? "Metal" : "OpenGL"
+    }
 
     func refresh() {
         let env = ProcessInfo.processInfo.environment
@@ -506,8 +526,8 @@ final class BackendsModel: ObservableObject {
         let saved = Backends.read()
         savedAudio = saved.audio
         savedGL = saved.gl
-        gl = saved.gl ?? "gl"
-        audio = saved.audio ?? "native"
+        gl = saved.gl ?? "metal"  // cont81 factory default
+        audio = saved.audio ?? "lifted-fmod"  // cont81 factory default
         let probe = Backends.probeFMOD()
         fmodOK = probe.ok
         fmodReason = probe.reason
@@ -1052,7 +1072,55 @@ struct SteamLoginSheet: View {
             }
         }
         .padding(16)
-        .frame(width: 340)
+        .frame(width: 460)
+    }
+}
+
+final class CollapseState: ObservableObject {
+    @Published var expanded = false
+}
+
+struct CollapsibleCard<Content: View>: View {
+    let title: String
+    let summary: String
+    let active: Bool
+    @StateObject private var state = CollapseState()
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { state.expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: active ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(active ? Color.green : Color.secondary)
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(summary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Image(systemName: state.expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if state.expanded {
+                content()
+                    .padding(.top, 2)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -1075,6 +1143,20 @@ struct ContentView: View {
             makeWindowGlass()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { makeWindowGlass() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { makeWindowGlass() }
+        }
+        .onChange(of: s.running) { _, isRunning in
+            if !isRunning {
+                bm.refresh()
+                if bm.pendingFMODSelect {
+                    bm.pendingFMODSelect = false
+                    if bm.fmodOK {
+                        let prev = bm.audio
+                        bm.audio = "fmod"
+                        bm.writeFailed = !Backends.write(NFSettings.audioKey, "fmod")
+                        if bm.writeFailed { bm.audio = prev }
+                    }
+                }
+            }
         }
     }
 
@@ -1160,40 +1242,51 @@ struct ContentView: View {
             }
             .frame(minHeight: 80, maxHeight: min(s.flowH, s.flowCap))
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.regionH = $0 }
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text("Backends").font(.system(size: 13, weight: .semibold))
                     Spacer()
-                    Button("Re-check FMOD") { bm.refresh() }
-                        .font(.system(size: 10)).buttonStyle(.plain).foregroundStyle(Color.secondary)
-                    Button("Reset") {
+                    if bm.fmodOK || bm.savedAudio == "fmod" || bm.audio == "fmod" {
+                        Button("Re-check FMOD") { bm.refresh() }
+                            .font(.system(size: 10)).buttonStyle(.plain).foregroundStyle(Color.secondary)
+                    }
+                    Button("Reset to defaults") {
                         if Backends.reset() { bm.refresh() }
                     }
                     .font(.system(size: 10)).buttonStyle(.plain).foregroundStyle(Color.secondary)
                 }
                 HStack(spacing: 8) {
-                    Text("Graphics").font(.system(size: 11)).frame(width: 64, alignment: .leading)
-                    BackendChoice(title: "OpenGL (stable)", value: "gl", key: "NOITAFORGE_GL", sel: $bm.gl, enabled: true, writeFailed: $bm.writeFailed)
-                    BackendChoice(title: "Metal (experimental)", value: "metal", key: "NOITAFORGE_GL", sel: $bm.gl, enabled: true, writeFailed: $bm.writeFailed)
+                    Text("Graphics").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
+                    BackendChoice(title: "Metal (Default)", value: "metal", key: "NOITAFORGE_GL", sel: $bm.gl, enabled: true, writeFailed: $bm.writeFailed)
+                    BackendChoice(title: "OpenGL (Stable)", value: "gl", key: "NOITAFORGE_GL", sel: $bm.gl, enabled: true, writeFailed: $bm.writeFailed)
+                    Spacer(minLength: 0)
                 }
                 HStack(spacing: 8) {
-                    Text("Audio").font(.system(size: 11)).frame(width: 64, alignment: .leading)
-                    BackendChoice(title: "FMOD (library)", value: "fmod", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: bm.fmodOK, writeFailed: $bm.writeFailed)
-                    BackendChoice(title: "Native (experimental)", value: "native", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: Backends.nativeAudioInBuild, writeFailed: $bm.writeFailed)
+                    Text("Audio").font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 56, alignment: .leading)
+                    BackendChoice(title: "Lifted FMOD (Default)", value: "lifted-fmod", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: true, writeFailed: $bm.writeFailed)  // cont81 choice; soft-falls back to Native if the 4-module artifact is unavailable
+                    BackendChoice(title: "Native", value: "native", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: Backends.nativeAudioInBuild, writeFailed: $bm.writeFailed)
+                    BackendChoice(title: "FMOD Dylib", value: "fmod", key: "NOITAFORGE_AUDIO", sel: $bm.audio, enabled: bm.fmodOK, writeFailed: $bm.writeFailed) {
+                        s.pickFiles(["dmg"], message: "Choose the FMOD Studio API 2.01.x macOS .dmg installer") { dmg in
+                            bm.pendingFMODSelect = true
+                            s.run(["--fmod", dmg])
+                        }
+                    }
+                    .help(bm.fmodOK ? "Use installed macOS FMOD 2.01.x dylibs" : "Click to install macOS FMOD 2.01.x dylibs from a .dmg")
+                    Spacer(minLength: 0)
                 }
                 if let ea = bm.envAudio {
                     Text("Audio effective: \(ea) (environment override)")
                         .font(.system(size: 10)).foregroundStyle(Color.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if bm.savedAudio == "fmod" && !bm.fmodOK {
-                    Text("FMOD unavailable: \(bm.fmodReason). Using Native")
+                    Text("FMOD dylib unavailable (\(bm.fmodReason)). Falling back to Native.")
                         .font(.system(size: 10)).foregroundStyle(Color.orange)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Open Setup > Sound to install a validated FMOD library pair.")
+                    Text("Install a macOS 2.01.x FMOD pair via Advanced > FMOD macOS dmg…")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if bm.fmodOK, let d = bm.fmodDir {
-                    Text("FMOD validated: \(d)")
+                    Text("Optional FMOD dylib ready: \(d)")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -1203,7 +1296,7 @@ struct ContentView: View {
                         .font(.system(size: 10)).foregroundStyle(Color.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Saved choices apply at next launch; quit Noita first. Saved: audio=\(bm.savedAudio ?? "default"), graphics=\(bm.savedGL ?? "default").")
+                Text("Applies on next launch (quit Noita first) · \(bm.glLabel) / \(bm.audioLabel)\(bm.savedGL == nil && bm.savedAudio == nil ? " (defaults)" : "")")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1211,28 +1304,25 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
             .padding(.top, 6)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Steam Cloud").font(.system(size: 13, weight: .semibold))
-                HStack(spacing: 6) {
-                    Image(systemName: scm.hasSession ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 11))
-                        .foregroundStyle(scm.hasSession ? Color.green : Color.secondary)
-                    Text(scm.statusText)
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            CollapsibleCard(
+                title: "Steam Cloud",
+                summary: scm.hasSession ? (scm.detectedAccount.isEmpty ? "session stored" : scm.detectedAccount) : "not signed in",
+                active: scm.hasSession
+            ) {
+                Text(scm.statusText)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !scm.detectedAccount.isEmpty {
-                    Text("detected Steam account: \(scm.detectedAccount)")
+                    Text("Detected Steam account: \(scm.detectedAccount)")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if scm.cloudAuthFailed {
-                    // The inline affordance: a saved action failed auth.
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 11)).foregroundStyle(.orange)
-                            Text("session expired - log in again")
+                            Text("Session expired — log in again")
                                 .font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         GlassButton(title: "Log in again", system: "person.crop.circle.badge.questionmark",
@@ -1241,30 +1331,25 @@ struct ContentView: View {
                 }
                 GlassButton(title: "Log in to Steam", system: "person.crop.circle.badge.key",
                             action: { scm.showLogin = true })
-                Text("No devtools cookie-pasting: this runs the same login as the CLI (noitaforge-cloudfetch login), and only the session cookie is stored, in the Keychain. Listing, fetching and importing stay in the CLI for now.")
+                Text("Stores only your Steam session cookie in the macOS Keychain for cloudfetch.")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-            .padding(.top, 6)
+            .padding(.top, 4)
             .sheet(isPresented: $scm.showLogin) {
                 SteamLoginSheet(scm: scm)
             }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Save Manager").font(.system(size: 13, weight: .semibold))
-                HStack(spacing: 6) {
-                    Image(systemName: svm.slots.isEmpty ? "circle" : "checkmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(svm.slots.isEmpty ? Color.secondary : Color.green)
-                    Text(svm.statusText)
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            CollapsibleCard(
+                title: "Save Manager",
+                summary: svm.slots.isEmpty ? "no saves" : "\(svm.slots.count) slot(s), \(svm.snapshots.count) snapshot(s)",
+                active: !svm.slots.isEmpty
+            ) {
+                Text(svm.statusText)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 ForEach(Array(svm.slots.prefix(5).enumerated()), id: \.offset) { _, s in
                     Text("\(s.name)  \(saveFormatBytes(s.bytes))  \(saveFormatDate(s.modified))")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if svm.slots.count > 5 {
@@ -1272,17 +1357,17 @@ struct ContentView: View {
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
                 if !svm.snapshots.isEmpty {
-                    Text("snapshots: \(svm.snapshots.map { $0.name }.joined(separator: ", "))")
+                    Text("Snapshots: \(svm.snapshots.map { $0.name }.joined(separator: ", "))")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true).lineLimit(2)
                 }
                 if !svm.slots.isEmpty {
-                    Picker("slot", selection: $svm.chosenSlot) {
+                    Picker("Slot", selection: $svm.chosenSlot) {
                         ForEach(svm.slots.map { $0.name }, id: \.self) { Text($0).tag($0) }
                     }
                 }
                 if !svm.snapshots.isEmpty {
-                    Picker("snapshot", selection: $svm.chosenSnapshot) {
+                    Picker("Snapshot", selection: $svm.chosenSnapshot) {
                         ForEach(svm.snapshots.map { $0.name }, id: \.self) { Text($0).tag($0) }
                     }
                 }
@@ -1300,27 +1385,22 @@ struct ContentView: View {
                     GlassButton(title: "Backup", system: "arrow.down.doc", action: { svm.backupChosen() })
                     GlassButton(title: "Restore", system: "arrow.up.doc", action: { svm.restoreChosen() })
                 }
-                Text("The local save layer: validate the save tree, snapshot the whole save, back a slot up (sha256-manifested) and restore it. Restore is snapshot-first: the whole save is snapshotted before anything is written. The CLI (noitaforge-save) has the full verb set; the live Steam sync stays steam-sync/cloudfetch.")
+                Text("Restore automatically snapshots your current save first.")
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-            .padding(.top, 6)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Bench Runs").font(.system(size: 13, weight: .semibold))
-                HStack(spacing: 6) {
-                    Image(systemName: bvm.runs.isEmpty ? "circle" : "checkmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(bvm.runs.isEmpty ? Color.secondary : Color.green)
-                    Text(bvm.statusText)
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            .padding(.top, 4)
+            CollapsibleCard(
+                title: "Bench Runs",
+                summary: bvm.runs.isEmpty ? "none recorded" : "\(bvm.runs.count) run(s)",
+                active: !bvm.runs.isEmpty
+            ) {
+                Text(bvm.statusText)
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 ForEach(Array(bvm.runs.prefix(5).enumerated()), id: \.offset) { _, r in
                     Text("\(r.scene)  \(r.date)  \(r.version)  \(r.machineID)  \(r.status)\(bvm.baselineID == r.id ? "  [baseline]" : "")")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if bvm.runs.count > 5 {
@@ -1328,12 +1408,12 @@ struct ContentView: View {
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
                 if !bvm.runs.isEmpty {
-                    Picker("base", selection: $bvm.chosenA) {
+                    Picker("Base", selection: $bvm.chosenA) {
                         ForEach(bvm.runs.map { $0.id }, id: \.self) { id in
                             Text(bvm.baselineID == id ? "\(id) (baseline)" : id).tag(id)
                         }
                     }
-                    Picker("compare", selection: $bvm.chosenB) {
+                    Picker("Compare", selection: $bvm.chosenB) {
                         ForEach(bvm.runs.map { $0.id }, id: \.self) { Text($0).tag($0) }
                     }
                 }
@@ -1344,12 +1424,12 @@ struct ContentView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if d.sceneMismatch {
-                        Text("warning: the runs cross scenes; the deltas are not like-for-like")
+                        Text("Warning: runs cross scenes; deltas are not like-for-like")
                             .font(.system(size: 10)).foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if d.machineMismatch {
-                        Text("warning: different machines; treat the deltas with care")
+                        Text("Warning: different machines; treat deltas with care")
                             .font(.system(size: 10)).foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1377,14 +1457,8 @@ struct ContentView: View {
                     GlassButton(title: "Compare", system: "chart.bar.xaxis", action: { bvm.compare() })
                     GlassButton(title: "Refresh", system: "arrow.clockwise", action: { bvm.refresh() })
                 }
-                Text("Stored perf runs, read-only. benchrun (poc/system-improve) records them; this card lists them, diffs any two, and highlights the baseline. Diff semantics: per-metric percent delta, direction-aware (fps up is good, every millisecond metric wants to go down), verdicts at the 2.0% threshold; a single run is noisy, prefer medians over repeats. Recording and the CLI wiring arrive with the system-improve merge.")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
-            .padding(.top, 6)
+            .padding(.top, 4)
             VStack(alignment: .leading, spacing: 4) {
                 if let bp = s.buildProg, s.running, s.statuses["build"] == "running", !s.cardPending {
                     ProgressView(value: bp)
@@ -1426,7 +1500,7 @@ struct ContentView: View {
                             GlassButton(title: "Download via Steam", system: "arrow.down.circle", action: { s.run(["--steam-depot"]) })
                             GlassButton(title: "Choose or create a game folder…", system: "folder", action: { s.pickDirectories { s.run(["--game-dir", $0]) } })
                             GlassButton(title: "GOG installer…", system: "shippingbox", action: { s.pickFiles(["exe", "zip"]) { s.run(["--gog", $0]) } })
-                            GlassButton(title: "FMOD dmg…", system: "speaker.wave.2", action: { s.pickFiles(["dmg"]) { s.run(["--fmod", $0]) } })
+                            GlassButton(title: "FMOD macOS dmg (optional)…", system: "speaker.wave.2", action: { s.pickFiles(["dmg"]) { s.run(["--fmod", $0]) } })
                             GlassButton(title: "Steam dylib…", system: "gamecontroller", action: { s.pickFiles(["dylib"]) { s.run(["--steam-dylib", $0]) } })
                             GlassButton(title: "Open Steam console", system: "terminal", action: { s.open("steam://open/console") })
                         }
@@ -1457,7 +1531,7 @@ struct ContentView: View {
         .padding(.horizontal, 16)
         .padding(.top, 22)   // clear the traffic lights, which float over the glass; matched to the bottom's air
         .padding(.bottom, 34)
-        .frame(width: 340)
+        .frame(width: 460)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { s.cardH = $0 }
         .glassEffect(in: .rect(cornerRadius: 22))
     }
@@ -1561,6 +1635,6 @@ struct SetupApp: App {
             ContentView()
                 .containerBackground(for: .window) { Color.clear }  // let the desktop blur through
         }
-        .defaultSize(width: 380, height: 480)
+        .defaultSize(width: 500, height: 620)
     }
 }
