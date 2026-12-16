@@ -269,20 +269,14 @@ bridges into **host LuaJIT** and the bridge already injects globals into every s
 | Hot reload + REPL | The mod dev loop (edit → reload → see it) | The live Lua bridge (c310f3b, recoverable) |
 | Telemetry sinks beyond the fps line | Structured mod → app channels (the AI Dungeon Master reads them) | `noitaforge_telemetry` (MOD-API.md:26-32) |
 
-### The survival RPG mod, mapped
+### The survival RPG mod — the design lives in its own repo
 
-| RPG feature | Stock Lua + XML reaches it? | How | Needs a host binding? |
-| --- | --- | --- | --- |
-| **Dialogue / NPCs** | Mostly yes | NPC entities + LuaComponent state machines; dialogue trees as XML/Lua tables; GUI overlay boxes via GuiText (the fps_counter per-frame paint pattern, MOD-API.md:115-130); choices mutate entities/save values | Yes for **AI-driven dialogue** (P5.1-P5.2) and for scoped saves with sandbox on |
-| **Crafting** | Yes | Item recipes as XML entity definitions + polymorph/status effects (noita.wiki.gg wiki: polymorph_target, custom materials.xml); inventory checks via EntityGetWithTag; crafting-station entities with component logic | No — stock ECS covers it |
-| **Melee** | Yes | Physics items + swing components (Noita's sword-like items), hit detection via EntityGetInRadius + damage components; the pixel physics makes swings feel native | No |
-| **Discovery** | Mostly yes | BiomeMapGetName for the journal (MOD-API.md:86), map-marker entities, exploration tracking in Lua, journal UI via the overlay | Yes for a persistent journal across runs (scoped file I/O) and for map rendering at scale (host-side draw is optional) |
-| **Progression / quests** | Yes | State machines + save values (ModSettings / per-save isolation via the save root — SAVE-SYSTEM.md's per-slot model) | Optional: structured telemetry sinks for a quest tracker UI |
-
-Verdict on the split: **the RPG mod is ~80% stock Lua+XML** — Noita's ECS was built for it —
-and the host services are what make it *better*: AI dialogue (section 5), a persistent journal
-(sandbox-safe file I/O), custom art through the wak lane, and a hot-reload dev loop instead of
-restart-per-save.
+The mod-side design moved out of this public repo on 2026-12-16: the feature mapping
+(RPG feature → stock-Lua reach), the verdict (~80% stock), the owner's survival wishlist
+(dynamic enemy mages, food/water/warmth, custom inventory, building, new enemies + art),
+the **Frontier** loop sketch and the mod-side backlog all live in the local **NoitaMod**
+repo (`~/repos/Personal/NoitaMod` — FRONTIER.md + MOD-IDEAS.md). This document keeps the
+platform half: the pitches below are the engine work the mod stands on.
 
 ### Pitches
 
@@ -502,7 +496,8 @@ benchmarked, honestly labelled).
 P5.1 designed alongside).**
 Revive the live Lua bridge (c310f3b is recoverable, the safety cases are written), land the
 host-services surface v1 (scoped file I/O, HTTP, JSON), scaffold the mod template, and build
-the RPG kit's first vertical slice — dialogue + journal + crafting on stock Lua+XML, with the
+the RPG kit's first vertical slice (design: the local NoitaMod repo) — dialogue + journal +
+crafting on stock Lua+XML, with the
 host services for the journal's persistence and (next tranche) the AI dialogue. Reasoning:
 this is the owner's stated joy (asks #4/#5) **and** the keystone that motivates everything
 else — the services surface unblocks AI (section 5), mod-side networking (P7.2) and the MP
