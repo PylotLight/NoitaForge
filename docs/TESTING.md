@@ -10,28 +10,28 @@ Profiles declare the game settings for a benchmark run (window mode, resolution,
 
 **`base`** — standard 60 fps benchmark
 ```bash
-PROFILE=base tools/noitaforge.swift bench run noitaforge
+PROFILE=base swift tools/noitaforge.swift bench run noitaforge
 ```
 
 **`borderless`** *(recommended for recordings)* — native resolution, vsync on, 60 fps cap
 ```bash
-PROFILE=borderless tools/noitaforge.swift bench run noitaforge
+PROFILE=borderless swift tools/noitaforge.swift bench run noitaforge
 ```
 Looks nicer in screen recordings and avoids fullscreen-switch delays.
 
 **`windowed`** — windowed mode at native resolution
 ```bash
-PROFILE=windowed tools/noitaforge.swift bench run noitaforge
+PROFILE=windowed swift tools/noitaforge.swift bench run noitaforge
 ```
 
 **`lowres`** — 640×360 internal resolution, upscaled
 ```bash
-PROFILE=lowres tools/noitaforge.swift bench run noitaforge
+PROFILE=lowres swift tools/noitaforge.swift bench run noitaforge
 ```
 
 **`uncapped`** — vsync off, framerate limit 1000 (measures CPU headroom)
 ```bash
-PROFILE=uncapped tools/noitaforge.swift bench run noitaforge
+PROFILE=uncapped swift tools/noitaforge.swift bench run noitaforge
 ```
 
 ### Creating custom profiles
@@ -50,7 +50,7 @@ export NOITAFORGE_TEST_VSYNC=1          # 0=off, 1=on
 
 Then run:
 ```bash
-PROFILE=yourprofile tools/noitaforge.swift bench run noitaforge
+PROFILE=yourprofile swift tools/noitaforge.swift bench run noitaforge
 ```
 
 ## Measuring Above 120 Hz
@@ -61,7 +61,7 @@ When your optimizations push past the panel's refresh rate (typically 120 Hz on 
 
 1. Disable vsync and raise the framerate limit:
    ```bash
-   PROFILE=uncapped tools/noitaforge.swift bench run noitaforge
+   PROFILE=uncapped swift tools/noitaforge.swift bench run noitaforge
    ```
 
 2. The frame log now shows the true CPU-side cost:
@@ -72,10 +72,10 @@ When your optimizations push past the panel's refresh rate (typically 120 Hz on 
 3. Compare against the capped baseline:
    ```bash
    # Baseline at 120 Hz
-   PROFILE=base tools/noitaforge.swift bench run noitaforge
+   PROFILE=base swift tools/noitaforge.swift bench run noitaforge
    
    # Uncapped: shows how much headroom you have
-   PROFILE=uncapped tools/noitaforge.swift bench run noitaforge
+   PROFILE=uncapped swift tools/noitaforge.swift bench run noitaforge
    ```
 
 ### Interpreting the results
@@ -93,7 +93,7 @@ If an uncapped run produces **similar or fewer frames**, you're still hardware-l
 
 Once-per-second frame statistics:
 ```bash
-NOITAFORGE_FPS=1 tools/noitaforge.swift bench run noitaforge
+NOITAFORGE_FPS=1 swift tools/noitaforge.swift bench run noitaforge
 ```
 
 Output format:
@@ -103,7 +103,7 @@ Output format:
 
 Per-frame log (machine-readable):
 ```bash
-NOITAFORGE_FRAMELOG=/tmp/frames.txt tools/noitaforge.swift bench run noitaforge
+NOITAFORGE_FRAMELOG=/tmp/frames.txt swift tools/noitaforge.swift bench run noitaforge
 ```
 
 Format:
@@ -143,7 +143,8 @@ native dispatcher:
 swift tools/noitaforge.swift test     # tools/check.swift with a printed, repeatable seed
 swift tools/noitaforge.swift doctor   # deps, game install + pinned sha, saves, app, build freshness
 swift tools/selftest.swift            # save-side fixture round-trips, no game needed (CI runs this)
-swift tools/save_test.swift           # (via its -DSAVETEST build; see the file header)
+xcrun swiftc -parse-as-library -DSAVETEST tools/save_core.swift tools/save.swift tools/save_test.swift -o build/native/save_test
+build/native/save_test                # save-manager harness: 90 checks, no game/network/display (see the file header)
 ```
 
 Tooling is fully native now — there are no shell scripts left in `tools/` (the Swift

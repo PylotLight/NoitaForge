@@ -1,7 +1,8 @@
 # Steam Cloud Fetch
 
 `tools/cloudfetch.swift` builds to `build/native/noitaforge-cloudfetch` through
-`tools/build_setup_gui.sh` (compile_if_changed, like the other native tools). It
+the `gui` verb of `tools/build.swift` (compile_if_changed, like the other native
+tools). It
 lists and fetches the Steam Cloud files for an appid through Steam's web
 remote-storage pages. It exists for one class of file the macOS Steam client
 refuses to sync: the legacy AutoCloud uploads from the owner's Windows install,
@@ -30,7 +31,7 @@ them fine, so this tool goes through the web.
 ## The 2026-12-12 live probe
 
 A live probe (2026-12-12, Steam client running, the read-only cloud probe verb,
-`tools/noitaforge.sh cloud probe`) confirmed the gate is enforced at the API
+`swift tools/noitaforge.swift cloud probe`) confirmed the gate is enforced at the API
 level: both the save00 and the save3 names taken from the client's local cache
 probe exists=0 through the client API, while the nf-* names (NoitaForge's own
 sync) probe exists=1 with sizes matching the web page. So the client API cannot
@@ -334,7 +335,7 @@ Dev builds only: do not repackage or install the app anywhere. To launch the
 dev build from the repo root:
 
 ```
-bash tools/build_setup_gui.sh          # builds build/gui/Setup (+ the CLI tools)
+swift tools/build.swift gui             # builds build/gui/Setup (+ the CLI tools)
 NOITAFORGE_PIPELINE="$PWD" build/gui/Setup
 ```
 

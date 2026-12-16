@@ -8,7 +8,7 @@ Everything the README promises works without reading this; this is for changing 
 | --- | --- |
 | `engine/` | the native pipeline in Swift: PE parsing, discovery, memory-ordering audit, register-preservation summaries, lifter, SDL2/OpenGL bridge generators, build orchestration. Built by the `engine` verb of `tools/build.swift` against vendored capstone. |
 | `runtime/` | the C runtime the lifted code calls into: CPU state, filesystem HLE, SDL2 bridge, launcher |
-| `tools/` | the Swift CLI (`noitaforge.swift`), setup wizard (`wizard.swift`), glass setup app (`setup_gui/`), launcher (`launcher.swift`), packaging, DMG, tests, and retained shell compatibility scripts |
+| `tools/` | the Swift CLI (`noitaforge.swift`), setup wizard (`wizard.swift`), glass setup app (`setup_gui/`), launcher (`launcher.swift`), packaging, DMG and tests — all native Swift; no shell scripts remain in `tools/` |
 | `third_party/` | luajit (built at build time), capstone (submodule), Khronos gl.xml |
 
 ## Build & verify
@@ -36,9 +36,10 @@ that the implementations are byte-identical.
 The Swift build driver's removed-output checks and an earlier setup packager bundle-tree/signature
 comparison passed against their shell counterparts. The bundle subsequently gained build-driver
 fallback inputs, so that tree comparison predates the current bundle layout. The coordinator
-reports 28/28 dispatcher parity cases, but
-the current Swift dispatcher intentionally still invokes shell targets for several verbs. The
-shell scripts are retained pending the deletion tranche; see [TOOLING-INVENTORY.md](TOOLING-INVENTORY.md).
+reports 28/28 dispatcher parity cases, and every route is native now: the shell scripts were
+deleted in the cont-deletion tranche (630929a) — `test` routes to `tools/check.swift`, `app` to
+`tools/package.swift`, `cloud` to the steam-sync-wrapper, the dev verbs to `tools/dev.swift`.
+End state: [TOOLING-INVENTORY.md](TOOLING-INVENTORY.md).
 
 The full gate lifts from your licensed `noita.exe`, so it can't run in public CI; run it against the
 Steam install with:
@@ -75,7 +76,7 @@ lines on stdout drive the glass app's progress bar.
 | `NOITAFORGE_FMOD` | directory to dlopen the FMOD dylibs from (the bundle's Frameworks; the runtime also looks beside the binary) |
 | `NOITAFORGE_STEAM` | directory to dlopen `libsteam_api.dylib` from; `off` disables the Steam bridge |
 | `NOITAFORGE_VSYNC` | `late` (default: our own display-link pacing) or `sdl` (SDL's pacing, escape hatch) |
-| `NOITAFORGE_AUDIO` | engine choice: `lifted-fmod` (USB default since cont81: the game's own FMOD, translated, to the default output device), `native`, `fmod`. Unset resolves lifted-fmod **soft**: sh/launcher/binary preflight fall back to native with a logged reason when the 4-module artifact is unavailable. An explicit env value is **hard** (fail-closed). Saved settings keep their meaning. |
+| `NOITAFORGE_AUDIO` | engine choice: `lifted-fmod` (USB default since cont81: the game's own FMOD, translated, to the default output device), `native`, `fmod`. Unset resolves lifted-fmod **soft**: dispatcher/launcher/binary preflight fall back to native with a logged reason when the 4-module artifact is unavailable. An explicit env value is **hard** (fail-closed). Saved settings keep their meaning. |
 | `NOITAFORGE_AUDIO_MODE` / `NOITAFORGE_AUDIO_SOFT` | derived keys the resolvers re-derive on every launch (never inherited): `lifted-fmod` mode + `SOFT=lifted-fmod` marks the soft production path (default output device, uncapped, gain default −6 dB). Stale exported values are cleared and rederived. |
 | `NOITAFORGE_LIFT_OUTPUT` | diagnostic lifted output only: `m4b-auhal` + `NOITAFORGE_LIFT_AUHAL_DEVICE_UID|_DEVICE_ID` + `NOITAFORGE_LIFT_SUPERVISOR_DEADLINE_S` [5,300] + optional `NOITAFORGE_LIFT_AUHAL_SESSION_CAP_S` [1,300] (default 60). Unset in production (soft path needs none of these). |
 | `NOITAFORGE_LIFT_AUHAL_GAIN_DB_MILLI` | lifted gain in milli-dB, strictly validated integer in [−24000, 0]; malformed/empty/out-of-range fails closed. Default −6000 production (−24000 diagnostic/null). |
@@ -328,7 +329,11 @@ it does not automatically synchronize the Windows game's AutoCloud namespace.
 ## Known gaps
 
 - `--slots` is not ported to the engine yet (Python reference only).
-- Nine unsupported functions are stubbed (counted, never guessed).
+- The lifted FMOD runtime DLLs carry 51 honest stubs (34 fmod + 17 fmodstudio — the engine's
+  live lift cache; the full 4-module build reports 110,074 functions, stubbed 51, per
+  build/gen_all/table.c), each named by address + reason in the chunk sources. The game's own
+  modules carry none: the six pre-fix false functions were rejected as pointer-table starts
+  (build/system-improve.md, Bucket 3 + post-fix record). Counted and named, never guessed.
 - Guest `setjmp`/`longjmp` error paths (libpng/libjpeg-style) end the run with a logged message
   instead of resuming: resuming needs lifter-level support that doesn't exist yet, and a wrong
   resume crashes worse than the honest exit (both paths were tried and measured; the exit won).
@@ -340,6 +345,11 @@ it does not automatically synchronize the Windows game's AutoCloud namespace.
   requested-vs-resulting viewport sizes when diagnosing it.
 - Lifted audio costs more CPU than the native FMOD backend (measured ≈106% vs ≈21% of one core
   equivalent in the audio passes) — the price of translating the game's own FMOD.
+- Frames are CPU-bound on both graphics backends: the lifted emulation dominates and
+  supersampling via internal_size is a recorded dead end (4x pixels changes fps not at all;
+  Metal GPU busy is a minority share of the frame). Measured and corrected in
+  docs/METAL-POC.md (GPU-busy row + supersampling section); the jungle re-eval lane is queued
+  behind display availability (docs/QUEUE.md).
 - Fresh-process model: audio/graphics selection resolves at launch; changing Backends settings
   applies on next launch (quit Noita first), never mid-session.
 - The slot-generation gate is off; thread-slot generations are not gated (see `runtime/proc.c`).

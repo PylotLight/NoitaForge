@@ -75,13 +75,14 @@ sources tools/save_core.swift + tools/save.swift, offline harness
 tools/save_test.swift) is built by the `gui` verb of `tools/build.swift`
 and shares tools/save_core.swift with the setup app's Save Manager card; see
 docs/SAVE-SYSTEM.md. Both native CLIs (noitaforge-save, noitaforge-cloudfetch)
-are reachable through the noitaforge.sh entry point (the save/cloudfetch
+are reachable through the noitaforge.swift entry point (the save/cloudfetch
 verbs, build-if-missing like mod), and the snapshot verb routes the retired
 save-snapshot.sh's four verbs onto the manager; the cloud-and-save handoff is
 docs/CLOUD-AND-SAVE-HANDOFF.md. The setup app's Bench view card shares
 tools/bench_core.swift (a read-only parser of the bench store that benchrun
-writes on poc/system-improve; cross-checked against the C reader, offline
-harness tools/bench_test.swift); the CLI wiring lands with that merge.
+writes — merged with poc/system-improve; cross-checked against the C reader,
+offline harness tools/bench_test.swift); the bench verb's store-record
+wiring is still pending.
 | build.swift innoextract (was build_innoextract.sh, deleted) | Compile vendored innoextract into build/native/innoextract (static boost) | package_app.sh, wizard.swift | Low: one-shot build |
 | check.swift (was check.sh, deleted) | Full verification gate against a licensed install (tools/check.sh [seed]) | noitaforge.sh (test verb), docs (TESTING, APP-MAP, DEVELOPMENT, PLAN*, QUEUE), runtime/README | High: largest gate, most-referenced harness; migrate last of the harnesses |
 | selftest.swift (was selftest.sh, deleted) | Game-independent half of the suite: save-side round-trips plus the save/cloudfetch entry-point verbs plus the save-snapshot.sh retirement checks, all offline, on a throwaway fixture tree | check.sh, .github/workflows/lint.yml, docs (APP-MAP, DEVELOPMENT) | Medium: it is the parity oracle for the mod/snapshot migrations; 28 checks |
@@ -101,7 +102,7 @@ harness tools/bench_test.swift); the CLI wiring lands with that merge.
 
 | Script | Purpose | Callers / references | Risk notes |
 | --- | --- | --- | --- |
-| package_app.sh (236) | Legacy bundle packager; `tools/package.swift` is the current CI path | Retained shell dispatcher app verb and historical docs | Swift setup-bundle tree/signature comparison passed; local-game paths need broader coverage |
+| package_app.sh (236) | Legacy bundle packager; `tools/package.swift` is the current CI path | The dispatcher's app verb execs `tools/package.swift` directly; historical docs | Swift setup-bundle tree/signature comparison passed; local-game paths need broader coverage |
 | make_dmg.sh (42) | Legacy DMG packager; `tools/package.swift` provides the CI `dmg` verb | Historical docs | DLP blocks local image creation; CI is canonical |
 | update_tap.sh (39) | Legacy tap updater; CI compiles `tools/update_tap.swift` on tag pushes | Historical docs | Swift dry-run parity; token and network writes remain CI-controlled |
 | make_icon.sh (15) | Full macOS icon set + .icns from assets/icon-source.png (iconutil) | package_app.sh | Low |

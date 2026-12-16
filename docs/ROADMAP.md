@@ -249,14 +249,16 @@ syncs its own snapshots / an explicit save directory through RemoteStorage (File
 FileDelete, GetFileSize, SetSyncPlatforms, the write-stream methods), extending the save manager's
 export/import story. The game's save logic is never touched.
 
-**Shipped** as `tools/steam-sync.sh` (verb `tools/noitaforge.sh cloud`): a standalone native
-helper (tools/steam_sync.c) dlopens the user's libsteam_api.dylib, SteamAPI_Init for appid 881100
-via the SteamAppId/SteamGameId env vars (proven sufficient; steam_appid.txt beside the binary
-works too), and mirrors the save directory. Commands: `test` (connection + round-trip proof),
-`sync` (pull-first merge: downloads before uploads, nothing deleted), `pull` (manifest restore,
-snapshotted first), `list`, `probe` (read-only name probes), `prune --yes`. Sync/restore only
-while the game is closed — the wrapper enforces it. Remote names are `nf-<percent-encoded rel
-path>`, so Noita's own AutoCloud files can never collide.
+**Shipped** as `build/native/steam-sync-wrapper` (verb `swift tools/noitaforge.swift cloud`):
+the Swift wrapper (tools/steam_sync.swift) over the C helper (tools/steam_sync.c) dlopens the
+user's libsteam_api.dylib, SteamAPI_Init for appid 881100 via the SteamAppId/SteamGameId env
+vars (proven sufficient; steam_appid.txt beside the binary works too), and mirrors the save
+directory. Commands: `test` (connection + round-trip proof), `sync` (pull-first merge:
+downloads before uploads, nothing deleted), `pull` (manifest restore, snapshotted first),
+`list`, `probe` (read-only name probes), `prune --yes`, plus `import`/`export` and
+`import-cloud` (the one-time Windows AutoCloud import over the client's CEF debug port).
+Sync/restore only while the game is closed — the wrapper enforces it. Remote names are
+`nf-<percent-encoded rel path>`, so Noita's own AutoCloud files can never collide.
 
 Findings from the live client (2026-12-10), each settling the open questions raised when this
 item was queued:

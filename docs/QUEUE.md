@@ -4,7 +4,7 @@ The running order for autonomous work. One agent at a time; the next fires when 
 reports. Statuses here update as work lands. Deeper scope lives in docs/ROADMAP.md; this file is
 what to pick up next. If a session is lost, start from this file.
 
-Updated 2026-12-11.
+Updated 2026-12-16.
 
 Standing directive: no new sh scripts. All new tooling is native: Swift for user-facing tools and
 harnesses, C for runtime pieces. Legacy scripts are retired by queued item 7, and any item below
@@ -29,6 +29,12 @@ large-span lock experiment) is queued behind display availability. Host GL stays
 fallback behind NOITAFORGE_GL=gl; backend choice persists in settings and the launcher exports it.
 Full ledger: docs/METAL-POC.md.
 
+Status 2026-12-16: merged into main — the branch is gone and runtime/glmetal.m (+ glmetal.h,
+glmetal_viewport.h) is tracked on main. Metal is now the default graphics backend (unset
+NOITAFORGE_GL → Metal with an honest logged fallback to host GL; the launcher exports the
+resolved choice and the Backends card labels it "Metal (Default)"). Host GL stays as the tested
+fallback behind NOITAFORGE_GL=gl.
+
 ### System improvements (offline lane, poc/system-improve)
 Error/crash handling, offline-verifiable perf ports, and a lift-stub audit,
 all verified without launching the game (compile + unit tests + envtest).
@@ -43,6 +49,9 @@ candidates rejected in both discoverers; ratcheted start set, parity clean,
 100,214 functions, stubbed 0; seven genuine functions recovered). Files
 claims no fps wins: the jungle bench is still owed.
 Full findings: build/system-improve.md.
+Update 2026-12-16: merged into main — the branch is gone; runtime/bench_store.c + benchrun.c and
+the four bench-verified CPU optimizations (import-thunk fast path, heap thread caches,
+__RTDynamicCast cache, buffered fgetc) are tracked on main. The jungle bench is still owed.
 
 ## Queued, in order
 
@@ -87,9 +96,16 @@ zero LOOP chunks in all 2,164 samples. Open: one live crash after liquid_flow ST
 callback side; replays clean offline). Tier-2 seeding needs one batched FMOD capture (~5-10 min,
 window once, quiet) on the owner's go-ahead; after it, no further live runs needed.
 
+Status 2026-12-16: the audio default flipped (a180431, cont81): `NOITAFORGE_AUDIO` unset now
+resolves **lifted-fmod (soft)** — the game's own FMOD, translated, to the default output
+device — with an audible native fallback in the same launch when the 4-module artifact is
+unavailable (logged reason); explicit env/saved values stay fail-closed. The native backend is
+no longer the default (it remains selectable). Records: docs/AUDIO-PASS-65-LIFTED-FMOD.md,
+docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md, docs/RELEASE.md "Defaults changed".
+
 ### 2. Steam save sync: live end-to-end validation, then docs
 Snapshot the saves first. Then the live test: start a game session, save and exit, push with
-`tools/noitaforge.sh cloud sync`, confirm the cloud holds the save, simulate a fresh machine by
+`swift tools/noitaforge.swift cloud sync`, confirm the cloud holds the save, simulate a fresh machine by
 pulling into an empty dir, confirm a byte-identical restore. Update the docs to confirm the
 validated flow. Also write the Windows save transfer note: Mac and Windows AutoCloud storage are
 separate and platform-gated, so pre-existing Windows saves need a one-time transfer (log into the
@@ -98,6 +114,11 @@ sync carries them from there). Inputs: ROADMAP item 5, docs/DEVELOPMENT.md.
 Status 2026-12-11: the Windows save transfer note has landed (docs/DEVELOPMENT.md, "Windows save
 transfer (one-time)" subsection under Steam integration); live end-to-end validation is still
 queued and remains this item's core.
+Status 2026-12-16: the Windows saves transfer also landed as a native CDP path —
+`cloud import-cloud` drives Steam's own cloud page (798 files on the tested account,
+snapshot-first, ~103 s parallel sweep; docs/DEVELOPMENT.md "Windows save transfer",
+docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md). Live end-to-end validation of the
+app-managed sync is still this item's core.
 
 ### 3. Mod / dev kit
 Fold the roadmap's dev-mode ideas into one kit: a live Lua bridge (console, REPL/hot-reload,
@@ -126,6 +147,11 @@ manager, audio backend switch, later a bench view. Native SwiftUI, matching the 
 Status 2026-12-11: the audio backend switch landed (Backends card in the setup window; the native
 option unlocked with the audio merge, FMOD made an optional setup step). Cloud sync controls,
 save manager and the bench view remain.
+Status 2026-12-16: the Backends card now carries the cont81 defaults (Metal, lifted-fmod —
+"Metal (Default)" / "Lifted FMOD (Default)"); the Save Manager card grew Delete Snapshot,
+Delete Backup and Wipe Slot behind confirmations plus full validate findings; the Windows Saves
+import card and the Bench view card have landed (docs/SAVE-SYSTEM.md,
+docs/CLOUD-AND-SAVE-HANDOFF.md, docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md).
 
 ### 5. Perf bench runner with stored evals
 Build on runtime/bench.c: run benchmarks, store every run (version, date, machine), and diff
@@ -171,6 +197,10 @@ proven by running both tools on paired fixture saves and diffing exit codes and 
 (25 matched, 0 diffed; the accepted differences are documented in docs/CLOUD-AND-SAVE-HANDOFF.md)
 before the deletion. The save manager itself also grew validate, sha256-manifested backups and
 per-slot restore, and the setup app carries a Save Manager card (docs/SAVE-SYSTEM.md).
+Status 2026-12-16: DONE — the shell layer is fully deleted (630929a "Remove Shell Scripts, Go
+Fully Native"): zero .sh files remain in tools/ and every dispatcher route is native (test →
+check.swift, app → package.swift, cloud → steam-sync-wrapper, doctor/bench/ab/prof/play/shot/
+gui-smoke → dev.swift). End state: docs/TOOLING-INVENTORY.md "Current migration status".
 
 ### 8. Commit style guide, then history cleanup (unblocked)
 The current history is the problem: 252 commits, 185 subjects over 72 chars, 126 over 100, worst
@@ -195,6 +225,12 @@ The current history is the problem: 252 commits, 185 subjects over 72 chars, 126
    stays later, after the Metal branch settles.
 
 ## Done recently
+- Shell scripts deleted; the tooling is fully native Swift (630929a, 2026-12-16).
+- cont81 defaults shipped: Metal graphics + lifted-fmod audio (a180431; owner hearing passed —
+  docs/RELEASE.md "Defaults changed").
+- Windows saves import (CDP), Save Manager delete/wipe + full validate findings, Keychain
+  session marker + stable release signing (docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md,
+  2026-12-16).
 - Steam save sync implemented and committed (12fd249); live validation is queued item 2.
 - FMOD replacement POC complete and committed (dbe1df2).
 - v0.1.1 released (tag at d19d460).

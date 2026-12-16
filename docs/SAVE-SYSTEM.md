@@ -6,23 +6,25 @@ integrity and backup layer around the save directory that the rest of the
 tooling shares; it never talks to Steam and never touches the game.
 
 The native binary is `build/native/noitaforge-save` (sources
-`tools/save_core.swift` + `tools/save.swift`, built by
-`tools/build_setup_gui.sh` with compile_pair_changed, the same wiring as the
+`tools/save_core.swift` + `tools/save.swift`, built by the `gui` verb of
+`tools/build.swift` with compile_pair_changed, the same wiring as the
 cloudfetch CLI). The setup app carries a Save Manager card that runs the
 same core (see below). Offline harness: `tools/save_test.swift`. The verbs
-are reachable through the single entry point, `tools/noitaforge.sh save
-<command>`; the legacy cloud fetch is `tools/noitaforge.sh cloudfetch
-<command>`. The full handoff (both cloud tools plus the save manager) is
-docs/CLOUD-AND-SAVE-HANDOFF.md.
+are reachable through the single entry point, `swift tools/noitaforge.swift
+save <command>`; the legacy cloud fetch is `swift tools/noitaforge.swift
+cloudfetch <command>`. The full handoff (both cloud tools plus the save
+manager) is docs/CLOUD-AND-SAVE-HANDOFF.md.
 
 ## How it fits the neighbours
 
 Complement, not duplication:
 
-- **steam-sync** (`tools/steam-sync.sh` over `tools/steam_sync.c`) owns the
-  live Steam Cloud sync (ISteamRemoteStorage, appid 881100, the "nf-"
-  namespace). Its live end-to-end validation is QUEUE item 2 and is still
-  pending; this document does not claim it.
+- **steam-sync** (`build/native/steam-sync-wrapper`: `tools/steam_sync.swift`
+  over the C helper `tools/steam_sync.c`) owns the live Steam Cloud sync
+  (ISteamRemoteStorage, appid 881100, the "nf-" namespace), plus the
+  import/export verbs and the CDP `import-cloud` Windows AutoCloud import.
+  Its live end-to-end validation is QUEUE item 2 and is still pending; this
+  document does not claim it.
 - **cloudfetch** (`tools/cloudfetch.swift`) owns the legacy AutoCloud fetch:
   `fetch` downloads the Windows-era uploads, `import` restores them into the
   save (snapshot-first, sha256-verified). The save manager is what you reach
@@ -40,7 +42,8 @@ Complement, not duplication:
 
 The save root resolves like every house tool: `$NOITAFORGE_SAVE`, else
 `~/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita`
-(the noitaforge_env.sh precedence). Snapshots live in
+(the precedence the Swift cores inline; noitaforge_env.sh is deleted).
+Snapshots live in
 `~/Library/Application Support/noitaforge/snapshots`, backups in
 `~/Library/Application Support/noitaforge/backups`.
 
@@ -61,15 +64,18 @@ noitaforge-save snapshot [<name>]                  snapshot the whole save (auto
 noitaforge-save restore --slot <name> --from <snapshot> [--dry-run]
 noitaforge-save restore-all --from <snapshot> [--dry-run]
 noitaforge-save delete-snapshot <name>
+noitaforge-save delete-backup <name>               delete a named backup
 noitaforge-save backup --slot <name> [--to <dir>] export a slot to <dir>/<slot>-<timestamp> with a sha256 manifest
 noitaforge-save restore-backup --slot <name> --from <dir> [--dry-run]
+noitaforge-save wipe-slot <slot>                   snapshot the whole save first, then delete one slot directory
 ```
 
 Exit codes are house style: 0 ok, 1 runtime error (and 1 for an INVALID
 validation), 2 usage error. Errors are prefixed "noitaforge-save:".
 
-Every verb is equally reachable as `tools/noitaforge.sh save <command>`
-(the dispatcher builds the binary on demand, the mod verb's pattern).
+Every verb is equally reachable as `swift tools/noitaforge.swift save
+<command>` (the dispatcher builds the binary on demand, the mod verb's
+pattern).
 
 ## Validation rules (what `validate` checks)
 
@@ -131,6 +137,12 @@ yet, and then no snapshot is taken.
   changes nothing.
 - `delete-snapshot <name>`: removes a named snapshot (it never deletes
   through a symlink out of the snapshots root).
+- `delete-backup <name>`: removes a named backup (contents + manifest);
+  a missing name is an error and the name is component-checked.
+- `wipe-slot <slot>`: snapshots the whole save first
+  (`pre-wipe-<slot>-<timestamp>`), then deletes the one slot directory —
+  there is no wipe-all. Refuses a symlinked slot and one that resolves
+  outside the save root.
 
 `--dry-run` on the restore verbs prints the plan and writes nothing.
 
@@ -139,33 +151,39 @@ yet, and then no snapshot is taken.
 The Save Manager card in `tools/setup_gui` (build/gui/Setup) matches the
 other cards' styling: a status line (slot/snapshot/backup counts), the first
 slots with sizes and mtimes, the snapshot names, slot and snapshot pickers,
-and four buttons: Validate, Snapshot, Backup, Restore. They run the same
-core functions as the CLI (tools/save_core.swift is compiled into the app,
-the cloudfetch_core precedent), off the main thread, with results in the
-card and the setup log. Restore from the card is snapshot-first like the CLI
-verb. The card is minimal by design: the full verb set (per-slot validate,
---to dirs, delete-snapshot, dry runs) stays in the CLI.
+and the buttons: Validate (full findings in the card and the Setup log),
+Snapshot, Backup, Restore — plus the destructive actions behind
+confirmations: Delete Snapshot and Delete Backup (red styling,
+alert-confirmed) and Wipe Slot… (consent sheet; refused while the game is
+running; it snapshots the whole save first — `pre-wipe-<slot>-…` — then
+deletes the one slot directory). They run the same core functions as the
+CLI (tools/save_core.swift is compiled into the app, the cloudfetch_core
+precedent), off the main thread, with results in the card and the setup
+log. Restore and wipe from the card are snapshot-first like the CLI verbs.
+The remaining full verb set (per-slot validate, --to dirs, dry runs) stays
+in the CLI.
 
 Dev builds only: do not repackage or install the app anywhere. To launch the
 dev build from the repo root:
 
 ```
-bash tools/build_setup_gui.sh          # builds build/gui/Setup (+ the CLI tools)
+swift tools/build.swift gui             # builds build/gui/Setup (+ the CLI tools)
 NOITAFORGE_PIPELINE="$PWD" build/gui/Setup
 ```
 
 ## What is offline-verified vs pending-live
 
 Offline-verified (this branch): everything in the CLI and the core, by
-`tools/save_test.swift` (79 checks against synthetic save trees under a fake
+`tools/save_test.swift` (90 checks against synthetic save trees under a fake
 HOME: validation good/missing-world/truncated/empty/missing-slots/symlinks,
 listing, the snapshot lifecycle, restore incl. dry-run and symlink refusal,
 whole-save restore-all incl. its error paths and refusals, backup incl. the
 manifest and its safety refusals, restore-backup incl. the tamper refusal,
-and the CLI dispatch exit codes). The retirement of save-snapshot.sh was
+the delete-backup/wipe-slot lifecycle, and the CLI dispatch exit codes).
+The retirement of save-snapshot.sh was
 gated on the side-by-side parity transcript (25 matched, 0 diffed) in
-docs/CLOUD-AND-SAVE-HANDOFF.md. The build script builds the binary and the
-app clean.
+docs/CLOUD-AND-SAVE-HANDOFF.md. The `gui` verb of tools/build.swift builds
+the binary and the app clean.
 
 Pending-live / owner:
 
@@ -185,26 +203,26 @@ Through the single entry point (the binary at build/native/noitaforge-save
 also works directly):
 
 ```
-bash tools/build_setup_gui.sh
-tools/noitaforge.sh save list                  # slots, snapshots, backups
-tools/noitaforge.sh save validate              # integrity of the whole save root
-tools/noitaforge.sh save snapshot before-fiddling
-tools/noitaforge.sh save backup --slot save00  # sha256-manifested export
+swift tools/build.swift gui
+swift tools/noitaforge.swift save list                  # slots, snapshots, backups
+swift tools/noitaforge.swift save validate              # integrity of the whole save root
+swift tools/noitaforge.swift save snapshot before-fiddling
+swift tools/noitaforge.swift save backup --slot save00  # sha256-manifested export
 ```
 
 Restore only if you mean it (it is snapshot-first, so it is recoverable):
 
 ```
-tools/noitaforge.sh save restore --slot save00 --from before-fiddling --dry-run
-tools/noitaforge.sh save restore --slot save00 --from before-fiddling
+swift tools/noitaforge.swift save restore --slot save00 --from before-fiddling --dry-run
+swift tools/noitaforge.swift save restore --slot save00 --from before-fiddling
 ```
 
 The retired script's whole-save verbs work the same as before, under the
 snapshot verb (and the manager's own restore-all does the same thing):
 
 ```
-tools/noitaforge.sh snapshot save before-update
-tools/noitaforge.sh snapshot list
-tools/noitaforge.sh snapshot restore before-update
-tools/noitaforge.sh snapshot delete before-update
+swift tools/noitaforge.swift snapshot save before-update
+swift tools/noitaforge.swift snapshot list
+swift tools/noitaforge.swift snapshot restore before-update
+swift tools/noitaforge.swift snapshot delete before-update
 ```
