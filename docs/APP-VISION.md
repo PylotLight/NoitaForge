@@ -38,7 +38,7 @@ On a clean Mac (no repo, no game install, no build tools beyond what the wizard 
 
 1. Install the app: drag from the DMG (or `brew install --cask` later).
 2. First launch: the wizard (`tools/wizard.swift`, bundled as a native binary via
-   `package_app.sh --bundle-pipeline`) walks deps → licensed Windows files (Steam console copy
+   `package.swift --bundle-pipeline`) walks deps → licensed Windows files (Steam console copy
    or GOG offline installer, sha-checked) → optional FMOD → build the runtime from the user's
    exe → record the game dir in `~/Library/Application Support/noitaforge/noita`.
 3. Play: the game launches; the menu-bar handle reads **Noita**; log rotation works.
@@ -66,7 +66,7 @@ python when present and guide when not).
 5. **Long-term architecture note**: a runtime x86 emulator/JIT would let a shipped binary
    simply *load* user assets with no local build at all. Multi-year project; parked, not planned.
 6. **GUI layer: native SwiftUI glass app** (supersedes the GPUIX candidate, 2026-12-09). The
-   shipped face is `tools/setup_gui/SetupApp.swift`, compiled by `tools/build_setup_gui.sh`:
+   shipped face is `tools/setup_gui/SetupApp.swift`, compiled by the `gui` verb of `tools/build.swift`:
    SwiftUI over the system glass material (macOS 26+ `.glassEffect`, transparent window with a
    behind-window vibrancy view), no runtime dependency, ~280 KB. It shells out to the *same*
    wizard the CLI runs and tails its machine-readable progress (`build/wizard_progress.tsv`),
@@ -81,16 +81,16 @@ python when present and guide when not).
 
 | feature | tool | state |
 |---|---|---|
-| Asset setup | `setup_steam.sh`, `setup_fmod.sh`, README paths, wizard steps 2-3 | done |
-| Runtime build | `build_all.py`, wizard step 4, staleness self-heal | done |
-| Mod management | `mod-cli.sh` (install/remove/enable/disable/presets) | done |
+| Asset setup | `tools/wizard.swift` (`--steam-depot`, `--gog`, `--steam-dylib`), README paths | done |
+| Runtime build | `engine build` (Swift), wizard step 4, staleness self-heal | done |
+| Mod management | `noitaforge-mod` (build/native; install/remove/enable/disable/presets) | done |
 | Save snapshots | `noitaforge-save` (replaced the retired `save-snapshot.sh`; queue item 7) | done |
 | On-screen fps counter | `tools/fps_counter` (verified on screen); `NOITAFORGE_FPS` built-in | done |
-| Benchmarks / A-B | `perfbench.sh`, `perfab.sh`, `ab_vsync.sh`, `perfprof`, `playprof` | done |
-| Diagnostics | `doctor.sh` (`noitaforge.sh doctor`) | done |
-| Packaging | `package_app.sh --bundle-pipeline`, wizard wrapper hook | done |
-| DMG / cask / signing | `make_dmg.sh`, cask formula, notarization | **pending** |
-| Docs | `MOD-API`, `TESTING`, `RELEASE`, `VSYNC-AB`, this doc | done |
+| Benchmarks / A-B | dev verbs `bench`, `ab`, `prof`, `play` (`tools/dev.swift`) | done |
+| Diagnostics | `noitaforge.swift doctor` (dev verb) | done |
+| Packaging | `package.swift --bundle-pipeline`, wizard wrapper hook | done |
+| DMG / cask / signing | `package.swift dmg`, cask formula, `NoitaForge Release Signing` identity | done — notarization pending |
+| Docs | `MOD-API`, `TESTING`, `RELEASE`, `IDEAS-AND-PITCHES`, `VSYNC-AB`, this doc | done |
 
 ## Open questions / watch items
 

@@ -21,11 +21,11 @@ clang -O2 -Wall -Wextra -Werror -I runtime runtime/benchrun_test.c \
 
 ## What a run looks like today
 
-`tools/perfbench.sh` runs a scene (flood, heavy, jungle, ...) and leaves
+The `bench` verb (`tools/dev.swift`) runs a scene (flood, heavy, jungle, ...) and leaves
 `perfbench.txt` in the game directory. The mod writes `PERFBENCH` lines: an
 init line naming the scene, frame and fps summaries, per-frame cpu stats
 appended by the script (`work_ms`, `cpu_ms`, `swap_ms` medians and p95s), and
-a `done` or `fail` terminator. `tools/perfab.sh` runs two binaries interleaved
+a `done` or `fail` terminator. The `ab` verb runs two binaries interleaved
 and prints a median comparison table, but the numbers live only in that
 session's stdout and in `build/perfab/<timestamp>/` inside the repo tree.
 
@@ -116,7 +116,7 @@ benchrun baseline <id|path>
 ```
 
 - `record` ingests a perfbench.txt (with or without the `PERFBENCH` prefix,
-  which covers both the file perfbench.sh leaves behind and its stripped
+  which covers both the file perfbench leaves behind and its stripped
   stdout) or standard input with `-`. Scene is parsed from the init line
   unless `--scene` overrides it.
 - `list` prints records newest first (name order is chronological).
@@ -154,15 +154,15 @@ below describes how records plug into that flow once someone wires it.
 
 ## How this wires into perfbench and perfab later
 
-Nothing in `tools/perfbench.sh` or `tools/perfab.sh` calls `benchrun` yet,
-by design: rewiring those scripts is a separate parity-proven change, and it
+Nothing in the `bench` or `ab` verbs calls `benchrun` yet, by design:
+rewiring them is a separate parity-proven change, and it
 needs live runs to prove, which is owner work. The intended wiring is small:
 
-1. In `perfbench.sh run`, after the summary is written (where the `$3` copy
-   is made today), add one line: pipe the summary into
+1. In the bench verb, after the summary is written (where the copy is made
+   today), add one line: pipe the summary into
    `benchrun record - --scene "${SCENE:-jungle}" --binary "${NOITAFORGE_BIN:-build/noitaforge}"`.
    The binary path matters because perfab's whole point is which binary ran.
-2. In `perfab.sh`, record each accepted run the same way (the `$f` file it
+2. In the `ab` verb, record each accepted run the same way (the file it
    already keeps), then run `benchrun diff` over the stored ids instead of
    recomputing medians in awk, or alongside it during the transition.
 3. The host tests for that change are the parity ones this repo already uses
