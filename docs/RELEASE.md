@@ -98,19 +98,24 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
 
 ## Tagging policy
 
-Updated 2026-12-10, replacing the earlier never-re-tag convention:
+Updated 2026-12-16, replacing the earlier never-re-tag convention:
 
-- Releases are tagged only on the user's go, cut as patch tags (v0.1.2, v0.1.3, ...). CI
-  regenerates the cask on tag pushes (compiled `tools/update_tap.swift`).
-- **v0.1.2 tagged 2026-12-16**: the owner's GUI/Steam review passed (the cont81 defaults
+- Releases are tagged only on the user's go — patch tags normally, minor bumps when a
+  release carries major feature work (v0.2.0, on the owner's call for the graphics/audio
+  engine replacement). CI regenerates the cask on tag pushes (compiled
+  `tools/update_tap.swift`).
+- **v0.2.0 tagged 2026-12-16**: the owner's GUI/Steam review passed (the cont81 defaults
   below were heard and approved; the Windows saves import, Save Manager ops and the Setup
-  GUI were exercised live). The tagged CI run builds and attaches the DMG; review artifacts
-  come from `workflow_dispatch` CI runs.
+  GUI were exercised live), and the owner bumped the number — the graphics/audio engine
+  replacement since v0.1.1 makes it a minor release, not a patch. v0.1.2 was tagged and
+  re-cut as v0.2.0 before any publish, so the number stayed monotonic. The tagged CI run
+  builds and attaches the DMG; review artifacts come from `workflow_dispatch` CI runs.
 - Re-tagging is allowed when cleanup or a bug fix needs it. Keep version numbers monotonic and,
   before reusing a number that has a published release, check the release assets and the cask.
 - 2026-12-10 cleanup: v0.1, v0.1.2 and v0.1.3 were unused (no releases, and never pushed to
   origin) and were deleted locally. v0.1.0 and v0.1.1 remain, each with a published release and
-  DMG asset; the cask pins the v0.1.1 DMG sha. The next patch release is free to use v0.1.2.
+  DMG asset; the cask pins the v0.1.1 DMG sha. (2026-12-16 update: v0.1.2 was tagged, then
+  re-cut as v0.2.0 before publish — the next release is free to use v0.2.1.)
 
 ## Verification status
 
@@ -168,4 +173,5 @@ Updated 2026-12-10, replacing the earlier never-re-tag convention:
 - Owner hearing on the cont81 witness passed and the defaults shipped
   in current builds (see docs/AUDIO-PASS-66-STEAM-SAVES-AND-SIGNING.md
   for the Steam saves + signing completion record). The owner's
-  GUI/Steam review passed; v0.1.2 is tagged 2026-12-16.
+  GUI/Steam review passed; v0.2.0 is tagged 2026-12-16 (minor bump on the
+  owner's call — the engine replacement since v0.1.1).
