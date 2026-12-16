@@ -24,7 +24,7 @@ struct Explain: Identifiable {
 
 let kSteps: [Step] = [
     Step(id: "game", title: "Get your game files"),
-    Step(id: "steam", title: "Steam features — optional (dylib)"),
+    Step(id: "steam", title: "Steam features"),
     Step(id: "build", title: "Build the runtime"),
     Step(id: "install", title: "Add Noita to Applications"),
 ]
@@ -2158,7 +2158,7 @@ struct ContentView: View {
                             GlassButton(title: "Choose or create a game folder…", system: "folder", action: { s.pickDirectories { s.run(["--game-dir", $0]) } })
                             GlassButton(title: "GOG installer…", system: "shippingbox", action: { s.pickFiles(["exe", "zip"]) { s.run(["--gog", $0]) } })
                             GlassButton(title: "FMOD macOS dmg (optional)…", system: "speaker.wave.2", action: { s.pickFiles(["dmg"]) { s.run(["--fmod", $0]) } })
-                            GlassButton(title: "Steam dylib…", system: "gamecontroller", action: { s.pickFiles(["dylib"]) { s.run(["--steam-dylib", $0]) } })
+                            GlassButton(title: "Replace Steam dylib…", system: "gamecontroller", action: { s.pickFiles(["dylib"]) { s.run(["--steam-dylib", $0]) } })
                             GlassButton(title: "Open Steam console", system: "terminal", action: { s.open("steam://open/console") })
                         }
                         .padding(.top, 4)

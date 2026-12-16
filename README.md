@@ -35,7 +35,7 @@ from your files, which is why this project is free and open.
 | 🧙 **Setup without a manual** | point it at Steam, GOG or a folder and it walks you through one step at a time. Command Line Tools is the only thing you ever install by hand. |
 | 🔊 **Sound** | The game's own FMOD, translated, drives your output device directly — setup downloads nothing for sound. If the lifted artifact is missing, the launch falls back to the native backend audibly with a logged reason; native and the FMOD library path stay selectable. |
 | 🖥 **Graphics** | Metal by default — the translated renderer runs on Metal, with an honest logged fallback to host OpenGL if init fails. Host GL stays selectable; every launch logs what it actually used. |
-| ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client. A one-time import of your Windows AutoCloud saves, plus app-managed cloud sync, fill the macOS gap the game's own AutoCloud leaves. |
+| ♨️ **Steam** | Workshop downloads and the in-game overlay work through your own client — the Steamworks runtime dylib ships with the app, so there is no SDK download step. A one-time import of your Windows AutoCloud saves, plus app-managed cloud sync, fill the macOS gap the game's own AutoCloud leaves. |
 | 💾 **Saves and mods** | Per-save mod flags, named presets, whole-save snapshots with one-click rollback, and a Save Manager with validate findings, backup/delete and snapshot-first slot wipe. |
 | 🧭 **Limits** | Every function the game calls is translated. The 51 stubs left in the game's bundled FMOD runtime DLLs are counted and named (address + reason); the game's own modules carry none. Nothing is ever guessed. |
 
@@ -77,9 +77,11 @@ pipeline is address-bound, so other builds are refused instead of guessed at.
 
 Pre-1.0, and it works: Setup → build → play end to end on Steam and GOG; saves, mods, cloud sync
 and the one-time Windows AutoCloud import (798 files on the tested account, validates clean) are
-in; Workshop downloads and the in-game overlay are verified.
+in; Workshop downloads and the in-game overlay are verified, and the Steamworks dylib ships with
+the app (no SDK download step — `third_party/steam`).
 
-Still pending: Steam achievements confirmed end to end, and Apple notarization (Developer ID).
+Still pending: Apple notarization (Developer ID). Steam achievements are confirmed end to end
+(probe: real names + states through the bundled dylib).
 
 ## Development
 

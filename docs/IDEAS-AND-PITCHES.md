@@ -91,11 +91,11 @@ Two facts make this decisive:
 
 | ID | Option | What | Why now | Effort | Fit | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
-| P1.1 | **Vendor the dylib in the DMG** | package.swift ships `libsteam_api.dylib` (419 KB, sha-pinned, version-stamped) inside the bundle; the wizard step becomes a validation of the shipped copy, not a download | The ask is "zero-download Steam"; the license explicitly allows it; 419 KB is nothing; RELEASE.md:31 already says the bundle ships "FMOD/Steam dylibs **when present**" — vendoring makes it always present | S | The bundle already has a Frameworks slot for it; the wizard's validation contract (wizard.swift:432-453) is the acceptance test for the vendored copy; no derived-content tension (Valve's binary, not ours, not derived from noita.exe) | **ship-now** |
+| P1.1 | **Vendor the dylib in the DMG** | package.swift ships `libsteam_api.dylib` (419 KB, sha-pinned, version-stamped) inside the bundle; the wizard step becomes a validation of the shipped copy, not a download | The ask is "zero-download Steam"; the license explicitly allows it; 419 KB is nothing; RELEASE.md:31 already says the bundle ships "FMOD/Steam dylibs **when present**" — vendoring makes it always present | S | The bundle already has a Frameworks slot for it; the wizard's validation contract (wizard.swift:432-453) is the acceptance test for the vendored copy; no derived-content tension (Valve's binary, not ours, not derived from noita.exe) | **ship-now — LANDED 2026-12-16** |
 | P1.2 | First-run auto-download from the mirror | The Steam step fetches the raw mirror URL on first run (with sha check) when no dylib is present — keeps the mirror as the refresh/escape hatch and the SDK current between app releases | Makes P1.1 current without re-shipping the app; the URL + contract already exist in the wizard | S-M | One HTTP fetch + the existing `installSteam` validation; offline machines fall through to "plays fully offline" (the honest path already exists) | **next** (fallback to P1.1's pin; prefer P1.1's copy when present) |
 | P1.3 | Borrow Steam.app's dylib | — | — | — | **doesn't exist** (see above) | **skip** |
 | P1.4 | Dylib-free routes extended | CDP/web routes already prove Steam without the dylib: cloudfetch (web pages, CLOUD-AND-SAVE-HANDOFF.md) and `import-cloud` (CEF debug port, DEVELOPMENT.md:217-243). Extend the pattern: workshop browsing and achievements via Steam's web pages; sync writes via the wrapper | The dylib-free path de-risks machines without SDK downloads; but the **overlay and in-game Steam input need the real dylib** (client injection + the game's own imports) — so this is a complement, not a replacement | M | The CDP state machine + shared `steam_sync_core.swift` already exist; each new web surface is a new page-scrape to maintain | **someday** (complement; P1.1 removes the urgency) |
-| P1.5 | Achievements end-to-end confirmation | README.md:87-88: achievements are bridged, every store logged, "none confirmed end to end yet". With a vendored dylib the test is reproducible on any machine: trigger a store, see it land | The last "unconfirmed" Steam claim; cheap once P1.1 exists | S | `SteamAPI_RunCallbacks` is already pumped (7.6K calls/session, ENGINE-SURVEY.md:198); userstats interface bridged (DEVELOPMENT.md:115-116) | **next** |
+| P1.5 | Achievements end-to-end confirmation | README.md:87-88: achievements are bridged, every store logged, "none confirmed end to end yet". With a vendored dylib the test is reproducible on any machine: trigger a store, see it land | The last "unconfirmed" Steam claim; cheap once P1.1 exists | S | `SteamAPI_RunCallbacks` is already pumped (7.6K calls/session, ENGINE-SURVEY.md:198); userstats interface bridged (DEVELOPMENT.md:115-116) | **next — LANDED 2026-12-16** (probe proof: init + userstats + real achievement names/states through the bundled dylib — 7 achieved on the tested account; one-off scratch probe, not a shipped verb) |
 | P1.6 | GOG/Galaxy parity work | Galaxy is a NULL stub (ENGINE-SURVEY.md:53); the GOG route is verified end to end (RELEASE.md:126-134) | Nothing broken | — | GOG users simply skip Steam | **skip** (already fine) |
 
 ### Recommendation (decided)
@@ -111,6 +111,16 @@ rlabrecque mirror's existence mean the legal and logistical paths are both alrea
 Decision noted for the record: vendoring was chosen over auto-download-first because offline
 first-run should still get Steam, and the dylib changes rarely (SDK cadence is monthly-ish;
 app cadence can carry it).
+
+**Landed 2026-12-16 (implementation tranche).** `third_party/steam/` now vendors the dylib
+(428,960 B, sha256 `a37faf19…`, Steamworks SDK **v1.65** from the rlabrecque mirror, commit
+`df2baabf`; the manifest there quotes the Access Agreement grant). `tools/build.swift` stages
+it into `build/steam_api/` (engine + gui verbs); the wizard's Steam step confirms the bundled
+copy through the existing validation contract and only falls back to the manual pick when the
+copy fails validation; `package.swift` stages it into the game bundle's `Contents/Frameworks`
+(signed) and the setup bundle's `Resources/pipeline/build/steam_api` (signed); the launcher
+and the steam-sync wrapper resolve the bundled copy. Acceptance proven: `cloud test` with
+`NOITAFORGE_STEAM` unset, and an in-game launch logging `[steam] online (app 881100)`.
 
 ---
 
@@ -388,7 +398,7 @@ P6.8 is the strategic one.
 | P7.2 | Host net service | `noitaforge_net` (connect/send/recv/poll) on the bridge — the ewext-equivalent, native | MP mods get sockets without native extensions | M | The P4.2 services surface; the telemetry precedent | **next** (rides P4.2) |
 | P7.3 | Co-op survival-RPG server | The flagship MP fit: the RPG kit (P4.6) + a proxy server (quant.ew pattern) + Together-style lobby — co-op crafting/base-building in a synced world | The owner's RPG mod has an MP heart; the pieces all exist as patterns | L | Determinism + host services + the dylib all point here | **someday** (the RPG kit lands first) |
 | P7.4 | SteamNetworking/lobbies via the dylib | evaisa.mp compatibility: bridge the SteamNetworkingSockets surface for lobby/matchmaking mods | MP mod authors get Steam matchmaking for free once the dylib always ships | M | runtime/steam.c's vtable-thunk machinery (steam.c:175+) is the pattern | **someday** |
-| P7.5 | Achievements end-to-end | (= P1.5) | The last unconfirmed Steam claim | S | Userstats bridged (DEVELOPMENT.md:115-116) | **next** |
+| P7.5 | Achievements end-to-end | (= P1.5) | The last unconfirmed Steam claim | S | Userstats bridged (DEVELOPMENT.md:115-116) | **next — LANDED 2026-12-16** |
 | P7.6 | Steam leaderboards | Userstats leaderboards: seed scores, bench-run records (the bench store is already structured), RPG-mod milestones | The stats interface is bridged; the data models exist | S-M | benchrun records + save state are the inputs | **someday** |
 | P7.7 | Developer ID + notarization | (= P3.4) | The long-term signing path (DEVELOPMENT.md:193-194) | M | The stable-identity machinery is the dry run | **next** |
 | P7.8 | Game Center | Local leaderboards/achievements outside Steam | Steam covers it for the target audience | S | Redundant | **skip** |
@@ -411,7 +421,7 @@ rides). Verdicts as above.
 | P1.2 | Mirror auto-download (refresh path) | M | S-M | H | next |
 | P1.3 | Steam.app's dylib | — | — | — | skip (doesn't exist) |
 | P1.4 | Dylib-free route extension (CDP/web) | M | M | M | someday |
-| P1.5 | Achievements end-to-end | M | S | H | next |
+| P1.5 | Achievements end-to-end | M | S | H | next — LANDED 2026-12-16 |
 | P1.6 | GOG/Galaxy parity | — | — | — | skip (fine) |
 | P2.1 | Bench-store wiring (measurement lane) | H | S | H | ship-now |
 | P2.2 | Ship the PGO decision | M | M | H | next |

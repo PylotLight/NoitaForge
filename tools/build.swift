@@ -159,8 +159,29 @@ func writable(_ p: String) throws {
     try fm.setAttributes([.posixPermissions: mode | 0o200], ofItemAtPath: p)
 }
 func cpus() throws -> String { try run("sysctl", ["-n", "hw.ncpu"], capture: true).trimmingCharacters(in: .whitespacesAndNewlines) }
+// P1.1 (docs/IDEAS-AND-PITCHES.md): the app vendors the Steamworks dylib
+// (third_party/steam, manifest there). Stage it into build/steam_api so the
+// game bridge's exe-relative fallback, the steam-sync wrapper and the
+// packager all find it with no download step. Copies when missing or
+// different; quarantine is cleared (the vendored copy may have arrived via
+// curl). Absent vendored copy = stay offline exactly as before (graceful).
+func stageSteamAPI() throws {
+    let src = root + "/third_party/steam/libsteam_api.dylib"
+    guard fm.fileExists(atPath: src) else { return }
+    let dst = root + "/build/steam_api/libsteam_api.dylib"
+    let srcKey = try sourceKey([src], combined: false)
+    let stamp = dst + ".vendored-sha256"
+    let prior = (try? String(contentsOfFile: stamp, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
+    if fm.fileExists(atPath: dst), prior == srcKey { return }
+    try mkdir(root + "/build/steam_api")
+    try copyReplace(src, dst)
+    _ = try? run("xattr", ["-d", "com.apple.quarantine", dst])
+    try write(stamp, srcKey + "\n")
+    print("staged build/steam_api/libsteam_api.dylib (vendored: third_party/steam)")
+}
 func engine(_ args: [String]) throws {
     guard args.isEmpty || args == ["--clean"] else { throw fail("usage: build engine [--clean]") }
+    try stageSteamAPI()
     let cap = root + "/third_party/capstone", cb = root + "/build/capstone"
     if args == ["--clean"], fm.fileExists(atPath: cb) { try fm.removeItem(atPath: cb) }
     try mkdir(cb)
@@ -214,6 +235,7 @@ func buildIfChanged(_ output: String, sources: [String], combined: Bool,
 }
 func gui() throws {
     try mkdir("build/gui"); try mkdir("build/native")
+    try stageSteamAPI()
     try buildIfChanged("build/gui/Setup", sources: ["tools/setup_gui/SetupApp.swift", "tools/cloudfetch_core.swift", "tools/save_core.swift", "tools/bench_core.swift", "tools/settings_resolver.swift", "tools/steam_sync_core.swift"], combined: true, swiftFlags: ["-parse-as-library"])
     for (name, src) in [("wizard", "tools/wizard.swift"), ("Launcher", "tools/launcher.swift")] {
         try buildIfChanged("build/native/" + name, sources: [src, "tools/settings_resolver.swift"], combined: true, staged: true)

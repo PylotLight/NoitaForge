@@ -427,12 +427,14 @@ func stepSound() {
     }
 }
 
-func installSteam(_ src: String) -> Bool {
-    guard fileExists(src) else { say("no file at \(src)"); return false }
+// The P1.1 validation contract: an arm64 slice + the SteamAPI symbols the
+// bridge and the cloud helper dlsym. Shared by the manual install (the
+// repair path) and the bundled-copy confirmation in stepSteam.
+func steamDylibFault(_ src: String) -> String? {
+    guard fileExists(src) else { return "no file at \(src)" }
     let arch = run(["/usr/bin/lipo", "-archs", src]).out.trimmingCharacters(in: .whitespacesAndNewlines)
     guard arch.split(separator: " ").contains("arm64") else {
-        say("\(src) has no arm64 code (\(arch)): use the dylib from Steamworks SDK 1.52 or later")
-        return false
+        return "\(src) has no arm64 code (\(arch)): use the dylib from Steamworks SDK 1.52 or later"
     }
     let syms = run(["/usr/bin/nm", "-gU", "-arch", "arm64", src]).out
     let lines = syms.split(separator: "\n").map(String.init)
@@ -444,13 +446,16 @@ func installSteam(_ src: String) -> Bool {
         }
     }
     guard has("SteamAPI_Init") || has("SteamAPI_InitSafe") else {
-        say("\(src) has neither SteamAPI_Init nor SteamAPI_InitSafe: not a Steamworks SDK mac library")
-        return false
+        return "\(src) has neither SteamAPI_Init nor SteamAPI_InitSafe: not a Steamworks SDK mac library"
     }
     for s in ["SteamInternal_FindOrCreateUserInterface", "SteamAPI_ManualDispatch_GetNextCallback"] where !has(s) {
-        say("\(src) has no \(s): not a Steamworks SDK redistributable mac library?")
-        return false
+        return "\(src) has no \(s): not a Steamworks SDK redistributable mac library?"
     }
+    return nil
+}
+
+func installSteam(_ src: String) -> Bool {
+    if let fault = steamDylibFault(src) { say(fault); return false }
     let dst = ROOT + "/build/steam_api"
     try? FileManager.default.createDirectory(atPath: dst, withIntermediateDirectories: true)
     try? FileManager.default.removeItem(atPath: dst + "/libsteam_api.dylib")
@@ -461,13 +466,39 @@ func installSteam(_ src: String) -> Bool {
     // The SDK is the user's own download, so the copy carries macOS's quarantine flag, and Gatekeeper
     // would refuse to dlopen it ("Apple could not verify ..."). Clearing it marks the copy as trusted.
     _ = run(["/usr/bin/xattr", "-d", "com.apple.quarantine", dst + "/libsteam_api.dylib"])
+    let arch = run(["/usr/bin/lipo", "-archs", src]).out.trimmingCharacters(in: .whitespacesAndNewlines)
     say("libsteam_api (\(arch)): \(src) -> build/steam_api")
     return true
 }
 
+// P1.1: place the vendored copy (third_party/steam) when no build has staged
+// one yet, so stepSteam's confirmation works even before the first build.
+func stageVendoredSteamDylib() {
+    let dst = ROOT + "/build/steam_api"
+    let vendored = ROOT + "/third_party/steam/libsteam_api.dylib"
+    guard fileExists(vendored), !fileExists(dst + "/libsteam_api.dylib") else { return }
+    try? FileManager.default.createDirectory(atPath: dst, withIntermediateDirectories: true)
+    if (try? FileManager.default.copyItem(atPath: vendored, toPath: dst + "/libsteam_api.dylib")) != nil {
+        _ = run(["/usr/bin/xattr", "-d", "com.apple.quarantine", dst + "/libsteam_api.dylib"])
+    }
+}
+
 func stepSteam() {
-    guard PINNED_BUILD == "steam", !fileExists(ROOT + "/build/steam_api/libsteam_api.dylib") else {
-        say("steam: dylib present, or GOG build (not needed)"); progress("steam", "done"); return
+    guard PINNED_BUILD == "steam" else { say("steam: GOG build (not needed)"); progress("steam", "done"); return }
+    let staged = ROOT + "/build/steam_api/libsteam_api.dylib"
+    stageVendoredSteamDylib()
+    // P1.1: the app vendors the Steamworks dylib (third_party/steam — the
+    // redistributable_bin copy, manifest + license grant there). The bundled
+    // copy passes through the same validation contract as a user-supplied
+    // one; only a missing or failing copy reaches the manual repair card.
+    if fileExists(staged) {
+        if let fault = steamDylibFault(staged) {
+            say("steam: the bundled dylib failed validation (\(fault)) — pick a replacement")
+        } else {
+            say("steam: bundled Steamworks dylib confirmed — no download needed")
+            progress("steam", "done")
+            return
+        }
     }
     if !STEAM_DYLIB.isEmpty {
         guard installSteam(STEAM_DYLIB) else { die("setup_steam failed") }
@@ -478,7 +509,7 @@ func stepSteam() {
         progress("steam", "skipped"); return
     }
     let dy = explain("Set up Steam features now?",
-                     "Optional: achievements, the overlay and cloud saves. You need one file, libsteam_api.dylib. 1) Open the download page -- the public SDK mirror needs no account; or sign in at partner.steamgames.com (free) and download the Steamworks SDK. 2) The Mac library is libsteam_api.dylib under redistributable_bin/osx -- inside the SDK zip that is sdk/redistributable_bin/osx. 3) Choose it here. Skipping plays fully offline.",
+                     "Optional: achievements, the overlay and cloud saves. The Steamworks runtime dylib normally ships with the app (third_party/steam) and this step only confirms it — no download needed. If the bundled copy is missing or stale, take a replacement from the public SDK mirror (no account) or partner.steamgames.com (free): the Mac library is libsteam_api.dylib under redistributable_bin/osx. Choose it here to repair. Skipping plays fully offline.",
                      "https://github.com/rlabrecque/SteamworksSDK/tree/main/redistributable_bin/osx", "dylib", false)
     if dy.isEmpty {
         say("steam: offline (add Steam features later from the Steam dylib button under Advanced)")

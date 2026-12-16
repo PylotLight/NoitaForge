@@ -1,5 +1,5 @@
 // Single entry point over the toolchain scripts; the usage text is exactly what runs.
-// Native Swift migration of tools/noitaforge.sh (kept as fallback); replicates verb
+// Native Swift migration of tools/noitaforge.sh (the shell original is deleted); replicates verb
 // routing, the settings resolver block, capability gates, and env derivation exactly.
 import Foundation
 
@@ -78,8 +78,8 @@ PACKAGE
 DEPENDENCIES (the native wizard runs the whole idempotent sequence; these two verbs
                  only pre-supply the file its steps ask for)
   fmod <installer.dmg>   wizard sound step: extract the FMOD dylibs from a user-owned download
-  steam <dylib path>     wizard Steam-features step: copy your own libsteam_api.dylib (from the
-                         Steamworks SDK) into build/steam_api/
+  steam <dylib path>     wizard Steam-features step (repair): replace the vendored libsteam_api.dylib
+                         (third_party/steam — the app ships one) with a Steamworks SDK copy
 INFO
   env                   print the resolved directories (game, save, profiles, presets, snapshots, backups)
 """

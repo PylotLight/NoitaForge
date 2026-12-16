@@ -1,6 +1,6 @@
 // dev.swift: native replicas of the dev-harness shell scripts
 // (doctor.sh, screenshot.sh, perfab.sh, ab_vsync.sh), queue item 7.
-// Verbs (for the noitaforge.sh dispatcher wiring):
+// Verbs (for the noitaforge.swift dispatcher wiring):
 //   dev doctor                       (tools/doctor.sh)
 //   dev screenshot [out.png] [delay] (tools/screenshot.sh)
 //   dev perfab <A> <B> [N]           (tools/perfab.sh)
@@ -188,7 +188,7 @@ func doctor() -> Int32 {
     if fm.isExecutableFile(atPath: appBin) {
         ok("packaged app: ~/Applications/Noita.app")
     } else {
-        warn("no packaged app (tools/noitaforge.sh app); menu-bar handle and launch-log rotation need it")
+        warn("no packaged app (noitaforge.swift app); menu-bar handle and launch-log rotation need it")
     }
     let builtBin = ROOT + "/build/noitaforge"
     if fm.isExecutableFile(atPath: builtBin) {
@@ -203,12 +203,12 @@ func doctor() -> Int32 {
             }
         }
         if let newer {
-            warn("build/noitaforge is stale (\(newer) is newer); run tools/noitaforge.sh build")
+            warn("build/noitaforge is stale (\(newer) is newer); run noitaforge.swift build")
         } else {
             ok("build/noitaforge is newer than every runtime/*.c")
         }
     } else {
-        warn("no build/noitaforge yet (tools/noitaforge.sh build)")
+        warn("no build/noitaforge yet (noitaforge.swift build)")
     }
 
     print("profiles")

@@ -22,7 +22,7 @@ flowchart TD
     W --> D["deps check (Command Line Tools)"]
     W --> G["game files: detect / --game-dir / --gog / Steam-client depot / steam console"]
     W --> F["sound: lifted-fmod default (downloads nothing); --fmod dmg optional → FMOD dylibs"]
-    W --> S["steam: --steam-dylib (optional bridge)"]
+    W --> S["steam: bundled dylib (bridge always on; --steam-dylib repairs)"]
     W --> B["build/engine (native)<br/>discover → lift → compile → link (build/noitaforge)"]
     B --> R["build/noitaforge — the runtime, made from YOUR noita.exe"]
     R --> X["Noita.app wrapper launches it with your save dir"]

@@ -107,7 +107,7 @@ static const char *steam_init(void) {
     static char path[PATH_MAX];
     const char *dir = getenv("NOITAFORGE_STEAM");
     if (!dir || !*dir || !strcmp(dir, "off"))
-        return "NOITAFORGE_STEAM does not point at a libsteam_api.dylib directory (run tools/noitaforge.sh steam <dylib>)";
+        return "NOITAFORGE_STEAM does not point at a libsteam_api.dylib directory (the app vendors one — run the wizard's Steam step, or 'noitaforge.swift steam <dylib>' to place a copy)";
     snprintf(path, sizeof path, "%s/libsteam_api.dylib", dir);
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!lib) return snprintf(ERR, sizeof ERR, "dlopen %s: %s", path, dlerror()), ERR;

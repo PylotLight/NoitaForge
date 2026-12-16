@@ -28,7 +28,9 @@ prebuilt native helpers — no derived game artifacts). A clean machine then nee
 ## The dependency line
 
 - **Bundled, ships with the app:** the pipeline (our code + OSS: capstone, pefile, unicorn via
-  the bundled interpreter), luajit, SDL2/SDL3 dylibs, FMOD/Steam dylibs when present.
+  the bundled interpreter), luajit, SDL2/SDL3 dylibs, FMOD dylibs when present, and the
+  Steamworks dylib always (vendored: `third_party/steam` — P1.1; Steam needs no download
+  step, `redistributable_bin` is the redistributable folder the Access Agreement names).
 - **Cannot bundle, guided install:** Command Line Tools (`xcode-select --install`) — clang
   compiles the derived chunks; nothing else.
 - **Cannot ship at all:** anything derived from the game — lifted C, chunk objects, the linked
@@ -55,7 +57,7 @@ and pinned by the cask) — the interception is intermittent, not absolute. The 
 ## Asset setup automation (Steam/GOG): status
 
 Upstream PR #8's manual steps (Steam console `download_depot 881100 881101`, ditto to a
-permanent dir, optional Steamworks dylib, GOG installer + innoextract) are automated by the
+permanent dir, the Steamworks dylib (now vendored: `third_party/steam`), GOG installer + innoextract) are automated by the
 native wizard (`tools/wizard.swift`, shipped as `build/native/wizard`) around their edges:
 depot detection plus a copy somewhere permanent,
 `--steam-depot` (the user's *already logged-in Steam client* does the download: the wizard puts

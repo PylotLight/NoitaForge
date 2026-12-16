@@ -341,6 +341,14 @@ func package(_ args: [String]) throws {
         for name in ["build", "wizard", "Launcher", "fmodprobe", "engines_write", "steam-sync-wrapper", "noitaforge-save"] {
             try copy(path("build/native/" + name), pipeline + "/build/native/" + name)
         }
+        // P1.1: the vendored Steamworks dylib rides the pipeline too (the
+        // launcher's second-choice NOITAFORGE_STEAM target), signed like
+        // every other bundled binary.
+        if exists(path("build/steam_api/libsteam_api.dylib")) {
+            try mkdir(pipeline + "/build/steam_api")
+            try copy(path("build/steam_api/libsteam_api.dylib"), pipeline + "/build/steam_api/libsteam_api.dylib")
+            try sign(pipeline + "/build/steam_api/libsteam_api.dylib")
+        }
         if !executable(path("build/native/innoextract")) { try bootstrap("innoextract") }
         for name in ["innoextract", "libzstd.1.dylib"] {
             try copy(path("build/native/" + name), pipeline + "/build/native/" + name, resolve: true)
@@ -407,15 +415,17 @@ func dmg(_ args: [String]) throws {
                       ships game files; it builds the runtime from your copy.
       2. sound        FMOD, a one-time download from fmod.com (free account).
                       Its licence blocks us from bundling it.
-      3. steam        optional: the dylib from the Steamworks SDK, for achievements
-                      and the in-game overlay. Skipping plays fully offline.
+      3. steam        included: the Steamworks runtime dylib ships with the
+                      app — no download step. Achievements and the in-game
+                      overlay need a logged-in Steam client; skipping plays
+                      fully offline.
       4. build        lifts and compiles the runtime from your files (a few minutes).
       5. install      Noita lands in your Applications folder as its own app, with
                       the game's own icon.
 
     After that it is just a game: launch it normally. Mod presets, save snapshots
     and the fps counter live in the bundled CLI (Contents/Resources/pipeline/tools/
-    noitaforge.sh); everything the wizard runs is a readable script.
+    noitaforge.swift); everything the wizard runs is a readable tool.
     """ + "\n")
     _ = try run("hdiutil", ["create", "-volname", "Noita (noitaforge)", "-srcfolder", stage, "-ov", "-format", "UDZO", out])
     print(out)

@@ -766,10 +766,25 @@ do {
         try (String(hash) + "\n").write(toFile: bin + ".sha256", atomically: true, encoding: .utf8)
     }
     if nonempty(env["NOITAFORGE_STEAM"]) == nil || env["NOITAFORGE_STEAM"] == "off" {
-        let fallback = root + "/build/steam_api"
-        if fm.fileExists(atPath: fallback + "/libsteam_api.dylib") { env["NOITAFORGE_STEAM"] = fallback }
-        else {
-            err("steam-sync: no libsteam_api.dylib — run 'tools/noitaforge.sh steam <path-to-dylib>' (the wizard's Steam step) first")
+        // P1.1 discovery order: the repo/pipeline build tree first, then an
+        // app bundle's Contents/Frameworks (the launcher sets
+        // NOITAFORGE_STEAM for game launches; the wrapper must find the
+        // bundled copy too when run from the Setup app).
+        var candidates = [root + "/build/steam_api"]
+        var up = (executable as NSString).deletingLastPathComponent
+        for _ in 0..<6 {
+            let parent = (up as NSString).deletingLastPathComponent
+            if parent == up { break }
+            up = parent
+            if fm.fileExists(atPath: up + "/Contents/Frameworks/libsteam_api.dylib") {
+                candidates.append(up + "/Contents/Frameworks")
+                break
+            }
+        }
+        if let dir = candidates.first(where: { fm.fileExists(atPath: $0 + "/libsteam_api.dylib") }) {
+            env["NOITAFORGE_STEAM"] = dir
+        } else {
+            err("steam-sync: no libsteam_api.dylib — the app vendors one (third_party/steam); run the wizard's Steam step or 'noitaforge.swift steam <path-to-dylib>' to place a copy")
             exit(1)
         }
     }
