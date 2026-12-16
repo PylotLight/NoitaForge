@@ -37,10 +37,20 @@ func frame(_ el: AXUIElement) -> String {
     return "\(Int(pos.x)) \(Int(pos.y)) \(Int(size.width)) \(Int(size.height))"
 }
 
+// SwiftUI glass controls often leave kAXTitle empty and carry the readable
+// name in the description or value instead; press-by-title matches any of the
+// three so callers do not have to know which one the control uses.
+func label(_ el: AXUIElement) -> String {
+    for name in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] as [CFString] {
+        if let s = attr(el, name) as? String, !s.isEmpty { return s }
+    }
+    return ""
+}
+
 func walk(_ els: [AXUIElement], depth: Int) {
     for e in els {
         let role = attr(e, kAXRoleAttribute as CFString) as? String ?? "?"
-        let title = attr(e, kAXTitleAttribute as CFString) as? String ?? ""
+        let title = label(e)
         if role.contains("Button") || role.contains("StaticText") || role.contains("Window") {
             print("\(String(repeating: "  ", count: depth))\(role) \"\(title)\" frame=\(frame(e))")
         }
@@ -53,8 +63,8 @@ func walk(_ els: [AXUIElement], depth: Int) {
 func pressTitle(_ els: [AXUIElement], _ want: String) -> Bool {
     for e in els {
         let role = attr(e, kAXRoleAttribute as CFString) as? String ?? ""
-        let title = attr(e, kAXTitleAttribute as CFString) as? String ?? ""
-        if role.contains("Button") && title == want {
+        let name = label(e)
+        if role.contains("Button") && (name == want || name.hasPrefix(want + ",")) {
             return AXUIElementPerformAction(e, kAXPressAction as CFString) == .success
         }
         if let kids = attr(e, kAXChildrenAttribute as CFString) as? [AXUIElement], pressTitle(kids, want) {
