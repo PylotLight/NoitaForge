@@ -1427,6 +1427,110 @@ func guiSmoke(_ args: [String]) -> Int32 {
     return fail == 0 ? 0 : 1
 }
 
+// MARK: - benchbatch (one big load-aware bench matrix)
+
+func benchbatchUsage() -> String {
+    """
+    # One-big-batch bench matrix: every scene x rep inside a SINGLE invocation, so the
+    # local model's inference load is a constant across rows instead of a per-row
+    # surprise. Per scene: medians with min-max over reps; a metric whose min-max span
+    # exceeds 2x is flagged unstable (the harness/perfab discipline — a single run is
+    # noise). Env knobs apply to the WHOLE batch: UNCAPPED=1 (vsync off, framerate 1000),
+    # NOITAFORGE_SIM=off|gpu, NOITAFORGE_BIN, PROFILE=.
+    # Records land in build/benchbatch/<stamp>/results.txt (+ one txt per run).
+    Usage: dev benchbatch [scene,scene,...] [reps]
+    (default scene: jungle — the heaviest and the resolving one; default reps: 3;
+    installs the perfbench mod if missing)
+    """
+}
+
+func benchbatch(_ args: [String]) -> Int32 {
+    func say(_ s: String) { print(s, terminator: "") }
+    guard args.count <= 2 else { say(benchbatchUsage()); return 2 }
+    let scenes = (args.count >= 1 && !args[0].isEmpty)
+        ? args[0].split(separator: ",").map(String.init)
+        : ["jungle"]
+    let reps = args.count >= 2 ? (Int(args[1]) ?? 3) : 3
+    guard reps > 0, !scenes.isEmpty else { say(benchbatchUsage()); return 2 }
+    let knobs = [env["UNCAPPED"] ?? "", env["NOITAFORGE_SIM"] ?? "",
+                 env["NOITAFORGE_BIN"] ?? "", env["PROFILE"] ?? ""]
+        .filter { !$0.isEmpty }.joined(separator: " ")
+    let outRel = "build/benchbatch/" + dateStamp()
+    let outDir = ROOT + "/" + outRel
+    try! fm.createDirectory(atPath: outDir, withIntermediateDirectories: true)
+    say("benchbatch: scenes=\(scenes.joined(separator: ",")) reps=\(reps) "
+        + "knobs=[\(knobs.isEmpty ? "default" : knobs)] -> \(outRel)")
+    say("(one batch, one process: inference load is constant across rows; "
+        + "span > 2x flags a row unstable)")
+
+    if !fm.fileExists(atPath: GAME_DIR + "/mods/perfbench") {
+        say("installing the perfbench mod first")
+        let rc = perfbench(["install", "noitaforge"])
+        if rc != 0 { return rc }
+    }
+
+    func awkFields(_ line: String) -> [String] {
+        line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+    }
+    // Metric keys/fields mirror perfabImpl: fps(7), work_ms(4), cpu_ms(4).
+    func metric(_ content: String, _ key: String, _ fieldNum: Int) -> Double? {
+        for line in content.split(separator: "\n") {
+            let s = String(line)
+            guard s.contains(" \(key) ") else { continue }
+            let f = awkFields(s)
+            if f.count >= fieldNum { return Double(f[fieldNum - 1]) }
+        }
+        return nil
+    }
+    func padR(_ s: String, _ w: Int) -> String { s.count >= w ? s : s + String(repeating: " ", count: w - s.count) }
+    func padL(_ s: String, _ w: Int) -> String { s.count >= w ? s : String(repeating: " ", count: w - s.count) + s }
+    func fmt(_ x: Double) -> String { String(format: "%.2f", x) }
+
+    var report = "benchbatch — \(scenes.joined(separator: ",")) x \(reps) reps, "
+        + "knobs=[\(knobs.isEmpty ? "default" : knobs)]\n"
+    for scene in scenes {
+        var fps: [Double] = [], work: [Double] = [], cpu: [Double] = []
+        for rep in 1...reps {
+            let fRel = "\(outRel)/\(scene)_\(rep).txt"
+            let st = perfbenchRunInternal(target: "noitaforge", outfile: fRel,
+                                          binOverride: env["NOITAFORGE_BIN"],
+                                          sceneOverride: scene,
+                                          quiet: true, emit: { _ in })
+            let content = readText(ROOT + "/" + fRel) ?? ""
+            guard st == 0, content.contains("work_ms") else {
+                report += "\(scene) rep \(rep): FAILED (rc=\(st))\n"
+                say("\(scene) rep \(rep): failed (rc=\(st))")
+                continue
+            }
+            let f = metric(content, "fps", 7) ?? 0
+            let w = metric(content, "work_ms", 4) ?? 0
+            let c = metric(content, "cpu_ms", 4) ?? 0
+            fps.append(f); work.append(w); cpu.append(c)
+            say("\(scene) rep \(rep): fps \(fmt(f))  work \(fmt(w)) ms  cpu \(fmt(c)) ms")
+        }
+        report += "\n=== \(scene) ===\n"
+        for (label, vals) in [("fps", fps), ("work_ms", work), ("cpu_ms", cpu)] {
+            let v = vals.sorted()
+            guard let lo = v.first, let hi = v.last, !v.isEmpty else {
+                report += padR(label, 8) + "  no valid runs\n"
+                continue
+            }
+            let n = v.count
+            let med = n % 2 == 1 ? v[(n + 1) / 2 - 1] : (v[n / 2 - 1] + v[n / 2]) / 2
+            let span = lo > 0 ? hi / lo : 0
+            let flag = span > 2.0
+                ? "   UNSTABLE (span \(fmt(span))x — indicative only; load or thermal)"
+                : ""
+            report += padR(label, 8) + "  " + padL(fmt(med), 8)
+                + " (" + padL(fmt(lo), 6) + "-" + padL(fmt(hi), 6) + ")" + flag + "\n"
+        }
+    }
+    try? report.write(toFile: outDir + "/results.txt", atomically: true, encoding: .utf8)
+    say("\n" + report)
+    say("records: \(outRel)/results.txt")
+    return 0
+}
+
 // MARK: - dispatch
 
 let verb = args.count > 1 ? args[1] : ""
@@ -1444,6 +1548,8 @@ case "profile":
     exit(profileVerb(rest))
 case "perfbench":
     exit(perfbench(rest))
+case "benchbatch":
+    exit(benchbatch(rest))
 case "perfprof":
     exit(perfprof(rest))
 case "playprof":
@@ -1459,6 +1565,11 @@ default:
       ab-vsync [scene:pairs ...]   vsync A/B around perfab
       profile [name]               prints resolved profile vars
       perfbench <install|remove|run> <target> [out]  1800-frame benchmark scene
+      benchbatch [scenes] [reps]  one big load-aware bench matrix (default jungle,
+                                  the heaviest resolving scene); medians with min-max,
+                                  span > 2x flags a row unstable; UNCAPPED /
+                                  NOITAFORGE_SIM / NOITAFORGE_BIN / PROFILE apply to
+                                  the whole batch; records in build/benchbatch/
       perfprof                     sample a run (env DELAY/SECS/INTERVAL/SCENE)
       playprof                     sample gameplay (env SECS/INTERVAL)
       gui-smoke                    accessibility smoke test

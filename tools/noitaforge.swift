@@ -59,6 +59,11 @@ BENCH
   bench <install|run|remove> <noitaforge|wine> [out]
                          dev perfbench: install/undo the benchmark mod or run one benchmark
                          against a target (SCENE= and UNCAPPED= pass through as environment)
+  batch [scenes] [reps]  dev benchbatch: one big load-aware bench matrix (default
+                         jungle, the heaviest resolving scene); medians with min-max,
+                         span > 2x flags a row unstable; UNCAPPED / NOITAFORGE_SIM /
+                         NOITAFORGE_BIN / PROFILE apply to the whole batch; records land
+                         in build/benchbatch/<stamp>/results.txt
   ab <a.bin> <b.bin> [n]  dev perfab: interleaved A/B performance comparison of two bins
   prof                  dev perfprof: bucket/thread profile of a benchmark run
                          (SCENE=, UNCAPPED=, SECS=, INTERVAL=, DELAY= env knobs)
@@ -360,6 +365,7 @@ case "run":
 case "test": execChild("/usr/bin/env", ["swift", ROOT + "/tools/check.swift"] + rest, cwd: ROOT)  // cont-deletion: native check driver
 case "doctor": devVerb("doctor", rest)
 case "bench": devVerb("perfbench", rest)  // cont85: pgo training path rides this internal routing too
+case "batch": devVerb("benchbatch", rest)  // one-big-batch load-aware bench matrix
 case "ab": devVerb("perfab", rest)
 case "prof": devVerb("perfprof", rest)
 case "profile": devVerb("profile", rest)
