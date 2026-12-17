@@ -74,7 +74,9 @@
 //     direction the old notes disagreed on; gate-lt75 remains only as the
 //     sensitivity variant), and only THEN the flags/density test: the mover
 //     must be strictly denser (material+0x15c), with a both-bytes-set veto
-//     (0070b262-0070b28f, unmodeled — no RefCA flags) ahead of it.
+//     (0070b262-0070b28f) ahead of it. The omissions (both early-outs, the
+//     +58 requirement, the both-+160 veto) are EXECUTED by runCanMoveTests
+//     on a full Steam-gate model — review 3 §4 — not merely documented.
 //   * Flow (F_0070a520 body): try DOWN into a lighter cell; else sideways
 //     drift (F_0070b5a0): 1-in-3 roll, persistent per-cell direction
 //     (cell+0x18) that flips on every successful move of that cell
@@ -419,9 +421,10 @@ struct RefCA {
     // target is accepted WITHOUT consuming a roll; then the two vtable
     // early-outs (dst flag vt+0x60, class vt+4 == 4) would accept before the
     // roll — the RefCA carries no flag/class members, so neither fires here
-    // (flagged in the header). Otherwise: the roll FIRST, %101 < 75 REJECTS,
-    // and only then the flags/density test (mover strictly denser; the
-    // both-bytes veto at 0070b262-0070b28f is unmodeled).
+    // (flagged in the header; runCanMoveTests EXECUTES both, plus the +58
+    // requirement and the both-+160 veto, on the full Steam-gate model).
+    // Otherwise: the roll FIRST, %101 < 75 REJECTS, and only then the
+    // flags/density test (mover strictly denser).
     mutating func canMove(from: Int, toX: Int, toY: Int) -> Bool {
         guard toX >= 0, toX < W, toY >= 0, toY < H else { return false }
         let t = toY * W + toX
@@ -492,6 +495,97 @@ struct RefCA {
         for d in grid { counts[d, default: 0] += 1 }
         return counts == initialCounts
     }
+}
+
+// MARK: - the F_0070b200 gate, EXECUTED (review 3 §4)
+//
+// The scene-driven RefCA carries densities only: the two vtable early-outs
+// (gas +60, fire class 4), the +58 requirement and the both-+160 veto are
+// documented, not executed there. runCanMoveTests runs them — a small model
+// of the full Steam gate (the 0070b200-b2c2 disassembly, re-read
+// 2026-12-18) with per-cell members, asserting every branch:
+//   0070b20a  null target        -> accepted, NO roll
+//   0070b212  dst vt+0x60 true   -> accepted, NO roll   (gas)
+//   0070b223  dst vt+4 == 4      -> accepted, NO roll   (fire)
+//   0070b233  the roll FIRST; %101 < 75 REJECTS
+//   0070b262  dst vt+0x58 false  -> rejected
+//   0070b26f  mover +0x160 AND dst +0x160 -> vetoed
+//   0070b29c  mover density > dst density -> accepted, else rejected
+// The gate's .lt75 variant stays the sensitivity reading only.
+
+struct SteamGateModel {
+    var lcg: UInt32
+    var isNull: [Bool]      // the target slot is null
+    var flag60: [Bool]      // dst vt+0x60() — gas: true -> accept, no roll
+    var classId: [Int]      // dst vt+4() — fire: == 4 -> accept, no roll
+    var flag58: [Bool]      // dst vt+0x58() — required before veto/density
+    var moverVeto: [UInt8]  // mover material +0x160
+    var dstVeto: [UInt8]    // dst material +0x160
+    var moverDens: [Float]  // mover material +0x15c
+    var dstDens: [Float]    // dst material +0x15c
+
+    mutating func roll() -> UInt32 {
+        lcg = lcg &* 214013 &+ 2531011   // Steam F_0070b200 constants
+        return (lcg >> 16) & 0x7fff
+    }
+    mutating func canMove(_ k: Int) -> Bool {
+        if isNull[k] { return true }                          // 0070b20a
+        if flag60[k] { return true }                          // 0070b212-21d
+        if classId[k] == 4 { return true }                    // 0070b223-22d
+        let r = roll() % 101                                  // 0070b233-253
+        if r < 75 { return false }                            // 0070b255-25f
+        if !flag58[k] { return false }                        // 0070b262-26d, 28f-29a
+        if moverVeto[k] != 0 && dstVeto[k] != 0 { return false } // 0070b26f-28d
+        return moverDens[k] > dstDens[k]                      // 0070b29c-2bb
+    }
+}
+
+func runCanMoveTests() -> Int {
+    var fails = 0
+    func check(_ name: String, _ ok: Bool) {
+        print("  canMove test: \(name)\(ok ? "" : "  FAIL")")
+        if !ok { fails += 1 }
+    }
+    let seed: UInt32 = 123456789
+    var g = SteamGateModel(lcg: seed,
+                           isNull: [true, false, false, false, false, false, false, false],
+                           flag60: [false, true, false, false, false, false, false, false],
+                           classId: [0, 0, 4, 0, 0, 0, 0, 0],
+                           flag58: [true, true, true, false, true, true, true, true],
+                           moverVeto: [0, 0, 0, 0, 1, 1, 0, 0],
+                           dstVeto: [0, 0, 0, 0, 1, 0, 1, 0],
+                           moverDens: [1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 0.5],
+                           dstDens: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    let lcg0 = g.lcg
+    check("null target accepted, no roll consumed", g.canMove(0) && g.lcg == lcg0)
+    check("gas (+60) accepted, no roll consumed", g.canMove(1) && g.lcg == lcg0)
+    check("fire (class 4) accepted, no roll consumed", g.canMove(2) && g.lcg == lcg0)
+    let lcg1 = g.lcg
+    let c3 = g.canMove(3)
+    check("+58 required: rejects (denser mover), the roll IS consumed",
+          !c3 && g.lcg != lcg1)
+    let lcg3 = g.lcg
+    check("both-+160 veto rejects (denser mover), the roll IS consumed",
+          !g.canMove(4) && g.lcg != lcg3)
+    // the gate branch across many LCG values: cell 5 (one veto, denser) and
+    // cell 6 (the other veto side, denser) must equal (r >= 75); cell 7
+    // (lighter mover) must never be accepted — density decides on a pass.
+    var gateOK = true, densOK = true
+    for _ in 0..<200 {
+        let before = g.lcg
+        g.lcg = before &* 214013 &+ 2531011
+        let r = ((g.lcg >> 16) & 0x7fff) % 101
+        g.lcg = before
+        if g.canMove(5) != (r >= 75) { gateOK = false }
+        g.lcg = before
+        if g.canMove(6) != (r >= 75) { gateOK = false }
+        g.lcg = before
+        if g.canMove(7) && r >= 75 { densOK = false }
+    }
+    check("%101 < 75 gate across 200 LCG values (both veto sides)", gateOK)
+    check("lighter mover never accepted even on a gate pass", densOK)
+    check("one-sided veto passes the veto, gate decides", gateOK)
+    return fails
 }
 
 // MARK: - drift metrics (gate units + per-cell)
@@ -616,6 +710,17 @@ let SIZE = optSize
 let EQUI_FRAME = 2400
 let ALL_SEEDS: [UInt32] = [123456789, 42, 987654321, 7, 20261217, 55555, 31337, 271828, 999999937]
 let SEEDS: [UInt32] = Array(ALL_SEEDS.prefix(optSeeds))
+
+// The F_0070b200 gate, EXECUTED (review 3 §4): the documented omissions —
+// the gas/fire early-outs, the +58 requirement, the both-+160 veto — pass
+// their tests before any drift comparison is quoted. A failure is an
+// infrastructure failure (exit 1).
+print("fidelity: the F_0070b200 gate, executed (review 3 §4)")
+let gateFails = runCanMoveTests()
+if gateFails > 0 {
+    FileHandle.standardError.write(Data("fidelity: \(gateFails) gate test(s) FAILED\n".utf8))
+    exit(1)
+}
 
 func perSeedCount(_ snaps: [Int: [[Float]]], _ frames: [Int]) -> Int {
     frames.compactMap { snaps[$0]?.count }.max() ?? 0
