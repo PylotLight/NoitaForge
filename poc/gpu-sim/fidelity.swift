@@ -3,7 +3,10 @@
 // drift from the LIFTED sim's liquid on the same world, read in the
 // seedprint gate's tolerated-column units?
 //
-// SCOPE ANSWER (what world source, and why — investigated 2026-12-17):
+// SCOPE ANSWER (historical synthetic baseline, investigated 2026-12-17):
+//   --savegrid additionally accepts an independently decoded saved raster:
+//   air=0, water=1, lava=1.5, all other cells fixed=3. It remains an offline
+//   model comparison, not the live game or a comparison to lifted execution.
 //   (a) Existing artifacts: NONE usable. No seedprint.txt exists anywhere
 //       under $HOME or build/ (searched), so the gate's own NF-vs-Wine
 //       f-line diff counts are not on disk to calibrate against. The only
@@ -11,11 +14,12 @@
 //       chunk format for a played save (format RE required; not the
 //       seedprint world). build/gpu-sim/*.ppm are the GPU sim's own
 //       synthetic scenes, not lifted-sim worlds.
-//   (b) A quiet live launch: BLOCKED in this environment — the recorded
+//   (b) At the time, a quiet live launch was not attempted — the recorded
 //       game dir (~/Library/Application Support/noitaforge/noita) points at
 //       a deleted ephemeral temp (.../pass27/live/game) and no noita.exe
-//       exists under ~/Games or the app-support game dir (tools/fninfo.py
-//       fails on the same path). Even with an install, seedprint's f1
+//       existed under the searched app-support paths (tools/fninfo.py
+//       failed on that path). A Steam depot was subsequently identified.
+//       Even with an install, seedprint's f1
 //       snapshot could only feed the GPU sim coarsely: cell() categories
 //       0/1/2/3 at stride 4 with no material identity (water and lava are
 //       both "1", fire and air both "0", standable solids all "3"), so a
@@ -102,6 +106,7 @@
 // RUN (from repo root):
 //   swift poc/gpu-sim/fidelity.swift             full measurement (-O self-build in build/native/gsim-fidelity)
 //   swift poc/gpu-sim/fidelity.swift --quick     256^2 basin smoke
+//   swift poc/gpu-sim/fidelity.swift --savegrid build/gpu-sim/save-in.f32 --no-equilibrium
 //   swift tools/noitaforge.swift gsimfid         same, via dispatcher
 //   swift tools/build.swift gsimfidelity         build the -O binary only
 // Artifacts: build/gpu-sim-fidelity/{results.txt, diff-*.ppm/png}
@@ -508,7 +513,7 @@ func drift(_ a: [Float], _ b: [Float], W: Int, H: Int) -> Drift {
 let USAGE = """
 usage: fidelity.swift [--quick] [--size N] [--scenes a,b,c] [--frames 1,60,600]
                       [--seeds N] [--gate lt75|ge75|both] [--reps N]
-                      [--out DIR] [--no-equilibrium] [--build|--no-build]
+                      [--savegrid PATH] [--out DIR] [--no-equilibrium] [--build|--no-build]
   (no flags)     512^2, all 4 scenes, frames 1/60/600, 3 seeds, both gates
   --quick        256^2 basin only (smoke)
   --size N       world size NxN (default 512; window = N/4 sampled rows)
@@ -517,6 +522,8 @@ usage: fidelity.swift [--quick] [--size N] [--scenes a,b,c] [--frames 1,60,600]
   --seeds N      LCG seeds for the reference (default 3; median+min-max)
   --gate V       lt75 | ge75 | both (default both; see header: sources disagree)
   --reps N       gsim invocations per dump for timing medians (default 3)
+  --savegrid P   measure square native-f32 projection from P instead of scenes
+                 (only 0 air, 1 water, 1.5 lava, 3 fixed; size via --size)
   --no-equilibrium  skip the long-run settled comparison (basin)
   exit: 0 = measurement completed (drift is reported, never gated);
         1 = infrastructure failure; 2 = bad usage.
@@ -530,6 +537,7 @@ var optScenes = ["basin", "rain", "cascade", "columns"]
 var optFrames = [1, 60, 600]
 var optGate = "both"
 var optOut = ""
+var optSavegrid: String? = nil
 do {
     let a = Array(CommandLine.arguments.dropFirst())
     var i = 0
@@ -563,6 +571,9 @@ do {
         case "--out":
             i += 1; guard i < a.count else { print(USAGE); exit(2) }
             optOut = a[i]
+        case "--savegrid":
+            i += 1; guard i < a.count else { print(USAGE); exit(2) }
+            optSavegrid = (a[i] as NSString).isAbsolutePath ? a[i] : fm.currentDirectoryPath + "/" + a[i]
         default:
             FileHandle.standardError.write(Data("fidelity: unknown argument \(a[i])\n\(USAGE)\n".utf8)); exit(2)
         }
@@ -574,9 +585,11 @@ for s in optScenes where !["basin", "rain", "cascade", "columns"].contains(s) {
     FileHandle.standardError.write(Data("fidelity: unknown scene '\(s)'\n".utf8)); exit(2)
 }
 if optQuick { optSize = 256; optScenes = ["basin"] }
+if optSavegrid != nil { optScenes = ["savegrid"]; optNoEqui = true }
 let GATES: [Gate] = optGate == "both" ? [.lt75, .ge75] : (optGate == "lt75" ? [.lt75] : [.ge75])
 let OUT_DIR = optOut.isEmpty ? ROOT + "/build/gpu-sim-fidelity"
                              : (optOut.hasPrefix("/") ? optOut : fm.currentDirectoryPath + "/" + optOut)
+let SAVE_SNAPSHOT = OUT_DIR + "/source-savegrid.f32"
 let SIZE = optSize
 let EQUI_FRAME = 2400
 let ALL_SEEDS: [UInt32] = [123456789, 42, 987654321, 7, 20261217, 55555, 31337, 271828, 999999937]
@@ -602,6 +615,26 @@ func parseDumpLine(_ out: String) -> (cpu: Double, gpu: Double, match: String, a
 }
 
 func gsimWorld(_ scene: String, _ path: String) -> [Float]? {
+    if let input = optSavegrid {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: input)),
+              data.count == SIZE * SIZE * MemoryLayout<Float>.size else {
+            print("fidelity: savegrid input must contain exactly \(SIZE * SIZE * 4) bytes")
+            return nil
+        }
+        let g: [Float] = data.withUnsafeBytes { raw in
+            (0..<(SIZE * SIZE)).map { raw.loadUnaligned(fromByteOffset: $0 * 4, as: Float.self) }
+        }
+        guard g.allSatisfy({ $0 == 0 || $0 == 1 || $0 == 1.5 || $0 == 3 }) else {
+            print("fidelity: savegrid must use projection densities 0, 1, 1.5, 3")
+            return nil
+        }
+        guard URL(fileURLWithPath: input).standardizedFileURL != URL(fileURLWithPath: SAVE_SNAPSHOT).standardizedFileURL else {
+            print("fidelity: input must differ from the output snapshot path"); return nil
+        }
+        do { try data.write(to: URL(fileURLWithPath: SAVE_SNAPSHOT), options: .atomic) }
+        catch { print("fidelity: cannot write input snapshot: \(error)"); return nil }
+        return g
+    }
     let r = runEngine(["world", String(SIZE), String(SIZE), path, scene])
     guard r.status == 0, let img = loadPPM(path), img.w == SIZE, img.h == SIZE,
           let g = densityOfPPM(img) else { return nil }
@@ -611,6 +644,31 @@ func gsimWorld(_ scene: String, _ path: String) -> [Float]? {
 // Returns (grid, cpuTiming, gpuTiming, awakeMedian) or nil on failure.
 // Reps write distinct temp PPMs; grid bytes must agree across reps.
 func gsimDump(_ scene: String, _ passes: Int, _ tag: String) -> ([Float], Timing?, Timing?, Int)? {
+    if optSavegrid != nil {
+        var first: Data? = nil
+        var cpu: [Double] = [], gpu: [Double] = []
+        for rep in 0..<optReps {
+            let output = OUT_DIR + "/grid_\(tag)_\(rep).f32"
+            let r = runEngine(["grid", String(SIZE), String(SIZE), String(passes), SAVE_SNAPSHOT, output])
+            guard r.status == 0,
+                  let m = rx(#"cpu\s+([\d.]+)\s+ms\s+gpu\s+([\d.]+)\s+ms\s+grid\+wake EXACT"#, r.out),
+                  let ct = Double(m[1]), let gt = Double(m[2]),
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: output)),
+                  data.count == SIZE * SIZE * 4 else {
+                print("fidelity: grid failed p\(passes) rep \(rep): \(r.out) \(r.err)")
+                return nil
+            }
+            if let prior = first, prior != data {
+                print("fidelity: grid output nondeterministic p\(passes)"); return nil
+            }
+            first = data; cpu.append(ct); gpu.append(gt)
+        }
+        guard let data = first else { return nil }
+        let g: [Float] = data.withUnsafeBytes { raw in
+            (0..<(SIZE * SIZE)).map { raw.loadUnaligned(fromByteOffset: $0 * 4, as: Float.self) }
+        }
+        return (g, timingOf(cpu), timingOf(gpu), -1)
+    }
     var grid: [Float]? = nil
     var cpus: [Double] = [], gpus: [Double] = [], awakes: [Int] = []
     var refBytes: Data? = nil
@@ -661,16 +719,15 @@ func diffPPM(_ scene: String, _ tag: String, ref: [Float], gsim: [Float]) {
 // MARK: - measure
 
 var report = """
-fidelity measurement — GPU sim vs lifted-rule reference on identical synthetic worlds
+fidelity measurement — GPU sim vs lifted-rule reference on identical \(optSavegrid == nil ? "synthetic worlds" : "projected save raster")
 (read the header of poc/gpu-sim/fidelity.swift for scope, model sources and assumptions;
- the reference is a MODEL of the lifted rules, not the lifted code — the definitive
- real-world run needs the parked live-cell-grid integration or a live seedprint world)
+ the reference is a MODEL of the lifted rules, not the lifted code)
 size \(SIZE)^2, scenes \(optScenes.joined(separator: ",")), gates \(GATES.map{$0.label}.joined(separator: ",")), seeds \(SEEDS.count), frames \(optFrames)
 gate units: window = stride-4 category samples (seedprint cell(): air/fire=0, liquid=1, stone=3);
 'lines' = differing sampled rows of \(SIZE/4) (determinism.swift tolerated column; reported, never failed)
 
 """
-print("fidelity — GPU sim (gsim) vs lifted-rule reference (Swift model), same synthetic worlds")
+print("fidelity — GPU sim (gsim) vs lifted-rule reference (Swift model), same \(optSavegrid == nil ? "synthetic worlds" : "projected save raster")")
 print("gate units: seedprint categories, stride-4 window, differing row-lines (reported, not gated)")
 print("timings/drifts: medians over reps/seeds with min-max (single runs are noise)")
 
@@ -694,6 +751,14 @@ for scene in optScenes {
     for p in passSet.sorted() where p > 0 || optFrames.contains(0) {
         if p == 0 { gsimGrids[0] = initial; continue }
         guard let (g, ct, gt, aw) = gsimDump(scene, p, "\(tagBase)_p\(p)") else { infraFail = true; break }
+        if optSavegrid != nil && zip(initial, g).contains(where: { pair in (pair.0 == 3) != (pair.1 == 3) }) {
+            print("fidelity: GPU changed a fixed cell at p\(p)"); infraFail = true; break
+        }
+        if optSavegrid != nil && [Float(0), 1, 1.5, 3].contains(where: { d in
+            initial.filter { $0 == d }.count != g.filter { $0 == d }.count
+        }) {
+            print("fidelity: GPU changed material counts at p\(p)"); infraFail = true; break
+        }
         gsimGrids[p] = g; gsimTimes[p] = (ct, gt); gsimAwake[p] = aw
     }
     if infraFail { continue }
@@ -735,8 +800,10 @@ for scene in optScenes {
                     break
                 }
             }
-            if !ca.massOk() { massesOk = false }
+            if !ca.massOk() || (optSavegrid != nil &&
+                zip(initial, ca.grid).contains(where: { pair in (pair.0 == 3) != (pair.1 == 3) })) { massesOk = false }
         }
+        if !massesOk { infraFail = true }
         report += "\n-- gate \(gate.label) (reference mass conserved: \(massesOk ? "yes" : "NO — BUG")) --\n"
         report += "  " + padR("frame", 8) + padR("gsim passes", 13) + padR("win cells% med(min-max)", 30)
             + padR("LINES med(min-max)", 24) + padR("full cat%", 13) + padR("exact%", 10) + "ref awake med | gsim cpu/gpu med ms\n"
@@ -752,7 +819,7 @@ for scene in optScenes {
                 report += "  " + padR(String(f), 8) + padR(String(p), 13)
                     + padR(fmtMedMinMax(ds.map{$0.winCellPct}), 30) + winLine
                     + padR(fmtMedMinMax(ds.map{$0.fullCatPct}), 13) + padR(fmtMedMinMax(ds.map{$0.exactPct}), 10)
-                    + "\(awMed) | cpu \(fmtTiming(t?.0)) gpu \(fmtTiming(t?.1)) (gsim awake \(gsimAwake[p] ?? -1))\n"
+                    + "\(awMed) | cpu \(fmtTiming(t?.0)) gpu \(fmtTiming(t?.1)) (gsim awake \(optSavegrid == nil ? String(gsimAwake[p] ?? -1) : "not reported"))\n"
                 if f == 60 {
                     diffPPM(scene, "f60p\(p)_\(gateTag(gate))", ref: perSeed[0], gsim: gg)
                 }
@@ -760,11 +827,23 @@ for scene in optScenes {
         }
         // RNG floor: reference(seed0) vs reference(seed1), same gate/frame
         if perSeedCount(snaps, optFrames) >= 2 {
-            report += "  RNG floor (ref seed0 vs seed1, same gate — pure realisation drift):\n"
+            report += optSavegrid != nil
+                ? "  RNG floor (all reference seed pairs, same gate — realisation drift):\n"
+                : "  RNG floor (ref seed0 vs seed1, same gate — pure realisation drift):\n"
             for f in optFrames {
                 guard let perSeed = snaps[f], perSeed.count >= 2 else { continue }
-                let d = drift(perSeed[0], perSeed[1], W: SIZE, H: SIZE)
-                report += "    f\(f): win cells \(fmtPct(d.winCellPct)), LINES \(d.winLines)/\(d.winRows), full cat \(fmtPct(d.fullCatPct)), exact \(fmtPct(d.exactPct))\n"
+                if optSavegrid != nil {
+                    var ds: [Drift] = []
+                    for i in 0..<(perSeed.count - 1) {
+                        for j in (i + 1)..<perSeed.count {
+                            ds.append(drift(perSeed[i], perSeed[j], W: SIZE, H: SIZE))
+                        }
+                    }
+                    report += "    f\(f): win cells \(fmtMedMinMax(ds.map{$0.winCellPct})), LINES \(fmtMedMinMax(ds.map{Double($0.winLines)}))/\(SIZE/4), full cat \(fmtMedMinMax(ds.map{$0.fullCatPct})), exact \(fmtMedMinMax(ds.map{$0.exactPct})) (all seed pairs)\n"
+                } else {
+                    let d = drift(perSeed[0], perSeed[1], W: SIZE, H: SIZE)
+                    report += "    f\(f): win cells \(fmtPct(d.winCellPct)), LINES \(d.winLines)/\(d.winRows), full cat \(fmtPct(d.fullCatPct)), exact \(fmtPct(d.exactPct))\n"
+                }
             }
         }
         if doEqui, let perSeed = snaps[EQUI_FRAME], let gg = gsimGrids[EQUI_FRAME], let gg4 = gsimGrids[4 * EQUI_FRAME] {
@@ -789,8 +868,9 @@ VALIDATION AGAINST THE GATE
   drift cannot be quoted from artifacts — rerun tools/determinism.swift
   run/diff on an install to get it.
 - Offline calibration shipped here: the RNG-floor rows (reference seed vs
-  seed). GPU-vs-lifted drift at/below that floor = different random
-  realisation; far above it = different rules.
+  seed). Similar magnitudes are consistent with RNG-realisation variation,
+  but do not prove it is the sole cause; rule and time-scale differences
+  may also contribute.
 - Definitive answer still needs the parked tranche: live Grid read
   (GetCellPtr chunk walk -> density field) feeding the GPU sim, or a
   density-capable in-game extraction (seedprint's Raytrace categories lose

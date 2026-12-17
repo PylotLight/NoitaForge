@@ -75,7 +75,7 @@ each check asserts.
 EXECUTION-MODEL next-step #3, offline form: the GPU sim and a Swift
 lifted-rule reference CA (rules distilled from `gsim.m`'s FIDELITY NOTES +
 `docs/PROFILE.md` — a model of the lifted rules, not the lifted code) run
-the same synthetic worlds; drift is read in the seedprint gate's units
+the same synthetic worlds or a projected saved raster; drift is read in the seedprint gate's units
 (stride-4 category window, differing row-lines — the tolerated column,
 reported by `determinism.swift`, never failed on). The contradictory
 `rand()%101` gate direction in the two sources is run as both variants.
@@ -83,17 +83,42 @@ reported by `determinism.swift`, never failed on). The contradictory
 ```sh
 swift poc/gpu-sim/fidelity.swift            # 512^2, 4 scenes, frames 1/60/600
 swift poc/gpu-sim/fidelity.swift --quick    # 256^2 basin smoke
+swift poc/gpu-sim/fidelity.swift --savegrid build/gpu-sim/save-in.f32 --out build/gpu-sim-fidelity/savegrid
 swift tools/noitaforge.swift gsimfid        # same, via dispatcher
 swift tools/build.swift gsimfidelity        # build the -O binary only
 ```
 
-Artifacts in `build/gpu-sim-fidelity/` (`results.txt`, diff PPM/PNGs).
+The save-grid input is a square native-endian float32 raster of the selected
+`--size` (512 by default), with only `0` air, `1` water, `1.5` lava and `3`
+fixed. Construct it using the tracked save probe as described in
+[`inframe-re.md`](inframe-re.md). The tool invokes `gsim grid` three times per
+pass count, checks byte-identical outputs and fixed cells, and compares them
+to three reference seeds; RNG-floor ranges use all three seed pairs. The
+reference also freezes density-3 cells and checks mass and fixed positions.
+The GPU pass counts `f` and `4f` are separate calibrations, not a demonstrated
+equivalence to a real game frame. `--savegrid` skips the synthetic equilibrium
+run. Artifacts are written to `--out` (`results.txt`, raw outputs, diff images).
+This is an offline density projection, not live game execution or a comparison
+against the lifted game.
+
+Synthetic artifacts default to `build/gpu-sim-fidelity/` (`results.txt`, diff PPM/PNGs).
 Headline (2026-12-17 run): at f60, GPU-vs-reference drift is at the
 reference's own seed-vs-seed RNG floor for basin/rain/cascade; settled
 (basin equilibrium) category drift is ~1.5-2.7% of window cells, driven by
 the drift-into-liquid rule difference at lava/water interfaces. The
-definitive real-world number still needs the parked live-cell-grid
-integration (see the `fidelity.swift` header for the full scope answer).
+definitive live-game fidelity still needs a direct comparison with the game.
+
+On the decoded `world_1024_512` water-only projection, f60 versus p60
+gave 0.11% (0.09–0.12%) sampled-category drift and 6 (6–7)/128 differing
+lines under the ge75 model; the three reference seed pairs gave 0.10%
+(0.10–0.13%) and 5/128 lines. At f600/p600 the corresponding figures were
+0.11% (0.11–0.12%) and 5 (5–6) lines versus 0.07% (0.06–0.07%) and
+4 (3–4) lines. These are of comparable magnitude, not proof that RNG is
+the only source of drift. The chunk has no lava, so it cannot exercise
+the lava/water interface rule difference. For context, a new 512² synthetic
+basin run at f60/p60 measured 0.43% (0.42–0.43%) and 55 (53–55) lines,
+against 0.51% and 54 lines for its single seed-pair floor; the worlds and
+floor sampling differ, so this is context rather than a controlled ratio.
 
 ## Save-world parser front-end (`savegrid.swift`)
 
