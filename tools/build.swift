@@ -282,13 +282,23 @@ func innoextract() throws {
     try sign(out)
     print(try run(out, ["--version"], capture: true).components(separatedBy: .newlines).first ?? out)
 }
+func gsim() throws {
+    // GPU falling-sand engine (poc/gpu-sim/gsim.m). Dev/POC binary run
+    // locally only, so no codesign (sign() would resolve a stable identity
+    // for a throwaway binary). Test it with: swift poc/gpu-sim/harness.swift
+    try mkdir("build/native")
+    try run("clang", ["-O2", "-fobjc-arc", "-framework", "Metal", "-framework", "Foundation",
+                      "-o", "build/native/gsim", "poc/gpu-sim/gsim.m"])
+    print("build/native/gsim")
+}
 do {
     let args = Array(CommandLine.arguments.dropFirst())
     switch args.first {
     case "engine": try engine(Array(args.dropFirst()))
     case "gui": guard args.count == 1 else { throw fail("usage: build gui") }; try gui()
     case "innoextract": guard args.count == 1 else { throw fail("usage: build innoextract") }; try innoextract()
-    default: throw fail("usage: build engine [--clean] | gui | innoextract")
+    case "gsim": guard args.count == 1 else { throw fail("usage: build gsim") }; try gsim()
+    default: throw fail("usage: build engine [--clean] | gui | innoextract | gsim")
     }
 } catch {
     fputs("build: \(error.localizedDescription)\n", stderr)
