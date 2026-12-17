@@ -33,7 +33,9 @@ __attribute__((weak)) int lift_null_dsp_clock_snapshot(uint64_t *dsp_frames, uin
  * boundary) without gsimrt.m; same Mach-O rule, same weak stub. The boundary
  * hook is a no-op here (the test drives the swap path directly). Real
  * definition in runtime/gsimrt.m; the launcher link uses it. */
-__attribute__((weak)) void gsimrt_frame(void) {
+struct CPU;  /* the guest CPU state (cpu.h): the frame hook's parameter type */
+__attribute__((weak)) void gsimrt_frame(struct CPU *c) {
+    (void)c;
 }
 
 /* Cont59: lift_null.c verdict reads sdl2-owned event maxima weakly; test
