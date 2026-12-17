@@ -134,9 +134,13 @@ static inline unsigned hash3(unsigned x, unsigned y, unsigned p) {
  * M buffer is sparse: only awake cells write it; apply masks stale bytes by
  * the wake bit, so a stale M never leaks into a decision).
  * move_of_s additionally records the gate outcomes for the interface probe
- * (review 2 item 4): the fall/drift attempts, the roll acceptances and the
- * gas-only-rule rejections — stratified so an absent move is never
- * misattributed to the gas-only rule (steam-grid-re.md's rule-gap contract). */
+ * (review 2 item 4, review 3 §4): the fall/drift attempts, the roll
+ * acceptances, the early-outs, and the DIRECTED drift targets (mover class x
+ * side class) — stratified so an absent move is never misattributed to the
+ * gas-only rule, and so the discriminating pair (lava->water: gas-only
+ * rejects, strictly-lighter admits) is countable on its own. */
+enum { MC_LAVA = 0, MC_WATER = 1, MC_FIRE = 2, MC_OTHER = 3,
+       SC_AIR = 0, SC_WATER = 1, SC_LAVA = 2, SC_FIRE = 3 };
 struct move_stats {
     long long fallAtt;    /* density gate passed: a fall candidate exists */
     long long fallOK;     /* the fall executed (lava's 3-in-4 viscosity roll passed) */
@@ -146,6 +150,8 @@ struct move_stats {
     long long driftRej;   /* r % den != 0 */
     long long driftGas;   /* roll OK, in range, side is gas: a drift proposed */
     long long driftGeo;   /* roll OK but geometry/side rejected (incl. the gas-only rule) */
+    long long earlyOut;   /* awake, proposed WITHOUT consuming a roll (air/stone/rise) */
+    long long driftPair[16]; /* [moverCls*4 + sideCls], successful drift rolls only */
 };
 static int move_of_s(const float *A, int x, int y, int W, int H, unsigned pass,
                      struct move_stats *st) {
@@ -158,8 +164,10 @@ static int move_of_s(const float *A, int x, int y, int W, int H, unsigned pass,
          * for the current material set; kept, and the header says so. */
         if (me > AIR && me < WATER) {
             float up = (y > 0) ? A[i - W] : STONE;   /* closed box */
+            if (st) st->earlyOut++;
             return (up < me) ? MOVE_UP : MOVE_STAY;
         }
+        if (st) st->earlyOut++;
         return MOVE_STAY;
     }
     unsigned r = hash3((unsigned) x, (unsigned) y, pass);
@@ -194,6 +202,15 @@ static int move_of_s(const float *A, int x, int y, int W, int H, unsigned pass,
         return MOVE_STAY;
     }
     float side = A[y * W + nx];
+    if (st) {
+        /* the DIRECTED target class (mover x side) — every in-range roll,
+         * gas or liquid: the discriminating pair (lava->water) is countable */
+        int mc = (me == LAVA) ? MC_LAVA : (me == WATER) ? MC_WATER
+               : (me == FIRE) ? MC_FIRE : MC_OTHER;
+        int sc = (side == AIR) ? SC_AIR : (side == WATER) ? SC_WATER
+               : (side == LAVA) ? SC_LAVA : SC_FIRE;
+        st->driftPair[mc * 4 + sc]++;
+    }
     if (side < WATER) {
         if (st) st->driftGas++;
         return (dir > 0) ? MOVE_RIGHT : MOVE_LEFT;
@@ -1678,11 +1695,16 @@ static int do_checkdump(const char *path) {
         printf("  sparse==dense: %s (dense %lld events, sparse %lld)\n",
                sparseBad == -1 ? "EXACT" : (sparseBad == -2 ? "alloc" : "DIFF"), ed, es);
     }
-    /* The negative controls (review 2 §2): BOTH must fail. The density tables
+    /* The negative controls (review 2 §2): ALL must fail. The density tables
      * alone passed a corrupted equal-density replay (a duplicated disjoint
      * fire/fire pair) and a zeroed pass-0 count printed DIFF yet returned 0 —
-     * the tags + the record check + the rc close both holes. */
-    int ctrlZeroed = -1, ctrlDup = -3;
+     * the tags + the record check + the rc close both holes. Review 3 §2:
+     * the built-in duplicate picks entries 0/1 — both fire->air on this dump,
+     * so it doesn't exercise EQUAL densities: the equal-density case picks a
+     * pass-0 entry whose mover and displaced cells share a density (the
+     * fire/fire exchanges) and substitutes it for entry 0. And a SKIPPED or
+     * ALLOCATION-FAILED control must not escape bit 4 either. */
+    int ctrlZeroed = -1, ctrlDup = -3, ctrlEq = -3;
     if (sparse) {
         uint32_t savedCnt = evCnt[0];
         evCnt[0] = 0;
@@ -1695,10 +1717,29 @@ static int do_checkdump(const char *path) {
             ctrlDup = sparse_dense_check(field, mv, evCnt, evList, passes, W, H, &a, &b);
             evList[0] = saved;
         }
-        printf("  controls: zeroed pass-0 count -> %s | duplicated entry -> %s\n",
+        /* the equal-density case: a pass-0 entry whose move is between two
+         * cells of EQUAL density (field[i] == field[j]) — fire/fire on this
+         * dump — substituted for entry 0 */
+        for (uint32_t k = 1; ctrlEq == -3 && k < savedCnt; k++) {
+            uint64_t e = evList[k];
+            int i = (int) (e & 0xFFFFFFFFFFull);
+            int m = (int) (e >> 40);
+            int j = (m == 1) ? i + W : (m == 2) ? i - 1 : (m == 3) ? i + 1 : i - W;
+            if (i < 0 || i >= ni || j < 0 || j >= ni) continue;
+            if (e == evList[0]) continue;
+            if (field[i] != field[j]) continue;
+            uint64_t saved = evList[0];
+            evList[0] = e;
+            ctrlEq = sparse_dense_check(field, mv, evCnt, evList, passes, W, H, &a, &b);
+            evList[0] = saved;
+        }
+        printf("  controls: zeroed pass-0 count -> %s | duplicated entry -> %s | "
+               "equal-density entry -> %s\n",
                ctrlZeroed == -1 ? "PASSED (blind!)" : (ctrlZeroed == -2 ? "alloc" : "failed as required"),
                ctrlDup == -3 ? "not run (pass 0 has <2 distinct entries)"
-               : ctrlDup == -1 ? "PASSED (blind!)" : ctrlDup == -2 ? "alloc" : "failed as required");
+               : ctrlDup == -1 ? "PASSED (blind!)" : ctrlDup == -2 ? "alloc" : "failed as required",
+               ctrlEq == -3 ? "not run (no equal-density move in pass 0)"
+               : ctrlEq == -1 ? "PASSED (blind!)" : ctrlEq == -2 ? "alloc" : "failed as required");
     }
     float *k0 = malloc(n * sizeof(float)), *k1 = malloc(n * sizeof(float));
     float *replay = malloc(n * sizeof(float));
@@ -1785,24 +1826,50 @@ static int do_checkdump(const char *path) {
     int rc = 0;
     if (kernelBad >= 0 || logBad >= 0) rc |= 1;
     if (sparse && sparseBad != -1) rc |= 2;
-    if (sparse && (ctrlZeroed == -1 || ctrlDup == -1)) rc |= 4;
+    /* bit 4: a control holds ONLY by running and failing — skipped (-3),
+     * alloc-failed (-2) or blind (-1) all escape it (review 3 §2) */
+    if (sparse) {
+        int zHeld = ctrlZeroed != -1 && ctrlZeroed != -2 && ctrlZeroed != -3;
+        int dHeld = ctrlDup != -1 && ctrlDup != -2 && ctrlDup != -3;
+        int eHeld = ctrlEq != -1 && ctrlEq != -2 && ctrlEq != -3;
+        if (!zHeld || !dHeld || !eHeld) rc |= 4;
+    }
     return rc;
 }
 
-/* ---- the interface probe (review 2 item 4) ----
+/* ---- the interface probe (review 2 item 4, review 3 §4) ----
  * A crafted horizontal lava/water interface with supporting solids: a water
  * pool beside a lava pool on a stone floor. The pair classes the census
  * could not find in the live world (no lava row) live here:
  *   - lava|water: the vertical boundary between the pools — the interface
  *     itself (vertical exchange: lava sinks through water, water rises);
  *   - water|water: the pool interior — equal density, never a candidate;
- *   - water|air: the pool's side edges — the fall/drift controls.
+ *   - water|air + lava|air: the pools' edges — the fall/drift controls.
+ *
  * Counted per pass, on the CPU reference (the gates' semantics, not the
- * GPU's ordering): opportunities (the pair classes present), attempts and
- * rolls (move_of_s's gates — stratified so an absent move is never
- * misattributed to the gas-only rule), swaps (accepted moves, by mover
- * density = identity in this scene), and settling (the swap curve to zero).
- * The GPU runs the same scene for the matched per-pass swap counts. */
+ * GPU's ordering):
+ *   - opportunities: horizontal pair classes present with AT LEAST ONE
+ *     AWAKE cell — a sleeping pair proposes nothing; counting it inflates
+ *     the denominator (review 3 §4: the old 57,600 adjacencies included
+ *     them). The all-pairs adjacency counts print too, for reference.
+ *   - attempts/early-outs/rolls: move_of_s's gates — fall/drift attempts,
+ *     roll acceptances, the early-outs (awake, no roll consumed), and the
+ *     DIRECTED drift targets (mover x side): of the successful rolls only
+ *     the lava->water class distinguishes gas-only from strictly-lighter
+ *     drift (review 3: 7, not 805, on the 128^2 fixture).
+ *   - swaps: accepted moves by DIRECTED pair (mover x displaced, vertical
+ *     or horizontal), attributed to the opportunity classes for the rates;
+ *     plus mover-identity x direction (the reproduction table's shape).
+ *   - settling: the swap curve to a SUSTAINED zero tail.
+ * The probe identifies the SCALAR SUBSET — the gates, the stratification,
+ * the settling — NOT the interface rule: a sensitivity replay admitting
+ * water to lava's side test still settles at the same pass (review 3), so
+ * settling time alone can't identify the rule. The live guest experiment
+ * (steam-grid-re.md: attempts, early-outs, rolls, flags, actual identity
+ * swaps per eligible directed opportunity, matched ticks, interface flux)
+ * stays open as the promotion prerequisite.
+ * The GPU runs the same scene for the matched per-pass DIRECTION BYTES,
+ * the final wake and the final grid. */
 static int do_probe(int W, int H, int passes) {
     if (W <= 0 || H <= 0 || passes < 1 || (size_t) W * H > (size_t) 1 << 24) {
         fprintf(stderr, "probe: bad dims or passes\n");
@@ -1825,38 +1892,71 @@ static int do_probe(int W, int H, int passes) {
     rect(g, W, H, W / 2, H / 2, 3 * W / 4, H - floorH, LAVA); /* lava   */
     printf("probe: %dx%d passes=%d — crafted interface: water pool | lava pool on a stone floor\n",
            W, H, passes);
-    printf("  opp = horizontal pair classes present (lava|water, water|water, water|air)\n");
-    printf("  att/roll = the proposal gates (fall, drift 1-in-N; driftGeo = the gas-only rule)\n");
-    printf("  swaps by mover density: lava=1.5 water=1.0 fire=0.25\n");
+    printf("  opp = horizontal pair classes with >=1 AWAKE cell (lw/ww/wa/la); all-adjacencies too\n");
+    printf("  drift = successful 1-in-N rolls by DIRECTED target; L->W alone distinguishes\n");
+    printf("  gas-only from strictly-lighter drift. swaps = directed pairs, attributed.\n");
 
-    /* The CPU reference: the same propose/apply loop as run_cpu, counting. */
+    /* The CPU reference: the same propose/apply loop as run_cpu, counting.
+     * The scratch is DEDICATED (review 3 §4: the old code aliased aC through
+     * dst — odd counts freed it, even counts copied the penultimate grid
+     * over the final). The final state is always in `src` after the loop;
+     * the final wake is always in `wk`. */
     unsigned char *M = malloc(n), *W0 = malloc(n), *W1 = malloc(n);
     memset(W0, 1, n);
     memset(W1, 0, n);
     long long *swPerPass = calloc((size_t) passes, sizeof(long long));
     struct move_stats st;
-    long long oppLW = 0, oppWW = 0, oppWA = 0;
-    long long totSwaps = 0, swLava = 0, swWater = 0, swFire = 0;
-    long long cumLava = 0, cumWater = 0, cumFire = 0;  /* per-pass identity deltas */
+    /* opportunities: awake pair classes (the rates' denominators) + the
+     * all-pairs adjacencies (the old denominator, for reference) */
+    long long oppLW = 0, oppWW = 0, oppWA = 0, oppLA = 0;
+    long long adjLW = 0, adjWW = 0, adjWA = 0, adjLA = 0;
+    /* directed drift matrix (mover x side, successful rolls): cumulative */
+    long long driftPair[16];
+    memset(driftPair, 0, sizeof driftPair);
+    /* directed swaps: mover x displaced, vertical/horizontal */
+    long long swV[16], swH[16];
+    memset(swV, 0, sizeof swV);
+    memset(swH, 0, sizeof swH);
+    /* swap attribution to the opportunity classes (per pass + cumulative) */
+    long long cSwLW = 0, cSwWW = 0, cSwWA = 0, cSwLA = 0;
+    /* mover identity x direction (review 3's reproduction shape) */
+    long long swMD[3][5];  /* [lava|water|fire][down|left|right|up] */
+    memset(swMD, 0, sizeof swMD);
+    long long totSwaps = 0;
+    long long totEarly = 0;
+    long long cFallAtt = 0, cFallOK = 0, cFallRej = 0;
+    long long cDriftAtt = 0, cDriftOK = 0, cDriftRej = 0, cDriftGas = 0, cDriftGeo = 0;
     if (!swPerPass) { fprintf(stderr, "probe: alloc failed\n"); return 1; }
     int sampleStep = passes <= 12 ? 1 : passes / 12;
     int rc = 0;
-    memcpy(aC, g, n * sizeof(float));
+    float *cpu = malloc(n * sizeof(float));
+    float *scratch = malloc(n * sizeof(float));
+    memcpy(cpu, g, n * sizeof(float));
     {
-        float *src = aC, *dst = malloc(n * sizeof(float));
+        float *src = cpu, *dst = scratch;
         unsigned char *wk = W0, *wkN = W1;
         if (!dst) { fprintf(stderr, "probe: alloc failed\n"); rc = 1; }
         for (int p = 0; p < passes && !rc; p++) {
-            /* opportunities: the pair classes on this pass's pre-state */
-            long long pLW = 0, pWW = 0, pWA = 0;
+            /* opportunities: the pair classes on this pass's pre-state, with
+             * and without the awake requirement */
+            long long pLW = 0, pWW = 0, pWA = 0, pLA = 0;
+            long long aLW = 0, aWW = 0, aWA = 0, aLA = 0;
             for (int y = 0; y < H; y++)
                 for (int x = 0; x + 1 < W; x++) {
-                    float a = src[y * W + x], b = src[y * W + x + 1];
-                    if ((a == LAVA && b == WATER) || (a == WATER && b == LAVA)) pLW++;
-                    else if (a == WATER && b == WATER) pWW++;
-                    else if ((a == WATER && b == AIR) || (a == AIR && b == WATER)) pWA++;
+                    size_t i = (size_t) y * W + x;
+                    float a = src[i], b = src[i + 1];
+                    int lw = (a == LAVA && b == WATER) || (a == WATER && b == LAVA);
+                    int ww = !lw && a == WATER && b == WATER;
+                    int wa = !lw && !ww && ((a == WATER && b == AIR) || (a == AIR && b == WATER));
+                    int la = !lw && !ww && !wa &&
+                             ((a == LAVA && b == AIR) || (a == AIR && b == LAVA));
+                    if (lw) aLW++; else if (ww) aWW++; else if (wa) aWA++; else if (la) aLA++;
+                    if (wk[i] || wk[i + 1]) {
+                        if (lw) pLW++; else if (ww) pWW++; else if (wa) pWA++; else if (la) pLA++;
+                    }
                 }
-            oppLW += pLW; oppWW += pWW; oppWA += pWA;
+            oppLW += pLW; oppWW += pWW; oppWA += pWA; oppLA += pLA;
+            adjLW += aLW; adjWW += aWW; adjWA += aWA; adjLA += aLA;
             memset(M, 0, n);
             memset(&st, 0, sizeof st);
             for (int y = 0; y < H; y++)
@@ -1864,42 +1964,65 @@ static int do_probe(int W, int H, int passes) {
                     int i = y * W + x;
                     if (wk[i]) M[i] = (unsigned char) move_of_s(src, x, y, W, H, (unsigned) p, &st);
                 }
+            totEarly += st.earlyOut;
+            for (int k = 0; k < 16; k++) driftPair[k] += st.driftPair[k];
+            cFallAtt += st.fallAtt; cFallOK += st.fallOK; cFallRej += st.fallRej;
+            cDriftAtt += st.driftAtt; cDriftOK += st.driftOK; cDriftRej += st.driftRej;
+            cDriftGas += st.driftGas; cDriftGeo += st.driftGeo;
             apply_pass(src, M, wk, wkN, W, H, dst, wkN, mvC + (size_t) p * n);
-            long long swaps = 0;
+            /* the accepted moves: the DIRECTED pairs (mover x displaced),
+             * vertical or horizontal, attributed to the opportunity classes */
+            long long swaps = 0, pSwLW = 0, pSwWW = 0, pSwWA = 0, pSwLA = 0;
             for (size_t i = 0; i < n; i++) {
                 int m = mvC[(size_t) p * n + i];
                 if (!m) continue;
                 swaps++;
-                /* the mover is the rec HOLDER (the event-log convention: the
-                 * cell that proposed and executed); the partner at src[si] is
-                 * the displaced one. Identity = the mover's pre-pass density. */
-                float d = src[i];
-                if (d == LAVA) swLava++;
-                else if (d == WATER) swWater++;
-                else if (d == FIRE) swFire++;
+                size_t si = (m == MOVE_DOWN) ? i + W : (m == MOVE_LEFT) ? i - 1 :
+                            (m == MOVE_RIGHT) ? i + 1 : i - W;
+                float dm = src[i], dp = src[si];   /* the mover; the displaced */
+                int mc = (dm == LAVA) ? MC_LAVA : (dm == WATER) ? MC_WATER
+                       : (dm == FIRE) ? MC_FIRE : MC_OTHER;
+                int sc = (dp == AIR) ? SC_AIR : (dp == WATER) ? SC_WATER
+                       : (dp == LAVA) ? SC_LAVA : SC_FIRE;
+                int vert = (m == MOVE_DOWN || m == MOVE_UP);
+                (vert ? swV : swH)[mc * 4 + sc]++;
+                if (mc == MC_LAVA)      swMD[0][m == MOVE_DOWN ? 0 : m == MOVE_LEFT ? 1 :
+                                                 m == MOVE_RIGHT ? 2 : 3]++;
+                else if (mc == MC_WATER) swMD[1][m == MOVE_DOWN ? 0 : m == MOVE_LEFT ? 1 :
+                                                 m == MOVE_RIGHT ? 2 : 3]++;
+                else if (mc == MC_FIRE)  swMD[2][m == MOVE_DOWN ? 0 : m == MOVE_LEFT ? 1 :
+                                                 m == MOVE_RIGHT ? 2 : 3]++;
+                if ((mc == MC_LAVA && sc == SC_WATER) || (mc == MC_WATER && sc == SC_LAVA)) {
+                    pSwLW++; cSwLW++;
+                } else if (mc == MC_WATER && sc == SC_WATER) { pSwWW++; cSwWW++; }
+                else if (mc == MC_WATER && sc == SC_AIR)      { pSwWA++; cSwWA++; }
+                else if (mc == MC_LAVA && sc == SC_AIR)       { pSwLA++; cSwLA++; }
             }
             totSwaps += swaps;
             swPerPass[p] = swaps;
             if (p < 12 || (p % sampleStep) == 0 || p == passes - 1)
-                printf("  p=%-5d opp lw/ww/wa=%lld/%lld/%lld | fall att/ok/rej=%lld/%lld/%lld "
-                       "| drift att/ok/rej=%lld/%lld/%lld gas/geo=%lld/%lld | swaps=%lld "
-                       "(lava=%lld water=%lld fire=%lld)\n",
-                       p, pLW, pWW, pWA,
+                printf("  p=%-5d opp awake lw/ww/wa/la=%lld/%lld/%lld/%lld early=%lld | "
+                       "fall a/o/r=%lld/%lld/%lld | drift a/o/r=%lld/%lld/%lld geo=%lld "
+                       "disc(L->W)=%lld | swaps=%lld ->lw/ww/wa/la=%lld/%lld/%lld/%lld\n",
+                       p, pLW, pWW, pWA, pLA, st.earlyOut,
                        st.fallAtt, st.fallOK, st.fallRej,
-                       st.driftAtt, st.driftOK, st.driftRej, st.driftGas, st.driftGeo,
-                       swaps, swLava - cumLava, swWater - cumWater, swFire - cumFire);
-            cumLava = swLava; cumWater = swWater; cumFire = swFire;
+                       st.driftAtt, st.driftOK, st.driftRej, st.driftGeo,
+                       st.driftPair[MC_LAVA * 4 + SC_WATER],
+                       swaps, pSwLW, pSwWW, pSwWA, pSwLA);
             float *ts = src; src = dst; dst = ts;
             unsigned char *tw = wk; wk = wkN; wkN = tw;
         }
-        if (passes % 2 == 1) memcpy(aC, src, n * sizeof(float));
-        else memcpy(aC, dst, n * sizeof(float));
-        memcpy(wkC, (passes % 2 == 0) ? W0 : W1, n);
-        free(dst);
+        /* the final state is ALWAYS in src (each pass writes dst, then
+         * swaps); the final wake is ALWAYS in wk (review 3 §4) */
+        memcpy(aC, src, n * sizeof(float));
+        memcpy(wkC, wk, n);
     }
+    free(scratch);
+    free(cpu);
     free(M); free(W0); free(W1);
 
-    /* The GPU on the same scene: the matched per-pass swap counts. */
+    /* The GPU on the same scene: the matched per-pass DIRECTION BYTES (not
+     * just occupancy — review 3 §4), the final wake and the final grid. */
     {
         id <MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) { fprintf(stderr, "probe: no Metal device\n"); rc = 1; }
@@ -1912,16 +2035,20 @@ static int do_probe(int W, int H, int passes) {
                 int mism = 0;
                 for (int p = 0; p < passes && !mism; p++)
                     for (size_t i = 0; i < n; i++)
-                        if (!!mvC[(size_t) p * n + i] != !!mvG[(size_t) p * n + i]) {
+                        if (mvC[(size_t) p * n + i] != mvG[(size_t) p * n + i]) {
                             mism = 1;
-                            fprintf(stderr, "probe: swap count differs at pass %d cell %zu\n",
-                                    p, i);
+                            fprintf(stderr, "probe: direction byte differs at pass %d cell %zu "
+                                            "(cpu=%d gpu=%d)\n",
+                                    p, i, mvC[(size_t) p * n + i], mvG[(size_t) p * n + i]);
                             break;
                         }
                 int gridBad = memcmp(aC, aG, n * sizeof(float)) != 0;
-                printf("  gpu matched ticks: per-pass swap counts %s; final grid %s (%.2fms)\n",
-                       mism ? "DIFF" : "EXACT", gridBad ? "DIFF" : "EXACT", tg);
-                if (mism || gridBad) rc = 1;
+                int wakeBad = memcmp(wkC, wkG, n) != 0;
+                printf("  gpu matched ticks: per-pass direction bytes %s; final wake %s; "
+                       "final grid %s (%.2fms)\n",
+                       mism ? "DIFF" : "EXACT", wakeBad ? "DIFF" : "EXACT",
+                       gridBad ? "DIFF" : "EXACT", tg);
+                if (mism || gridBad || wakeBad) rc = 1;
             }
         }
     }
@@ -1941,15 +2068,53 @@ static int do_probe(int W, int H, int passes) {
     else
         printf("  settled: swaps=0 from pass %d through %d (tail %d passes)\n",
                settledAt, passes - 1, passes - settledAt);
-    printf("  totals: opp(lw/ww/wa)=%lld/%lld/%lld swaps=%lld (lava=%lld water=%lld fire=%lld)\n",
-           oppLW, oppWW, oppWA, totSwaps, swLava, swWater, swFire);
-    if (oppLW) printf("  swaps per lava|water opportunity-pass: %.4f\n",
-                      (double) totSwaps / (double) oppLW);
-    if (oppWA) printf("  swaps per water|air opportunity-pass: %.4f\n",
-                      (double) totSwaps / (double) oppWA);
-    printf("  note: the sim's rolls are hash3-position-seeded; the guest's own roll\n"
-           "  (0070b200: %%101 < 75 rejects) is NOT reproduced here — the counts are\n"
-           "  the sim's gates, stratified, not guest parity (steam-grid-re's rule-gap).\n");
+    /* Totals: the directed drift matrix (the discriminating cell stands on
+     * its own), the directed swaps, the mover x direction table, and the
+     * attributed rates. */
+    long long driftIn = 0;
+    for (int k = 0; k < 16; k++) driftIn += driftPair[k];
+    printf("  drift directed (successful rolls): W->W=%lld L->L=%lld W->L=%lld "
+           "L->W=%lld W->air=%lld L->air=%lld | discriminating L->W=%lld; "
+           "out-of-range (no pair class)=%lld\n",
+           driftPair[MC_WATER * 4 + SC_WATER], driftPair[MC_LAVA * 4 + SC_LAVA],
+           driftPair[MC_WATER * 4 + SC_LAVA], driftPair[MC_LAVA * 4 + SC_WATER],
+           driftPair[MC_WATER * 4 + SC_AIR], driftPair[MC_LAVA * 4 + SC_AIR],
+           driftPair[MC_LAVA * 4 + SC_WATER], cDriftOK - driftIn);
+    static const char *mcName[4] = { "lava", "water", "fire", "other" };
+    static const char *scName[4] = { "air", "water", "lava", "fire" };
+    for (int mc = 0; mc < 4; mc++)
+        for (int sc = 0; sc < 4; sc++)
+            if (swV[mc * 4 + sc] || swH[mc * 4 + sc])
+                printf("  swap directed %s->%s: vertical=%lld horizontal=%lld\n",
+                       mcName[mc], scName[sc], swV[mc * 4 + sc], swH[mc * 4 + sc]);
+    printf("  swaps by mover x direction: lava down=%lld left=%lld right=%lld up=%lld | "
+           "water down=%lld left=%lld right=%lld up=%lld | fire down=%lld left=%lld "
+           "right=%lld up=%lld\n",
+           swMD[0][0], swMD[0][1], swMD[0][2], swMD[0][3],
+           swMD[1][0], swMD[1][1], swMD[1][2], swMD[1][3],
+           swMD[2][0], swMD[2][1], swMD[2][2], swMD[2][3]);
+    printf("  totals: opp awake lw/ww/wa/la=%lld/%lld/%lld/%lld; all-adjacencies "
+           "lw/ww/wa/la=%lld/%lld/%lld/%lld; swaps=%lld (early-outs=%lld)\n",
+           oppLW, oppWW, oppWA, oppLA, adjLW, adjWW, adjWA, adjLA, totSwaps, totEarly);
+    printf("  gate totals: fall att/ok/rej=%lld/%lld/%lld; drift att/ok/rej=%lld/%lld/%lld "
+           "gas/geo=%lld/%lld\n",
+           cFallAtt, cFallOK, cFallRej,
+           cDriftAtt, cDriftOK, cDriftRej, cDriftGas, cDriftGeo);
+    if (oppLW) printf("  attributed swaps per awake lava|water opportunity-pass: %.4f (%lld)\n",
+                      (double) cSwLW / (double) oppLW, cSwLW);
+    if (oppWW) printf("  attributed swaps per awake water|water opportunity-pass: %.4f (%lld)\n",
+                      (double) cSwWW / (double) oppWW, cSwWW);
+    if (oppWA) printf("  attributed swaps per awake water|air opportunity-pass: %.4f (%lld)\n",
+                      (double) cSwWA / (double) oppWA, cSwWA);
+    if (oppLA) printf("  attributed swaps per awake lava|air opportunity-pass: %.4f (%lld)\n",
+                      (double) cSwLA / (double) oppLA, cSwLA);
+    printf("  note: this identifies the SCALAR SUBSET (the gates, the stratification,\n"
+           "  the settling) — NOT the interface rule: a sensitivity replay admitting\n"
+           "  water to lava's side test still settles at the same pass (review 3), so\n"
+           "  settling time alone can't identify the rule. The sim's rolls are\n"
+           "  hash3-position-seeded; the guest's own roll (0070b200: %%101 < 75\n"
+           "  rejects) is NOT reproduced. The live guest experiment (steam-grid-re's\n"
+           "  directed opportunities) stays the promotion prerequisite.\n");
     free(g); free(mvC); free(mvG); free(wkC); free(wkG);
     free(aC); free(aG); free(bG); free(swPerPass);
     return rc;
