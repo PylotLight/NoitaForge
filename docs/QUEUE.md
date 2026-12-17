@@ -4,7 +4,7 @@ The running order for autonomous work. One agent at a time; the next fires when 
 reports. Statuses here update as work lands. Deeper scope lives in docs/ROADMAP.md; this file is
 what to pick up next. If a session is lost, start from this file.
 
-Updated 2026-12-16.
+Updated 2026-12-17.
 
 Standing directive: no new sh scripts. All new tooling is native: Swift for user-facing tools and
 harnesses, C for runtime pieces. Legacy scripts are retired by queued item 7, and any item below
@@ -52,6 +52,21 @@ Full findings: build/system-improve.md.
 Update 2026-12-16: merged into main — the branch is gone; runtime/bench_store.c + benchrun.c and
 the four bench-verified CPU optimizations (import-thunk fast path, heap thread caches,
 __RTDynamicCast cache, buffered fgetc) are tracked on main. The jungle bench is still owed.
+
+### GPU compute sim (execution-model option 3)
+The frame's real ceiling is the CPU falling-sand sim, not the renderer: 88.1% of busy samples,
+9 workers spinning at pass barriers, GPU idle (docs/EXECUTION-MODEL.md). The GPU compute sim is
+the structural ceiling-breaker inside the runtime-is-ours thesis: a Metal compute kernel running
+the same liquid CA as a CPU scalar reference, on a position-seeded RNG so CPU≡GPU is bit-exact by
+construction. Full record: docs/EXECUTION-MODEL.md.
+
+Status 2026-12-17: MVP landed on synthetic worlds — engine (a0ade70: full liquid semantics,
+mass-conserving cascade, settle/wake, exactness everywhere, ~an order of magnitude at Noita's
+512² chunk scale) + native test harness (a60ab6e: 19/19 checks, median-of-3 timing, visual
+artifacts; `swift poc/gpu-sim/harness.swift`). Next, in order: the branchless kernel's fire
+divergence fix (in flight), the fidelity question (GPU sim vs the lifted sim's f-snapshot
+drift), then the live cell-grid read/writeback tranche (the RE-heavy one; the Lua API only
+exposes coarse Raytrace).
 
 ## Queued, in order
 
@@ -225,6 +240,9 @@ The current history is the problem: 252 commits, 185 subjects over 72 chars, 126
    stays later, after the Metal branch settles.
 
 ## Done recently
+- GPU compute-sim MVP landed: engine (full liquid CA, mass-conserving, CPU≡GPU bit-exact) +
+  native test harness (19/19, medians, visual artifacts) — a0ade70, a60ab6e; records in
+  docs/EXECUTION-MODEL.md + poc/gpu-sim/README.md, pitch cross-refs in 1075359.
 - Shell scripts deleted; the tooling is fully native Swift (630929a, 2026-12-16).
 - cont81 defaults shipped: Metal graphics + lifted-fmod audio (a180431; owner hearing passed —
   docs/RELEASE.md "Defaults changed").

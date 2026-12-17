@@ -19,8 +19,10 @@ as historical migration records; the current status is summarized first.
 - **Dispatcher:** `tools/noitaforge.swift` is the Swift entry point and every route is native
   (`test` → `check.swift`, `cloud` → `steam-sync-wrapper`, `doctor`/`gui-smoke` → dev verbs,
   `run` execs the built game); no route shells out to a script any more.
-- **Build:** `tools/build.swift` provides `engine`, `gui` and `innoextract`. Removed-output
-  builds, signatures and GUI SHA-stamp/cache behavior were checked against the existing outputs.
+- **Build:** `tools/build.swift` provides `engine`, `gui`, `innoextract` and `gsim` (the
+  GPU-sim engine; its test harness is `poc/gpu-sim/harness.swift`, run directly — the harness
+  auto-builds the engine when stale). Removed-output builds, signatures and GUI
+  SHA-stamp/cache behavior were checked against the existing outputs.
   The engine test reused vendored Capstone build files.
 - **Release:** CI compiles `tools/package.swift` and `tools/update_tap.swift`. An earlier
   shell/Swift setup comparison found matching 864-entry trees and valid signatures; the bundle
