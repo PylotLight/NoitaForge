@@ -147,6 +147,23 @@ primary (8262175), Play Noita finding the installed app (e7f5564), and the game-
 repaired to the Steam depot (b3eefc6). Slice B (writeback: versioned snapshot + ordered
 per-pass move log, exclusive-access window, checksum extended to the writeback) is in flight.
 
+Update 2026-12-17 (later 9): Astra's review landed (poc/gpu-sim/REVIEW-Astra-2026-12-17.md):
+ON TRACK WITH CORRECTIONS. The 88.1% ceiling figure covers all lifted code (RenderTiles
+included); the target is the chunk-jobs critical path, and a REPLACEMENT MILESTONE is inserted
+between integration and the default-path call (EXECUTION-MODEL item 5: four arms — Guest /
+shadow A-B / Suppress-only / Replace — interleaved, heavy + jungle; the shadow cost alone would
+need 66–116% displaced baseline work to break even, so replace must win directly). Slice B's
+draft took six binding corrections (fail-closed opt-in writes; the threaded-world receiver
+vtable 01017b24, not main; AL byte-return semantics; reject incomplete logs wholesale + the
+sparse-index width bug; transaction/generation validation; the bench-log id=255 census exception
+disproves "only two exceptions" across scenes). Fidelity corrections queue behind B (Steam
+0070b200's RNG constants differ from the Swift reference's; the 0.022% mass figure is spread
+between guest inputs, not identity preservation; the smAny/WkPrev kernel races). P6.8 stays
+parked — Metal work spends GPU time; reopen only on a combined timeline showing spare capacity.
+The play-test shape is defined: shadow mode signs off no gameplay; opt-in write on a scratch
+save is the first visible integration smoke; the replacement arm is the owner's gameplay
+comparison.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first

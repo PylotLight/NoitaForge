@@ -179,7 +179,7 @@ path in this repo does simulation rather than presentation, and the first struct
    passes, write density back onto the cell objects — verified in one batched quiet launch,
    gated, with a measured frame-time effect on the real bench. Qwen owns the hook; the
    fidelity question (item 3) runs beside it and answers whether the rules approximate well
-   enough for item 5 (the owner's call).
+   enough for item 6 (the owner's call).
 
    **Status 2026-12-17: Slice A (read + run + hold) landed; Slice B (writeback) in
    flight.** The in-frame read point is ESTABLISHED, not refuted: the read point is the
@@ -196,5 +196,29 @@ path in this repo does simulation rather than presentation, and the first struct
    order), which Slice B's writeback mapping rides on. Slice B: versioned snapshot +
    ordered per-pass move log, exclusive-access window, idle-swap checksum extended to
    the writeback, densities landing on the cell objects per steam-grid-re.md's contract.
-5. Only then the strategic call — does the compute sim become the default cell path, and does it
-   reopen P6.8 (a renderer that finally has GPU headroom to spend)?
+5. The replacement milestone (Astra's review, 2026-12-17 —
+   poc/gpu-sim/REVIEW-Astra-2026-12-17.md): Slice B proves the guest objects survive a
+   GPU-directed move; neither B nor A shortens a single guest chunk job. The missing step
+   between integration and the default-path call is measuring REPLACEMENT: instrument the
+   chunk-job submission/join path (00726340) and the movement bodies under 0070c6e0 (build-
+   specific lifter guard; rt_hook misses inline-cache direct calls), then run four arms —
+   Guest (baseline + live oracle), A/B (shadow: guest then GPU held/committed), Suppress-only
+   (diagnostic bound on removable time, same starting state per sample), Replace (GPU only for
+   accepted work; the guest once elsewhere) — interleaved, one quiet batch, uncapped, in heavy
+   AND jungle (flood as the liquid control). The shadow cost is already measured (+13.6–18.3
+   ms/frame: guest update + resident-box walk + 60 dense passes + synchronous Metal wait +
+   readout, no writeback, no avoided work); holding that fixed, the GPU path would have to
+   displace ~66–116% of the corresponding baseline work just to break even, so the replace arm
+   must show the net win DIRECTLY — do not subtract two independent medians. Re-profile both
+   scenes on the current build first: the 88.1% figure covers all lifted code including
+   RenderTiles, and the sharper evidence is the chunk barrier (0.80 ms jungle vs 12.6 ms heavy).
+   Gate: a repeatable win beyond session noise with no material jungle/tail regression, skips
+   counted in the product number. If the only safe split needs a GPU round trip per cell, stop:
+   there is no batch to accelerate.
+6. Only then the strategic call — does the compute sim become the default cell path? Astra's
+   correction on the second half: P6.8 stays parked — moving work to Metal SPENDS GPU time
+   (4.41–5.28 ms busy in ~8.7 ms on flood, docs/METAL-POC.md); reopen it only on a combined
+   render/compute timeline showing spare time at the target frame rate. Before the call, the
+   fidelity items ride too: the live lava/water interface probe (steam-grid-re.md's planned
+   experiment) and an in-world seedprint gate — Outcome 4's green launcher gate never enters
+   the world (runs=0), and the Swift reference's RNG constants differ from Steam 0070b200's.
