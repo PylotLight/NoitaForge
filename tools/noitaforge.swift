@@ -50,6 +50,9 @@ VERIFY
   gsim [flags]            the GPU-sim test harness: poc/gpu-sim/harness.swift — CPU vs Metal
                           exactness gate, median-of-reps timings, visual artifacts under
                           build/gpu-sim/ (record: docs/EXECUTION-MODEL.md)
+  gsimfid [flags]         GPU-sim fidelity measurement: poc/gpu-sim/fidelity.swift — GPU sim
+                          vs lifted-rule reference drift in seedprint-gate units
+                          (tolerated column), artifacts under build/gpu-sim-fidelity/
 BENCH
   bench <install|run|remove> <noitaforge|wine> [out]
                          dev perfbench: install/undo the benchmark mod or run one benchmark
@@ -365,6 +368,11 @@ case "cloud": nativeBinary("steam-sync-wrapper", rest)  // cont85: incl. import/
 case "shot": devVerb("screenshot", rest)
 case "determinism": execChild("/usr/bin/env", ["swift", ROOT + "/tools/determinism.swift"] + rest, cwd: ROOT)  // cont85
 case "gsim": execChild("/usr/bin/env", ["swift", ROOT + "/poc/gpu-sim/harness.swift"] + rest, cwd: ROOT)  // GPU-sim MVP test suite
+case "gsimfid":  // fidelity measurement (script self-builds the -O binary when run interpreted)
+    if fm.isExecutableFile(atPath: ROOT + "/build/native/gsim-fidelity") {
+        execChild(ROOT + "/build/native/gsim-fidelity", rest, cwd: ROOT)
+    }
+    execChild("/usr/bin/env", ["swift", ROOT + "/poc/gpu-sim/fidelity.swift"] + rest, cwd: ROOT)
 case "app": execChild("/usr/bin/env", ["swift", ROOT + "/tools/package.swift"] + rest, cwd: ROOT)  // cont-deletion: native packager
 case "engine-parity": nativeBinary("engine-parity", rest)  // cont85 new verb
 case "pgo": nativeBinary("pgo", rest)  // cont85 new verb

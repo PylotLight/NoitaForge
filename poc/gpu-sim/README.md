@@ -69,3 +69,28 @@ branch; `gsim.m`'s header now states the live rule.)
 Background: `docs/EXECUTION-MODEL.md` (the 88% CPU-bound cell sim, determinism
 answer, integration path). The harness header comment documents exactly what
 each check asserts.
+
+## Fidelity measurement (`fidelity.swift`)
+
+EXECUTION-MODEL next-step #3, offline form: the GPU sim and a Swift
+lifted-rule reference CA (rules distilled from `gsim.m`'s FIDELITY NOTES +
+`docs/PROFILE.md` — a model of the lifted rules, not the lifted code) run
+the same synthetic worlds; drift is read in the seedprint gate's units
+(stride-4 category window, differing row-lines — the tolerated column,
+reported by `determinism.swift`, never failed on). The contradictory
+`rand()%101` gate direction in the two sources is run as both variants.
+
+```sh
+swift poc/gpu-sim/fidelity.swift            # 512^2, 4 scenes, frames 1/60/600
+swift poc/gpu-sim/fidelity.swift --quick    # 256^2 basin smoke
+swift tools/noitaforge.swift gsimfid        # same, via dispatcher
+swift tools/build.swift gsimfidelity        # build the -O binary only
+```
+
+Artifacts in `build/gpu-sim-fidelity/` (`results.txt`, diff PPM/PNGs).
+Headline (2026-12-17 run): at f60, GPU-vs-reference drift is at the
+reference's own seed-vs-seed RNG floor for basin/rain/cascade; settled
+(basin equilibrium) category drift is ~1.5-2.7% of window cells, driven by
+the drift-into-liquid rule difference at lava/water interfaces. The
+definitive real-world number still needs the parked live-cell-grid
+integration (see the `fidelity.swift` header for the full scope answer).

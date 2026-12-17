@@ -291,6 +291,16 @@ func gsim() throws {
                       "-o", "build/native/gsim", "poc/gpu-sim/gsim.m"])
     print("build/native/gsim")
 }
+func gsimfidelity() throws {
+    // Fidelity measurement (poc/gpu-sim/fidelity.swift): GPU sim vs
+    // lifted-rule reference drift in seedprint-gate units. Swift tool like
+    // gsim's harness; -O binary because the reference CA is a hot loop (the
+    // script self-builds this when run interpreted). No codesign, like gsim.
+    // Run it with: swift poc/gpu-sim/fidelity.swift [--quick]
+    try mkdir("build/native")
+    try run("xcrun", ["swiftc", "-O", "-o", "build/native/gsim-fidelity", "poc/gpu-sim/fidelity.swift"])
+    print("build/native/gsim-fidelity")
+}
 do {
     let args = Array(CommandLine.arguments.dropFirst())
     switch args.first {
@@ -298,7 +308,8 @@ do {
     case "gui": guard args.count == 1 else { throw fail("usage: build gui") }; try gui()
     case "innoextract": guard args.count == 1 else { throw fail("usage: build innoextract") }; try innoextract()
     case "gsim": guard args.count == 1 else { throw fail("usage: build gsim") }; try gsim()
-    default: throw fail("usage: build engine [--clean] | gui | innoextract | gsim")
+    case "gsimfidelity": guard args.count == 1 else { throw fail("usage: build gsimfidelity") }; try gsimfidelity()
+    default: throw fail("usage: build engine [--clean] | gui | innoextract | gsim | gsimfidelity")
     }
 } catch {
     fputs("build: \(error.localizedDescription)\n", stderr)
