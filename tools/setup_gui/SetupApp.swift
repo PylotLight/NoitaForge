@@ -1482,6 +1482,114 @@ final class BenchModel: ObservableObject {
     }
 }
 
+// Bench view custom runs: the remote control for `noitaforge batch` (dev
+// benchbatch). One big batch with owner-chosen knobs — scenes, reps, cap mode
+// (UNCAPPED), the sim switch (default/off/gpu -> NOITAFORGE_SIM), and optional
+// bin override / profile. The load-aware discipline (medians with min-max, span
+// > 2x flags a row unstable, both bench mods per rep, per-rep fps logs) lives in
+// the verb; this card only drives it and streams the output. Records land in
+// build/benchbatch/<stamp>/ under the pipeline root.
+@MainActor
+final class BenchRunModel: ObservableObject {
+    @Published var scenes = "jungle"
+    @Published var reps = "3"
+    @Published var capMode = "uncapped" // uncapped | capped -> UNCAPPED=1
+    @Published var simSwitch = "default" // default | off | gpu -> NOITAFORGE_SIM
+    @Published var binOverride = ""
+    @Published var profile = ""
+    @Published var running = false
+    @Published var log = ""
+    @Published var recordDir = ""
+
+    private var proc: Process?
+    private var buf = ""
+    private var lines: [String] = []
+
+    func run(pipeline: String) {
+        guard !running else { return }
+        let script = pipeline + "/tools/noitaforge.swift"
+        guard FileManager.default.fileExists(atPath: script) else {
+            log = "no dispatcher at \(script)\n"
+            return
+        }
+        let sc = scenes.trimmingCharacters(in: .whitespaces)
+        let rp = reps.trimmingCharacters(in: .whitespaces)
+        let sceneArg = sc.isEmpty ? "jungle" : sc
+        let repArg = rp.isEmpty ? "3" : rp
+        running = true
+        lines = []; log = ""; recordDir = ""; buf = ""
+        Setup.append("[\(Setup.stamp())] bench: custom run \(sceneArg) x \(repArg), cap=\(capMode), sim=\(simSwitch)\n")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        p.arguments = ["swift", script, "batch", sceneArg, repArg]
+        var e = ProcessInfo.processInfo.environment
+        e["UNCAPPED"] = capMode == "uncapped" ? "1" : ""
+        switch simSwitch {
+        case "off": e["NOITAFORGE_SIM"] = "off"
+        case "gpu": e["NOITAFORGE_SIM"] = "gpu"
+        default: e.removeValue(forKey: "NOITAFORGE_SIM")
+        }
+        let bo = binOverride.trimmingCharacters(in: .whitespaces)
+        let pr = profile.trimmingCharacters(in: .whitespaces)
+        if bo.isEmpty { e.removeValue(forKey: "NOITAFORGE_BIN") } else { e["NOITAFORGE_BIN"] = bo }
+        if pr.isEmpty { e.removeValue(forKey: "PROFILE") } else { e["PROFILE"] = pr }
+        p.environment = e
+        p.currentDirectoryURL = URL(fileURLWithPath: pipeline)
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        pipe.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            guard !d.isEmpty, let s = String(data: d, encoding: .utf8) else { return }
+            Task { @MainActor in self.consume(s) }
+        }
+        p.terminationHandler = { [weak self] t in
+            Task { @MainActor in
+                guard let self else { return }
+                self.running = false
+                self.flushBuf()
+                if t.terminationStatus != 0 { self.lines.append("(exit \(t.terminationStatus))"); self.relog() }
+                Setup.append("[\(Setup.stamp())] bench: custom run exit \(t.terminationStatus)\n")
+            }
+        }
+        proc = p
+        do { try p.run() } catch { log = "spawn failed: \(error)\n"; running = false }
+    }
+
+    private func consume(_ s: String) {
+        buf += s
+        while let nl = buf.firstIndex(of: "\n") {
+            let line = String(buf[buf.startIndex..<nl])
+            buf.removeSubrange(buf.startIndex...nl)
+            appendLine(line)
+        }
+    }
+    private func flushBuf() {
+        guard !buf.isEmpty else { return }
+        appendLine(buf)
+        buf = ""
+    }
+    private func appendLine(_ line: String) {
+        lines.append(line)
+        if lines.count > 400 { lines.removeFirst(lines.count - 400) }
+        // The batch names its record directory twice (the header line and the
+        // closing "records:" line); grab either shape, first hit wins.
+        if recordDir.isEmpty, let r = Self.recordDir(in: line) { recordDir = r }
+        relog()
+    }
+    private func relog() { log = lines.joined(separator: "\n") }
+
+    static func recordDir(in line: String) -> String? {
+        let marker = "build/benchbatch/"
+        guard let r = line.range(of: marker) else { return nil }
+        var i = r.upperBound
+        let end = line.index(r.upperBound, offsetBy: 20, limitedBy: line.endIndex) ?? line.endIndex
+        while i < end, line[i].isNumber || line[i] == "-" { i = line.index(after: i) }
+        let stamp = String(line[r.upperBound..<i])
+        return stamp.isEmpty ? nil : marker + stamp
+    }
+}
+
 struct SteamLoginSheet: View {
     @ObservedObject var scm: SteamCloudModel
     var body: some View {
@@ -1671,6 +1779,7 @@ struct ContentView: View {
     @StateObject var scm = SteamCloudModel()
     @StateObject var svm = SaveManagerModel()
     @StateObject var bvm = BenchModel()
+    @StateObject var brm = BenchRunModel()
     @StateObject var sim = SteamImportModel()
     @StateObject var accordion = AccordionState()
     var body: some View {
@@ -2114,6 +2223,69 @@ struct ContentView: View {
                     GlassButton(title: "Compare", system: "chart.bar.xaxis", action: { bvm.compare() })
                     GlassButton(title: "Refresh", system: "arrow.clockwise", action: { bvm.refresh() })
                 }
+                // Custom runs: drive `noitaforge batch` (dev benchbatch) with
+                // owner-chosen knobs — the card is the remote, the verb owns the
+                // discipline (one batch, medians + min-max, unstable flags).
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Custom run (one big batch)")
+                        .font(.system(size: 11, weight: .semibold))
+                    HStack(spacing: 6) {
+                        TextField("scenes", text: $brm.scenes)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("reps", text: $brm.reps)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 60)
+                    }
+                    .font(.system(size: 10))
+                    HStack(spacing: 6) {
+                        Picker("cap", selection: $brm.capMode) {
+                            Text("uncapped").tag("uncapped")
+                            Text("capped").tag("capped")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        Picker("sim", selection: $brm.simSwitch) {
+                            Text("sim: default").tag("default")
+                            Text("off").tag("off")
+                            Text("gpu").tag("gpu")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    HStack(spacing: 6) {
+                        TextField("bin override (optional)", text: $brm.binOverride)
+                            .textFieldStyle(.roundedBorder)
+                        TextField("profile (optional)", text: $brm.profile)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    .font(.system(size: 10))
+                    if brm.running {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                            Text("running — one batch, one process; medians with min–max, span > 2x flags a row unstable")
+                                .font(.system(size: 10)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        GlassButton(title: "Run batch", system: "gauge.with.dots.needle.bottom.50percent", action: { brm.run(pipeline: s.pipeline) })
+                    }
+                    if !brm.log.isEmpty {
+                        ScrollView {
+                            Text(brm.log)
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        .frame(maxHeight: 160)
+                    }
+                    if !brm.recordDir.isEmpty {
+                        Text("records: \(brm.recordDir)/results.txt")
+                            .font(.system(size: 10)).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(.top, 4)
             }
             .padding(.top, 4)
             VStack(alignment: .leading, spacing: 4) {
