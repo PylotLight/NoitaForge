@@ -27,19 +27,29 @@ func resolveRoot() -> String {
 }
 let ROOT = resolveRoot()
 
-// env resolution replicated from the former shell contract (precedence + relative-to-root).
+// env resolution replicated from the former shell contract (precedence + relative-to-root),
+// with a staleness guard: a recorded or env game dir that no longer exists on disk (the
+// session-temp installs die between runs) falls through to the next candidate, ending at
+// the Steam depot installs (wizard.swift's STEAM_DEPOT_DIRS pattern). If nothing exists,
+// the old default is returned so downstream errors surface at the familiar path.
 func resolvedGameDir() -> String {
-    var d = env["NOITAFORGE_GAME_DIR"] ?? ""
-    if d.isEmpty { d = env["NOITA_DIR"] ?? "" }
-    if d.isEmpty {
-        let recorded = (env["HOME"] ?? "") + "/Library/Application Support/noitaforge/noita"
-        if let s = try? String(contentsOfFile: recorded, encoding: .utf8) {
-            d = String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value != 13 && $0.value != 10 }))
-        }
+    let home = env["HOME"] ?? ""
+    func norm(_ d: String) -> String { d.hasPrefix("/") ? d : ROOT + "/" + d }
+    var candidates: [String] = []
+    for k in ["NOITAFORGE_GAME_DIR", "NOITA_DIR"] {
+        if let v = env[k], !v.isEmpty { candidates.append(norm(v)) }
     }
-    if d.isEmpty { d = (env["HOME"] ?? "") + "/Library/Application Support/noitaforge/game" }
-    if !d.hasPrefix("/") { d = ROOT + "/" + d }
-    return d
+    let recordedPath = home + "/Library/Application Support/noitaforge/noita"
+    if let s = try? String(contentsOfFile: recordedPath, encoding: .utf8) {
+        candidates.append(norm(String(String.UnicodeScalarView(s.unicodeScalars.filter { $0.value != 13 && $0.value != 10 }))))
+    }
+    let persist = home + "/Library/Application Support/noitaforge/game"
+    candidates.append(persist)
+    candidates.append(home + "/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101")
+    candidates.append(home + "/Library/Application Support/Steam/steamapps/content/app_881100/depot_881101")
+    for c in candidates where fm.fileExists(atPath: c) { return c }
+    FileHandle.standardError.write(Data(("noitaforge: game dir candidates all missing (\(candidates.joined(separator: " | "))); using \(persist)\n").utf8))
+    return persist
 }
 func resolvedSaveDir() -> String {
     var s = env["NOITAFORGE_SAVE"] ?? ""
