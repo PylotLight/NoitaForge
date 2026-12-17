@@ -213,6 +213,7 @@ path in this repo does simulation rather than presentation, and the first struct
    post-store identities); and pricing a LIQUID-ONLY batch against suppress-only —
    94.5% of replay movers were fire/fire at density 0.25 and zero were lava — before
    the full Replace arm is built.
+
    **Slice C landed (2026-12-18, 3c57235 → b28f9d1): the transaction clears the
    bar; priced, probed, kept experimental.** The ownership inventory replaces
    first-match (all 64 vtable-01017b24 receivers inventoried; grid-match stays
@@ -230,6 +231,26 @@ path in this repo does simulation rather than presentation, and the first struct
    per-mover, and the bench still needs 252%+ displacement (13.55 → 57.80 ms
    work/frame). No batch closes the budget — the stop condition is taken and
    writeback stays EXPERIMENTAL, opt-in.
+
+   **Astra review 3 (2026-12-18, poc/gpu-sim/REVIEW-Astra-3-2026-12-18.md):
+   ownership still open; offline gates fixed, live gates partial.** The
+   attribution test misreads the receiver fields — +540/+544 are indices and
+   +548/+54c their shifted origins, not widths (all 256 logged rows satisfy
+   (c,d) = 64 × (a,b); the chosen final5 row gives two empty intervals; 63/64
+   final5 bounds are zero) — so owned=0 can't disprove job ownership, and the
+   brackets prove local state, not delivery (the dirty rect could already
+   contain the bbox; an empty fold is consistent with never-folded; ACC equal
+   endpoints hide reads and resets). The offline gates reproduce (both negative
+   controls fail: rc=2, DIFF 4880/4880 and 4880/0), but live: produced counts
+   after rejection with no independent dense coverage, verified and applied
+   both follow postOK so a failed postcheck's write is in neither count, the
+   census binding detects drift not initial identity, and strict idle has no
+   controlled pair (runs=0 under strict). The decision: writes stay
+   research-only; further live writes gate on real job ownership (this at
+   0072a150 + the world argument at 0070cc00, keyed by tick/job/source,
+   through submission/join and reuse), consumer delivery, and pre-mutation
+   completeness — the cached receiver is not authority, and the full-memory
+   scan retires from commit selection.
 5. The replacement milestone (Astra's review, 2026-12-17 —
    poc/gpu-sim/REVIEW-Astra-2026-12-17.md): Slice B proves the guest objects survive a
    GPU-directed move; neither B nor A shortens a single guest chunk job. The missing step
@@ -271,6 +292,7 @@ path in this repo does simulation rather than presentation, and the first struct
    exactly-once Replace at matched ticks with the in-world f600 seedprint gate and
    nonzero accepted coverage. Build and play-test Replace only if the budget
    closes; otherwise the lifted default stays.
+
    **The gate resolved (2026-12-18): the budget does not close.** Outcome 6's
    pricing is the answer — a liquid-only batch cuts the mover work ~44×, but the
    per-cell bridge costs don't scale with it and 252%+ displacement is still
@@ -280,6 +302,26 @@ path in this repo does simulation rather than presentation, and the first struct
    then opt-in write on a disposable save) before the owner's call; the
    exactly-once seedprint arm of (e) is moot unless a future scene mix reopens
    the budget.
+
+   **Review 3 revises the gate (2026-12-18): stop this implementation; the
+   general test wasn't run.** The corrected arithmetic — holding the +44.25 ms
+   increment fixed needs 326.6% displacement (median of rep p95s 18.27 →
+   69.63; fps 70.77 → 17.64), and even deleting the entire baseline leaves
+   30.70 ms to cut. The mix: 16,137 of the liquid events were run-1 samples
+   before the jungle window; the nine later milestones give 0.394% liquid
+   (3,324 of 844,173), and the fam telemetry read original field labels after
+   earlier passes moved objects. The floor: per-row medians verify 2.06 /
+   pred 4.61 / apply 5.82 / post 4.11 / gpu 11.66 — the sum excluding apply
+   is a 23.25 ms median, not 10–15; dropping all pred and apply still leaves
+   18.05 ms, and the samples omit projection, entry hash, transfers/readout
+   and changed guest work, so "only apply scales," the ≤6.5 ms figure and the
+   44× claim don't follow. Items 5(a–c) are DEFERRED, not passed or falsified:
+   no suppress-only bound, no matched no-store arm, no active-region/cadence
+   measurement, no heavy/flood comparison. The record now separates the
+   full-box stop (measured: +44.25 ms at 326.6% displacement) from the
+   replacement hypothesis (unpriced), with reopen conditions: a trace showing
+   expensive separable liquid jobs in a target scene, a guest change giving a
+   safe batch boundary, or a cheaper bridge.
 6. Only then the strategic call — does the compute sim become the default cell path? Astra's
    correction on the second half: P6.8 stays parked — moving work to Metal SPENDS GPU time
    (4.41–5.28 ms busy in ~8.7 ms on flood, docs/METAL-POC.md); reopen it only on a combined
@@ -287,6 +329,7 @@ path in this repo does simulation rather than presentation, and the first struct
    fidelity items ride too: the live lava/water interface probe (steam-grid-re.md's planned
    experiment) and an in-world seedprint gate — Outcome 4's green launcher gate never enters
    the world (runs=0), and the Swift reference's RNG constants differ from Steam 0070b200's.
+
    **Status 2026-12-18: the measurement has answered; the call is a
    ratification.** Item 5's gate closed without Replace (Outcome 6), so the
    default-path question reduces to ratifying "experimental, opt-in" — the
@@ -296,3 +339,20 @@ path in this repo does simulation rather than presentation, and the first struct
    0070b200 (214013/2531011 with the %101<75 reject, in canMove's true
    order). The in-world f600 seedprint gate is still owed — review 3 is asked
    whether it gates the ratification or the (now-unbuilt) Replace arm.
+
+   **Review 3: take the decision now — KEEP LIFTED.** No further tranche is
+   needed to keep today's default, and the owner should not be sent into a
+   write-enabled play-test to decide it. The seedprint question resolves:
+   in-world f600 coverage gates the exactly-once Replace arm and gameplay
+   judgment, not the ratification. The probe overclaims and regresses — the
+   crafted pools drain at the outside edges without mixing (all 1,525
+   reproduced moves go into air; only 7 of 815 p0 drift rolls distinguish
+   gas-only from strictly-lighter drift, not 805; the pair denominator divides
+   all swaps, so 0.0265 is not a lava/water swap rate; a sensitivity replay
+   still settles at 110), and `gsim probe 128 128 2` returns rc=1 on a
+   buffer-lifetime bug (the penultimate grid copied over the final; aC freed
+   twice on odd counts). The scalar canMove fix is confirmed right; the
+   interface inference and the live guest experiment remain open — a
+   prerequisite to promotion, not to declining. Shadow inspection is optional;
+   the write-enabled play-test defers until ownership and fail-closed replay
+   are proven. The call itself goes to the owner as a ratification.

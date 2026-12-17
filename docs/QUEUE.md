@@ -196,6 +196,22 @@ is not built. Astra review 3 is in flight; then the two-stage play test (shadow,
 opt-in write on a disposable save) and the owner's ratification of the default path. The
 in-world f600 seedprint gate is still owed.
 
+Update 2026-12-18 (late): Astra review 3 (poc/gpu-sim/REVIEW-Astra-3-2026-12-18.md) —
+ON TRACK WITH CORRECTIONS — takes the decision: KEEP LIFTED DEFAULT, park the present-time
+writeback, don't send the owner into a write-enabled play-test to decide it. Corrections:
+the attribution test misreads the receiver fields (+540/+544 indices, +548/+54c shifted
+origins — not widths) so ownership stays open; the brackets prove local state, not
+delivery; the pricing floor is a 23.25 ms median excluding apply (326.6% displacement;
+0.394% liquid across the nine post-window milestones) — items 5(a–c) are deferred, not
+falsified, and the full-box stop records separately from the unpriced replacement
+hypothesis; the probe overclaims (pools drain at the edges without mixing; every move
+goes into air; only 7 of 815 rolls identify the rule) and has a buffer-lifetime
+regression (probe 128 128 2 rc=1). Slice D is the correction tranche: probe buffer +
+direction-byte comparison + pair accounting, attribution coordinate recomputation,
+corrected record numbers, control hardening (equal-density fixture, pre-mutation
+completeness, mutations-before-verification), and the drift rerun for the corrected
+fidelity model. The owner's ratification of the default path goes to them in parallel.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first
