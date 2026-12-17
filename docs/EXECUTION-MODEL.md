@@ -115,19 +115,31 @@ two is the integration work:
 
 ## The MVP and the decision
 
-**Decision: option 3 is proven viable at the core and is the bet to take.** The two things that
-could have killed it are answered — it is *feasible* (≥6.6× at Noita's own scale, optimisable,
-against a CPU reference tighter than the lifted sim) and *deterministic* (position-seeded RNG, exact
-CPU/GPU parity, gate-safe). What remains is execution: claw back the divergence cost, port the full
-semantics (mass conservation, settle/wake), and bridge the live cell grid.
+**Decision: option 3 is proven viable and is the bet to take.** The two things that could have
+killed it are answered — it is *feasible* (the optimised engine clears a CPU scalar reference
+tighter than the lifted sim by roughly an order of magnitude at Noita's own 512² scale, growing with
+grid size) and *deterministic* (position-seeded RNG, exact CPU/GPU parity, gate-safe). The
+divergence claw-back and the full semantics (mass-conserving cascade, settle/wake, multi-material)
+have landed; what remains is bridging the live cell grid.
 
-The MVP (`poc/gpu-sim/`) is built out as a testable engine + harness:
+The MVP (`poc/gpu-sim/`) is built and testable:
 
-- **Engine** (`gsim.m`): the full liquid semantics (mass-conserving cascade, settle/wake,
-  multi-material), the `move_of`-once optimisation, divergence mitigation, PPM/world visibility
-  modes. *(buildout in progress — see the commit log for the final sweep numbers.)*
-- **Harness**: a native test runner that exercises the engine across sizes/worlds, validates
-  CPU≡GPU determinism, reports the speedup, and emits a viewable artifact. *(in progress.)*
+- **Engine** (`gsim.m`, ~980 lines): the full liquid CA — fall, 1-in-N gas drift, fire rise,
+  wake-settle, and a mass-conserving cascade — on a position-seeded RNG, with the `move_of`-once
+  optimisation and a `dump`/`world` PPM visibility path over four scenes (basin/rain/cascade/
+  columns). CPU≡GPU is bit-exact (grid AND wake) with mass drift exactly 0 at every size, and the
+  liquid comes to rest (a 256²×2000-pass run reaches awake 0/0). The `move_of`-once + divergence
+  work recovered the stage-2 loss: 512² medians run ~10-20× over 3 reps — the GPU wall-time is
+  still noisy enough (thermal/clock, not code) that the harness flags several rows indicative-only,
+  so the robust claim is "about an order of magnitude at Noita's chunk scale, growing with size,
+  exactness everywhere." One known limitation: the experimental branchless kernel (`GSIM_BL=1`) is
+  exact on fire-free worlds but diverges on the fire scenes (its liquid test catches fire, which
+  should only rise) — mass is conserved, only fire's arrangement differs; the default branchy path
+  is the correct one.
+- **Harness** (`harness.swift` + a `gsim` build verb): median-of-3 timing with min–max, an exactness
+  gate on every rep (grid + wake + mass), pixel-level mass conservation, run-to-run determinism, and
+  visual artifacts (`build/gpu-sim/contact.png`, per-scene before/after, `results.txt`). 19/19
+  checks pass; `swift poc/gpu-sim/harness.swift` runs the whole suite.
 - **Integration**: documented above; the live-game data path is the tranche after the MVP.
 
 This upgrades the Metal solution from render-only to render **+ compute** — the first time a Metal
@@ -136,10 +148,13 @@ path in this repo does simulation rather than presentation, and the first struct
 
 ## Next steps, in order
 
-1. Land the MVP engine + harness; measure the optimised speedup (the divergence claw-back).
-2. The fidelity question: run the GPU sim against the lifted sim's world and read the f-snapshot
+1. ~~Land the MVP engine + harness; measure the optimised speedup~~ — done; the divergence
+   claw-back landed and the harness medians it (see the MVP section).
+2. The branchless kernel's fire divergence (`GSIM_BL`) — a correctness fix in `move_of_bl`, worth
+   doing before the branchless path is trusted for speed.
+3. The fidelity question: run the GPU sim against the lifted sim's world and read the f-snapshot
    drift (the seedprint gate's tolerated column).
-3. The integration tranche: the live cell-grid read/writeback (the impedance mismatch above), gated
+4. The integration tranche: the live cell-grid read/writeback (the impedance mismatch above), gated
    by the determinism fingerprint.
-4. Only then the strategic call — does the compute sim become the default cell path, and does it
+5. Only then the strategic call — does the compute sim become the default cell path, and does it
    reopen P6.8 (a renderer that finally has GPU headroom to spend)?
