@@ -694,18 +694,18 @@ func perfbenchDirs(_ target: String) -> (game: String, save: String)? {
         return nil
     }
 }
-func perfbenchSetMod(_ gameSave: String, _ on: Bool, quiet: Bool) -> Bool {
+func perfbenchSetMod(_ gameSave: String, _ on: Bool, quiet: Bool, name: String = "perfbench") -> Bool {
     let cfg = gameSave + "/save00/mod_config.xml"
     guard fm.fileExists(atPath: cfg) else {
         if !quiet { print("no \(cfg) (run the game once first)") }
         return false
     }
     var c = readText(cfg) ?? ""
-    if c.contains("name=\"perfbench\"") {
-        c = sedReplace(c, "<Mod enabled=\"[01]\" name=\"perfbench\"",
-                       "<Mod enabled=\"\(on ? 1 : 0)\" name=\"perfbench\"")
+    if c.contains("name=\"\(name)\"") {
+        c = sedReplace(c, "<Mod enabled=\"[01]\" name=\"\(name)\"",
+                       "<Mod enabled=\"\(on ? 1 : 0)\" name=\"\(name)\"")
     } else if on {
-        let block = "  <Mod enabled=\"1\" name=\"perfbench\" settings_fold_open=\"0\" workshop_item_id=\"0\" >\n  </Mod>\n</Mods>"
+        let block = "  <Mod enabled=\"1\" name=\"\(name)\" settings_fold_open=\"0\" workshop_item_id=\"0\" >\n  </Mod>\n</Mods>"
         c = c.replacingOccurrences(of: "</Mods>", with: block)
     }
     try? c.write(toFile: cfg, atomically: true, encoding: .utf8)
@@ -771,9 +771,14 @@ func perfbenchRunInternal(target: String, outfile: String?, binOverride: String?
         _ = perfbenchSedFile(cfg, "mods_sandbox_enabled=\"[01]\"", sb)
     }
     guard perfbenchSetMod(save, true, quiet: quiet) else { return 1 }
+    _ = perfbenchSetMod(save, true, quiet: quiet, name: "noitaforge_fps")
     var trapArmed = false
     func finish(_ code: Int32, _ cleanupExtra: () -> Void = {}) -> Int32 {
-        if trapArmed { cleanupExtra(); cleanup(); _ = perfbenchSetMod(save, false, quiet: quiet) }
+        if trapArmed {
+            cleanupExtra(); cleanup()
+            _ = perfbenchSetMod(save, false, quiet: quiet)
+            _ = perfbenchSetMod(save, false, quiet: quiet, name: "noitaforge_fps")
+        }
         return code
     }
     let gameArgs = ["-no_logo_splashes", "-gamemode", "0"]
@@ -1437,7 +1442,11 @@ func benchbatchUsage() -> String {
     # exceeds 2x is flagged unstable (the harness/perfab discipline — a single run is
     # noise). Env knobs apply to the WHOLE batch: UNCAPPED=1 (vsync off, framerate 1000),
     # NOITAFORGE_SIM=off|gpu, NOITAFORGE_BIN, PROFILE=.
-    # Records land in build/benchbatch/<stamp>/results.txt (+ one txt per run).
+    # Mods: perfbench + noitaforge_fps — both installed and enabled per run; with
+    # NOITAFORGE_FPS=1 each rep's [fps] log lines are captured as an independent fps
+    # source beside the perfbench metrics.
+    # Records land in build/benchbatch/<stamp>/results.txt (+ one txt and one fps log
+    # per run).
     Usage: dev benchbatch [scene,scene,...] [reps]
     (default scene: jungle — the heaviest and the resolving one; default reps: 3;
     installs the perfbench mod if missing)
@@ -1468,6 +1477,17 @@ func benchbatch(_ args: [String]) -> Int32 {
         let rc = perfbench(["install", "noitaforge"])
         if rc != 0 { return rc }
     }
+    if !fm.fileExists(atPath: GAME_DIR + "/mods/noitaforge_fps") {
+        say("installing the fps mod first")
+        let r = runProc("/usr/bin/rsync",
+                        ["-a", "--delete", "tools/fps_counter/", GAME_DIR + "/mods/noitaforge_fps/"],
+                        cwd: ROOT)
+        if r.status != 0 { return r.status }
+    }
+    // Both mods are enabled per run by perfbenchRunInternal; NOITAFORGE_FPS=1 makes the
+    // engine's [fps] stderr lines land in the run log, so each rep's fps log is captured
+    // as an independent fps source beside the perfbench metrics.
+    env["NOITAFORGE_FPS"] = "1"
 
     func awkFields(_ line: String) -> [String] {
         line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
@@ -1487,9 +1507,10 @@ func benchbatch(_ args: [String]) -> Int32 {
     func fmt(_ x: Double) -> String { String(format: "%.2f", x) }
 
     var report = "benchbatch — \(scenes.joined(separator: ",")) x \(reps) reps, "
-        + "knobs=[\(knobs.isEmpty ? "default" : knobs)]\n"
+        + "knobs=[\(knobs.isEmpty ? "default" : knobs)], mods=perfbench+noitaforge_fps\n"
     for scene in scenes {
         var fps: [Double] = [], work: [Double] = [], cpu: [Double] = []
+        var fpsLogFrame: [Double] = [], fpsLogWorst: [Double] = []
         for rep in 1...reps {
             let fRel = "\(outRel)/\(scene)_\(rep).txt"
             let st = perfbenchRunInternal(target: "noitaforge", outfile: fRel,
@@ -1506,10 +1527,25 @@ func benchbatch(_ args: [String]) -> Int32 {
             let w = metric(content, "work_ms", 4) ?? 0
             let c = metric(content, "cpu_ms", 4) ?? 0
             fps.append(f); work.append(w); cpu.append(c)
+            // The fps mod + NOITAFORGE_FPS log: capture this rep's [fps] lines as an
+            // independent source (last line of the run wins — it is the settled rate).
+            let logAbs = ROOT + "/build/perfbench_noitaforge.log"
+            if fm.fileExists(atPath: logAbs) {
+                _ = try? fm.copyItem(atPath: logAbs,
+                                     toPath: ROOT + "/" + outRel + "/\(scene)_\(rep).fps.log")
+            }
+            let fpsLog = readText(ROOT + "/" + outRel + "/\(scene)_\(rep).fps.log") ?? ""
+            for line in fpsLog.split(separator: "\n") where String(line).hasPrefix("[fps] ") {
+                let t = awkFields(String(line))
+                guard t.count >= 7 else { continue }
+                if let fa = Double(t[3]) { fpsLogFrame.append(fa) }
+                if let wo = Double(t[6]) { fpsLogWorst.append(wo) }
+            }
             say("\(scene) rep \(rep): fps \(fmt(f))  work \(fmt(w)) ms  cpu \(fmt(c)) ms")
         }
         report += "\n=== \(scene) ===\n"
-        for (label, vals) in [("fps", fps), ("work_ms", work), ("cpu_ms", cpu)] {
+        for (label, vals) in [("fps", fps), ("work_ms", work), ("cpu_ms", cpu),
+                              ("fps_log_frame_ms", fpsLogFrame), ("fps_log_worst_ms", fpsLogWorst)] {
             let v = vals.sorted()
             guard let lo = v.first, let hi = v.last, !v.isEmpty else {
                 report += padR(label, 8) + "  no valid runs\n"

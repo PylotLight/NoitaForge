@@ -62,8 +62,10 @@ BENCH
   batch [scenes] [reps]  dev benchbatch: one big load-aware bench matrix (default
                          jungle, the heaviest resolving scene); medians with min-max,
                          span > 2x flags a row unstable; UNCAPPED / NOITAFORGE_SIM /
-                         NOITAFORGE_BIN / PROFILE apply to the whole batch; records land
-                         in build/benchbatch/<stamp>/results.txt
+                         NOITAFORGE_BIN / PROFILE apply to the whole batch; the perfbench
+                         and noitaforge_fps mods run every rep and the [fps] log is
+                         captured as an independent source; records in
+                         build/benchbatch/<stamp>/results.txt
   ab <a.bin> <b.bin> [n]  dev perfab: interleaved A/B performance comparison of two bins
   prof                  dev perfprof: bucket/thread profile of a benchmark run
                          (SCENE=, UNCAPPED=, SECS=, INTERVAL=, DELAY= env knobs)
