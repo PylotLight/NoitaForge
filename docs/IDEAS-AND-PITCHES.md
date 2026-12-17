@@ -335,6 +335,12 @@ rendering reaches the FBO post-chain"). New *render paths* require the guest to 
 host levers that don't need the guest are **post-chain, present and windowing**. Anything below
 respecting that line is reachable; anything past it is a renderer replacement (P6.8).
 
+**Update (EXECUTION-MODEL.md):** the ceiling audit that followed found the frame's *binding* ceiling
+is not the renderer at all — it is the CPU cell simulation (88.1% of busy samples, GPU idle). The
+levers below are real but secondary; the structural ceiling-breaker is the GPU compute sim, now
+built out and tested in `poc/gpu-sim/` (EXECUTION-MODEL.md), and it is what eventually reopens
+P6.8 with GPU headroom to spend.
+
 ### Pitches
 
 | ID | Pitch | What | Why now | Effort | Fit | Verdict |
@@ -346,7 +352,7 @@ respecting that line is reachable; anything past it is a renderer replacement (P
 | P6.5 | CVDisplayLink pacing watch | The `late` pacing runs on an API deprecated in macOS 15 (sdl2.c:781); retry-on-failed-start exists (PLAN5.md:158); cont66 recorded the -6661 create-failure → dead-link hang path (cont66.md:82-87); track the SDL migration | A future macOS could drop the API; the caveat should be a known item, not a surprise | S | The pacing machinery is documented (PLAN5.md:140-158) | **someday** (watch item) |
 | P6.6 | Metal/GL quality parity audit | Burn the METAL-POC defect ledger with Metal now the **default** (settings_resolver.swift:108; README.md:112-114) | The default flipped — the ledger's priority flipped with it | M | The ledger is the worklist; the gate guards parity | **next** |
 | P6.7 | Compute-shader garnish | Host-side pixel-adjacent effects (fire/smoke/aurora overlays) as compute passes | Garnish on top of the pixel sim; the sim stays the star | M-L | The post-FX chain (P6.2) is the substrate | **someday** |
-| P6.8 | A true next-gen renderer | Replace the lifted GL renderer with a native one — the "Noita 2 direction" item; related to APP-VISION.md:66-67's parked emulator/JIT architecture note | The ceiling is the ceiling; this is the only way past it | XL | Multi-year; the recompile's value is that the runtime is ours to extend | **someday** |
+| P6.8 | A true next-gen renderer | Replace the lifted GL renderer with a native one — the "Noita 2 direction" item; related to APP-VISION.md:66-67's parked emulator/JIT architecture note | The ceiling is the ceiling — see EXECUTION-MODEL.md: the *binding* ceiling is the CPU cell sim, and the GPU compute sim is the headroom that eventually reopens this | XL | Multi-year; the recompile's value is that the runtime is ours to extend | **someday** |
 
 Honesty note (for the record): the pixel physics sim is the game's soul and stays lifted —
 host effects garnish it, they don't replace it. P6.2-P6.4 are the reachable quality wins;
@@ -398,7 +404,7 @@ P6.8 is the strategic one.
 | P7.8 | Game Center | Local leaderboards/achievements outside Steam | Steam covers it for the target audience | S | Redundant | **skip** |
 | P7.9 | Catalyst/iPad | A iPad face for the app (the game runtime streams data/ + needs the game dir — a stretch) | SwiftUI glass app exists; iPad users exist | L | The runtime's file-dependency is the blocker | **someday** |
 | P7.10 | **The positioning statement** | Adopt: "NoitaForge = the platform that keeps Noita alive and moddable while Noita 2 arrives" — in README + APP-VISION | Web-checked: the sequel is unveiled in preview coverage ("Noita 2: Elemental Chaos", toxigon; "officially announced" per McQueeb, ~late 2025) but Nolla's cadence is famously slow and the community still lives in Noita (Epilogue 2 update; "zero proof/confirmation" threads) — the platform framing holds either way | S | It's the thesis this whole doc serves | **ship-now** (a statement) |
-| P7.11 | Cross-platform (the long shot) | APP-VISION.md:66-67's parked note: a runtime x86 emulator/JIT would let a shipped binary load user assets with no local build — the Linux/Windows door | Multi-year, parked, not planned — but the recompile is the first step through it | XL | The lift pipeline already IS the x86→ARM story | **someday** |
+| P7.11 | Cross-platform (the long shot) | APP-VISION.md:66-67's parked note: a runtime x86 emulator/JIT would let a shipped binary load user assets with no local build — the Linux/Windows door | Multi-year, parked, not planned — but the recompile is the first step through it. EXECUTION-MODEL.md: a JIT was aimed at the wrong ceiling (the binding constraint is the CPU sim, hence the GPU compute sim first) — but the runtime-is-ours thesis carries | XL | The lift pipeline already IS the x86→ARM story | **someday** |
 
 ---
 
