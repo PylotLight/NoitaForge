@@ -181,6 +181,21 @@ lava/water probe and the fidelity RNG-constants fix. Item 5 is reshaped: price t
 first, build Replace only if the budget closes; the play test runs in two stages (shadow,
 then opt-in write on a disposable save).
 
+Update 2026-12-18 (later): Slice C landed (3c57235, e4bb70c, 88094db, 1063d53, b28f9d1) —
+review 2's correction tranche is done. The transaction clears the bar: ownership inventory
+(all 64 receivers; grid-match operative, the region rule has no data), consumer brackets
+(dirty 3108/3108; ACC only inside the commit window), negative controls that fail,
+separated produced/committed/verified counts (8,710,070 ×3), resident-mask reprojection
+with live pointers, strict idle (strictFail=3107). The interface probe settles at pass
+111 with water|water and water|air controls; the fidelity reference now matches Steam's
+0070b200 (214013/2531011, %101<75, canMove's true order). The pricing verdict: 97.7% of
+jungle movers are fire, zero lava; a liquid-only batch cuts mover work ~44× but per-cell
+costs don't scale — 252%+ displacement still needed (13.55 → 57.80 ms work/frame). NO
+BATCH CLOSES THE BUDGET: writeback stays experimental, the lifted default stays, Replace
+is not built. Astra review 3 is in flight; then the two-stage play test (shadow, then
+opt-in write on a disposable save) and the owner's ratification of the default path. The
+in-world f600 seedprint gate is still owed.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first

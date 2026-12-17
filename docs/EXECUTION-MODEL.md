@@ -213,6 +213,23 @@ path in this repo does simulation rather than presentation, and the first struct
    post-store identities); and pricing a LIQUID-ONLY batch against suppress-only —
    94.5% of replay movers were fire/fire at density 0.25 and zero were lava — before
    the full Replace arm is built.
+   **Slice C landed (2026-12-18, 3c57235 → b28f9d1): the transaction clears the
+   bar; priced, probed, kept experimental.** The ownership inventory replaces
+   first-match (all 64 vtable-01017b24 receivers inventoried; grid-match stays
+   operative because the tick/region rule has no data — owned=0, and the record
+   says so); consumer brackets prove effects land before observation (dirty
+   3108/3108; ACC moves only inside the commit window, accMoved=0 × 3108); both
+   negative controls now fail; produced/committed/verified separated and equal
+   (8,710,070 ×3) with every reject reason zero; reprojection runs against the
+   resident mask with live-pointer comparison (EXACT 0/2,621,440); strict idle
+   catches every change (strictFail=3107). The interface probe — crafted lava|water
+   with water|water and water|air controls — settles at pass 111 with the
+   gas-only rejections stratified. And the pricing verdict (Outcome 6): jungle
+   movers are 97.7% fire / 2.3% liquid / zero lava; a liquid-only batch cuts
+   mover work ~44×, but the bridge's verify/pred/post/GPU costs are per-cell not
+   per-mover, and the bench still needs 252%+ displacement (13.55 → 57.80 ms
+   work/frame). No batch closes the budget — the stop condition is taken and
+   writeback stays EXPERIMENTAL, opt-in.
 5. The replacement milestone (Astra's review, 2026-12-17 —
    poc/gpu-sim/REVIEW-Astra-2026-12-17.md): Slice B proves the guest objects survive a
    GPU-directed move; neither B nor A shortens a single guest chunk job. The missing step
@@ -254,6 +271,15 @@ path in this repo does simulation rather than presentation, and the first struct
    exactly-once Replace at matched ticks with the in-world f600 seedprint gate and
    nonzero accepted coverage. Build and play-test Replace only if the budget
    closes; otherwise the lifted default stays.
+   **The gate resolved (2026-12-18): the budget does not close.** Outcome 6's
+   pricing is the answer — a liquid-only batch cuts the mover work ~44×, but the
+   per-cell bridge costs don't scale with it and 252%+ displacement is still
+   needed. Per this item's own stop condition, Replace is NOT built and the
+   lifted default stays: the compute sim ships experimental, opt-in. What this
+   item still owes the play test: stage (d), the two-stage inspection (shadow,
+   then opt-in write on a disposable save) before the owner's call; the
+   exactly-once seedprint arm of (e) is moot unless a future scene mix reopens
+   the budget.
 6. Only then the strategic call — does the compute sim become the default cell path? Astra's
    correction on the second half: P6.8 stays parked — moving work to Metal SPENDS GPU time
    (4.41–5.28 ms busy in ~8.7 ms on flood, docs/METAL-POC.md); reopen it only on a combined
@@ -261,3 +287,12 @@ path in this repo does simulation rather than presentation, and the first struct
    fidelity items ride too: the live lava/water interface probe (steam-grid-re.md's planned
    experiment) and an in-world seedprint gate — Outcome 4's green launcher gate never enters
    the world (runs=0), and the Swift reference's RNG constants differ from Steam 0070b200's.
+   **Status 2026-12-18: the measurement has answered; the call is a
+   ratification.** Item 5's gate closed without Replace (Outcome 6), so the
+   default-path question reduces to ratifying "experimental, opt-in" — the
+   guest CPU path stays default. Two of the three fidelity preconditions landed
+   with Slice C: the live lava/water interface probe runs (settles at pass 111
+   with controls) and the Swift reference's RNG constants now match Steam's
+   0070b200 (214013/2531011 with the %101<75 reject, in canMove's true
+   order). The in-world f600 seedprint gate is still owed — review 3 is asked
+   whether it gates the ratification or the (now-unbuilt) Replace arm.
