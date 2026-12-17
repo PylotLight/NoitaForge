@@ -788,6 +788,7 @@ func perfbenchRunInternal(target: String, outfile: String?, binOverride: String?
     if target == "noitaforge" {
         trapArmed = true
         let logAbs = ROOT + "/" + logRel
+        try? fm.removeItem(atPath: logAbs)  // fresh per run: FileHandle(forWritingTo:) overwrites from 0 without truncating, and a stale tail would leak into the copied fps logs
         let logHandle = writableLogHandle(logAbs)
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
@@ -1537,9 +1538,11 @@ func benchbatch(_ args: [String]) -> Int32 {
             let fpsLog = readText(ROOT + "/" + outRel + "/\(scene)_\(rep).fps.log") ?? ""
             for line in fpsLog.split(separator: "\n") where String(line).hasPrefix("[fps] ") {
                 let t = awkFields(String(line))
-                guard t.count >= 7 else { continue }
-                if let fa = Double(t[3]) { fpsLogFrame.append(fa) }
-                if let wo = Double(t[6]) { fpsLogWorst.append(wo) }
+                // "[fps] N fps, frame avg X ms, worst Y ms, main work Z ms, cpu W ms[, ...]"
+                // -> frame avg is field 5, worst field 8 (both line shapes carry them there).
+                guard t.count >= 9 else { continue }
+                if let fa = Double(t[5]) { fpsLogFrame.append(fa) }
+                if let wo = Double(t[8]) { fpsLogWorst.append(wo) }
             }
             say("\(scene) rep \(rep): fps \(fmt(f))  work \(fmt(w)) ms  cpu \(fmt(c)) ms")
         }
