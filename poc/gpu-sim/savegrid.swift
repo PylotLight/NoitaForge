@@ -39,13 +39,17 @@
 //     parallel array and OR 0x8000 into the material word. => chunk grid =
 //     u16 material index per cell, bit15 = "has extra value in side array".
 //     Grid dims loop x/y to 0x200 (512) with stride 512 (shl 9).
-//   - Segment writer loop F_00740250 (L_007403b0): edi steps 0x20 (32 cells)
-//     to 0x200 per row => 16 segments/row, 8192 segments/chunk; segment node
-//     (vtable 0xfeefdc, 0x18 bytes) descriptor {x, 32, ptr, ptr}.
-//   - Serializer classes (RTTI in image): network_utils::ISerializer,
-//     CSerialLoader (TD name VA 0x11d4634), CSerialSaver (0x11da5d8);
-//     poro::ReadStream / UMemoryStreamInternal. Their bit/value primitives
-//     live in the 0x9b3xxx method cluster — NOT yet RE'd line-by-line.
+//   - F_00740250 L_007403b0 steps x by 32 and submits 16 parallel
+//     rasterization jobs, NOT proven serialized 32-cell records. Vtable
+//     0xfeefdc slot 2 is thunk F_009a5030 -> rasterizer F_007406b0.
+//     The later F_00740820 jobs (vtable 0xffca80) delete cells, not encode.
+//   - network_utils::CSerialLoader/Saver RTTI vtables are 0x1022890 and
+//     0xff9a7c. Their 0x9b3xxx slots are this-adjusting thunks: loader slot
+//     11 -> 0x44e940 reads four big-endian bytes, slot 14 -> 0x44e880
+//     reads one byte, slot 6 -> 0x44eaa0 reads eight big-endian bytes;
+//     bounds failures set an error flag. Saver slot 14 -> 0x44e190 appends
+//     one byte. Their connection to this petri bitstream is NOT established;
+//     none of these inspected primitives explains the run of 0xff bits.
 //   - "Petri" in image strings is a developer name in comments, not the
 //     serializer; ".png_petri" naming aside, treat format as the generic
 //     engine serializer (same framing in entities/area/tree/sim files).
@@ -56,16 +60,17 @@
 //      zstd frames — all fail at every offset. Elias-gamma parses produce
 //      garbage. The 8192-segment flag structure is strongly suggested by
 //      the all-air chunk (8216 consecutive 1-bits ≈ 8192 segments + header)
-//      and by the segment writer loop, but exact record layout is unproven.
+//      but the rasterization-job loop does not establish a record layout.
 //   2. Material index -> density mapping: needs the game's material table
-//      (index order + density at material+0x15c). Game install/data is
-//      absent in this environment (recorded game dir is a deleted temp).
+//      (index order + density at material+0x15c). Steam depot is installed;
+//      the separately recorded game dir points at a deleted temporary path.
 // When (1) lands: decode u16 grid + bit15 side array here, map via (2),
 // write the float32 density file `gsim grid W H passes in.f32 out.f32`
 // consumes, and fidelity.swift's reference CA can run on the real grid.
 //
 // RUN (from repo root):
 //   swift poc/gpu-sim/savegrid.swift             inventory + framing report
+//   swift poc/gpu-sim/savegrid.swift --prefix     raw common 0xff prefix probe
 //   swift poc/gpu-sim/savegrid.swift --grid      (refuses today: exit 1, no f32 written)
 //   swift tools/noitaforge.swift gsimgrid        same, via dispatcher
 //   swift tools/build.swift gsimgrid             build -O binary (build verb precedent)
@@ -102,11 +107,12 @@ func u32le(_ b: [UInt8], _ off: Int) -> UInt32 {
 // MARK: - args
 
 let USAGE = """
-usage: savegrid.swift [--save00 DIR] [--out DIR] [--grid]
+usage: savegrid.swift [--save00 DIR] [--out DIR] [--grid] [--prefix]
   (default)   inventory save00/world + verify petri framing on every file
   --save00    override save slot dir (default: $NOITAFORGE_SAVE/save00 or the
               owner's played save under ~/Library/Application Support/noitaforge)
   --out DIR   report dir (default build/savegrid)
+  --prefix    report the raw repeated-byte prefix; NOT a decoded cell grid
   --grid      emit a density .f32 for `gsim grid` — REFUSES (exit 1) until the
               petri bitstream is decoded; see header RE notes. Never fabricates.
 """
@@ -114,6 +120,7 @@ usage: savegrid.swift [--save00 DIR] [--out DIR] [--grid]
 var optSave00 = ""
 var optOut = ""
 var optGrid = false
+var optPrefix = false
 do {
     let a = Array(CommandLine.arguments.dropFirst())
     var i = 0
@@ -121,6 +128,7 @@ do {
         switch a[i] {
         case "--help", "-h": print(USAGE); exit(0)
         case "--grid": optGrid = true
+        case "--prefix": optPrefix = true
         case "--save00":
             i += 1; guard i < a.count else { print(USAGE); exit(2) }
             optSave00 = a[i]
@@ -211,6 +219,20 @@ for name in names {
     if !matNames.isEmpty {
         report += "    names(heuristic scan): " + matNames.joined(separator: ", ") + "\n"
     }
+    if optPrefix && kind == "chunk",
+       let data = try? Data(contentsOf: URL(fileURLWithPath: path)), data.count > 21 {
+        let b = [UInt8](data)
+        // Shared empirical prefix only; no bit-to-cell mapping is asserted.
+        let prefix: [UInt8] = [0x26, 0, 0, 0, 0x18, 0, 0, 2, 0x20, 6, 0x40, 3, 0xe0]
+        if Array(b[8..<21]) == prefix {
+            var end = 21
+            while end < b.count && b[end] == 0xff { end += 1 }
+            let suffix = end < b.count ? String(format: "%02x", b[end]) : "EOF"
+            report += "    raw-prefix: bytes 8..<21 match; 0xff bytes 21..<\(end) (\(end-21)); next=\(suffix); cell meaning unverified\n"
+        } else {
+            report += "    raw-prefix: unrecognized header; no inference\n"
+        }
+    }
 }
 
 report += """
@@ -223,10 +245,10 @@ entities_*.bin = serialized entities (same petri framing, strings inline).
 The cell grid lives ONLY in world_<x>_<y>.png_petri (u16 material + bit15
 extra array per lifted rasterizer F_007406b0), petri-bitstream-encoded.
 
-GRID STATUS: not decoded. Petri value/bit primitives (network_utils
-CSerialLoader/Saver, 0x9b3xxx cluster) remain un-RE'd; zlib/LZ4/zstd probes
-all fail. No .f32 is written. See header for identified functions and the
-index->density blocker (material table needs the absent game install).
+GRID STATUS: not decoded. Some network_utils CSerialLoader/Saver primitives
+are byte-oriented thunks; their connection to the petri bitstream is unproven.
+zlib/LZ4/zstd probes all fail. No .f32 is written. See header for findings and the
+index->density blocker (material table not yet located in the Steam install).
 """
 
 print(report)
