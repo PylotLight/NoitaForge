@@ -132,6 +132,21 @@ caveat stands. Sol takes the in-frame read-point proof (streaming trace + candid
 identity + idle-swap checksum), then the switch install + one batched quiet launch + the
 frame-effect numbers.
 
+Update 2026-12-17 (later 8): slice A landed as an INSTALL (Qwen, 2af94c0): the in-frame read
+point is established — top of host SDL_GL_SwapWindow gated on streaming-pending == 0, failing
+closed; the candidate root chain matches 104/104 with zero mismatches across ~6840 sampled
+swaps; two consecutive idle swaps agree on checksum. runtime/gsimrt.m/h + NOITAFORGE_SIM=
+gpu|off (fail-closed) are installed; one batched quiet launch ran 5657 GPU runs / 5961 swaps
+with mass drift ≤0.022% and up to 630 awake cells at 2048². The census refuted document order:
+the live id space is two-pass (CellData document order, then CellDataChild REVERSE document
+order) — the writeback mapping rides on it. Bench (jungle, uncapped, both mods): +13.6–18.3 ms
+work/frame, uncapped fps halves; a separate one-big-batch baseline cross-checked it (work
+16.47 ms median). The bench contract got tooling everywhere meanwhile: the batch matrix verb
+(d68c13e, b4f011b), the app's Bench view custom runs (2a133af), gui-smoke aimed at the real
+primary (8262175), Play Noita finding the installed app (e7f5564), and the game-dir pointer
+repaired to the Steam depot (b3eefc6). Slice B (writeback: versioned snapshot + ordered
+per-pass move log, exclusive-access window, checksum extended to the writeback) is in flight.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first
@@ -304,6 +319,20 @@ The current history is the problem: 252 commits, 185 subjects over 72 chars, 126
    stays later, after the Metal branch settles.
 
 ## Done recently
+- GPU-sim Slice A landed (2026-12-17): the in-frame read point is ESTABLISHED and the
+  runtime switch INSTALLED — the sim runs on the live 512² grid every quiescent frame
+  (root identity 104/104 across ~6840 sampled swaps; idle-swap checksum equality;
+  5657 GPU runs / 5961 swaps in one batched quiet launch, mass drift ≤0.022%);
+  NOITAFORGE_SIM=gpu|off fails closed; jungle uncapped bench (both mods): +13.6–18.3 ms
+  work/frame, uncapped fps halves (2af94c0). Slice B (writeback onto the cell objects)
+  is the tranche in flight.
+- The bench line got the owner's contract everywhere: one-big-batch matrix verb
+  (jungle default, medians + min–max, span>2x unstable flags, perfbench+fps mods per rep,
+  d68c13e/b4f011b), the app's Bench view custom runs (2a133af), a jungle baseline batch
+  cross-checking the agent's numbers (work 16.47 ms median), and gui-smoke fixed to aim
+  at the real primary button and accept its real product (8262175) — Play Noita now finds
+  the installed app (e7f5564). The recorded game-dir pointer was a dead temp; resolution
+  falls through to the Steam depot (b3eefc6).
 - GPU compute-sim MVP landed: engine (full liquid CA, mass-conserving, CPU≡GPU bit-exact) +
   native test harness (19/19, medians, visual artifacts) — a0ade70, a60ab6e; records in
   docs/EXECUTION-MODEL.md + poc/gpu-sim/README.md, pitch cross-refs in 1075359.

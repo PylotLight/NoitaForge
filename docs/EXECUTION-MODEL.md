@@ -180,5 +180,21 @@ path in this repo does simulation rather than presentation, and the first struct
    gated, with a measured frame-time effect on the real bench. Qwen owns the hook; the
    fidelity question (item 3) runs beside it and answers whether the rules approximate well
    enough for item 5 (the owner's call).
+
+   **Status 2026-12-17: Slice A (read + run + hold) landed; Slice B (writeback) in
+   flight.** The in-frame read point is ESTABLISHED, not refuted: the read point is the
+   top of host SDL_GL_SwapWindow gated on streaming-pending == 0, failing closed
+   everywhere else; the candidate root chain ([[0122374c]+10]+500) matches 104/104 with
+   zero mismatches across ~6840 sampled swaps, and two consecutive idle swaps agree on
+   checksum (quiescence proven at the boundary). The switch is installed:
+   runtime/gsimrt.m/h + NOITAFORGE_SIM=gpu|off (fail-closed), weak hooks, atexit finish
+   (2af94c0). One batched quiet launch: 5657 GPU runs / 5961 swaps, mass conserved,
+   drift ≤0.022%, up to 630 awake cells at 2048², 12.5MB held artifact. Bench (jungle,
+   uncapped, both mods): the sim adds +13.6–18.3 ms work/frame and halves uncapped fps;
+   the independent [fps] source agrees. The census refuted document order — the live id
+   space is two-pass (CellData document order, then CellDataChild REVERSE document
+   order), which Slice B's writeback mapping rides on. Slice B: versioned snapshot +
+   ordered per-pass move log, exclusive-access window, idle-swap checksum extended to
+   the writeback, densities landing on the cell objects per steam-grid-re.md's contract.
 5. Only then the strategic call — does the compute sim become the default cell path, and does it
    reopen P6.8 (a renderer that finally has GPU headroom to spend)?
