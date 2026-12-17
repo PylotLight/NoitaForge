@@ -63,10 +63,13 @@ construction. Full record: docs/EXECUTION-MODEL.md.
 Status 2026-12-17: MVP landed on synthetic worlds — engine (a0ade70: full liquid semantics,
 mass-conserving cascade, settle/wake, exactness everywhere, ~an order of magnitude at Noita's
 512² chunk scale) + native test harness (a60ab6e: 19/19 checks, median-of-3 timing, visual
-artifacts; `swift poc/gpu-sim/harness.swift`). Next, in order: the branchless kernel's fire
-divergence fix (in flight), the fidelity question (GPU sim vs the lifted sim's f-snapshot
-drift), then the live cell-grid read/writeback tranche (the RE-heavy one; the Lua API only
-exposes coarse Raytrace).
+artifacts; `swift poc/gpu-sim/harness.swift`, and `noitaforge.swift gsim` from c408797). The
+branchless kernel's fire divergence is fixed (eefc619: `move_of_bl` folded onto the live path —
+its rise line mirrored dead code; `--bl` 24/24; interleaved A/B is a wash, so branchless stays a
+correctness mirror, not the default). Next, in order: the fidelity question (GPU sim vs the
+lifted sim's f-snapshot drift), then the live cell-grid read/writeback tranche — parked by owner
+2026-12-17 (MVP first; it was scoped as mostly API/bridge plumbing; the Lua API only exposes
+coarse Raytrace).
 
 ## Queued, in order
 

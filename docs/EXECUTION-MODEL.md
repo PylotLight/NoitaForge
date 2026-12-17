@@ -124,22 +124,28 @@ have landed; what remains is bridging the live cell grid.
 
 The MVP (`poc/gpu-sim/`) is built and testable:
 
-- **Engine** (`gsim.m`, ~980 lines): the full liquid CA — fall, 1-in-N gas drift, fire rise,
-  wake-settle, and a mass-conserving cascade — on a position-seeded RNG, with the `move_of`-once
-  optimisation and a `dump`/`world` PPM visibility path over four scenes (basin/rain/cascade/
-  columns). CPU≡GPU is bit-exact (grid AND wake) with mass drift exactly 0 at every size, and the
-  liquid comes to rest (a 256²×2000-pass run reaches awake 0/0). The `move_of`-once + divergence
-  work recovered the stage-2 loss: 512² medians run ~10-20× over 3 reps — the GPU wall-time is
+- **Engine** (`gsim.m`, ~980 lines): the full liquid CA — fall, 1-in-N gas drift (fire included:
+  its 0.25 sits inside `(AIR, STONE)`, so fire takes the liquid rules and the rise branch in
+  `move_of` is unreachable dead code), wake-settle, and a mass-conserving cascade — on a
+  position-seeded RNG, with the `move_of`-once optimisation and a `dump`/`world` PPM visibility
+  path over four scenes (basin/rain/cascade/columns). CPU≡GPU is bit-exact (grid AND wake) with
+  mass drift exactly 0 at every size, and the liquid comes to rest (a 256²×2000-pass run reaches
+  awake 0/0). The `move_of`-once + divergence work recovered the stage-2 loss: harness medians of
+  3 reps run 14.7× at 512², 30.8× at 1024², 21.6× at 2048² (scenes 10-19×) — the GPU wall-time is
   still noisy enough (thermal/clock, not code) that the harness flags several rows indicative-only,
   so the robust claim is "about an order of magnitude at Noita's chunk scale, growing with size,
-  exactness everywhere." One known limitation: the experimental branchless kernel (`GSIM_BL=1`) is
-  exact on fire-free worlds but diverges on the fire scenes (its liquid test catches fire, which
-  should only rise) — mass is conserved, only fire's arrangement differs; the default branchy path
-  is the correct one.
+  exactness everywhere." The branchless kernel (`GSIM_BL=1`) was fixed in the same tranche: it had
+  carried a gas-rise line the branchy path never executes (the rise branch is dead code), so fire
+  rose where branchy stays; folding `move_of_bl` onto the live path makes it bit-exact on every
+  scene (`--bl` 24/24). An interleaved 5-rep A/B shows no consistent BL-vs-default winner within
+  machine noise — branchless is a correctness mirror and measurement knob, not a speed win, and
+  the default path stays default.
 - **Harness** (`harness.swift` + a `gsim` build verb): median-of-3 timing with min–max, an exactness
   gate on every rep (grid + wake + mass), pixel-level mass conservation, run-to-run determinism, and
   visual artifacts (`build/gpu-sim/contact.png`, per-scene before/after, `results.txt`). 19/19
-  checks pass; `swift poc/gpu-sim/harness.swift` runs the whole suite.
+  checks pass (24/24 with `--bl`, the branchless kernel); `swift poc/gpu-sim/harness.swift` runs
+  the whole suite, and `swift tools/noitaforge.swift gsim` is the same suite through the
+  dispatcher.
 - **Integration**: documented above; the live-game data path is the tranche after the MVP.
 
 This upgrades the Metal solution from render-only to render **+ compute** — the first time a Metal
@@ -150,11 +156,13 @@ path in this repo does simulation rather than presentation, and the first struct
 
 1. ~~Land the MVP engine + harness; measure the optimised speedup~~ — done; the divergence
    claw-back landed and the harness medians it (see the MVP section).
-2. The branchless kernel's fire divergence (`GSIM_BL`) — a correctness fix in `move_of_bl`, worth
-   doing before the branchless path is trusted for speed.
+2. ~~The branchless kernel's fire divergence (`GSIM_BL`)~~ — done (eefc619): `move_of_bl` now
+   folds the live path (its rise line mirrored dead code); `--bl` is 24/24. The interleaved A/B
+   says branchless buys no measurable speed, so it stays a correctness mirror, not the default.
 3. The fidelity question: run the GPU sim against the lifted sim's world and read the f-snapshot
    drift (the seedprint gate's tolerated column).
 4. The integration tranche: the live cell-grid read/writeback (the impedance mismatch above), gated
-   by the determinism fingerprint.
+   by the determinism fingerprint. Owner 2026-12-17: parked for now — MVP first; it was scoped as
+   mostly API/bridge plumbing, so it waits behind the fidelity question.
 5. Only then the strategic call — does the compute sim become the default cell path, and does it
    reopen P6.8 (a renderer that finally has GPU headroom to spend)?
