@@ -113,6 +113,16 @@ Petri is parked as an optional RE; the real-grid validation now rides on slice A
 capture dumps the LIVE grid (real Noita data) to a file, which fidelity's real-grid mode will
 consume, so the parked bitstream no longer gates anything.
 
+Update 2026-12-17 (later 6): slice A outcome 3 landed (sol, 14b3031): FastLZ is the petri
+codec (Noita Wiki + NoitaMapViewer; zlib/LZ4/zstd all failed); all 18 save chunks decode, and
+the populated chunk world_1024_512 ran 60 offline passes with CPU≡GPU bit-exact and all 8,248
+water-family cells conserved (offline medians: cpu 30.11 / metal 2.37 / wall 165.53 ms).
+Sources promoted to poc/gpu-sim/ (vendored MIT FastLZ, saveprobe.swift, wakextract.swift) so a
+clean clone reproduces the round-trip. Still open for the full-game MVP: the runtime switch
+install, the in-frame read point (streaming-at-present unproven; the candidate root chain
+lacks live identity proof), frame-effect numbers from one batched quiet launch, and slice B's
+ordered move log. Terra takes fidelity's real-grid mode over the save chunk's grid.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first
