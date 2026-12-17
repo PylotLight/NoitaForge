@@ -497,13 +497,19 @@ struct RefCA {
     }
 }
 
-// MARK: - the F_0070b200 gate, EXECUTED (review 3 §4)
+// MARK: - the F_0070b200 gate, EXECUTED (review 3 §4, corrected review 4 §4)
 //
 // The scene-driven RefCA carries densities only: the two vtable early-outs
 // (gas +60, fire class 4), the +58 requirement and the both-+160 veto are
 // documented, not executed there. runCanMoveTests runs them — a small model
 // of the full Steam gate (the 0070b200-b2c2 disassembly, re-read
-// 2026-12-18) with per-cell members, asserting every branch:
+// 2026-12-18) with per-cell members, asserting every branch. Review 4 §4:
+// SteamGateModel is a SEPARATE model — not the RefCA scene, not a guest
+// differential test; it executes the gate's branch structure, nothing else.
+// Each case resets to a KNOWN PASSING roll (state 563814604 draws 84 next),
+// flips ONE input at a time, includes the equality case and checks the EXACT
+// next state — so deleting a check makes a test fail (the old suite's seed
+// 123456789 drew 28/7: the +58 and veto cases never reached their branches).
 //   0070b20a  null target        -> accepted, NO roll
 //   0070b212  dst vt+0x60 true   -> accepted, NO roll   (gas)
 //   0070b223  dst vt+4 == 4      -> accepted, NO roll   (fire)
@@ -546,45 +552,77 @@ func runCanMoveTests() -> Int {
         print("  canMove test: \(name)\(ok ? "" : "  FAIL")")
         if !ok { fails += 1 }
     }
-    let seed: UInt32 = 123456789
-    var g = SteamGateModel(lcg: seed,
-                           isNull: [true, false, false, false, false, false, false, false],
-                           flag60: [false, true, false, false, false, false, false, false],
-                           classId: [0, 0, 4, 0, 0, 0, 0, 0],
-                           flag58: [true, true, true, false, true, true, true, true],
-                           moverVeto: [0, 0, 0, 0, 1, 1, 0, 0],
-                           dstVeto: [0, 0, 0, 0, 1, 0, 1, 0],
-                           moverDens: [1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 0.5],
-                           dstDens: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0])
-    let lcg0 = g.lcg
-    check("null target accepted, no roll consumed", g.canMove(0) && g.lcg == lcg0)
-    check("gas (+60) accepted, no roll consumed", g.canMove(1) && g.lcg == lcg0)
-    check("fire (class 4) accepted, no roll consumed", g.canMove(2) && g.lcg == lcg0)
-    let lcg1 = g.lcg
-    let c3 = g.canMove(3)
-    check("+58 required: rejects (denser mover), the roll IS consumed",
-          !c3 && g.lcg != lcg1)
-    let lcg3 = g.lcg
-    check("both-+160 veto rejects (denser mover), the roll IS consumed",
-          !g.canMove(4) && g.lcg != lcg3)
-    // the gate branch across many LCG values: cell 5 (one veto, denser) and
-    // cell 6 (the other veto side, denser) must equal (r >= 75); cell 7
-    // (lighter mover) must never be accepted — density decides on a pass.
+    // Review 4 §4: the old suite ran at seed 123456789, whose first two
+    // consumed rolls mod 101 are 28 and 7 — canMove(3) (+58) and canMove(4)
+    // (both-+160) were rejected by the %101 < 75 gate BEFORE those branches,
+    // and deleting BOTH flag checks still printed all eight labels with zero
+    // failures (lines 585/587 of the old suite also asserted the same
+    // gateOK twice). Every case now resets to a KNOWN PASSING roll — state
+    // 563814604 draws 84 next (84 >= 75: the gate passes) — flips ONE input
+    // at a time, includes the EQUALITY case, and checks the EXACT next
+    // state: the roll is consumed exactly once on the gate path and never
+    // on an early-out. PROOF the branches are reached: delete the +58 check
+    // and test 4 fails; delete the both-veto check and test 5 fails; make
+    // the density test >= and the equality test fails.
+    let passState: UInt32 = 563814604
+    let nextState = passState &* 214013 &+ 2531011
+    let nextRoll = ((nextState >> 16) & 0x7fff) % 101
+    check("the known-passing state draws \(nextRoll) (>= 75: the gate passes)",
+          nextRoll >= 75)
+    func model(_ isNull: Bool, _ flag60: Bool, _ classId: Int, _ flag58: Bool,
+               _ mv: UInt8, _ dv: UInt8, _ md: Float, _ dd: Float) -> SteamGateModel {
+        return SteamGateModel(lcg: passState, isNull: [isNull], flag60: [flag60],
+                              classId: [classId], flag58: [flag58],
+                              moverVeto: [mv], dstVeto: [dv],
+                              moverDens: [md], dstDens: [dd])
+    }
+    var m = model(true, false, 0, true, 0, 0, 1.5, 1.0)
+    check("null target accepted, NO roll consumed (0070b20a)",
+          m.canMove(0) && m.lcg == passState)
+    m = model(false, true, 0, true, 0, 0, 1.5, 1.0)
+    check("gas (+60) accepted, NO roll consumed (0070b212)",
+          m.canMove(0) && m.lcg == passState)
+    m = model(false, false, 4, true, 0, 0, 1.5, 1.0)
+    check("fire (class 4) accepted, NO roll consumed (0070b223)",
+          m.canMove(0) && m.lcg == passState)
+    m = model(false, false, 0, false, 0, 0, 1.5, 1.0)
+    check("+58 false rejects ON A PASSING ROLL (0070b262) — the old roll 28 "
+          + "rejected before this branch",
+          !m.canMove(0) && m.lcg == nextState)
+    m = model(false, false, 0, true, 1, 1, 1.5, 1.0)
+    check("both-+160 veto rejects ON A PASSING ROLL (0070b26f) — the old roll "
+          + "7 rejected before this branch",
+          !m.canMove(0) && m.lcg == nextState)
+    m = model(false, false, 0, true, 1, 0, 1.5, 1.0)
+    check("one-sided veto (mover) passes the veto, denser mover accepted",
+          m.canMove(0) && m.lcg == nextState)
+    m = model(false, false, 0, true, 0, 1, 1.5, 1.0)
+    check("one-sided veto (dst) passes the veto, denser mover accepted",
+          m.canMove(0) && m.lcg == nextState)
+    m = model(false, false, 0, true, 0, 0, 1.0, 1.0)
+    check("EQUAL densities reject (the density test is strict >, 0070b29c)",
+          !m.canMove(0) && m.lcg == nextState)
+    m = model(false, false, 0, true, 0, 0, 0.5, 1.0)
+    check("lighter mover rejected", !m.canMove(0) && m.lcg == nextState)
+    m = model(false, false, 0, true, 0, 0, 1.5, 1.0)
+    check("full gate pass: denser mover accepted, roll consumed exactly once",
+          m.canMove(0) && m.lcg == nextState)
+    // the gate branch across many LCG values (kept from review 3): a
+    // one-sided-veto, denser cell must equal (r >= 75); a lighter mover must
+    // never be accepted on a gate pass.
+    var lcg = passState
     var gateOK = true, densOK = true
     for _ in 0..<200 {
-        let before = g.lcg
-        g.lcg = before &* 214013 &+ 2531011
-        let r = ((g.lcg >> 16) & 0x7fff) % 101
-        g.lcg = before
-        if g.canMove(5) != (r >= 75) { gateOK = false }
-        g.lcg = before
-        if g.canMove(6) != (r >= 75) { gateOK = false }
-        g.lcg = before
-        if g.canMove(7) && r >= 75 { densOK = false }
+        let next = lcg &* 214013 &+ 2531011
+        let r = ((next >> 16) & 0x7fff) % 101
+        var g5 = model(false, false, 0, true, 1, 0, 1.5, 1.0); g5.lcg = lcg
+        if g5.canMove(0) != (r >= 75) { gateOK = false }
+        var g7 = model(false, false, 0, true, 0, 0, 0.5, 1.0); g7.lcg = lcg
+        if g7.canMove(0) && r >= 75 { densOK = false }
+        lcg = next
     }
-    check("%101 < 75 gate across 200 LCG values (both veto sides)", gateOK)
+    check("%101 < 75 gate across 200 LCG values (one-sided veto, denser)", gateOK)
     check("lighter mover never accepted even on a gate pass", densOK)
-    check("one-sided veto passes the veto, gate decides", gateOK)
     return fails
 }
 
