@@ -253,7 +253,9 @@ candidate/roll/executed stratification (Astra's tally reproduced), the canMove s
 13 mutation-proven tests, drift scene attribution fixed. Gates: checkdump rc=0 (3 controls),
 harness 19/19 + 24/24 --bl, probe rc=0, fidelity 13/13, proof run final8 (2,065,098 events,
 all gates zero). The track closes: only the owner's ratification is outstanding (working
-default: ratify).
+default: ratify). The product is repackaged and installed (~/Applications/NoitaForge.app,
+07:44). gui-smoke currently fails on the LOCK SCREEN — every app's AX tree empties there
+(Finder included), so it re-runs green on unlock; not a regression.
 
 ## Queued, in order
 
