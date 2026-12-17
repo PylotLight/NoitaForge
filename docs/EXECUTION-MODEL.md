@@ -1,0 +1,145 @@
+# Execution model: the cell-sim ceiling and the GPU compute path
+
+The strategic record for "what could move the frame's real ceiling." Written 2026-12-17 from the
+option sweep, the `poc/gpu-sim` POC (two stages, measured), the seedprint gate analysis, and the
+integration recon. Cross-referenced by P6.8 (the next-gen renderer) and P7.11 (cross-platform) in
+IDEAS-AND-PITCHES.md — both of which were aimed at the wrong ceiling, which is why this doc exists.
+
+## The ceiling is the simulation, not the renderer
+
+The frame is CPU-bound, and the CPU-bound part is the falling-sand cell simulation:
+
+- Lifted noita code is **88.1% of busy samples** after Phase 11 (PROFILE.md:167-178). The dispatch
+  bucket that ate 13.3% is gone (0.5%); Box2D's spin-wait is gone (XMM-in-locals); nap20 + QoS
+  landed. What remains is the per-cell work itself: liquid flow `F_0070a520` (14.3%), the neighbour
+  "can it move?" test `F_00709960` (9.9%), `GridWorld::RenderTiles` `F_00722cd0` (5.9%).
+- **It is not core count.** The 9 job workers run 33-49% busy each; main waits at the 4
+  checkerboard-pass barriers (PROFILE.md:35-43, :98-102). PROFILE.md:123-125 names the only lever
+  left: *"shorten the chunk jobs themselves, since the passes' length is the per-cell code's speed."*
+- **The GPU is idle.** GPU-busy is 4.41-5.28 ms against an ~8.7 ms frame (METAL-POC.md:48), and
+  supersampling is a recorded dead end precisely because adding pixels changes nothing — the frame
+  is CPU-bound, so there was no GPU headroom for the *renderer* to use.
+
+P6.8 (replace the lifted GL renderer) was aimed at the draw path, which is 1-16% of the frame
+depending on scene (GL bridge + driver 0.7%; Render `F_006b3ae0` 14.3% of *main's* busy in jungle).
+The renderer replacement was never worth the XL for that share. The simulation is the ceiling, so
+the question this doc answers is: **which execution model could move the 88%?**
+
+## The five options, assessed
+
+| # | Option | Verdict | Why |
+| --- | --- | --- | --- |
+| 1 | **Finish the lifted-code lane** — `--slots` port, XMM-reload summaries, direct-IAT (PROFILE.md:265, system-improve.md B2) | floor-clearing, not a ceiling-break | Scoped, has oracles (difftest/survey ratchet), precedent (regsum/IC/ThinLTO took dispatch 13.3%→0.5%). But PROFILE.md:264 calls it *"a long tail of ordinary lifted code with no single subsystem left to target."* Real, bounded, ~5-8%. |
+| 2 | **Host-replace Box2D** | medium, contained | The one big lifted third-party lib with a clean contract (`b2World::Step`), a measured cost (9.8% of busy post-fix, single-threaded in jungle, PROFILE.md:222-225), and a known lifter pathology (double-precision scalar SSE + MEM aliasing). Catch: determinism — its step order/QPC timers are lifted behaviour a host port must reproduce bit-exactly. |
+| 3 | **GPU compute sim** | **the structural ceiling-breaker** | The only option that attacks the per-cell ceiling without leaving the "runtime is ours" thesis. Guest memory is already host memory (zero-copy, ENGINE-SURVEY.md:251-270); the GPU is idle; the game's own 4 checkerboard passes are a natural kernel decomposition. **Proven viable — see below.** |
+| 4 | **Native sim rewrite** | barred as default, open strategically | *"the pixel physics sim is the game's soul and stays lifted"* (IDEAS-AND-PITCHES.md:351), and the revealed preference backs it (lifted FMOD *became* the default over the native engine, QUEUE.md:99-104). Multi-year; needs a new oracle; trades away "any noita.exe lifts." |
+| 5 | **Runtime x86 JIT/emulator** | wrong motive for perf | The parked note's payload is *distribution* — "a shipped binary simply load[s] user assets with no local build" (APP-VISION.md:66-67) + the cross-platform door (P7.11). For frame speed, APP-VISION item 4's logic applies: clang+ThinLTO already ships excellent code; a JIT must beat the product's own toolchain and doubles the parity surface. |
+
+The strategic read: options 1-2 fit the repo's grammar (parity-proven, bench-laned) today; option 3
+is the only structural ceiling-breaker inside the thesis; options 4-5 are the multi-year doors the
+docs park deliberately. **Option 3 is the one to prove.**
+
+## The POC: a Metal compute sim, measured
+
+`poc/gpu-sim/gsim.m` runs the falling-sand liquid CA **both** ways — a CPU scalar loop and a Metal
+compute kernel — over the same grid, ping-ponged for N passes, compared for identical output and
+timed. Two stages, both measured on this machine:
+
+**Stage 1 (fall + receive, single liquid, no RNG):**
+
+| grid | CPU scalar | Metal compute | speedup | output |
+| --- | --- | --- | --- | --- |
+| 256² | 3.79 ms | 0.92 ms | 4.1× | EXACT |
+| 512² (Noita's chunk scale) | 14.81 ms | 1.35 ms | **11.0×** | EXACT |
+| 1024² | 59.45 ms | 2.91 ms | 20.4× | EXACT |
+| 2048² | 243.88 ms | 10.31 ms | 23.7× | EXACT |
+
+**Stage 2 (added the game's real mechanics — the 1-in-3 LCG sideways drift via a position-seeded
+hash, plus a second denser material, lava, so the density cascade is exercised):**
+
+| grid | CPU scalar | Metal compute | speedup | output |
+| --- | --- | --- | --- | --- |
+| 512² | 18.16 ms | 2.75 ms | **6.6×** | EXACT |
+| 2048² | 242.80 ms | 17.23 ms | 14.1× | EXACT |
+
+Two honest readings:
+
+- **The CPU reference is a tight scalar loop** — *faster* than the lifted sim, which carries vcall
+  dispatch, register sync and the MEM-aliasing overhead. So the GPU's edge over the **real** sim is
+  ≥ the measured number; the POC is a lower bound.
+- **The speedup is branch-bound, not memory-bound.** Stage 2 cut the speedup roughly in half because
+  the CA's data-dependent branches (fall/drift/stay, drift direction) serialise within a GPU warp,
+  and the neighbour-check rule recomputes `move_of` per neighbour. The GPU's share of the frame more
+  than doubled (1.35→2.75 ms at 512²) while the CPU's rose 23%. Both costs are optimisable
+  (compute `move_of` once into a side buffer; a branchless or move-grouped formulation), so **6.6×
+  is a conservative floor, not a ceiling.**
+
+## Determinism — answered, and it was never the pass/fail risk
+
+The game consumes a **shared LCG** in cell-update order; a GPU has no equivalent order. Two answers:
+
+1. **The gate doesn't test the sim's RNG.** `tools/seedprint/init.lua` splits its fingerprint into
+   `seed`/`procedural`/`random`/`libm` (the "must match" set — world seed, procedural RNG, **Lua's**
+   RNG, libm; *"engine and Lua arithmetic that doesn't depend on the world"*, lines 15-31) and
+   `f1`/`f60`/`f600` (coarse terrain+entity snapshots, lines 41-60). `determinism.swift:214-228`
+   *reports* the f-snapshot diff count rather than failing on it. The liquid sim feeds only the
+   tolerated snapshots, never the hard set. So the sim's RNG divergence cannot fail the gate.
+2. **A position-seeded RNG is order-independent — proven.** The POC's drift roll is `hash3(x, y,
+   pass)` (a cell's randomness depends only on its position and pass, never execution order), so
+   **CPU and GPU match bit-exactly (maxdiff 0) at every size.** Reproducibility is satisfied; the
+   shared-LCG order has a clean parallel equivalent.
+
+What remains is *fidelity*, not pass/fail: how far the GPU sim's liquid drifts from the lifted
+sim's in the f-snapshots. That is a measured question for the tranche, not a blocker.
+
+## The integration path (real cell data) — the next tranche
+
+The POC runs on a synthetic density grid. The game's real grid is an OO structure, and bridging the
+two is the integration work:
+
+- **The grid** is `Grid::GetCellPtr(x, y)` over a **512×512 chunk table of cell pointers**; a
+  missing chunk yields a shared empty cell (PROFILE.md:67). A cell is an `ICell`/`CLiquidCell`/
+  `CGasCell` object — vtable, material pointer, flags — with the material's **density at +0x15c**
+  (PROFILE.md:64). A swap (`F_0070b360`) *moves the pointers, updates the cell's x/y, wakes the
+  neighbour* (PROFILE.md:69).
+- **Read path**: walk the chunk table, deref each cell pointer → material → density, build a dense
+  W×H array. The guest data is already host memory (one 4 GiB mmap, zero-copy), so this is a
+  straight read, no marshalling.
+- **The impedance mismatch**: the game's cells are objects with flags/wake-bits/material refs; the
+  GPU sim wants a dense density grid. The writeback must map density changes back to cell objects —
+  either driving the game's own swap/wake path or updating materials in place. This is the hard,
+  RE-heavy part (the Grid object's address, the table layout, the swap calling convention).
+- **Feasibility**: tractable but a real tranche — it is *not* a POC-shaped job. The MVP therefore
+  ships the engine + harness on synthetic worlds, with the live-game data path as the documented
+  next step.
+
+## The MVP and the decision
+
+**Decision: option 3 is proven viable at the core and is the bet to take.** The two things that
+could have killed it are answered — it is *feasible* (≥6.6× at Noita's own scale, optimisable,
+against a CPU reference tighter than the lifted sim) and *deterministic* (position-seeded RNG, exact
+CPU/GPU parity, gate-safe). What remains is execution: claw back the divergence cost, port the full
+semantics (mass conservation, settle/wake), and bridge the live cell grid.
+
+The MVP (`poc/gpu-sim/`) is built out as a testable engine + harness:
+
+- **Engine** (`gsim.m`): the full liquid semantics (mass-conserving cascade, settle/wake,
+  multi-material), the `move_of`-once optimisation, divergence mitigation, PPM/world visibility
+  modes. *(buildout in progress — see the commit log for the final sweep numbers.)*
+- **Harness**: a native test runner that exercises the engine across sizes/worlds, validates
+  CPU≡GPU determinism, reports the speedup, and emits a viewable artifact. *(in progress.)*
+- **Integration**: documented above; the live-game data path is the tranche after the MVP.
+
+This upgrades the Metal solution from render-only to render **+ compute** — the first time a Metal
+path in this repo does simulation rather than presentation, and the first structural attack on the
+88% ceiling that keeps the "runtime is ours" thesis intact.
+
+## Next steps, in order
+
+1. Land the MVP engine + harness; measure the optimised speedup (the divergence claw-back).
+2. The fidelity question: run the GPU sim against the lifted sim's world and read the f-snapshot
+   drift (the seedprint gate's tolerated column).
+3. The integration tranche: the live cell-grid read/writeback (the impedance mismatch above), gated
+   by the determinism fingerprint.
+4. Only then the strategic call — does the compute sim become the default cell path, and does it
+   reopen P6.8 (a renderer that finally has GPU headroom to spend)?
