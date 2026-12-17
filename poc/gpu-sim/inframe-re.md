@@ -546,7 +546,7 @@ fire, XML density 1 -> CA 0.25). The guest code bytes settle it:
 | vtable | slot 19 (set_position) | coords | returns | slot 25 (mover flag) | slot 21 marker |
 |---|---|---|---|---|---|
 | CLiquidCell | `0070cd80` (`mov [ecx+18],eax; mov [ecx+1c],edx`; notifies via `+3c`) | +18/+1c | true | `0070b110` (material byte, AL) | `0070c6e0` |
-| CGasCell | `0070ab80` (`mov [ecx+20],eax; mov [ecx+24],edx`) | +20/+24 | true | — | `00709fc0` |
+| CGasCell | `0070ab80` (`mov [ecx+20],eax; mov [ecx+24],edx`) | +20/+24 | true | — | ~~`00709fc0`~~ `0070a670` (Outcome 6 §9: the real `01007bcc` row — review 2's correction; the old value was fire's marker and would reject a real gas cell. Unexercised: gas=0 in every window) |
 | CFireCell | `0070a480` (`mov [ecx+18],eax; mov [ecx+1c],edx`) | +18/+1c | true | `004abfb0` = `xor al,al; ret` — ALWAYS 0 | `00709fc0` |
 
 So fire movers get the proven setter + the dirty merge (third argument 1,
@@ -753,3 +753,295 @@ bug, the guard-page crash), `live-scene.bin` (the checkdump input),
   simulation cost is measured, not removed.
 - The live lava/water interface probe before any default-consideration: the
   writeback is opt-in; making it default needs that probe.
+
+## Outcome 6: the transaction clears the bar — priced, probed, kept experimental
+
+Basis: [review 2](REVIEW-Astra-2-2026-12-18.md) — its six corrections and the
+verdict they carry ("fail closed **before mutation** and prove update
+ownership ... Don't widen live writes on the strength of these runs"). Slice C
+clears the transaction bar on the installed code, prices the liquid-only batch
+against it, runs the interface probe, closes the small leaks, and takes the
+stop condition review 2 §4.3 set. Writes stay opt-in.
+
+### 1. Ownership: the inventory, the attribution, the consumers
+
+`rt_find_tworld` no longer returns at the first match: it inventories EVERY
+vtable-`01017b24` object whose `+0x45c` grid is our projected table
+(`RT_RECV_MAX 64`), logs each receiver's state
+(`region/bounds/dirty/folded/acc1/acc2/st46`), and picks the commit receiver
+by the proven test (its grid `==` the projected table). The memscan's
+`rt_plausible` hole is closed too: the `g=574` stack-field case (review 2
+§1.2's `00729c5c` immediate) no longer dereferences — the scan logs it and
+falls through (`grid=00000574 grid+8=00000000`).
+
+The proof run's inventory: **449 vtable hits, 64 with our grid** (the jungle
+bench window: 641 hits, 64); the commit receiver `2b1b4610` (vtable
+`01017b24`; its grid `2ded7010` == the projected table). The 64 are the
+driver's pooled receivers (`0072956b–007295cc` allocates/pops;
+`007295d5–00729603` sets region fields; `007297d5` maps).
+
+Attribution telemetry (review 2 §1.2's "commit in the owning context"
+question): per event, count the receivers whose REGION field contains the
+destination and those whose CURRENT BOUNDS contain it. The result is the data
+for the rule: **owned=0, ownerless=100%** (8,710,070/8,710,070 trace-save;
+jungle reps multi=1389/1134/884, bounds=774/150/644, ownerless the rest).
+The inventory's region fields are stale job assignments — they contain no
+committed destination. The grid-match proof stays the operative ownership
+test; a region-based rule has no data behind it yet.
+
+The consumer-side brackets (the trace's job — effects reaching consumers
+BEFORE the next reset):
+
+- **dirty**: our merge writes the owner's `+0x480..48c` rect (0072b080:
+  `+480/+484` min, `+488/+48c` max); the post-commit readback compares it
+  against the committed bbox — **dirty landed=3108/3108** trace-save
+  (1822/1825, 1825/1825, 1825/1825 jungle reps): the committed extent lands
+  on the owner's dirty rect every time.
+- **fold**: the next run observes `+0x570..57c` against the previous
+  commit's bbox (covers/not/empty). Trace-save: **empty=3109/3110** — the
+  folded rect is consumed and reset before our next observation (the
+  driver's per-receiver read at `007284a4–cb`); the effect reaches the
+  consumer. Jungle (active world): covers=3/29/28, not=1818/1795/1796,
+  empty=0 — the fold persists and mostly EXTENDS past our bbox (the guest's
+  own moves widen it; ours are a subset).
+- **ACC**: pre-commit snapshots, post-commit readback, and an entry bracket
+  (pre vs the last commit's post). **accMoved=0 across 3108 runs**
+  (trace-save): nothing touches the accumulator groups between commits.
+  `GSIMRT_ACCDBG` shows the groups move only INSIDE the commit window — the
+  rem-gated merge plus the liquid setter's `+3c` notify: jungle run #1
+  `dacc1=(...,+42)`; trace-save run #600's `count=14` accumulated inside an
+  earlier commit's window. FullUpdate's reset (`0047da20(this+8)`, records 0
+  and 4 at `+08`/`+128`) never races our observation on the commit receiver.
+  Jungle reps: accMoved=1/7/2 — the guest's own activity, bracketed.
+
+### 2. The transaction: separated counts, whole-batch preflight, gates
+
+- **produced / committed / verified counted separately**: `wbProduced` at
+  materialization; `wbApplied += applied` AFTER the loop — a mid-fail prefix
+  INCLUDED (the old code accrued events+applied together after the return,
+  losing both); `wbVerified` = post-store gate passes. Proof run:
+  **produced=committed=verified=8,710,070** (jungle reps: 120,423,890 /
+  148,534,170 / 108,433,821 — same equality).
+- **Reject reasons 1–11** (overflow, holes, unsupported, matFails, realloc,
+  recFails, dupFails, geomFails, acctFails, kindFails, flagFails) — all
+  zero in every run; a `continue`-on-geom hole became reason 8.
+- **Whole-batch preflight before any store**: duplicates, `rec[i]==m`,
+  geometry, accounting, mover class, and the census binding — the live
+  POINTERS against the census's first-wins per-id vtable (`idVT`) and veto
+  byte (`idFlag`, material+`0x160`). Names stay XML's (no live name field
+  located — flagged); the census dump now carries `live-vt veto-flag miss`
+  columns, and the mismatch families print from the census's own numbers
+  (this world: `319/meat_cursed_dry(miss=88372) 203/rock_box2d(270)
+  463/spark_red(138)` — the world mutates between debug runs).
+- **Post-store gate**: both objects AND their coordinates after the
+  callbacks — the pre-store checks caught the ENTRY state; this catches the
+  EFFECT. A mid-fail records the committed prefix's prediction and holds the
+  rest (midFails=0).
+- **checkdump rc**: 0 only when every gate held (rec log bit1, sparse bit2,
+  controls bit4). Both negative controls FAIL as required: zeroed pass-0
+  count -> failed as required; duplicated entry -> failed as required
+  (180357 EXACT).
+- **snapshot v2** prints the INITIAL checksum + the prediction + the exe id
+  (`exe=808d2a0a` — `EXE_SHA256`, the image the layout is bound to); v1
+  printed the after hash as "sum".
+- **reproject**: the RESIDENT mask (`nchunks × 512²` slots — 2,621,440 at
+  run 1, not the 4,194,304 box area), comparing live POINTERS to the
+  prediction's table: **EXACT 0/2621440** (0/3145728, 0/3407872 at later
+  milestones; 1.3–1.9ms).
+
+### 3. Determinism: the wake buffers (Design B)
+
+The old `WkPrev==WkN` alias was SEMANTIC: the triple-static skip needed WkN
+to hold S_{p-1} so a skipped cell's stale bit was already 0. A naive
+3-buffer rotation broke it (wake DIFF 258394 vs 6385). The fix keeps the
+alias's invariant explicit: three buffers (cur=p%3, prev=(p+2)%3,
+next=(p+1)%3) + UNCONDITIONAL WkN writes — every non-skip path always
+fetch_and, the skip path clears the stale bit — and `smAny` became a
+threadgroup `atomic_uint`. Don't regress: the three buffers must stay
+distinct. Verified: wake EXACT, move log EXACT (102220 events), both
+kernels; 512² EXACT; cascade EXACT (43454); sweep 12/12 EXACT; checkdump
+60-pass EXACT. `gsim_gpu_create`'s area cap went 16,777,216 -> 26,214,400
+(a 5120² key fits; the sim doesn't — review 2 §1.4), and `NOITAFORGE_SIM_DUMP`
+writes `dc/dl` only when the sparse buffers exist (passes > 1024).
+
+### 4. The controlled no-update pair (strict idle)
+
+The prediction now pins `predRecv/predTable/predSwaps` — a different
+generation drops it without comparing. `NOITAFORGE_SIM_STRICTWB` makes the
+check strict: with the pins held, delta==0 PASS; **delta!=0 FAILS**
+(`strictFail`) instead of `guestMoved` — review 2 §1.5's "fail on any
+change". The proof run under strict: **strictFail=3107** — every compared
+pair had the guest sim move cells between writebacks (active play; the pins
+held and the change was caught), `idle pass=0`. The jungle reps log the
+honest play case: guestMoved=1786–1790. The five overwritten PASS lines are
+retired — the totals live in the finish record
+(`idle pass/guestMoved/strictFail` counted separately).
+
+### 5. The interface probe (review 2 §4.2)
+
+The live worlds have no lava: the trace-save census has no lava row
+(saveprobe: 8153 water, 95 water_fading, no lava) and the jungle reps' fams
+agree (lava=0). Zero lava opportunities in-world — recorded inconclusive, as
+the review allows. The crafted CLI probe (`gsim probe W H passes`;
+`build/gpu-sim/probe-interface.txt`) supplies the interface: a water pool
+beside a lava pool on a stone floor — the horizontal lava|water pair (the
+vertical boundary), water|water (pool interior) and water|air (side edges)
+controls, "a controlled interface with supporting solids so other motion is
+excluded" (steam-grid-re.md).
+
+Counted per pass on the CPU reference: opportunities (the pair classes
+present), attempts/rolls (`move_of_s`'s gates, stratified), swaps (accepted
+moves, by mover density = identity in this scene), settling (the swap curve
+to a SUSTAINED zero tail). The GPU runs the same scene for the matched
+per-pass swap counts: **EXACT**. Results (128×128, 1200 passes):
+
+- the interface **settles**: swaps=0 from pass 111 through 1199 — the
+  drift-into-gas-only rule is what makes a settled lava/water interface come
+  to rest (the header's claim, measured);
+- the rule gap is **stratified**: at pass 0, drift rolls OK=815 of which
+  driftGeo=805 were rejected by the gas-only rule — the absence of horizontal
+  liquid swaps is the rule, not the rolls; lava's viscous fall rejections
+  (fallRej) count separately;
+- swaps 1525 (lava=51, water=1474, fire=0): the interface mixes via vertical
+  exchange, then rests; water|water never proposes (equal density: no
+  candidate — the control holds);
+- the sim's rolls are hash3-position-seeded; the guest's own roll
+  (`0070b200`: `%101 < 75`) is NOT reproduced — the counts are the sim's
+  gates, stratified, not guest parity (steam-grid-re's rule-gap contract).
+
+### 6. Pricing the liquid-only batch (review 2 §3/§4.3)
+
+Fams telemetry (per-run mover family breakdown, vtable-classified): jungle
+milestone samples — **liquid=19,461 (2.26%), fire=840,849 (97.7%), gas=0,
+lava=0**; trace-save — liquid 0.07–1.1% of the milestone-window movers
+(run #1 is 100% liquid — the early world before fire shows), fire dominates,
+lava=0 (Slice B's checkdump replay agreed: 94.5% fire movers, zero lava). A
+liquid-only batch replays ~2.3% of the jungle movers (~44x less mover work).
+
+But the bridge's fixed costs don't shrink with movers: verify (projection +
+preflight) 1.9–5.7ms, pred (copy+hash) 2.8–5.3ms, post 3.9–4.6ms, and the
+GPU's own 60 passes over the full grid (encode-through-completion median
+12.84ms, review 2's table) — the kernel cost is per-cell, not per-mover.
+Only apply (1.4–6.5ms) scales with movers; zeroing it saves at most ~6.5ms.
+
+The frame increment (owner-contract bench, this window — jungle, UNCAPPED=1,
+both mods, NOITAFORGE_FPS=1, TIMEOUT=600):
+
+| metric | base | gpu+wb |
+|---|---|---|
+| fps | 70.77 (70.11-71.41) | 17.64 (17.13-18.01) |
+| work_ms | 13.55 (13.49-13.88) | 57.80 (57.01-60.00) |
+| cpu_ms | 11.38 (11.26-11.60) | 42.81 (42.09-44.17) |
+
+**+44.25ms of work per frame** (Slice B's window: 15.28 -> 53.73 = +38.45;
+the delta is cross-window plus the new telemetry's own cost). Holding the
+increment fixed still needs 252%+ displacement (review 2 §3); deleting ALL
+baseline work leaves a deficit. The cheapest safe bridge — liquid-only —
+still pays verify+pred+post+GPU ≈ 10–15ms per quiescent frame against a
+removable budget smaller than the increment.
+
+**Verdict: no batch closes the budget. Keep the writeback experimental
+(opt-in); don't widen live writes.** The stop condition review 2 §4.3 set —
+taken. The bench records: `build/benchbatch/20261218-{053638,053841}/`; the
+knobs lines now record the effective mode (`sim=off wb=- passes=60 cap=10` /
+`sim=gpu wb=on passes=60 cap=10` — the dev.swift leak closed).
+
+### 7. The fidelity fix (review 2 §4.2, fidelity.swift:400–414)
+
+`canMove` now matches the `0070b200` disassembly: a NULL target is accepted
+WITHOUT consuming a roll; the two vtable early-outs (dst `vt+0x60` flag,
+class `vt+4 == 4`) are documented as unmodeled; the roll comes first
+(`214013/2531011` — Steam's constants), `%101 < 75` rejects (ge75 = Steam;
+lt75 kept as the sensitivity); THEN flags/density (mover strictly denser).
+The world+4 consumer trace (including fire's `00709fe8–fc` body) is
+documented in the header. `swiftc -O` compiles; runs exit 0. Correcting
+Swift doesn't preserve the stream when guest calls disappear — the writeback
+replays the guest's own sequence, so the fidelity model stays the reference,
+not the stream.
+
+### 8. The small leaks (review 2 §1.1/§1.4/§4)
+
+- `SetupApp.swift`: the GUI bench's shadow preset clears
+  `NOITAFORGE_SIM_WRITEBACK` — the bench no longer inherits an exported
+  writeback variable when selecting `gpu`.
+- `dev.swift`: benchbatch records the effective knobs (`sim= wb= passes=
+  cap=`; defaults off/-/60/10) + the usage docstring.
+- The area cap, the SIM_DUMP sparse guard, snapshot v2 and the reproject
+  mask: §2/§3 above.
+
+### 9. The gas row (review 2 §1.3)
+
+`RT_SIM_VT_GAS_M21` 00709fc0 -> **0070a670**: the real CGasCell `01007bcc`
+row (`+4c=0070ab80` setpos, `+54=0070a670` @grid) — review 2's correction;
+the old table required fire's marker and would reject a real gas cell.
+Unexercised: gas=0 in every window (no gas mover observed in any world
+sampled) — the row is corrected but unproven; "keep it excluded unless
+needed" stands until a world produces gas.
+
+### 10. Gates (final binary)
+
+- `checkdump` rc=0: sparse==dense EXACT (180357 events), BOTH controls fail
+  as required, rec log cpu==gpu EXACT at ALL passes, per-pass kernel ==
+  sequential replay EXACT.
+- Harness 19/19 + `--bl` 24/24; `check.swift 12345` off / gpu+wb /
+  gpu+wb+strict all exit 0.
+- CLI: 512² EXACT (102220 events, replay + sparse==dense EXACT), cascade
+  EXACT (43454), probe GPU-matched EXACT.
+- Proof run (trace-save, CLICKS=115:quit, STRICTWB=1;
+  `inframe-live-wb-final5.log`): runs=3110 swaps=3426 skipped=316
+  [pending=253 root=63]; produced=committed=verified=8,710,070;
+  removals=0 holes=0; every reject counter 0; midFails=0; reproject EXACT.
+
+### 11. What Slice C does NOT claim
+
+- **The attribution rule**: the region/bounds telemetry says ownerless —
+  the grid-match proof remains operative; a region-based ownership rule has
+  no data behind it yet.
+- **The fold's downstream consumer** beyond the driver's read
+  (`007284a4–cb`): the covers/not/empty counts observe the fold RECT, not
+  what the driver did with it.
+- **Guest RNG parity**: the sim's hash3 rolls vs `0070b200`'s `%101` —
+  eligibility semantics validated, not the RNG.
+- **The gas row** (corrected, unexercised); fire setter safety is not fire
+  movement semantics.
+- **The frame increment's ~6ms over Slice B's window** (57.80 vs 53.73) is
+  cross-window plus the telemetry's own cost — not a clean regression
+  measurement.
+- **Replace**: still parked (P6.8's render/compute timeline gate); the
+  double-simulation cost is measured, not removed.
+
+### 12. Numbers and repro
+
+```sh
+# CLI proofs
+clang -O2 -fobjc-arc -framework Metal -framework Foundation \
+    -o build/native/gsim poc/gpu-sim/gsim.m
+build/native/gsim checkdump build/gpu-sim/live-scene.bin   # rc=0, controls fail
+build/native/gsim 512 512 60                               # EXACT, 102220 events
+build/native/gsim dump 512 512 60 out.ppm cascade          # EXACT, 43454 events
+build/native/gsim probe 128 128 1200                       # the interface probe
+
+# harness + gates
+swift tools/noitaforge.swift gsim          # 19/19
+swift tools/noitaforge.swift gsim --bl    # 24/24
+NOITAFORGE_SIM=off swift tools/check.swift 12345
+NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on swift tools/check.swift 12345
+NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on NOITAFORGE_SIM_STRICTWB=1 \
+    swift tools/check.swift 12345
+
+# the proof run (trace-save world)
+NOITAFORGE_GAME_DIR=<depot_881101> NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on \
+NOITAFORGE_SIM_STRICTWB=1 NOITAFORGE_ROOT=$PWD \
+NOITAFORGE_SAVE=$PWD/build/gpu-sim/trace-save/Nolla_Games_Noita \
+NOITAFORGE_CLICKS=115:quit build/noitaforge -no_logo_splashes -gamemode 0
+# GSIMRT_ACCDBG=1 for the accumulator brackets
+
+# the owner-contract bench (two arms)
+UNCAPPED=1 NOITAFORGE_FPS=1 TIMEOUT=600 swift tools/noitaforge.swift batch jungle 3
+UNCAPPED=1 NOITAFORGE_FPS=1 NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on \
+TIMEOUT=600 swift tools/noitaforge.swift batch jungle 3
+```
+
+Evidence: `build/gpu-sim/{inframe-live-wb-final5.log,accdbg2.log,
+probe-interface.txt,checkdump-final.txt,census-run*.txt}`,
+`build/benchbatch/20261218-{053638,053841}/`.
