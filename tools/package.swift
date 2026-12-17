@@ -56,13 +56,13 @@ func writable(_ p: String) throws {
     try fm.setAttributes([.posixPermissions: mode | 0o200], ofItemAtPath: p)
 }
 // Stable signing identity — same resolution order as tools/build.swift:
-// $NF_SIGNING_IDENTITY (CI) -> "NoitaForge Release Signing" ->
+// $NF_SIGNING_IDENTITY (CI) -> "Fish Apps Release Signing" ->
 // "Lochy Local Code Signing" (local fallback) -> first listed
 // codesigning identity -> bootstrap "NoitaForge Local Signing" under
 // ~/Library/Application Support/noitaforge/signing/ (0600, never the repo)
 // -> ad-hoc with one warning line. Ad-hoc re-signs change the cdhash every
 // build, which makes macOS re-prompt for Keychain access on every launch.
-let NF_RELEASE_IDENTITY = "NoitaForge Release Signing"
+let NF_RELEASE_IDENTITY = "Fish Apps Release Signing"
 let NF_PREFERRED_IDENTITY = "Lochy Local Code Signing"
 let NF_BOOTSTRAP_IDENTITY = "NoitaForge Local Signing"
 var nfSignCache: String? = nil

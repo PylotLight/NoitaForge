@@ -13,7 +13,7 @@ jobs:
       # identity"): tools/build.swift + tools/package.swift sign() resolve
       # $NF_SIGNING_IDENTITY first. Override via repo variable
       # NF_SIGNING_IDENTITY if the exported cert uses another CN.
-      NF_SIGNING_IDENTITY: ${{ vars.NF_SIGNING_IDENTITY || 'NoitaForge Release Signing' }}
+      NF_SIGNING_IDENTITY: ${{ vars.NF_SIGNING_IDENTITY || 'Fish Apps Release Signing' }}
     steps:
       - uses: actions/checkout@v7
         with:

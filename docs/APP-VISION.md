@@ -89,7 +89,7 @@ python when present and guide when not).
 | Benchmarks / A-B | dev verbs `bench`, `ab`, `prof`, `play` (`tools/dev.swift`) | done |
 | Diagnostics | `noitaforge.swift doctor` (dev verb) | done |
 | Packaging | `package.swift --bundle-pipeline`, wizard wrapper hook | done |
-| DMG / cask / signing | `package.swift dmg`, cask formula, `NoitaForge Release Signing` identity | done — notarization pending |
+| DMG / cask / signing | `package.swift dmg`, cask formula, `Fish Apps Release Signing` identity | done — notarization pending |
 | Docs | `MOD-API`, `TESTING`, `RELEASE`, `IDEAS-AND-PITCHES`, `VSYNC-AB`, this doc | done |
 
 ## Open questions / watch items

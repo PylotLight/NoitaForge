@@ -90,8 +90,8 @@ land on disk -- no steamcmd, no credentials anywhere in this app), `--gog` unpac
    the compiled `tools/update_tap.swift` tool (CI, when the `HOMEBREW_TAP_TOKEN` secret is set).
    The DMG can be built without a tag: the release workflow also runs on `workflow_dispatch`, and
    every run uploads the image as an artifact.
-5. **Signing:** builds sign with the stable `NoitaForge Release Signing` identity (leaf SHA-1
-   `5B75C113A01CB43E753A80F9654A3EF743EB7587`) so download users prompt only once, including
+5. **Signing:** builds sign with the stable `Fish Apps Release Signing` identity (leaf SHA-1
+   `3B65EC2AB9001E90DD3A0A0AEBB832A8149F7165`) so download users prompt only once, including
    across updates. CI imports it from the `NF_SIGNING_P12_BASE64` + `NF_SIGNING_PASSWORD` secrets
    into an ephemeral runner keychain (fingerprint logged, secrets never printed); without the
    secrets it generates an ephemeral identity and warns. One-time owner setup and the full

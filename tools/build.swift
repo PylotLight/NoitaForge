@@ -45,12 +45,12 @@ func write(_ p: String, _ text: String) throws {
 // Stable signing identity (ad-hoc re-signs change the cdhash every build,
 // which makes macOS re-prompt for Keychain access on every launch).
 // Resolution order: $NF_SIGNING_IDENTITY (CI) -> the dedicated
-// "NoitaForge Release Signing" -> the owner's existing local
+// "Fish Apps Release Signing" -> the owner's existing local
 // "Lochy Local Code Signing" -> first listed codesigning identity ->
 // bootstrap-generate "NoitaForge Local Signing" under
 // ~/Library/Application Support/noitaforge/signing/ (0600, never the repo;
 // ephemeral per machine/runner) -> ad-hoc with one warning line.
-let NF_RELEASE_IDENTITY = "NoitaForge Release Signing"
+let NF_RELEASE_IDENTITY = "Fish Apps Release Signing"
 let NF_PREFERRED_IDENTITY = "Lochy Local Code Signing"
 let NF_BOOTSTRAP_IDENTITY = "NoitaForge Local Signing"
 var nfSignCache: String? = nil
@@ -210,7 +210,11 @@ func sourceKey(_ sources: [String], combined: Bool) throws -> String {
 }
 func buildIfChanged(_ output: String, sources: [String], combined: Bool,
                     staged: Bool = false, swiftFlags: [String] = [], c: Bool = false) throws {
-    let key = try sourceKey(sources, combined: combined)
+    // The resolved signing identity is part of the cache key: swapping the
+    // identity (e.g. Lochy -> Fish Apps Release Signing, or an ad-hoc
+    // fallback) must re-sign every cached binary, not just rebuild changed
+    // sources.
+    let key = try sourceKey(sources, combined: combined) + "|id=" + nfSigningIdentity()
     let stamp = output + ".sha256"
     let prior = (try? String(contentsOfFile: stamp, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
     if fm.isExecutableFile(atPath: output), prior == key { print("cached \(output)"); return }

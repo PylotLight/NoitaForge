@@ -161,7 +161,7 @@ Rebuilds used to re-prompt on every launch because ad-hoc signing
 changes the cdhash each build. `sign()` in `tools/build.swift` and
 `tools/package.swift` now resolves a stable codesigning identity, in
 order: `$NF_SIGNING_IDENTITY` → the dedicated
-`NoitaForge Release Signing` identity → `Lochy Local Code Signing`
+`Fish Apps Release Signing` identity → `Lochy Local Code Signing`
 (this machine's older local identity; its private key cannot be
 exported, so it is now only a fallback) → first listed codesigning
 identity → a bootstrap-generated `NoitaForge Local Signing` self-signed
@@ -173,25 +173,30 @@ input / local `security import`); it is never stored by the build. If
 the release identity's password is lost, regenerate a new identity and
 re-upload the secrets — download users then re-prompt once (new leaf).
 Repository builds on the owner's machine now sign with
-`NoitaForge Release Signing` (leaf SHA-1
-`5B75C113A01CB43E753A80F9654A3EF743EB7587`; verify with
+`Fish Apps Release Signing` (leaf SHA-1
+`3B65EC2AB9001E90DD3A0A0AEBB832A8149F7165`; verify with
 `codesign -dvv` → `Authority=` plus `security find-identity -p
 codesigning`), dev and bundle alike, stable across rebuilds.
 
 Release CI signs with a dedicated stable identity so download users
 prompt only once, including across updates. One-time owner setup:
-generate a dedicated self-signed `NoitaForge Release Signing`
+generate a dedicated self-signed `Fish Apps Release Signing`
 code-signing cert (or export any identity whose private key *can* be
 exported — Keychain Access → right-click the certificate → Export;
-the Lochy identity itself refuses export), base64-encode the `.p12`,
+the Lochy identity itself refuses export, and so does the first
+`NoitaForge Release Signing` key — the family identity's pem/p12/
+password are kept under `~/.certs/fish-signing-*`, so re-exports never
+depend on the keychain), base64-encode the `.p12`,
 then set the secrets, e.g.
 `ghp secret set NF_SIGNING_P12_BASE64 --repo PylotLight/NoitaForge < signing.p12.b64`
 and `ghp secret set NF_SIGNING_PASSWORD --repo PylotLight/NoitaForge`.
-The workflow imports it into an ephemeral runner keychain (partition
+The same p12 feeds the other fish apps' `CSC_LINK`/`CSC_KEY_PASSWORD`
+secrets (Blobfish, Rowfish, Surffish) — regenerate under `~/.certs` and
+re-upload all four repos together so every app keeps one identity. The workflow imports it into an ephemeral runner keychain (partition
 list set, fingerprint logged without secrets) and `sign()` resolves it
 via job-level `NF_SIGNING_IDENTITY` (repo variable
 `NF_SIGNING_IDENTITY` overrides the default
-`NoitaForge Release Signing`; the exported cert's CN must match). With
+`Fish Apps Release Signing`; the exported cert's CN must match). With
 no secrets set, CI generates an ephemeral identity per run and warns —
 users may re-prompt per release until the secrets exist. The app's
 bundle identifier must never change (the designated requirement
