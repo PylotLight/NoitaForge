@@ -298,9 +298,19 @@ final class Setup: ObservableObject {
     }
 
     func launchGame() {
-        let app = NSHomeDirectory() + "/Applications/Noita.app"
-        guard FileManager.default.fileExists(atPath: app) else {
-            event("Noita.app missing at \(app) — run setup once more")
+        // The installed product bundle is NoitaForge.app; the wizard's install
+        // name is Noita.app (and GAME_APP overrides both — wizard.swift's
+        // contract). Try them in that order, then the bundle this Setup is
+        // running from, so the Play button works whichever install is present.
+        let home = NSHomeDirectory()
+        var candidates: [String] = []
+        if let ga = ProcessInfo.processInfo.environment["GAME_APP"], !ga.isEmpty { candidates.append(ga) }
+        candidates.append(home + "/Applications/Noita.app")
+        candidates.append(home + "/Applications/NoitaForge.app")
+        let own = Bundle.main.bundleURL.path
+        if own.hasSuffix(".app"), !candidates.contains(own) { candidates.append(own) }
+        guard let app = candidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+            event("no game app found (\(candidates.joined(separator: ", "))) — run setup once more")
             return
         }
         // Pass 32: forward only ORIGINAL process overrides (audio/gl/fmod
