@@ -132,8 +132,23 @@ static inline unsigned hash3(unsigned x, unsigned y, unsigned p) {
 /* ---- phase 1: the proposal (move_of ONCE per cell) ----
  * Mirrors the MSL move_of exactly. Sleeping cells are skipped entirely (the
  * M buffer is sparse: only awake cells write it; apply masks stale bytes by
- * the wake bit, so a stale M never leaks into a decision). */
-static int move_of(const float *A, int x, int y, int W, int H, unsigned pass) {
+ * the wake bit, so a stale M never leaks into a decision).
+ * move_of_s additionally records the gate outcomes for the interface probe
+ * (review 2 item 4): the fall/drift attempts, the roll acceptances and the
+ * gas-only-rule rejections — stratified so an absent move is never
+ * misattributed to the gas-only rule (steam-grid-re.md's rule-gap contract). */
+struct move_stats {
+    long long fallAtt;    /* density gate passed: a fall candidate exists */
+    long long fallOK;     /* the fall executed (lava's 3-in-4 viscosity roll passed) */
+    long long fallRej;    /* the lava viscosity roll rejected the fall */
+    long long driftAtt;   /* consumed the 1-in-N drift roll */
+    long long driftOK;    /* r % den == 0 */
+    long long driftRej;   /* r % den != 0 */
+    long long driftGas;   /* roll OK, in range, side is gas: a drift proposed */
+    long long driftGeo;   /* roll OK but geometry/side rejected (incl. the gas-only rule) */
+};
+static int move_of_s(const float *A, int x, int y, int W, int H, unsigned pass,
+                     struct move_stats *st) {
     int i = y * W + x;
     float me = A[i];
     if (!(me > AIR && me < STONE)) {
@@ -150,8 +165,13 @@ static int move_of(const float *A, int x, int y, int W, int H, unsigned pass) {
     unsigned r = hash3((unsigned) x, (unsigned) y, pass);
     float down = (y + 1 < H) ? A[i + W] : STONE;     /* closed box */
     if (down < me) {
+        if (st) st->fallAtt++;
         /* Lava is viscous: 3-in-4 of its fall attempts fire. */
-        if (me == LAVA && (r % 4u) >= 3u) return MOVE_STAY;
+        if (me == LAVA && (r % 4u) >= 3u) {
+            if (st) st->fallRej++;
+            return MOVE_STAY;
+        }
+        if (st) st->fallOK++;
         return MOVE_DOWN;
     }
     /* Sideways drift: 1-in-N (water 1-in-3 — the game's; lava 1-in-5,
@@ -161,13 +181,29 @@ static int move_of(const float *A, int x, int y, int W, int H, unsigned pass) {
      * to rest instead of shimmering forever (a lighter liquid neighbour
      * would oscillate: each side swaps into the other, forever). */
     unsigned den = (me == LAVA) ? 5u : 3u;
-    if ((r % den) != 0u) return MOVE_STAY;
+    if (st) st->driftAtt++;
+    if ((r % den) != 0u) {
+        if (st) st->driftRej++;
+        return MOVE_STAY;
+    }
+    if (st) st->driftOK++;
     int dir = ((r >> 8) & 1u) ? 1 : -1;
     int nx = x + dir;
-    if (nx < 0 || nx >= W) return MOVE_STAY;
+    if (nx < 0 || nx >= W) {
+        if (st) st->driftGeo++;
+        return MOVE_STAY;
+    }
     float side = A[y * W + nx];
-    if (side < WATER) return (dir > 0) ? MOVE_RIGHT : MOVE_LEFT;
+    if (side < WATER) {
+        if (st) st->driftGas++;
+        return (dir > 0) ? MOVE_RIGHT : MOVE_LEFT;
+    }
+    if (st) st->driftGeo++;
     return MOVE_STAY;
+}
+
+static int move_of(const float *A, int x, int y, int W, int H, unsigned pass) {
+    return move_of_s(A, x, y, W, H, pass, NULL);
 }
 
 /* Masked M read: a sleeping cell's M byte is stale (sparse M buffer);
@@ -355,9 +391,12 @@ static void apply_pass(const float *A, const unsigned char *M,
  *   phase B — each thread resolves its own cell from smM: exec check, claim
  *     priority, chain walks (clamped at cell distance 3 — the halo edge),
  *     wake bits. Triple-static skip: cold two passes AND no proposal in the
- *     whole tile+halo -> the B/WkN slots already hold this pass's values ->
- *     return without touching memory. A settled grid costs ~4 instructions
- *     per cell per pass.
+ *     whole tile+halo -> the cell is unchanged for a third pass; the B slot
+ *     already holds this pass's value (double-buffered), and the DISTINCT
+ *     WkN buffer's stale bit is cleared explicitly (review 2: the old
+ *     WkPrev/WkN alias made the stale bit sound by construction; three
+ *     buffers + explicit writes retire it). A settled grid costs a handful
+ *     of instructions per cell per pass.
  * The halo covers every read phase B makes (exec reaches Chebyshev 2, wake
  * reads neighbours' execs reach 3); chain walks clamp at the same 3 the CPU
  * mirrors. GSIM_BL=1 swaps in the branchless proposal (gsim_step_bl).
@@ -470,8 +509,8 @@ static const char *MSL =
     "  uint x = gid.x, y = gid.y;\n"
     "  uint x0 = (x / 16u) * 16u, y0 = (y / 16u) * 16u;\n"
     "  threadgroup uchar smM[484];\n"
-    "  threadgroup uint smAny;\n"
-    "  if (lid.x == 0u && lid.y == 0u) smAny = 0u;   /* plain RMW race is harmless: every writer ORs the same bit */\n"
+    "  threadgroup atomic_uint smAny;\n"
+    "  if (lid.x == 0u && lid.y == 0u) atomic_store(&smAny, 0u);  /* atomic: no RMW race (review 2) */\n"
     "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
     "  for (uint k = lid.y * 16u + lid.x; k < 484u; k += 256u) {\n"
     "    uint lc = k % 22u, ly = k / 22u;\n"
@@ -483,7 +522,7 @@ static const char *MSL =
     "        m = (uchar) move_of(A, uint(gx), uint(gy), W, H, pass);\n"
     "    }\n"
     "    smM[ly * 22u + lc] = m;\n"
-    "    if (m != 0u) smAny |= 1u;\n"
+    "    if (m != 0u) atomic_fetch_or(&smAny, 1u);\n"
     "  }\n"
     "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
     "  if (x >= W || y >= H) return;\n"
@@ -491,8 +530,14 @@ static const char *MSL =
     "  int lc = int(lid.x) + 3, ly = int(lid.y) + 3;\n"
     "  uint bitc = (WkCur[i >> 5] >> (i & 31u)) & 1u;\n"
     "  uint bitp = (WkPrev[i >> 5] >> (i & 31u)) & 1u;\n"
-    "  if (bitc == 0u && bitp == 0u && smAny == 0u) {\n"
+    "  if (bitc == 0u && bitp == 0u && atomic_load(&smAny) == 0u) {\n"
     "    if (dims.z != 0u) Mv[pass * W * H + i] = 0;  /* every rec slot is written each pass: no stale records */\n"
+    "    /* The WkN buffer is DISTINCT now (no read/write alias): a skipped\n"
+    "     * cell's bit was last written three passes ago and may still be 1 —\n"
+    "     * clear it, so every cell's next-pass bit is explicitly set or\n"
+    "     * cleared (review 2: retire the alias, not just the race). */\n"
+    "    if (atomic_load(&WkN[i >> 5]) & (1u << (i & 31u)))\n"
+    "      atomic_fetch_and(&WkN[i >> 5], ~(1u << (i & 31u)));\n"
     "    return;\n"
     "  }\n"
     "  int mi = smM[ly * 22 + lc];\n"
@@ -503,7 +548,7 @@ static const char *MSL =
     "  if (mi == 0 && mu == 0 && md == 0 && mj == 0 && mk == 0) {\n"
     "    B[i] = A[i];\n"
     "    if (dims.z != 0u) Mv[pass * W * H + i] = 0;\n"
-    "    if (bitp) atomic_fetch_and(&WkN[i >> 5], ~(1u << (i & 31u)));\n"
+    "    atomic_fetch_and(&WkN[i >> 5], ~(1u << (i & 31u)));\n"
     "    return;\n"
     "  }\n"
     "  int ex = exec_of_sm(smM, lc, ly);\n"
@@ -542,7 +587,7 @@ static const char *MSL =
     "  }\n"
     "  uint bit = 1u << (i & 31u);\n"
     "  if (nw) atomic_fetch_or(&WkN[i >> 5], bit);\n"
-    "  else if (bitp) atomic_fetch_and(&WkN[i >> 5], ~bit);\n"
+    "  else atomic_fetch_and(&WkN[i >> 5], ~bit);\n"
     "}\n"
     "kernel void gsim_step_bl(device const float *A [[buffer(0)]],\n"
     "                      device const uint *WkCur [[buffer(1)]],\n"
@@ -560,8 +605,8 @@ static const char *MSL =
     "  uint x = gid.x, y = gid.y;\n"
     "  uint x0 = (x / 16u) * 16u, y0 = (y / 16u) * 16u;\n"
     "  threadgroup uchar smM[484];\n"
-    "  threadgroup uint smAny;\n"
-    "  if (lid.x == 0u && lid.y == 0u) smAny = 0u;   /* plain RMW race is harmless: every writer ORs the same bit */\n"
+    "  threadgroup atomic_uint smAny;\n"
+    "  if (lid.x == 0u && lid.y == 0u) atomic_store(&smAny, 0u);  /* atomic: no RMW race (review 2) */\n"
     "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
     "  for (uint k = lid.y * 16u + lid.x; k < 484u; k += 256u) {\n"
     "    uint lc = k % 22u, ly = k / 22u;\n"
@@ -573,7 +618,7 @@ static const char *MSL =
     "        m = (uchar) move_of_bl(A, uint(gx), uint(gy), W, H, pass);\n"
     "    }\n"
     "    smM[ly * 22u + lc] = m;\n"
-    "    if (m != 0u) smAny |= 1u;\n"
+    "    if (m != 0u) atomic_fetch_or(&smAny, 1u);\n"
     "  }\n"
     "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
     "  if (x >= W || y >= H) return;\n"
@@ -581,8 +626,14 @@ static const char *MSL =
     "  int lc = int(lid.x) + 3, ly = int(lid.y) + 3;\n"
     "  uint bitc = (WkCur[i >> 5] >> (i & 31u)) & 1u;\n"
     "  uint bitp = (WkPrev[i >> 5] >> (i & 31u)) & 1u;\n"
-    "  if (bitc == 0u && bitp == 0u && smAny == 0u) {\n"
+    "  if (bitc == 0u && bitp == 0u && atomic_load(&smAny) == 0u) {\n"
     "    if (dims.z != 0u) Mv[pass * W * H + i] = 0;\n"
+    "    /* The WkN buffer is DISTINCT now (no read/write alias): a skipped\n"
+    "     * cell's bit was last written three passes ago and may still be 1 —\n"
+    "     * clear it, so every cell's next-pass bit is explicitly set or\n"
+    "     * cleared (review 2: retire the alias, not just the race). */\n"
+    "    if (atomic_load(&WkN[i >> 5]) & (1u << (i & 31u)))\n"
+    "      atomic_fetch_and(&WkN[i >> 5], ~(1u << (i & 31u)));\n"
     "    return;\n"
     "  }\n"
     "  int mi = smM[ly * 22 + lc];\n"
@@ -593,7 +644,7 @@ static const char *MSL =
     "  if (mi == 0 && mu == 0 && md == 0 && mj == 0 && mk == 0) {\n"
     "    B[i] = A[i];\n"
     "    if (dims.z != 0u) Mv[pass * W * H + i] = 0;\n"
-    "    if (bitp) atomic_fetch_and(&WkN[i >> 5], ~(1u << (i & 31u)));\n"
+    "    atomic_fetch_and(&WkN[i >> 5], ~(1u << (i & 31u)));\n"
     "    return;\n"
     "  }\n"
     "  int ex = exec_of_sm(smM, lc, ly);\n"
@@ -632,7 +683,7 @@ static const char *MSL =
     "  }\n"
     "  uint bit = 1u << (i & 31u);\n"
     "  if (nw) atomic_fetch_or(&WkN[i >> 5], bit);\n"
-    "  else if (bitp) atomic_fetch_and(&WkN[i >> 5], ~bit);\n"
+    "  else atomic_fetch_and(&WkN[i >> 5], ~bit);\n"
     "}\n";
 
 /* ---- runners. Both are the two-phase engine (propose into M, then
@@ -680,13 +731,16 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
      * skip may fire there). */
     uint *w1s = calloc(words, sizeof(uint));
     uint *w0s = malloc(words * sizeof(uint));
-    if (!w0s || !w1s) { free(w0s); free(w1s); return -1; }
+    uint *w2s = calloc(words, sizeof(uint));
+    if (!w0s || !w1s || !w2s) { free(w0s); free(w1s); free(w2s); return -1; }
     for (size_t k = 0; k < words; k++) w0s[k] = ~0u;
     id <MTLBuffer> bufW0 = [dev newBufferWithBytes:w0s length:words * sizeof(uint)
                                           options:MTLResourceStorageModeShared];
     id <MTLBuffer> bufW1 = [dev newBufferWithBytes:w1s length:words * sizeof(uint)
                                           options:MTLResourceStorageModeShared];
-    free(w0s); free(w1s);
+    id <MTLBuffer> bufW2 = [dev newBufferWithBytes:w2s length:words * sizeof(uint)
+                                          options:MTLResourceStorageModeShared];
+    free(w0s); free(w1s); free(w2s);
     /* The sparse mover lists (buffers 8/9): the CLI checks them against the
      * dense rec replay pass-by-pass (sparse_dense_check). */
     int sparse = mvOut && evCntOut && evListOut && passes >= 1 && passes <= 1024;
@@ -710,7 +764,7 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
         uint32_t *cnts = (uint32_t *) [bufEvCnt contents];
         for (int p = 0; p < passes; p++) cnts[p] = 0;
     }
-    if (!bufA || !bufB || !bufW0 || !bufW1 || !bufD || !bufMv || !bufEvCnt || !bufEvList) {
+    if (!bufA || !bufB || !bufW0 || !bufW1 || !bufW2 || !bufD || !bufMv || !bufEvCnt || !bufEvList) {
         fprintf(stderr, "gsim: Metal buffer allocation failed\n"); return -1;
     }
     NSError *e = nil;
@@ -738,7 +792,7 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
         [enc setComputePipelineState:pso];
         [enc setBuffer:bufA offset:0 atIndex:0];
         [enc setBuffer:bufW0 offset:0 atIndex:1];
-        [enc setBuffer:bufW1 offset:0 atIndex:2];
+        [enc setBuffer:bufW2 offset:0 atIndex:2];  /* WkPrev: a THIRD buffer — no read/write alias (review 2) */
         [enc setBuffer:bufW1 offset:0 atIndex:3];
         [enc setBuffer:bufB offset:0 atIndex:4];
         [enc setBuffer:bufD offset:0 atIndex:5];
@@ -767,16 +821,17 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
     id <MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     if (!cb || !enc) { fprintf(stderr, "gsim: Metal encoding failed\n"); return -1; }
     [enc setComputePipelineState:pso];
+    /* Three wake buffers, no alias (as gsim_gpu_run): WkCur = WB[p%3],
+     * WkPrev = WB[(p+2)%3], WkN = WB[(p+1)%3]. */
+    id <MTLBuffer> wbuf[3] = { bufW0, bufW1, bufW2 };
     for (int p = 0; p < passes; p++) {
         id <MTLBuffer> rd  = (p % 2 == 0) ? bufA : bufB;
         id <MTLBuffer> wr  = (p % 2 == 0) ? bufB : bufA;
-        id <MTLBuffer> rwk = (p % 2 == 0) ? bufW0 : bufW1;
-        id <MTLBuffer> wwk = (p % 2 == 0) ? bufW1 : bufW0;
         unsigned pv = (unsigned) p;
         [enc setBuffer:rd offset:0 atIndex:0];
-        [enc setBuffer:rwk offset:0 atIndex:1];
-        [enc setBuffer:wwk offset:0 atIndex:2];   /* WkPrev = W_{p-1} */
-        [enc setBuffer:wwk offset:0 atIndex:3];   /* WkN    = W_{p+1} (read-before-write) */
+        [enc setBuffer:wbuf[p % 3] offset:0 atIndex:1];
+        [enc setBuffer:wbuf[(p + 2) % 3] offset:0 atIndex:2];   /* WkPrev = S_{p-1} */
+        [enc setBuffer:wbuf[(p + 1) % 3] offset:0 atIndex:3];   /* WkN    = S_{p+1} */
         [enc setBuffer:wr offset:0 atIndex:4];
         [enc setBuffer:bufD offset:0 atIndex:5];
         [enc setBytes:&pv length:sizeof(pv) atIndex:6];
@@ -800,7 +855,7 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
 
     id <MTLBuffer> finalGPU = (passes % 2 == 0) ? bufA : bufB;
     memcpy(Ahost, [finalGPU contents], sizeof(float) * n);
-    id <MTLBuffer> finalWk = (passes % 2 == 0) ? bufW0 : bufW1;
+    id <MTLBuffer> finalWk = wbuf[passes % 3];   /* S_passes: the last pass wrote it */
     const uint *fw = [finalWk contents];
     for (size_t k = 0; k < n; k++)
         wkOut[k] = (unsigned char)((fw[k >> 5] >> (k & 31u)) & 1u);
@@ -883,9 +938,15 @@ static long long replay_moves(float *g, const unsigned char *mv, int passes, int
 
 /* The sparse lists must replay to the dense log's table at EVERY pass — the
  * sort + dedup + partner derivation are the same moves, pass by pass
- * (cross-chunk chains and equal-density identities included). Returns the
- * first differing pass, or -1 when all passes agree (or -2 on allocation
- * failure); the two event totals come back via the out params. */
+ * (cross-chunk chains and equal-density identities included). The comparison
+ * is RECORDS AND SLOT TAGS (review 2 §2): every initial slot carries its own
+ * unique tag, and both paths replay the permutation on the tags — the density
+ * tables alone passed a deliberately corrupted equal-density replay (a
+ * duplicated disjoint fire/fire pair), because fire/fire is density-identical.
+ * Each sparse entry must also agree with the dense record (rec[i] == m): the
+ * sparse source is not trusted. Returns the first differing pass, or -1 when
+ * all passes agree (or -2 on allocation failure); the two event totals come
+ * back via the out params. */
 static int cmp_u64_key(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *) a & 0xFFFFFFFFFFull;
     uint64_t y = *(const uint64_t *) b & 0xFFFFFFFFFFull;
@@ -899,10 +960,12 @@ static int sparse_dense_check(const float *g0, const unsigned char *mv,
     size_t n = (size_t) W * H;
     int ni = (int) n;
     float *gd = malloc(n * sizeof(float)), *gs = malloc(n * sizeof(float));
+    uint32_t *td = malloc(n * sizeof(uint32_t)), *ts = malloc(n * sizeof(uint32_t));
     uint64_t *tmp = malloc(65536 * sizeof(uint64_t));
-    if (!gd || !gs || !tmp) { free(gd); free(gs); free(tmp); return -2; }
+    if (!gd || !gs || !td || !ts || !tmp) { free(gd); free(gs); free(td); free(ts); free(tmp); return -2; }
     memcpy(gd, g0, n * sizeof(float));
     memcpy(gs, g0, n * sizeof(float));
+    for (int i = 0; i < ni; i++) td[i] = ts[i] = (uint32_t) i;
     long long ed = 0, es = 0;
     int bad = -1;
     for (int p = 0; p < passes && bad < 0; p++) {
@@ -915,6 +978,7 @@ static int sparse_dense_check(const float *g0, const unsigned char *mv,
             if (j < 0 || j >= ni) continue;
             if (rec[j] == mv_opposite(m) && j < i) continue;
             float t = gd[i]; gd[i] = gd[j]; gd[j] = t;
+            uint32_t tg = td[i]; td[i] = td[j]; td[j] = tg;
             ed++;
         }
         uint32_t cnt = evCnt[p];
@@ -928,15 +992,22 @@ static int sparse_dense_check(const float *g0, const unsigned char *mv,
             int j = (m == MOVE_DOWN) ? i + W : (m == MOVE_LEFT) ? i - 1 :
                     (m == MOVE_RIGHT) ? i + 1 : i - W;
             if (j < 0 || j >= ni) continue;
+            if (rec[i] != (unsigned char) m) {  /* the sparse source and the dense record disagree */
+                bad = p;
+                break;
+            }
             if (rec[j] == mv_opposite(m) && j < i) continue;
             float t = gs[i]; gs[i] = gs[j]; gs[j] = t;
+            uint32_t tg = ts[i]; ts[i] = ts[j]; ts[j] = tg;
             es++;
         }
-        if (ed != es || memcmp(gd, gs, n * sizeof(float)) != 0) bad = p;
+        if (bad >= 0) break;
+        if (ed != es || memcmp(gd, gs, n * sizeof(float)) != 0 ||
+            memcmp(td, ts, n * sizeof(uint32_t)) != 0) bad = p;
     }
     *eventsD = ed;
     *eventsS = es;
-    free(gd); free(gs); free(tmp);
+    free(gd); free(gs); free(td); free(ts); free(tmp);
     return bad;
 }
 
@@ -1307,7 +1378,7 @@ typedef struct GsimGpu {
     id<MTLDevice> dev;
     id<MTLCommandQueue> queue;
     int w, h;
-    id<MTLBuffer> bufA, bufB, bufW0, bufW1, bufD;
+    id<MTLBuffer> bufA, bufB, bufW0, bufW1, bufW2, bufD;
     float *result;      /* w*h floats: the final density field */
     unsigned char *wk;  /* w*h bytes: the final wake bits (0/1 per cell) */
     /* Slice B's move record: passes*W*H direction bytes (the kernel writes
@@ -1355,7 +1426,11 @@ GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h, int rec);
 void gsim_gpu_destroy(GsimGpu *g);
 
 GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h, int rec) {
-    if (!dev || w <= 0 || h <= 0 || (size_t) w * h > 16777216) return NULL;
+    /* The area cap IS the 5120x5120 default field (cap 10 chunks/side): the
+     * sparse log's 40-bit index covered 5120^2, but this cap (2^24) rejected
+     * the sim itself (review 2 §1.4). Allocation failure degrades honestly
+     * (NULL -> hold-only). */
+    if (!dev || w <= 0 || h <= 0 || (size_t) w * h > 26214400) return NULL;
     if (!gsim_cache_pso(dev)) return NULL;
     GsimGpu *g = calloc(1, sizeof *g);
     size_t n = (size_t) w * h, words = (n + 31) / 32;
@@ -1365,15 +1440,17 @@ GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h, int rec) {
     g->bufB = [dev newBufferWithLength:sizeof(float) * n options:MTLResourceStorageModeShared];
     /* Wake buffers bit-packed like run_gpu: W_0 = all awake, W_-1 = all zero
      * (pass 0's wkPrev — nothing was written yet, so no skip may fire there). */
-    uint *w0 = calloc(words, sizeof(uint)), *w1 = calloc(words, sizeof(uint));
-    if (!g->bufA || !g->bufB || !w0 || !w1) { free(w0); free(w1); gsim_gpu_destroy(g); return NULL; }
+    uint *w0 = calloc(words, sizeof(uint)), *w1 = calloc(words, sizeof(uint)),
+         *w2 = calloc(words, sizeof(uint));
+    if (!g->bufA || !g->bufB || !w0 || !w1 || !w2) { free(w0); free(w1); free(w2); gsim_gpu_destroy(g); return NULL; }
     for (size_t k = 0; k < words; k++) w0[k] = ~0u;
     g->bufW0 = [dev newBufferWithBytes:w0 length:words * sizeof(uint) options:MTLResourceStorageModeShared];
     g->bufW1 = [dev newBufferWithBytes:w1 length:words * sizeof(uint) options:MTLResourceStorageModeShared];
+    g->bufW2 = [dev newBufferWithBytes:w2 length:words * sizeof(uint) options:MTLResourceStorageModeShared];
     struct { unsigned x, y, rec, sparse; } dims = { (unsigned) w, (unsigned) h,
                                                      (unsigned) g->rec, 0 };
     g->bufD = [dev newBufferWithBytes:&dims length:sizeof(dims) options:MTLResourceStorageModeShared];
-    free(w0), free(w1);
+    free(w0), free(w1), free(w2);
     g->result = calloc(n, sizeof(float));
     g->wk = calloc(n, 1);
     /* The warmup dispatch runs pass 0, so the rec buffer must exist (one
@@ -1384,7 +1461,7 @@ GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h, int rec) {
         g->mv = g->bufMv ? (unsigned char *) [g->bufMv contents] : NULL;
         if (!g->mv) g->rec = 0;  /* fail closed: hold-only for this sim */
     }
-    if (!g->bufW0 || !g->bufW1 || !g->bufD || !g->result || !g->wk) { gsim_gpu_destroy(g); return NULL; }
+    if (!g->bufW0 || !g->bufW1 || !g->bufW2 || !g->bufD || !g->result || !g->wk) { gsim_gpu_destroy(g); return NULL; }
     /* One warmup step (run_gpu's discipline: the first dispatch pays the PSO
      * state setup; the timed loop re-runs pass 0 over the same state — the
      * writes are idempotent). Buffers hold zeros here; that is fine. */
@@ -1399,7 +1476,7 @@ GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h, int rec) {
     [enc setComputePipelineState:GSIM_CACHE_PSO];
     [enc setBuffer:g->bufA offset:0 atIndex:0];
     [enc setBuffer:g->bufW0 offset:0 atIndex:1];
-    [enc setBuffer:g->bufW1 offset:0 atIndex:2];
+    [enc setBuffer:g->bufW2 offset:0 atIndex:2];  /* WkPrev: a THIRD buffer — the read set and the write set never alias (review 2) */
     [enc setBuffer:g->bufW1 offset:0 atIndex:3];
     [enc setBuffer:g->bufB offset:0 atIndex:4];
     [enc setBuffer:g->bufD offset:0 atIndex:5];
@@ -1419,8 +1496,8 @@ int gsim_gpu_run(GsimGpu *g, const float *density, int passes) {
     if (!g || !density || passes < 1 || passes > 100000) return -1;
     size_t n = (size_t) g->w * g->h, words = (n + 31) / 32;
     memcpy([g->bufA contents], density, sizeof(float) * n);
-    uint *w0 = [g->bufW0 contents], *w1 = [g->bufW1 contents];
-    for (size_t k = 0; k < words; k++) w0[k] = ~0u, w1[k] = 0;  /* fresh wake state per run */
+    uint *w0 = [g->bufW0 contents], *w1 = [g->bufW1 contents], *w2 = [g->bufW2 contents];
+    for (size_t k = 0; k < words; k++) w0[k] = ~0u, w1[k] = 0, w2[k] = 0;  /* fresh wake state per run */
     /* Grow the move record buffer to this run's pass count; on failure the
      * run degrades to hold-only (dims.z = 0) and gsim_gpu_mv reads NULL. */
     if (g->rec) {
@@ -1470,19 +1547,21 @@ int gsim_gpu_run(GsimGpu *g, const float *density, int passes) {
         [enc setBuffer:g->bufD offset:0 atIndex:9];
     }
     double t0 = now_ms();
+    /* Three wake buffers, no alias: pass p reads WkCur = S_p (WB[p%3]) and
+     * WkPrev = S_{p-1} (WB[(p+2)%3]) and writes WkN = S_{p+1} (WB[(p+1)%3]).
+     * The old two-buffer rotation bound WkPrev and WkN to the SAME buffer —
+     * a packed-word alias the review retired (review 2 §2). */
+    id<MTLBuffer> wbuf[3] = { g->bufW0, g->bufW1, g->bufW2 };
     for (int p = 0; p < passes; p++) {
         id<MTLBuffer> rd = (p % 2 == 0) ? g->bufA : g->bufB;
         id<MTLBuffer> wr = (p % 2 == 0) ? g->bufB : g->bufA;
-        id<MTLBuffer> rwk = (p % 2 == 0) ? g->bufW0 : g->bufW1;
-        id<MTLBuffer> wwk = (p % 2 == 0) ? g->bufW1 : g->bufW0;
-        unsigned pv = (unsigned) p;
         [enc setBuffer:rd offset:0 atIndex:0];
-        [enc setBuffer:rwk offset:0 atIndex:1];
-        [enc setBuffer:wwk offset:0 atIndex:2];   /* WkPrev = W_{p-1} */
-        [enc setBuffer:wwk offset:0 atIndex:3];   /* WkN = W_{p+1} (read-before-write) */
+        [enc setBuffer:wbuf[p % 3] offset:0 atIndex:1];
+        [enc setBuffer:wbuf[(p + 2) % 3] offset:0 atIndex:2];   /* WkPrev = S_{p-1} */
+        [enc setBuffer:wbuf[(p + 1) % 3] offset:0 atIndex:3];   /* WkN = S_{p+1} */
         [enc setBuffer:wr offset:0 atIndex:4];
         [enc setBuffer:g->bufD offset:0 atIndex:5];
-        [enc setBytes:&pv length:sizeof(pv) atIndex:6];
+        [enc setBytes:&p length:sizeof(p) atIndex:6];
         [enc dispatchThreads:grid threadsPerThreadgroup:tg];
     }
     [enc endEncoding];
@@ -1491,7 +1570,7 @@ int gsim_gpu_run(GsimGpu *g, const float *density, int passes) {
     g->last_ms = now_ms() - t0;
     if (cb.status != MTLCommandBufferStatusCompleted) return -1;
     memcpy(g->result, (passes % 2 == 0) ? [g->bufA contents] : [g->bufB contents], sizeof(float) * n);
-    const uint *fw = (passes % 2 == 0) ? [g->bufW0 contents] : [g->bufW1 contents];
+    const uint *fw = [wbuf[passes % 3] contents];  /* S_passes: the last pass wrote it */
     for (size_t k = 0; k < n; k++) g->wk[k] = (unsigned char) ((fw[k >> 5] >> (k & 31u)) & 1u);
     return 0;
 }
@@ -1513,7 +1592,7 @@ void gsim_gpu_destroy(GsimGpu *g) {
     g->result = NULL, g->wk = NULL;
     /* Drop the buffer refs explicitly: g is calloc'd, so free() alone would
      * leak the ARC-strong members. g->mv points into bufMv's shared storage. */
-    g->bufA = nil, g->bufB = nil, g->bufW0 = nil, g->bufW1 = nil, g->bufD = nil;
+    g->bufA = nil, g->bufB = nil, g->bufW0 = nil, g->bufW1 = nil, g->bufW2 = nil, g->bufD = nil;
     g->bufMv = nil;
     g->mv = NULL;
     g->bufEvCnt = nil, g->bufEvList = nil;
@@ -1592,11 +1671,34 @@ static int do_checkdump(const char *path) {
             }
         }
     }
+    int sparseBad = -1;
     if (sparse) {
         long long ed = -1, es = 0;
-        int bad = sparse_dense_check(field, mv, evCnt, evList, passes, W, H, &ed, &es);
+        sparseBad = sparse_dense_check(field, mv, evCnt, evList, passes, W, H, &ed, &es);
         printf("  sparse==dense: %s (dense %lld events, sparse %lld)\n",
-               bad == -1 ? "EXACT" : (bad == -2 ? "alloc" : "DIFF"), ed, es);
+               sparseBad == -1 ? "EXACT" : (sparseBad == -2 ? "alloc" : "DIFF"), ed, es);
+    }
+    /* The negative controls (review 2 §2): BOTH must fail. The density tables
+     * alone passed a corrupted equal-density replay (a duplicated disjoint
+     * fire/fire pair) and a zeroed pass-0 count printed DIFF yet returned 0 —
+     * the tags + the record check + the rc close both holes. */
+    int ctrlZeroed = -1, ctrlDup = -3;
+    if (sparse) {
+        uint32_t savedCnt = evCnt[0];
+        evCnt[0] = 0;
+        long long a = 0, b = 0;
+        ctrlZeroed = sparse_dense_check(field, mv, evCnt, evList, passes, W, H, &a, &b);
+        evCnt[0] = savedCnt;
+        if (savedCnt >= 2 && evList[1] != evList[0]) {
+            uint64_t saved = evList[0];
+            evList[0] = evList[1];  /* pass 0: the first entry becomes a duplicate of the second's */
+            ctrlDup = sparse_dense_check(field, mv, evCnt, evList, passes, W, H, &a, &b);
+            evList[0] = saved;
+        }
+        printf("  controls: zeroed pass-0 count -> %s | duplicated entry -> %s\n",
+               ctrlZeroed == -1 ? "PASSED (blind!)" : (ctrlZeroed == -2 ? "alloc" : "failed as required"),
+               ctrlDup == -3 ? "not run (pass 0 has <2 distinct entries)"
+               : ctrlDup == -1 ? "PASSED (blind!)" : ctrlDup == -2 ? "alloc" : "failed as required");
     }
     float *k0 = malloc(n * sizeof(float)), *k1 = malloc(n * sizeof(float));
     float *replay = malloc(n * sizeof(float));
@@ -1611,7 +1713,7 @@ static int do_checkdump(const char *path) {
     memset(W1, 0, n);                                   /* W_{-1}: no skip */
     float *ks = k0, *kd = k1;
     unsigned char *wk = W0, *wkN = W1;
-    int logBad = -1;
+    int logBad = -1, kernelBad = -1;
     for (int p = 0; p < passes; p++) {
         propose_pass(ks, wk, M, W, H, (unsigned) p);
         apply_pass(ks, M, wk, wkN, W, H, kd, wkN, cmv + (size_t) p * n);
@@ -1665,21 +1767,202 @@ static int do_checkdump(const char *path) {
                                           ? (int) rec[yy * W + xx] : -1);
                     }
                 printf("\n");
-                return 2;
+                kernelBad = p;
+                break;
             }
         }
+        if (kernelBad >= 0) break;
         float *ts = ks; ks = kd; kd = ts;
         unsigned char *tw = wk; wk = wkN; wkN = tw;
     }
     printf("  rec log cpu==gpu: %s\n",
            logBad < 0 ? "EXACT at ALL passes" : "DIFF (first above)");
     printf("  per-pass kernel == sequential replay: %s\n",
-           "EXACT at ALL passes (unless diverged above)");
-    return logBad < 0 ? 0 : 3;
+           kernelBad < 0 ? "EXACT at ALL passes" : "DIFF (first above)");
+    /* rc: 0 only when EVERY gate held — the rec log, the per-pass replay, the
+     * sparse==dense check AND both negative controls (review 2 §2: a DIFF
+     * that returned 0 proved nothing). */
+    int rc = 0;
+    if (kernelBad >= 0 || logBad >= 0) rc |= 1;
+    if (sparse && sparseBad != -1) rc |= 2;
+    if (sparse && (ctrlZeroed == -1 || ctrlDup == -1)) rc |= 4;
+    return rc;
+}
+
+/* ---- the interface probe (review 2 item 4) ----
+ * A crafted horizontal lava/water interface with supporting solids: a water
+ * pool beside a lava pool on a stone floor. The pair classes the census
+ * could not find in the live world (no lava row) live here:
+ *   - lava|water: the vertical boundary between the pools — the interface
+ *     itself (vertical exchange: lava sinks through water, water rises);
+ *   - water|water: the pool interior — equal density, never a candidate;
+ *   - water|air: the pool's side edges — the fall/drift controls.
+ * Counted per pass, on the CPU reference (the gates' semantics, not the
+ * GPU's ordering): opportunities (the pair classes present), attempts and
+ * rolls (move_of_s's gates — stratified so an absent move is never
+ * misattributed to the gas-only rule), swaps (accepted moves, by mover
+ * density = identity in this scene), and settling (the swap curve to zero).
+ * The GPU runs the same scene for the matched per-pass swap counts. */
+static int do_probe(int W, int H, int passes) {
+    if (W <= 0 || H <= 0 || passes < 1 || (size_t) W * H > (size_t) 1 << 24) {
+        fprintf(stderr, "probe: bad dims or passes\n");
+        return 1;
+    }
+    size_t n = (size_t) W * H;
+    float *g = calloc(n, sizeof(float));
+    unsigned char *mvC = calloc((size_t) passes * n, 1);
+    unsigned char *mvG = calloc((size_t) passes * n, 1);
+    unsigned char *wkC = malloc(n), *wkG = malloc(n);
+    float *aC = malloc(n * sizeof(float)), *aG = malloc(n * sizeof(float));
+    float *bG = malloc(n * sizeof(float));
+    if (!g || !mvC || !mvG || !wkC || !wkG || !aC || !aG || !bG) {
+        fprintf(stderr, "probe: alloc failed\n");
+        return 1;
+    }
+    int floorH = H / 8;
+    rect(g, W, H, 0, H - floorH, W, H, STONE);               /* floor   */
+    rect(g, W, H, W / 4, H / 2, W / 2, H - floorH, WATER);   /* water   */
+    rect(g, W, H, W / 2, H / 2, 3 * W / 4, H - floorH, LAVA); /* lava   */
+    printf("probe: %dx%d passes=%d — crafted interface: water pool | lava pool on a stone floor\n",
+           W, H, passes);
+    printf("  opp = horizontal pair classes present (lava|water, water|water, water|air)\n");
+    printf("  att/roll = the proposal gates (fall, drift 1-in-N; driftGeo = the gas-only rule)\n");
+    printf("  swaps by mover density: lava=1.5 water=1.0 fire=0.25\n");
+
+    /* The CPU reference: the same propose/apply loop as run_cpu, counting. */
+    unsigned char *M = malloc(n), *W0 = malloc(n), *W1 = malloc(n);
+    memset(W0, 1, n);
+    memset(W1, 0, n);
+    long long *swPerPass = calloc((size_t) passes, sizeof(long long));
+    struct move_stats st;
+    long long oppLW = 0, oppWW = 0, oppWA = 0;
+    long long totSwaps = 0, swLava = 0, swWater = 0, swFire = 0;
+    long long cumLava = 0, cumWater = 0, cumFire = 0;  /* per-pass identity deltas */
+    if (!swPerPass) { fprintf(stderr, "probe: alloc failed\n"); return 1; }
+    int sampleStep = passes <= 12 ? 1 : passes / 12;
+    int rc = 0;
+    memcpy(aC, g, n * sizeof(float));
+    {
+        float *src = aC, *dst = malloc(n * sizeof(float));
+        unsigned char *wk = W0, *wkN = W1;
+        if (!dst) { fprintf(stderr, "probe: alloc failed\n"); rc = 1; }
+        for (int p = 0; p < passes && !rc; p++) {
+            /* opportunities: the pair classes on this pass's pre-state */
+            long long pLW = 0, pWW = 0, pWA = 0;
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x + 1 < W; x++) {
+                    float a = src[y * W + x], b = src[y * W + x + 1];
+                    if ((a == LAVA && b == WATER) || (a == WATER && b == LAVA)) pLW++;
+                    else if (a == WATER && b == WATER) pWW++;
+                    else if ((a == WATER && b == AIR) || (a == AIR && b == WATER)) pWA++;
+                }
+            oppLW += pLW; oppWW += pWW; oppWA += pWA;
+            memset(M, 0, n);
+            memset(&st, 0, sizeof st);
+            for (int y = 0; y < H; y++)
+                for (int x = 0; x < W; x++) {
+                    int i = y * W + x;
+                    if (wk[i]) M[i] = (unsigned char) move_of_s(src, x, y, W, H, (unsigned) p, &st);
+                }
+            apply_pass(src, M, wk, wkN, W, H, dst, wkN, mvC + (size_t) p * n);
+            long long swaps = 0;
+            for (size_t i = 0; i < n; i++) {
+                int m = mvC[(size_t) p * n + i];
+                if (!m) continue;
+                swaps++;
+                /* the mover is the rec HOLDER (the event-log convention: the
+                 * cell that proposed and executed); the partner at src[si] is
+                 * the displaced one. Identity = the mover's pre-pass density. */
+                float d = src[i];
+                if (d == LAVA) swLava++;
+                else if (d == WATER) swWater++;
+                else if (d == FIRE) swFire++;
+            }
+            totSwaps += swaps;
+            swPerPass[p] = swaps;
+            if (p < 12 || (p % sampleStep) == 0 || p == passes - 1)
+                printf("  p=%-5d opp lw/ww/wa=%lld/%lld/%lld | fall att/ok/rej=%lld/%lld/%lld "
+                       "| drift att/ok/rej=%lld/%lld/%lld gas/geo=%lld/%lld | swaps=%lld "
+                       "(lava=%lld water=%lld fire=%lld)\n",
+                       p, pLW, pWW, pWA,
+                       st.fallAtt, st.fallOK, st.fallRej,
+                       st.driftAtt, st.driftOK, st.driftRej, st.driftGas, st.driftGeo,
+                       swaps, swLava - cumLava, swWater - cumWater, swFire - cumFire);
+            cumLava = swLava; cumWater = swWater; cumFire = swFire;
+            float *ts = src; src = dst; dst = ts;
+            unsigned char *tw = wk; wk = wkN; wkN = tw;
+        }
+        if (passes % 2 == 1) memcpy(aC, src, n * sizeof(float));
+        else memcpy(aC, dst, n * sizeof(float));
+        memcpy(wkC, (passes % 2 == 0) ? W0 : W1, n);
+        free(dst);
+    }
+    free(M); free(W0); free(W1);
+
+    /* The GPU on the same scene: the matched per-pass swap counts. */
+    {
+        id <MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (!dev) { fprintf(stderr, "probe: no Metal device\n"); rc = 1; }
+        else {
+            memcpy(aG, g, n * sizeof(float));
+            memcpy(bG, aG, n * sizeof(float));
+            double tg = run_gpu(dev, aG, bG, wkG, mvG, NULL, NULL, W, H, passes);
+            if (tg < 0) { fprintf(stderr, "probe: GPU run failed\n"); rc = 1; }
+            else {
+                int mism = 0;
+                for (int p = 0; p < passes && !mism; p++)
+                    for (size_t i = 0; i < n; i++)
+                        if (!!mvC[(size_t) p * n + i] != !!mvG[(size_t) p * n + i]) {
+                            mism = 1;
+                            fprintf(stderr, "probe: swap count differs at pass %d cell %zu\n",
+                                    p, i);
+                            break;
+                        }
+                int gridBad = memcmp(aC, aG, n * sizeof(float)) != 0;
+                printf("  gpu matched ticks: per-pass swap counts %s; final grid %s (%.2fms)\n",
+                       mism ? "DIFF" : "EXACT", gridBad ? "DIFF" : "EXACT", tg);
+                if (mism || gridBad) rc = 1;
+            }
+        }
+    }
+
+    /* Settled = a SUSTAINED zero tail: scan back from the last pass while
+     * swaps stay 0 (a transient zero between waves is not settling). */
+    int settledAt = -1;
+    {
+        int tail = 0;
+        while (tail < passes && swPerPass[passes - 1 - tail] == 0) tail++;
+        if (tail > 0) settledAt = passes - tail;
+    }
+    if (settledAt < 0)
+        printf("  settled: NOT settled in the window\n");
+    else if (settledAt == passes - 1)
+        printf("  settled: swaps=0 only at the last pass\n");
+    else
+        printf("  settled: swaps=0 from pass %d through %d (tail %d passes)\n",
+               settledAt, passes - 1, passes - settledAt);
+    printf("  totals: opp(lw/ww/wa)=%lld/%lld/%lld swaps=%lld (lava=%lld water=%lld fire=%lld)\n",
+           oppLW, oppWW, oppWA, totSwaps, swLava, swWater, swFire);
+    if (oppLW) printf("  swaps per lava|water opportunity-pass: %.4f\n",
+                      (double) totSwaps / (double) oppLW);
+    if (oppWA) printf("  swaps per water|air opportunity-pass: %.4f\n",
+                      (double) totSwaps / (double) oppWA);
+    printf("  note: the sim's rolls are hash3-position-seeded; the guest's own roll\n"
+           "  (0070b200: %%101 < 75 rejects) is NOT reproduced here — the counts are\n"
+           "  the sim's gates, stratified, not guest parity (steam-grid-re's rule-gap).\n");
+    free(g); free(mvC); free(mvG); free(wkC); free(wkG);
+    free(aC); free(aG); free(bG); free(swPerPass);
+    return rc;
 }
 
 int main(int argc, char **argv) {
     if (argc >= 3 && !strcmp(argv[1], "checkdump")) return do_checkdump(argv[2]);
+    if (argc >= 2 && !strcmp(argv[1], "probe")) {
+        int W = argc >= 3 ? atoi(argv[2]) : 128;
+        int H = argc >= 4 ? atoi(argv[3]) : 128;
+        int passes = argc >= 5 ? atoi(argv[4]) : 1200;
+        return do_probe(W, H, passes);
+    }
     if (argc >= 2 && !strcmp(argv[1], "grid")) {
         if (argc != 7) {
             fprintf(stderr, "usage: gsim grid W H passes in.f32 out.f32\n");
