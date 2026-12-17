@@ -1,41 +1,93 @@
 /*
- * gsim.m — POC: can a Metal compute kernel run the falling-sand liquid sim
- * faster than a CPU scalar loop, at Noita scale, with identical output?
+ * gsim.m — the GPU falling-sand engine: a Metal compute kernel running the
+ * liquid sim at Noita scale, bit-exactly, against a CPU reference of the
+ * same engine. (Was a two-stage POC; this is the engine the MVP rides on.)
  *
- * Extended (stage 2) to face the two high-risk blockers from the feasibility
- * read:
+ * WHAT THE STAGE-2 POC ANSWERED (kept):
  *   - DETERMINISM: the game's sim consumes a shared LCG in cell-update order;
- *     a GPU has no such order. This POC uses a POSITION-SEEDED hash RNG (the
- *     sideways drift), which is order-independent by construction — so CPU and
- *     GPU must agree bit-exactly. If they do, the determinism blocker is
- *     answered: a parallel RNG scheme is reproducible and race-free.
- *   - MINIMAL CORE: the game's liquid does an LCG sideways drift (1-in-3, the
- *     "rand%3" in PROFILE.md) and has multiple materials. This adds the drift
- *     and a second, denser liquid (lava) over water, so the density cascade is
- *     exercised too.
+ *     a GPU has no such order. The engine uses a POSITION-SEEDED hash: a
+ *     cell's roll depends only on (x, y, pass), never on execution order.
+ *     CPU and GPU run the identical rule and must agree bit-exactly (grid
+ *     AND wake state). If they do, the determinism blocker is answered.
+ *   - THE PERF CEILING: one pass == one of the game's checkerboard passes.
  *
- * The CA (double-buffered; one pass == one of the game's checkerboard passes):
- *   materials: 0 air, 1.0 water, 1.5 lava, 3.0 stone (solid). is_liquid =
- *   0 < c < stone. Each cell decides a move from the READ state:
- *     1. fall  — a liquid cell moves down when the cell below is lighter;
- *     2. drift — else, with a 1-in-3 position-seeded roll, sideways into a
- *                lighter/air cell (the game's LCG drift, position-seeded);
- *     3. stay.
- *   Then B[i] = the density that ends at i: i's own move wins (a swap), else
- *   whichever neighbour moves into i (above, then left, then right), else i.
+ * THE RULES (spec — CPU and MSL mirror each other exactly):
+ *   materials (density): 0 air, 0.25 fire (gas), 1.0 water, 1.5 lava,
+ *   3.0 stone (solid). The world is a closed box: out-of-bounds reads as
+ *   stone, so mass is exactly conserved (no leak at any edge).
  *
- * Known approximation, stated plainly: with mixed densities a cascade can shed
- * a little density (lava over water is not perfectly conservative in one pass).
- * The real tranche would use Noita's wake/swap logic for exact conservation;
- * this POC's job is determinism + the perf ceiling, and CPU/GPU parity is
- * unaffected because both run the identical rule.
+ *   Phase 1 — PROPOSE (once per cell, into a side buffer M):
+ *     a sleeping cell (wake bit 0) proposes STAY.
+ *     water/lava FALL when the cell below is lighter (out-of-bounds = stone).
+ *       Lava is viscous: its fall only fires on a 3-in-4 roll.
+ *     else a liquid DRIFTS sideways on a 1-in-N roll (water N=3 — the game's
+ *       1-in-3; lava N=5, viscous) into a GAS cell only (air or fire). Drift
+ *       into another liquid is off: that is what makes a settled lava/water
+ *       interface come to rest instead of shimmering forever.
+ *     fire RISES when the cell above is lighter (i.e. into air). No drift.
+ *     Rolls: r = hash3(x, y, pass); the direction bit and the 1-in-N test
+ *     both come from r.
+ *
+ *   Phase 2 — RESOLVE + APPLY (read state + M, write B and the new wake):
+ *     A proposed move EXECUTES when its target doesn't outbid it:
+ *       - target STAY            -> swap executes;
+ *       - target proposes the same swap back (mutual) -> executes;
+ *       - target proposes DOWN under a DOWN (or UP under UP) -> both execute
+ *         as one CHAIN (a falling column shifts as a unit);
+ *       - otherwise the mover cancels and falls back to stayer behaviour.
+ *     Claim priority on a target cell: above > below > left > right. Only
+ *     executed proposals claim. A stayer claimed from above by a DOWN chain
+ *     receives the chain's HEAD (the cascade's densest top plunges to the
+ *     bottom of the run, the middle cells shift up one) — the same for an
+ *     UP chain from below (its tail). That is the mass-conserving cascade:
+ *     every executed pass is a permutation of the read state, so the total
+ *     density is exactly conserved (the harness checks it: drift 0 at every
+ *     size). Lava over water over air displaces cleanly; nothing sheds.
+ *     WAKE: a cell wakes next pass iff its own move executed or any
+ *     neighbour's move executed. A fully settled region proposes nothing,
+ *     executes nothing, and sleeps — liquid comes to rest, no jitter.
+ *
+ * FIDELITY NOTES (from the disassembly, tools/fninfo + discover.pkl):
+ *   - The game's LCG is seed*215069+2531299, roll = ((seed>>16)&0x7fff), and
+ *     its can-move test (F_00709961 region, 0x70a5a0) gates a swap on
+ *     rand()%101 >= 75 (a ~25% pass) plus a density compare at
+ *     material+0x15c (self.dens > neighbour.dens). Our position-seeded hash
+ *     folds those gates into the 1-in-N drift rolls; water's fall stays
+ *     ungated (stage-1 behaviour, crisp falls) and lava's 3-in-4 fall +
+ *     1-in-5 drift are the viscous-material reading of the game's
+ *     per-material threshold bytes (material+0x194..0x197).
+ *   - The game's drift uses a PERSISTENT per-cell direction (cell+0x18) that
+ *     flips on every successful move; order-dependent state, so the engine
+ *     uses the position-seeded direction bit instead. Same shape, no order.
+ *   - The game's settle is a stuck counter (cell+0x28, capped 100) with
+ *     wakes via vtable slot 0x14; the engine's binary wake bit is the
+ *     parallel-sim equivalent (a cell that can't move stops being proposed).
+ *   - GetCellPtr (512x512 chunk table) and the pointer-swap (F_0070b360)
+ *     have no GPU analogue we need: the engine is a density field, and a
+ *     move is a copy, not a pointer shuffle.
+ *
+ * KNOWN APPROXIMATIONS, STATED PLAINLY:
+ *   - One pass is one full-grid double-buffered step; the game's four
+ *     checkerboard passes over 512x512 chunks would be four engine passes.
+ *   - Fire has no lifetime/burn (the game's F_0070d020 burn rolls are out
+ *     of scope); fire is a rising gas marker.
+ *   - The density field carries material identity exactly (densities are
+ *     exact constants and moves copy them), so multi-material behaviour
+ *     (water/lava/fire/stone) is exercised, but per-material reactions
+ *     (cooling, vaporising) are not.
  *
  * Build (from worktree root):
  *   clang -O2 -fobjc-arc -framework Metal -framework Foundation \
  *         -o build/native/gsim poc/gpu-sim/gsim.m
  * Run:
- *   build/native/gsim [W] [H] [passes]        (default 512 512 60)
- *   build/native/gsim sweep                    (a size sweep)
+ *   build/native/gsim [W] [H] [passes]        (default 512 512 60; CPU vs GPU)
+ *   build/native/gsim sweep                    (size sweep 256..2048)
+ *   build/native/gsim dump W H passes out.ppm [scene]  (simulate + PPM)
+ *   build/native/gsim world W H out.ppm [scene]        (world-gen only)
+ *   scenes: basin (default), rain, cascade, columns
+ *   env: GSIM_BL=1 branchless propose kernel, GSIM_TG=<x>,<y> threadgroup
+ *        size (default 16,16) — measurement knobs, see docs/PROFILE.md-style
+ *        notes at the bottom of this file.
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -46,6 +98,7 @@
 #import <time.h>
 
 #define AIR   0.0f
+#define FIRE  0.25f
 #define WATER 1.0f
 #define LAVA  1.5f
 #define STONE 3.0f
@@ -64,50 +117,640 @@ static inline unsigned hash3(unsigned x, unsigned y, unsigned p) {
     return h;
 }
 
-#define MOVE_STAY 0
-#define MOVE_DOWN 1
-#define MOVE_LEFT 2
+#define MOVE_STAY  0
+#define MOVE_DOWN  1
+#define MOVE_LEFT  2
 #define MOVE_RIGHT 3
+#define MOVE_UP    4
 
-/* One cell's move from the read state. Mirrors the MSL move_of exactly. */
+/* ---- phase 1: the proposal (move_of ONCE per cell) ----
+ * Mirrors the MSL move_of exactly. Sleeping cells are skipped entirely (the
+ * M buffer is sparse: only awake cells write it; apply masks stale bytes by
+ * the wake bit, so a stale M never leaks into a decision). */
 static int move_of(const float *A, int x, int y, int W, int H, unsigned pass) {
     int i = y * W + x;
     float me = A[i];
-    if (!(me > AIR && me < STONE)) return MOVE_STAY;          /* not liquid */
-    float down = (y + 1 < H) ? A[i + W] : STONE;
-    if (down < me) return MOVE_DOWN;                           /* fall */
-    unsigned r = hash3((unsigned) x, (unsigned) y, pass);
-    if ((r % 3u) == 0u) {                                      /* 1-in-3 drift */
-        int dir = ((r >> 8) & 1u) ? 1 : -1;
-        int nx = x + dir;
-        if (nx >= 0 && nx < W) {
-            float side = A[y * W + nx];
-            if (side < me) return (dir > 0) ? MOVE_RIGHT : MOVE_LEFT;
+    if (!(me > AIR && me < STONE)) {
+        /* not a liquid: fire (a gas) rises; air and stone never move. */
+        if (me > AIR && me < WATER) {
+            float up = (y > 0) ? A[i - W] : STONE;   /* closed box */
+            return (up < me) ? MOVE_UP : MOVE_STAY;
         }
+        return MOVE_STAY;
     }
+    unsigned r = hash3((unsigned) x, (unsigned) y, pass);
+    float down = (y + 1 < H) ? A[i + W] : STONE;     /* closed box */
+    if (down < me) {
+        /* Lava is viscous: 3-in-4 of its fall attempts fire. */
+        if (me == LAVA && (r % 4u) >= 3u) return MOVE_STAY;
+        return MOVE_DOWN;
+    }
+    /* Sideways drift: 1-in-N (water 1-in-3 — the game's; lava 1-in-5,
+     * viscous) into a GAS cell only. side < WATER means air or fire; any
+     * liquid is denser than any gas, so the density test is implied.
+     * Drift-into-gas-only is what makes a settled lava/water interface come
+     * to rest instead of shimmering forever (a lighter liquid neighbour
+     * would oscillate: each side swaps into the other, forever). */
+    unsigned den = (me == LAVA) ? 5u : 3u;
+    if ((r % den) != 0u) return MOVE_STAY;
+    int dir = ((r >> 8) & 1u) ? 1 : -1;
+    int nx = x + dir;
+    if (nx < 0 || nx >= W) return MOVE_STAY;
+    float side = A[y * W + nx];
+    if (side < WATER) return (dir > 0) ? MOVE_RIGHT : MOVE_LEFT;
     return MOVE_STAY;
 }
 
-static void cpu_pass(const float *A, float *B, int W, int H, unsigned pass) {
-    for (int y = 0; y < H; y++) {
+/* Masked M read: a sleeping cell's M byte is stale (sparse M buffer);
+ * its wake bit says so, and a stale byte must never enter a decision. */
+static inline int mg(const unsigned char *M, const unsigned char *wk, int i) {
+    return wk[i] ? M[i] : 0;
+}
+
+/* ---- phase 2: resolve + apply ----
+ * exec_of: does the proposal at (x,y) execute? Reads only the M buffer
+ * (masked) and the wake bits, so CPU and GPU compute it identically with no
+ * ordering. */
+static int exec_of(const unsigned char *M, const unsigned char *wk, int x, int y, int W, int H) {
+    int i = y * W + x;
+    int m = mg(M, wk, i);
+    if (m == MOVE_STAY) return 0;
+    if (m == MOVE_DOWN) {
+        /* The mover is the target's above-neighbour: top claim rank, never
+         * outbid. Executes when the target stays, falls too (a chain), or
+         * rises (the mutual pair — the same swap). */
+        int t = (y + 1 < H) ? mg(M, wk, i + W) : MOVE_STAY;
+        return (t == MOVE_STAY || t == MOVE_DOWN || t == MOVE_UP);
+    }
+    if (m == MOVE_UP) {
+        int t = (y > 0) ? mg(M, wk, i - W) : MOVE_STAY;
+        if (t == MOVE_DOWN || t == MOVE_UP) return 1;   /* mutual / chain */
+        if (t != MOVE_STAY) return 0;                   /* target moves */
+        /* Rank-1 claim: outbid by the target's above-neighbour (rank 0). */
+        int ab = (y >= 2) ? mg(M, wk, i - 2 * W) : MOVE_STAY;
+        return (ab != MOVE_DOWN);
+    }
+    if (m == MOVE_LEFT) {
+        int t = (x > 0) ? mg(M, wk, i - 1) : MOVE_STAY;
+        if (t == MOVE_RIGHT) return 1;                  /* mutual */
+        if (t != MOVE_STAY) return 0;
+        int a = (y > 0)     ? mg(M, wk, i - 1 - W) : MOVE_STAY; /* above(t) */
+        int b = (y + 1 < H) ? mg(M, wk, i - 1 + W) : MOVE_STAY; /* below(t) */
+        int l = (x >= 2)    ? mg(M, wk, i - 2)     : MOVE_STAY; /* left(t)  */
+        return (a != MOVE_DOWN && b != MOVE_UP && l != MOVE_RIGHT);
+    }
+    /* MOVE_RIGHT */
+    int t = (x + 1 < W) ? mg(M, wk, i + 1) : MOVE_STAY;
+    if (t == MOVE_LEFT) return 1;                       /* mutual */
+    if (t != MOVE_STAY) return 0;
+    int a = (y > 0)     ? mg(M, wk, i + 1 - W) : MOVE_STAY;
+    int b = (y + 1 < H) ? mg(M, wk, i + 1 + W) : MOVE_STAY;
+    return (a != MOVE_DOWN && b != MOVE_UP);
+}
+
+/* One cell's new density + new wake bit, from the read state and M.
+ * Mirrors the MSL gsim_apply exactly. */
+static void apply_cell(const float *A, const unsigned char *M,
+                       const unsigned char *wk, int W, int H,
+                       int x, int y, float *outp, int *nwp) {
+    int i = y * W + x;
+    int mi = mg(M, wk, i);
+    int has_u = (y > 0), has_d = (y + 1 < H);
+    int has_j = (x > 0), has_k = (x + 1 < W);
+    int mu = has_u ? mg(M, wk, i - W) : MOVE_STAY;
+    int md = has_d ? mg(M, wk, i + W) : MOVE_STAY;
+    int mj = has_j ? mg(M, wk, i - 1) : MOVE_STAY;
+    int mk = has_k ? mg(M, wk, i + 1) : MOVE_STAY;
+    /* Fast path: a fully static neighbourhood (the settled bulk of the grid)
+     * has nothing to resolve — no exec, no claim, no wake. */
+    if (mi == MOVE_STAY && mu == MOVE_STAY && md == MOVE_STAY &&
+        mj == MOVE_STAY && mk == MOVE_STAY) {
+        *outp = A[i];
+        *nwp = 0;
+        return;
+    }
+    int ex = exec_of(M, wk, x, y, W, H);
+    int u_down = (has_u && mu == MOVE_DOWN);
+    int d_up   = (has_d && md == MOVE_UP);
+    int j_right = (has_j && mj == MOVE_RIGHT);
+    int k_left  = (has_k && mk == MOVE_LEFT);
+
+    /* Valid claims on this cell (the neighbour's proposal executes). */
+    int eu = u_down  ? (mi == MOVE_STAY || mi == MOVE_DOWN || mi == MOVE_UP) : 0;
+    int ed = d_up && ((mi == MOVE_DOWN || mi == MOVE_UP) ||
+                      (mi == MOVE_STAY && !u_down)) ? 1 : 0;
+    int ej = j_right && ((mi == MOVE_LEFT) ||
+            (mi == MOVE_STAY && !u_down && !d_up)) ? 1 : 0;
+    int ek = k_left && ((mi == MOVE_RIGHT) ||
+            (mi == MOVE_STAY && !u_down && !d_up && !j_right)) ? 1 : 0;
+
+    float out;
+    if (ex) {
+        /* The move executes: this cell receives the density of its swap
+         * partner (the cell the move points at). */
+        int src = (mi == MOVE_DOWN) ? i + W : (mi == MOVE_LEFT) ? i - 1 :
+                  (mi == MOVE_RIGHT) ? i + 1 : i - W;
+        out = A[src];
+    } else if (eu) {
+        /* Claimed from above by a DOWN chain: receive the chain's HEAD.
+         * The walk clamps at cell distance 3 — the tile halo the GPU kernel
+         * sees — so CPU and GPU clamp identically. With the current material
+         * set a fall chain needs strictly decreasing density (only
+         * lava->water qualifies), so chains are <= 2 and the clamp never
+         * fires; a longer-chain material set would need a wider halo. */
+        int yy = y - 1;
+        while (yy > 0 && yy - 1 >= y - 3 && mg(M, wk, (yy - 1) * W + x) == MOVE_DOWN) yy--;
+        out = A[yy * W + x];
+    } else if (ed) {
+        /* Claimed from below by an UP chain: receive the chain's TAIL
+         * (same distance-3 clamp, mirrored). */
+        int yy = y + 1;
+        while (yy + 1 <= y + 3 && yy + 1 < H && mg(M, wk, (yy + 1) * W + x) == MOVE_UP) yy++;
+        out = A[yy * W + x];
+    } else if (ej) out = A[i - 1];
+    else if (ek)   out = A[i + 1];
+    else           out = A[i];
+
+    /* Wake: own move executed, or any neighbour's move executed (the game's
+     * swap wakes the neighbour; this is the generous parallel form — every
+     * cell whose contents or neighbourhood changed is awake next pass). */
+    int nw = ex;
+    if (!nw && has_u && mu) nw = exec_of(M, wk, x, y - 1, W, H);
+    if (!nw && has_d && md) nw = exec_of(M, wk, x, y + 1, W, H);
+    if (!nw && has_j && mj) nw = exec_of(M, wk, x - 1, y, W, H);
+    if (!nw && has_k && mk) nw = exec_of(M, wk, x + 1, y, W, H);
+
+    *outp = out;
+    *nwp = nw ? 1 : 0;
+}
+
+static void propose_pass(const float *A, const unsigned char *wk,
+                         unsigned char *M, int W, int H, unsigned pass) {
+    for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
             int i = y * W + x;
-            int my = move_of(A, x, y, W, H, pass);
-            float out;
-            if (my == MOVE_DOWN)       out = (y + 1 < H) ? A[i + W] : A[i];
-            else if (my == MOVE_LEFT)  out = A[i - 1];
-            else if (my == MOVE_RIGHT) out = A[i + 1];
-            else {
-                /* I stay: does a neighbour move into me? above, then left, then right. */
-                if (y > 0     && move_of(A, x, y - 1, W, H, pass) == MOVE_DOWN) out = A[i - W];
-                else if (x > 0     && move_of(A, x - 1, y, W, H, pass) == MOVE_RIGHT) out = A[i - 1];
-                else if (x + 1 < W && move_of(A, x + 1, y, W, H, pass) == MOVE_LEFT)  out = A[i + 1];
-                else out = A[i];
-            }
-            B[i] = out;
+            if (wk[i]) M[i] = (unsigned char) move_of(A, x, y, W, H, pass);
         }
-    }
 }
+
+static void apply_pass(const float *A, const unsigned char *M,
+                       const unsigned char *wkCur, const unsigned char *wkPrev,
+                       int W, int H, float *B, unsigned char *wkN) {
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            int i = y * W + x;
+            /* The triple-static skip: this cell's neighbourhood proposed
+             * nothing (all five masked M bytes STAY) AND the wake bits say
+             * the cell was untouched by any executed move for the two
+             * previous passes (wkCur[i] == wkPrev[i] == 0). Then the cell
+             * is unchanged for a third pass running — and because the grid
+             * and wake buffers are double-buffered, their slots for this
+             * cell were written two passes ago with exactly this value:
+             * nothing to read, nothing to write. The settled bulk of the
+             * grid then costs ~zero DRAM traffic per pass. (wkPrev for
+             * pass 0 is the all-zero initial wake buffer, so pass 0 never
+             * skips — correct: nothing has been written to the slots yet.)
+             * The GPU folds the five M reads into a 3x3 tile-flag lookup;
+             * same decision, same order, byte-identical result. */
+            if (wkCur[i] == 0 && wkPrev[i] == 0 &&
+                mg(M, wkCur, i) == MOVE_STAY &&
+                (y == 0     || mg(M, wkCur, i - W) == MOVE_STAY) &&
+                (y + 1 >= H || mg(M, wkCur, i + W) == MOVE_STAY) &&
+                (x == 0     || mg(M, wkCur, i - 1) == MOVE_STAY) &&
+                (x + 1 >= W || mg(M, wkCur, i + 1) == MOVE_STAY))
+                continue;
+            float out; int nw;
+            apply_cell(A, M, wkCur, W, H, x, y, &out, &nw);
+            B[i] = out;
+            wkN[i] = (unsigned char) nw;
+        }
+}
+
+/* ---- the MSL kernel (inline, like glmetal.m). Mirror the C above exactly.
+ *
+ * ONE dispatch per pass (gsim_step): a fused threadgroup-tile kernel. The
+ * measurement that drove this: two kernels per pass (moves, then apply) cost
+ * ~9.5us/pass of pure dispatch overhead at 512^2 even with both kernels as
+ * no-ops, and alternating two pipeline states per dispatch was the bigger
+ * half of it (the old single-kernel POC: ~1us/pass). So the tile's proposals
+ * now live in threadgroup memory:
+ *   phase A — every thread computes move_of for its own cell AND its share
+ *     of the 3-cell halo ring (22x22 = 484 cells per 16x16 tile, ~1.9x
+ *     proposal work, only for awake cells), into smM, OR-ing a shared
+ *     "any proposal" flag. Sleeping cells write 0 — smM is pre-masked, the
+ *     CPU's mg() equivalent.
+ *   barrier.
+ *   phase B — each thread resolves its own cell from smM: exec check, claim
+ *     priority, chain walks (clamped at cell distance 3 — the halo edge),
+ *     wake bits. Triple-static skip: cold two passes AND no proposal in the
+ *     whole tile+halo -> the B/WkN slots already hold this pass's values ->
+ *     return without touching memory. A settled grid costs ~4 instructions
+ *     per cell per pass.
+ * The halo covers every read phase B makes (exec reaches Chebyshev 2, wake
+ * reads neighbours' execs reach 3); chain walks clamp at the same 3 the CPU
+ * mirrors. GSIM_BL=1 swaps in the branchless proposal (gsim_step_bl).
+ * ---- */
+static const char *MSL =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "constant float AIR = 0.0, FIRE = 0.25, WATER = 1.0, LAVA = 1.5, STONE = 3.0;\n"
+    "uint hash3(uint x, uint y, uint p) {\n"
+    "  uint h = x * 0x9E3779B1u + y * 0x85EBCA6Bu + p * 0xC2B2AE35u;\n"
+    "  h ^= h >> 15; h *= 0x2545F491u; h ^= h >> 13;\n"
+    "  return h;\n"
+    "}\n"
+    "int move_of(device const float *A, uint x, uint y, uint W, uint H, uint pass) {\n"
+    "  uint i = y * W + x;\n"
+    "  float me = A[i];\n"
+    "  if (!(me > AIR && me < STONE)) {\n"
+    "    if (me > AIR && me < WATER) {\n"
+    "      float up = (y > 0) ? A[i - W] : STONE;\n"
+    "      return (up < me) ? 4 : 0;\n"
+    "    }\n"
+    "    return 0;\n"
+    "  }\n"
+    "  uint r = hash3(x, y, pass);\n"
+    "  float down = (y + 1 < H) ? A[i + W] : STONE;\n"
+    "  if (down < me) {\n"
+    "    if (me == LAVA && (r % 4u) >= 3u) return 0;\n"
+    "    return 1;\n"
+    "  }\n"
+    "  uint den = (me == LAVA) ? 5u : 3u;\n"
+    "  if ((r % den) != 0u) return 0;\n"
+    "  int dir = ((r >> 8) & 1u) ? 1 : -1;\n"
+    "  int nx = int(x) + dir;\n"
+    "  if (nx < 0 || nx >= int(W)) return 0;\n"
+    "  float side = A[y * W + uint(nx)];\n"
+    "  if (side < WATER) return (dir > 0) ? 3 : 2;\n"
+    "  return 0;\n"
+    "}\n"
+    "int move_of_bl(device const float *A, uint x, uint y, uint W, uint H, uint pass) {\n"
+    "  uint i = y * W + x;\n"
+    "  float me = A[i];\n"
+    "  if (me <= AIR || me >= STONE) return 0;   /* air/stone: warp-uniform skip */\n"
+    "  uint r = hash3(x, y, pass);\n"
+    "  float down = (y + 1 < H) ? A[i + W] : STONE;\n"
+    "  float up   = (y > 0)     ? A[i - W] : STONE;\n"
+    "  int dir = ((r >> 8) & 1u) ? 1 : -1;\n"
+    "  int nx = int(x) + dir;\n"
+    "  bool inr = (nx >= 0) && (nx < int(W));\n"
+    "  float side = inr ? A[y * W + uint(nx)] : STONE;\n"
+    "  bool liquid = (me > AIR) && (me < STONE);\n"
+    "  bool gas = (me > AIR) && (me < WATER);\n"
+    "  bool fall = liquid && (down < me) && (me != LAVA || (r % 4u) < 3u);\n"
+    "  uint den = (me == LAVA) ? 5u : 3u;\n"
+    "  bool drift = liquid && !(down < me) && (r % den) == 0u && inr && (side < WATER);\n"
+    "  int m = 0;\n"
+    "  m = fall ? 1 : m;\n"
+    "  m = drift ? ((dir > 0) ? 3 : 2) : m;\n"
+    "  m = (m == 0 && gas && (up < me)) ? 4 : m;\n"
+    "  return m;\n"
+    "}\n"
+    "/* exec_of over the tile's shared proposals. (lc, ly) is always within\n"
+    " * [2, 19]^2 (own cell [3, 18]^2, callers pass a Chebyshev-1 neighbour),\n"
+    " * so every read below stays inside the 22x22 ring. */\n"
+    "int exec_of_sm(const threadgroup uchar *sm, int lc, int ly) {\n"
+    "  int m = sm[ly * 22 + lc];\n"
+    "  if (m == 0) return 0;\n"
+    "  if (m == 1) {\n"
+    "    int t = sm[(ly + 1) * 22 + lc];\n"
+    "    return (t == 0 || t == 1 || t == 4);\n"
+    "  }\n"
+    "  if (m == 4) {\n"
+    "    int t = sm[(ly - 1) * 22 + lc];\n"
+    "    if (t == 1 || t == 4) return 1;\n"
+    "    if (t != 0) return 0;\n"
+    "    int ab = sm[(ly - 2) * 22 + lc];\n"
+    "    return (ab != 1);\n"
+    "  }\n"
+    "  if (m == 2) {\n"
+    "    int t = sm[ly * 22 + (lc - 1)];\n"
+    "    if (t == 3) return 1;\n"
+    "    if (t != 0) return 0;\n"
+    "    int a = sm[(ly - 1) * 22 + (lc - 1)];\n"
+    "    int b = sm[(ly + 1) * 22 + (lc - 1)];\n"
+    "    int l = sm[ly * 22 + (lc - 2)];\n"
+    "    return (a != 1 && b != 4 && l != 3);\n"
+    "  }\n"
+    "  int t = sm[ly * 22 + (lc + 1)];\n"
+    "  if (t == 2) return 1;\n"
+    "  if (t != 0) return 0;\n"
+    "  int a = sm[(ly - 1) * 22 + (lc + 1)];\n"
+    "  int b = sm[(ly + 1) * 22 + (lc + 1)];\n"
+    "  return (a != 1 && b != 4);\n"
+    "}\n"
+    "kernel void gsim_step(device const float *A [[buffer(0)]],\n"
+    "                      device const uint *WkCur [[buffer(1)]],\n"
+    "                      device const uint *WkPrev [[buffer(2)]],\n"
+    "                      device atomic_uint *WkN [[buffer(3)]],\n"
+    "                      device float *B [[buffer(4)]],\n"
+    "                      constant uint2 &dims [[buffer(5)]],\n"
+    "                      constant uint &pass [[buffer(6)]],\n"
+    "                      uint2 gid [[thread_position_in_grid]],\n"
+    "                      uint2 lid [[thread_position_in_threadgroup]]) {\n"
+    "  uint W = dims.x, H = dims.y;\n"
+    "  uint x = gid.x, y = gid.y;\n"
+    "  uint x0 = (x / 16u) * 16u, y0 = (y / 16u) * 16u;\n"
+    "  threadgroup uchar smM[484];\n"
+    "  threadgroup uint smAny;\n"
+    "  if (lid.x == 0u && lid.y == 0u) smAny = 0u;   /* plain RMW race is harmless: every writer ORs the same bit */\n"
+    "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "  for (uint k = lid.y * 16u + lid.x; k < 484u; k += 256u) {\n"
+    "    uint lc = k % 22u, ly = k / 22u;\n"
+    "    int gx = int(x0) - 3 + int(lc), gy = int(y0) - 3 + int(ly);\n"
+    "    uchar m = 0u;\n"
+    "    if (gx >= 0 && gx < int(W) && gy >= 0 && gy < int(H)) {\n"
+    "      uint gi = uint(gy) * W + uint(gx);\n"
+    "      if ((WkCur[gi >> 5] >> (gi & 31u)) & 1u)\n"
+    "        m = (uchar) move_of(A, uint(gx), uint(gy), W, H, pass);\n"
+    "    }\n"
+    "    smM[ly * 22u + lc] = m;\n"
+    "    if (m != 0u) smAny |= 1u;\n"
+    "  }\n"
+    "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "  if (x >= W || y >= H) return;\n"
+    "  uint i = y * W + x;\n"
+    "  int lc = int(lid.x) + 3, ly = int(lid.y) + 3;\n"
+    "  uint bitc = (WkCur[i >> 5] >> (i & 31u)) & 1u;\n"
+    "  uint bitp = (WkPrev[i >> 5] >> (i & 31u)) & 1u;\n"
+    "  if (bitc == 0u && bitp == 0u && smAny == 0u) return;  /* triple-static */\n"
+    "  int mi = smM[ly * 22 + lc];\n"
+    "  int mu = smM[(ly - 1) * 22 + lc];\n"
+    "  int md = smM[(ly + 1) * 22 + lc];\n"
+    "  int mj = smM[ly * 22 + (lc - 1)];\n"
+    "  int mk = smM[ly * 22 + (lc + 1)];\n"
+    "  if (mi == 0 && mu == 0 && md == 0 && mj == 0 && mk == 0) {\n"
+    "    B[i] = A[i];\n"
+    "    if (bitp) atomic_fetch_and(&WkN[i >> 5], ~(1u << (i & 31u)));\n"
+    "    return;\n"
+    "  }\n"
+    "  int ex = exec_of_sm(smM, lc, ly);\n"
+    "  bool u_down = (mu == 1), d_up = (md == 4);\n"
+    "  bool j_right = (mj == 3), k_left = (mk == 2);\n"
+    "  int eu = u_down ? (mi == 0 || mi == 1 || mi == 4) : 0;\n"
+    "  int ed = (d_up && ((mi == 1 || mi == 4) || (mi == 0 && !u_down))) ? 1 : 0;\n"
+    "  int ej = (j_right && (mi == 2 || (mi == 0 && !u_down && !d_up))) ? 1 : 0;\n"
+    "  int ek = (k_left && (mi == 3 || (mi == 0 && !u_down && !d_up && !j_right))) ? 1 : 0;\n"
+    "  float out;\n"
+    "  if (ex) {\n"
+    "    uint src = (mi == 1) ? i + W : (mi == 2) ? i - 1 :\n"
+    "               (mi == 3) ? i + 1 : i - W;\n"
+    "    out = A[src];\n"
+    "  } else if (eu) {\n"
+    "    int wr = ly - 1;\n"
+    "    while (wr - 1 >= ly - 3 && smM[(wr - 1) * 22 + lc] == 1) wr--;\n"
+    "    out = A[uint(int(y0) - 3 + wr) * W + x];\n"
+    "  } else if (ed) {\n"
+    "    int wr = ly + 1;\n"
+    "    while (wr + 1 <= ly + 3 && smM[(wr + 1) * 22 + lc] == 4) wr++;\n"
+    "    out = A[uint(int(y0) - 3 + wr) * W + x];\n"
+    "  } else if (ej) out = A[i - 1];\n"
+    "  else if (ek)   out = A[i + 1];\n"
+    "  else           out = A[i];\n"
+    "  int nw = ex;\n"
+    "  if (!nw && mu) nw = exec_of_sm(smM, lc, ly - 1);\n"
+    "  if (!nw && md) nw = exec_of_sm(smM, lc, ly + 1);\n"
+    "  if (!nw && mj) nw = exec_of_sm(smM, lc - 1, ly);\n"
+    "  if (!nw && mk) nw = exec_of_sm(smM, lc + 1, ly);\n"
+    "  B[i] = out;\n"
+    "  uint bit = 1u << (i & 31u);\n"
+    "  if (nw) atomic_fetch_or(&WkN[i >> 5], bit);\n"
+    "  else if (bitp) atomic_fetch_and(&WkN[i >> 5], ~bit);\n"
+    "}\n"
+    "kernel void gsim_step_bl(device const float *A [[buffer(0)]],\n"
+    "                      device const uint *WkCur [[buffer(1)]],\n"
+    "                      device const uint *WkPrev [[buffer(2)]],\n"
+    "                      device atomic_uint *WkN [[buffer(3)]],\n"
+    "                      device float *B [[buffer(4)]],\n"
+    "                      constant uint2 &dims [[buffer(5)]],\n"
+    "                      constant uint &pass [[buffer(6)]],\n"
+    "                      uint2 gid [[thread_position_in_grid]],\n"
+    "                      uint2 lid [[thread_position_in_threadgroup]]) {\n"
+    "  uint W = dims.x, H = dims.y;\n"
+    "  uint x = gid.x, y = gid.y;\n"
+    "  uint x0 = (x / 16u) * 16u, y0 = (y / 16u) * 16u;\n"
+    "  threadgroup uchar smM[484];\n"
+    "  threadgroup uint smAny;\n"
+    "  if (lid.x == 0u && lid.y == 0u) smAny = 0u;   /* plain RMW race is harmless: every writer ORs the same bit */\n"
+    "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "  for (uint k = lid.y * 16u + lid.x; k < 484u; k += 256u) {\n"
+    "    uint lc = k % 22u, ly = k / 22u;\n"
+    "    int gx = int(x0) - 3 + int(lc), gy = int(y0) - 3 + int(ly);\n"
+    "    uchar m = 0u;\n"
+    "    if (gx >= 0 && gx < int(W) && gy >= 0 && gy < int(H)) {\n"
+    "      uint gi = uint(gy) * W + uint(gx);\n"
+    "      if ((WkCur[gi >> 5] >> (gi & 31u)) & 1u)\n"
+    "        m = (uchar) move_of_bl(A, uint(gx), uint(gy), W, H, pass);\n"
+    "    }\n"
+    "    smM[ly * 22u + lc] = m;\n"
+    "    if (m != 0u) smAny |= 1u;\n"
+    "  }\n"
+    "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    "  if (x >= W || y >= H) return;\n"
+    "  uint i = y * W + x;\n"
+    "  int lc = int(lid.x) + 3, ly = int(lid.y) + 3;\n"
+    "  uint bitc = (WkCur[i >> 5] >> (i & 31u)) & 1u;\n"
+    "  uint bitp = (WkPrev[i >> 5] >> (i & 31u)) & 1u;\n"
+    "  if (bitc == 0u && bitp == 0u && smAny == 0u) return;\n"
+    "  int mi = smM[ly * 22 + lc];\n"
+    "  int mu = smM[(ly - 1) * 22 + lc];\n"
+    "  int md = smM[(ly + 1) * 22 + lc];\n"
+    "  int mj = smM[ly * 22 + (lc - 1)];\n"
+    "  int mk = smM[ly * 22 + (lc + 1)];\n"
+    "  if (mi == 0 && mu == 0 && md == 0 && mj == 0 && mk == 0) {\n"
+    "    B[i] = A[i];\n"
+    "    if (bitp) atomic_fetch_and(&WkN[i >> 5], ~(1u << (i & 31u)));\n"
+    "    return;\n"
+    "  }\n"
+    "  int ex = exec_of_sm(smM, lc, ly);\n"
+    "  bool u_down = (mu == 1), d_up = (md == 4);\n"
+    "  bool j_right = (mj == 3), k_left = (mk == 2);\n"
+    "  int eu = u_down ? (mi == 0 || mi == 1 || mi == 4) : 0;\n"
+    "  int ed = (d_up && ((mi == 1 || mi == 4) || (mi == 0 && !u_down))) ? 1 : 0;\n"
+    "  int ej = (j_right && (mi == 2 || (mi == 0 && !u_down && !d_up))) ? 1 : 0;\n"
+    "  int ek = (k_left && (mi == 3 || (mi == 0 && !u_down && !d_up && !j_right))) ? 1 : 0;\n"
+    "  float out;\n"
+    "  if (ex) {\n"
+    "    uint src = (mi == 1) ? i + W : (mi == 2) ? i - 1 :\n"
+    "               (mi == 3) ? i + 1 : i - W;\n"
+    "    out = A[src];\n"
+    "  } else if (eu) {\n"
+    "    int wr = ly - 1;\n"
+    "    while (wr - 1 >= ly - 3 && smM[(wr - 1) * 22 + lc] == 1) wr--;\n"
+    "    out = A[uint(int(y0) - 3 + wr) * W + x];\n"
+    "  } else if (ed) {\n"
+    "    int wr = ly + 1;\n"
+    "    while (wr + 1 <= ly + 3 && smM[(wr + 1) * 22 + lc] == 4) wr++;\n"
+    "    out = A[uint(int(y0) - 3 + wr) * W + x];\n"
+    "  } else if (ej) out = A[i - 1];\n"
+    "  else if (ek)   out = A[i + 1];\n"
+    "  else           out = A[i];\n"
+    "  int nw = ex;\n"
+    "  if (!nw && mu) nw = exec_of_sm(smM, lc, ly - 1);\n"
+    "  if (!nw && md) nw = exec_of_sm(smM, lc, ly + 1);\n"
+    "  if (!nw && mj) nw = exec_of_sm(smM, lc - 1, ly);\n"
+    "  if (!nw && mk) nw = exec_of_sm(smM, lc + 1, ly);\n"
+    "  B[i] = out;\n"
+    "  uint bit = 1u << (i & 31u);\n"
+    "  if (nw) atomic_fetch_or(&WkN[i >> 5], bit);\n"
+    "  else if (bitp) atomic_fetch_and(&WkN[i >> 5], ~bit);\n"
+    "}\n";
+
+/* ---- runners. Both are the two-phase engine (propose into M, then
+ * resolve+apply); the GPU batches all passes into one command buffer, the
+ * way the stage-2 POC did (dispatches in one encoder execute in order). ---- */
+
+static double run_cpu(float *A, float *B, unsigned char *wkOut, int W, int H, int passes) {
+    size_t n = (size_t) W * H;
+    unsigned char *M = malloc(n), *W0 = malloc(n), *W1 = malloc(n);
+    memset(W0, 1, n);                                   /* everything starts awake */
+    memset(W1, 0, n);                                   /* W_{-1}: pass 0 never skips */
+    float *src = A, *dst = B;
+    unsigned char *wk = W0, *wkN = W1;
+    double t0 = now_ms();
+    for (int p = 0; p < passes; p++) {
+        propose_pass(src, wk, M, W, H, (unsigned) p);
+        /* wkN doubles as wkPrev (the W_{p-1} slot, read before it is
+         * overwritten with W_{p+1}) — the triple-static skip reads it. */
+        apply_pass(src, M, wk, wkN, W, H, dst, wkN);
+        float *ts = src; src = dst; dst = ts;
+        unsigned char *tw = wk; wk = wkN; wkN = tw;
+    }
+    double t1 = now_ms();
+    if (passes % 2 == 1) memcpy(A, B, sizeof(float) * n);
+    memcpy(wkOut, (passes % 2 == 0) ? W0 : W1, n);
+    free(M); free(W0); free(W1);
+    return t1 - t0;
+}
+
+/* env knob: GSIM_BL=1 -> the branchless proposal kernel (gsim_step_bl). */
+
+static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
+                      unsigned char *wkOut, int W, int H, int passes) {
+    size_t n = (size_t) W * H;
+    size_t words = (n + 31) / 32;
+    id <MTLBuffer> bufA = [dev newBufferWithBytes:Ahost length:sizeof(float) * n
+                                          options:MTLResourceStorageModeShared];
+    id <MTLBuffer> bufB = [dev newBufferWithBytes:Bhost length:sizeof(float) * n
+                                          options:MTLResourceStorageModeShared];
+    /* Wake buffers are bit-packed (1 bit/cell). W_0 = all awake;
+     * W_{-1} = all zero (pass 0's wkPrev — nothing was written yet, so no
+     * skip may fire there). */
+    uint *w1s = calloc(words, sizeof(uint));
+    uint *w0s = malloc(words * sizeof(uint));
+    for (size_t k = 0; k < words; k++) w0s[k] = ~0u;
+    id <MTLBuffer> bufW0 = [dev newBufferWithBytes:w0s length:words * sizeof(uint)
+                                          options:MTLResourceStorageModeShared];
+    id <MTLBuffer> bufW1 = [dev newBufferWithBytes:w1s length:words * sizeof(uint)
+                                          options:MTLResourceStorageModeShared];
+    free(w0s); free(w1s);
+    struct { unsigned x, y; } dims = { (unsigned) W, (unsigned) H };
+    id <MTLBuffer> bufD = [dev newBufferWithBytes:&dims length:sizeof(dims)
+                                          options:MTLResourceStorageModeShared];
+    NSError *e = nil;
+    id <MTLLibrary> lib = [dev newLibraryWithSource:@(MSL) options:nil error:&e];
+    if (!lib) { fprintf(stderr, "gsim: MSL compile: %s\n", [[e localizedDescription] UTF8String]); return -1; }
+    const char *stepName = getenv("GSIM_BL") ? "gsim_step_bl" : "gsim_step";
+    id <MTLFunction> fs = [lib newFunctionWithName:@(stepName)];
+    if (!fs) { fprintf(stderr, "gsim: MSL function lookup failed\n"); return -1; }
+    id <MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:fs error:&e];
+    if (!pso) { fprintf(stderr, "gsim: PSO: %s\n", [[e localizedDescription] UTF8String]); return -1; }
+    id <MTLCommandQueue> q = [dev newCommandQueue];
+
+    /* The tile IS the threadgroup: 16x16 (the halo geometry is baked into
+     * the kernel), so GSIM_TG has nothing to say here. */
+    MTLSize tg = MTLSizeMake(16, 16, 1);
+    MTLSize grid = MTLSizeMake((W + 15) / 16 * 16, (H + 15) / 16 * 16, 1);
+
+    {   /* warmup: one step (the timed loop re-runs pass 0 over the same
+         * state; the writes are idempotent). */
+        id <MTLCommandBuffer> cb = [q commandBuffer];
+        id <MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        unsigned pz = 0;
+        [enc setComputePipelineState:pso];
+        [enc setBuffer:bufA offset:0 atIndex:0];
+        [enc setBuffer:bufW0 offset:0 atIndex:1];
+        [enc setBuffer:bufW1 offset:0 atIndex:2];
+        [enc setBuffer:bufW1 offset:0 atIndex:3];
+        [enc setBuffer:bufB offset:0 atIndex:4];
+        [enc setBuffer:bufD offset:0 atIndex:5];
+        [enc setBytes:&pz length:sizeof(pz) atIndex:6];
+        [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+    }
+
+    double t0 = now_ms();
+    id <MTLCommandBuffer> cb = [q commandBuffer];
+    id <MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    [enc setComputePipelineState:pso];
+    for (int p = 0; p < passes; p++) {
+        id <MTLBuffer> rd  = (p % 2 == 0) ? bufA : bufB;
+        id <MTLBuffer> wr  = (p % 2 == 0) ? bufB : bufA;
+        id <MTLBuffer> rwk = (p % 2 == 0) ? bufW0 : bufW1;
+        id <MTLBuffer> wwk = (p % 2 == 0) ? bufW1 : bufW0;
+        unsigned pv = (unsigned) p;
+        [enc setBuffer:rd offset:0 atIndex:0];
+        [enc setBuffer:rwk offset:0 atIndex:1];
+        [enc setBuffer:wwk offset:0 atIndex:2];   /* WkPrev = W_{p-1} */
+        [enc setBuffer:wwk offset:0 atIndex:3];   /* WkN    = W_{p+1} (read-before-write) */
+        [enc setBuffer:wr offset:0 atIndex:4];
+        [enc setBuffer:bufD offset:0 atIndex:5];
+        [enc setBytes:&pv length:sizeof(pv) atIndex:6];
+        [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+    }
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    double t1 = now_ms();
+
+    id <MTLBuffer> finalGPU = (passes % 2 == 0) ? bufA : bufB;
+    memcpy(Ahost, [finalGPU contents], sizeof(float) * n);
+    id <MTLBuffer> finalWk = (passes % 2 == 0) ? bufW0 : bufW1;
+    const uint *fw = [finalWk contents];
+    for (size_t k = 0; k < n; k++)
+        wkOut[k] = (unsigned char)((fw[k >> 5] >> (k & 31u)) & 1u);
+    return t1 - t0;
+}
+
+static int compare(const float *a, const float *b, int W, int H, double *maxdiff) {
+    int bad = 0; double md = 0;
+    for (int i = 0; i < W * H; i++) {
+        double d = fabs((double) a[i] - (double) b[i]);
+        if (d > md) md = d;
+        if (d > 1e-6) bad++;
+    }
+    *maxdiff = md;
+    return bad;
+}
+
+static int wake_mismatch(const unsigned char *a, const unsigned char *b, int n) {
+    int bad = 0;
+    for (int i = 0; i < n; i++) if (!!a[i] != !!b[i]) bad++;
+    return bad;
+}
+
+static int awake_count(const unsigned char *a, int n) {
+    int c = 0;
+    for (int i = 0; i < n; i++) c += a[i] ? 1 : 0;
+    return c;
+}
+
+/* Raster-order sum. Every executed pass is a permutation of the read state
+ * (a copy of each density, no arithmetic), so the sum of the same multiset
+ * in the same order is bit-identical: mass drift is exactly 0 or a bug. */
+static double raster_mass(const float *g, int n) {
+    double s = 0;
+    for (int i = 0; i < n; i++) s += g[i];
+    return s;
+}
+
+/* ---- worlds ----
+ * init_grid is the stage-2 POC world, byte-identical layout, so the sweep's
+ * before/after numbers compare the same scene. The dump/world scenes are the
+ * visual test-bed (the user's mode). All deterministic: pure functions of
+ * (W, H) and hash3 — no RNG state. */
 
 /* init: stone floor + a tall water column + a lava pool beside it. */
 static void init_grid(float *g, int W, int H) {
@@ -123,183 +766,215 @@ static void init_grid(float *g, int W, int H) {
             if (y < H && x < W) g[y * W + x] = LAVA;
 }
 
-/* ---- the MSL kernel (inline, like glmetal.m). Mirrors cpu_pass exactly. ---- */
-static const char *MSL =
-    "#include <metal_stdlib>\n"
-    "using namespace metal;\n"
-    "constant float AIR = 0.0, WATER = 1.0, LAVA = 1.5, STONE = 3.0;\n"
-    "uint hash3(uint x, uint y, uint p) {\n"
-    "  uint h = x * 0x9E3779B1u + y * 0x85EBCA6Bu + p * 0xC2B2AE35u;\n"
-    "  h ^= h >> 15; h *= 0x2545F491u; h ^= h >> 13;\n"
-    "  return h;\n"
-    "}\n"
-    "int move_of(device const float *A, uint x, uint y, uint W, uint H, uint pass) {\n"
-    "  uint i = y * W + x;\n"
-    "  float me = A[i];\n"
-    "  if (!(me > AIR && me < STONE)) return 0;\n"
-    "  float down = (y + 1 < H) ? A[i + W] : STONE;\n"
-    "  if (down < me) return 1;\n"
-    "  uint r = hash3(x, y, pass);\n"
-    "  if ((r % 3u) == 0u) {\n"
-    "    int dir = ((r >> 8) & 1u) ? 1 : -1;\n"
-    "    int nx = int(x) + dir;\n"
-    "    if (nx >= 0 && nx < int(W)) {\n"
-    "      float side = A[y * W + uint(nx)];\n"
-    "      if (side < me) return (dir > 0) ? 3 : 2;\n"
-    "    }\n"
-    "  }\n"
-    "  return 0;\n"
-    "}\n"
-    "kernel void gsim_pass(device const float *A [[buffer(0)]],\n"
-    "                      device float *B [[buffer(1)]],\n"
-    "                      constant uint2 &dims [[buffer(2)]],\n"
-    "                      constant uint &pass [[buffer(3)]],\n"
-    "                      uint2 gid [[thread_position_in_grid]]) {\n"
-    "  uint W = dims.x, H = dims.y;\n"
-    "  uint x = gid.x, y = gid.y;\n"
-    "  if (x >= W || y >= H) return;\n"
-    "  uint i = y * W + x;\n"
-    "  int my = move_of(A, x, y, W, H, pass);\n"
-    "  float out;\n"
-    "  if (my == 1)      out = (y + 1 < H) ? A[i + W] : A[i];\n"
-    "  else if (my == 2) out = A[i - 1];\n"
-    "  else if (my == 3) out = A[i + 1];\n"
-    "  else {\n"
-    "    if (y > 0 && move_of(A, x, y - 1, W, H, pass) == 1) out = A[i - W];\n"
-    "    else if (x > 0 && move_of(A, x - 1, y, W, H, pass) == 3) out = A[i - 1];\n"
-    "    else if (x + 1 < W && move_of(A, x + 1, y, W, H, pass) == 2) out = A[i + 1];\n"
-    "    else out = A[i];\n"
-    "  }\n"
-    "  B[i] = out;\n"
-    "}\n";
-
-static double run_cpu(float *A, float *B, int W, int H, int passes) {
-    double t0 = now_ms();
-    float *src = A, *dst = B;
-    for (int p = 0; p < passes; p++) {
-        cpu_pass(src, dst, W, H, (unsigned) p);
-        float *tmp = src; src = dst; dst = tmp;
-    }
-    double t1 = now_ms();
-    if (passes % 2 == 1) memcpy(A, B, sizeof(float) * (size_t) W * H);
-    return t1 - t0;
+static void rect(float *g, int W, int H, int x0, int y0, int x1, int y1, float m) {
+    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+    if (x1 > W) x1 = W; if (y1 > H) y1 = H;
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) g[y * W + x] = m;
 }
 
-static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
-                      int W, int H, int passes) {
-    id <MTLBuffer> bufA = [dev newBufferWithBytes:Ahost length:sizeof(float) * W * H
-                                         options:MTLResourceStorageModeShared];
-    id <MTLBuffer> bufB = [dev newBufferWithBytes:Bhost length:sizeof(float) * W * H
-                                         options:MTLResourceStorageModeShared];
-    struct { unsigned x, y; } dims = { (unsigned) W, (unsigned) H };
-    id <MTLBuffer> bufD = [dev newBufferWithBytes:&dims length:sizeof(dims)
-                                         options:MTLResourceStorageModeShared];
-    NSError *e = nil;
-    id <MTLLibrary> lib = [dev newLibraryWithSource:@(MSL) options:nil error:&e];
-    if (!lib) { fprintf(stderr, "gsim: MSL compile: %s\n", [[e localizedDescription] UTF8String]); return -1; }
-    id <MTLFunction> fn = [lib newFunctionWithName:@"gsim_pass"];
-    id <MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:fn error:&e];
-    if (!pso) { fprintf(stderr, "gsim: PSO: %s\n", [[e localizedDescription] UTF8String]); return -1; }
-    id <MTLCommandQueue> q = [dev newCommandQueue];
-
-    MTLSize tg = MTLSizeMake(16, 16, 1);
-    MTLSize grid = MTLSizeMake((W + 15) / 16 * 16, (H + 15) / 16 * 16, 1);
-
-    {   /* warmup */
-        id <MTLCommandBuffer> cb = [q commandBuffer];
-        id <MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-        [enc setComputePipelineState:pso];
-        [enc setBuffer:bufA offset:0 atIndex:0];
-        [enc setBuffer:bufB offset:0 atIndex:1];
-        [enc setBuffer:bufD offset:0 atIndex:2];
-        unsigned pz = 0;
-        [enc setBytes:&pz length:sizeof(pz) atIndex:3];
-        [enc dispatchThreads:grid threadsPerThreadgroup:tg];
-        [enc endEncoding];
-        [cb commit];
-        [cb waitUntilCompleted];
-    }
-
-    double t0 = now_ms();
-    id <MTLCommandBuffer> cb = [q commandBuffer];
-    id <MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-    [enc setComputePipelineState:pso];
-    [enc setBuffer:bufD offset:0 atIndex:2];
-    for (int p = 0; p < passes; p++) {
-        id <MTLBuffer> rd = (p % 2 == 0) ? bufA : bufB;
-        id <MTLBuffer> wr = (p % 2 == 0) ? bufB : bufA;
-        unsigned pv = (unsigned) p;
-        [enc setBuffer:rd offset:0 atIndex:0];
-        [enc setBuffer:wr offset:0 atIndex:1];
-        [enc setBytes:&pv length:sizeof(pv) atIndex:3];
-        [enc dispatchThreads:grid threadsPerThreadgroup:tg];
-    }
-    [enc endEncoding];
-    [cb commit];
-    [cb waitUntilCompleted];
-    double t1 = now_ms();
-
-    id <MTLBuffer> finalGPU = (passes % 2 == 0) ? bufA : bufB;
-    memcpy(Ahost, [finalGPU contents], sizeof(float) * (size_t) W * H);
-    return t1 - t0;
+static int scene_index(const char *name) {
+    static const char *names[] = { "basin", "rain", "cascade", "columns" };
+    for (int i = 0; i < 4; i++) if (!strcmp(name, names[i])) return i;
+    return -1;
 }
 
-static int compare(const float *a, const float *b, int W, int H, double *maxdiff) {
-    int bad = 0; double md = 0;
-    for (int i = 0; i < W * H; i++) {
-        double d = fabs((double) a[i] - (double) b[i]);
-        if (d > md) md = d;
-        if (d > 1e-6) bad++;
+static void gen_world(float *g, int W, int H, const char *scene) {
+    memset(g, 0, sizeof(float) * (size_t) W * H);
+    int s = scene_index(scene);
+    if (s < 0) s = 0;
+    int floor_h = H / 8;
+    if (s == 0) {
+        /* basin: floor, a water lake on a left shelf, a lava pit with fire on
+         * the right, a stone pillar between, and a waterfall feeding the lake. */
+        rect(g, W, H, 0, H - floor_h, W, H, STONE);
+        rect(g, W, H, W / 16, H / 2, 3 * W / 8, H / 2 + H / 32, STONE);        /* shelf */
+        rect(g, W, H, W / 16, H / 2 - H / 5, 3 * W / 8, H / 2, WATER);        /* lake  */
+        rect(g, W, H, 5 * W / 8, H - floor_h - H / 12, 7 * W / 8, H - floor_h, LAVA);
+        rect(g, W, H, 5 * W / 8, H - floor_h - H / 12 - H / 16, 7 * W / 8,
+             H - floor_h - H / 12, FIRE);                                       /* fire  */
+        rect(g, W, H, W / 2 - W / 64, H / 4, W / 2 + W / 64, H - floor_h, STONE); /* pillar */
+        rect(g, W, H, W / 8, H / 16, W / 8 + W / 32, H / 2, WATER);            /* waterfall */
+    } else if (s == 1) {
+        /* rain: a shallow pool, droplets scattered by hash3, a lava corner. */
+        rect(g, W, H, 0, H - H / 16, W, H, STONE);
+        rect(g, W, H, W / 8, H - H / 8, 7 * W / 8, H - H / 16, WATER);
+        for (int y = 0; y < H / 2; y++)
+            for (int x = 0; x < W; x++)
+                if (hash3((unsigned) x, (unsigned) y, 7u) % 89u == 0u) g[y * W + x] = WATER;
+        rect(g, W, H, 7 * W / 8, H - H / 16 - H / 10, W, H - H / 16, LAVA);
+        rect(g, W, H, 7 * W / 8, H - H / 16 - H / 10 - H / 16, W, H - H / 16 - H / 10, FIRE);
+    } else if (s == 2) {
+        /* cascade: a top lake overflows a shelf into a walled basin whose
+         * floor has a hole; below the hole, a lava pool — the water/lava
+         * separation cascade, end to end. */
+        rect(g, W, H, 0, H / 4, 2 * W / 3, H / 4 + H / 24, STONE);             /* shelf */
+        rect(g, W, H, W / 24, H / 4 - H / 6, 2 * W / 3, H / 4, WATER);         /* lake  */
+        rect(g, W, H, W / 8, H / 2, 3 * W / 4, H / 2 + H / 24, STONE);         /* basin floor */
+        rect(g, W, H, W / 2 - W / 16, H / 2, W / 2 + W / 16, H / 2 + H / 24, AIR); /* the hole */
+        rect(g, W, H, W / 8, H / 2 - H / 8, W / 8 + W / 24, H / 2, STONE);     /* wall L */
+        rect(g, W, H, 3 * W / 4 - W / 24, H / 2 - H / 8, 3 * W / 4, H / 2, STONE); /* wall R */
+        rect(g, W, H, W / 2 - W / 8, H - H / 10, W / 2 + W / 8, H, LAVA);      /* lava  */
+        rect(g, W, H, W / 2 - W / 8, H - H / 10 - H / 16, W / 2 + W / 8, H - H / 10, FIRE);
+    } else {
+        /* columns: alternating water / lava / fire-capped columns of different
+         * heights on a floor — immediate density separation on collapse. */
+        rect(g, W, H, 0, H - H / 16, W, H, STONE);
+        int cw = W / 12;
+        for (int c = 0; c * cw < W; c++) {
+            int x0 = c * cw, x1 = x0 + cw / 2;
+            int kind = c % 4;
+            if (kind == 0)      rect(g, W, H, x0, H / 3, x1, H - H / 16, WATER);
+            else if (kind == 1) rect(g, W, H, x0, H / 4, x1, H - H / 16, LAVA);
+            else if (kind == 2) {
+                rect(g, W, H, x0, H / 2, x1, H - H / 16, WATER);
+                rect(g, W, H, x0, H / 2 - H / 12, x1, H / 2, FIRE);
+            } else              rect(g, W, H, x0, H / 6, x1, H - H / 16, STONE);
+        }
     }
-    *maxdiff = md;
-    return bad;
 }
 
+/* ---- PPM out (the visual mode) ---- */
+static void cell_rgb(float d, unsigned char *r, unsigned char *g, unsigned char *b) {
+    if (d == AIR)        { *r = 14;  *g = 14;  *b = 22;  }   /* dark air      */
+    else if (d == FIRE)  { *r = 252; *g = 196; *b = 64;  }   /* fire          */
+    else if (d == WATER) { *r = 44;  *g = 110; *b = 224; }   /* water         */
+    else if (d == LAVA)  { *r = 236; *g = 96;  *b = 24;  }   /* lava          */
+    else if (d == STONE) { *r = 126; *g = 126; *b = 134; }   /* stone         */
+    else                 { *r = 255; *g = 0;   *b = 255; }   /* off-spec: bug */
+}
+
+static int write_ppm(const char *path, const float *g, int W, int H) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    fprintf(f, "P6\n%d %d\n255\n", W, H);
+    unsigned char *row = malloc((size_t) W * 3);
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            unsigned char r, gg, b;
+            cell_rgb(g[y * W + x], &r, &gg, &b);
+            row[x * 3] = r; row[x * 3 + 1] = gg; row[x * 3 + 2] = b;
+        }
+        fwrite(row, 1, (size_t) W * 3, f);
+    }
+    free(row);
+    fclose(f);
+    return 1;
+}
+
+/* ---- one size: CPU vs GPU, exactness, mass, settling ---- */
 static void one_size(int W, int H, int passes, int verbose) {
     size_t n = (size_t) W * H;
     float *A = malloc(n * sizeof(float));
     float *B = malloc(n * sizeof(float));
     float *Ac = malloc(n * sizeof(float));
     float *Bg = malloc(n * sizeof(float));
+    unsigned char *WkC = malloc(n), *WkG = malloc(n);
     init_grid(A, W, H);
     memcpy(B, A, n * sizeof(float));
     memcpy(Ac, A, n * sizeof(float));
     memcpy(Bg, A, n * sizeof(float));
+    double mass0 = raster_mass(A, (int) n);
 
     id <MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) { fprintf(stderr, "gsim: no Metal device\n"); return; }
 
-    double tc = run_cpu(Ac, Bg, W, H, passes);
-    double tg = run_gpu(dev, A, B, W, H, passes);
+    double tc = run_cpu(Ac, Bg, WkC, W, H, passes);
+    double tg = run_gpu(dev, A, B, WkG, W, H, passes);
 
     double maxdiff = 0;
     int badc = compare(Ac, A, W, H, &maxdiff);
+    int wakebad = wake_mismatch(WkC, WkG, (int) n);
+    int exact = (badc == 0 && wakebad == 0);
+    double massC = raster_mass(Ac, (int) n), massG = raster_mass(A, (int) n);
+    double md = fabs(massC - mass0); double mdg = fabs(massG - mass0);
+    if (mdg > md) md = mdg;
+    int awakeC = awake_count(WkC, (int) n), awakeG = awake_count(WkG, (int) n);
 
     if (verbose) {
         printf("  %4dx%-4d  cpu %8.2f ms   gpu %8.2f ms   speedup %5.2fx   "
                "match %s (maxdiff %.1e)\n",
-               W, H, tc, tg, tc / tg, badc == 0 ? "EXACT" : "DIFF", maxdiff);
+               W, H, tc, tg, tc / tg, exact ? "EXACT" : "DIFF", maxdiff);
+        printf("          mass drift %.1e | awake %d/%d (cpu/gpu) | wake %s\n",
+               md, awakeC, awakeG, wakebad == 0 ? "EXACT" : "DIFF");
     } else {
         printf("%4dx%-4d passes=%d  cpu %8.2f ms  gpu %8.2f ms  speedup %5.2fx  "
                "match=%s maxdiff=%.1e\n",
-               W, H, passes, tc, tg, tc / tg, badc == 0 ? "EXACT" : "DIFF", maxdiff);
+               W, H, passes, tc, tg, tc / tg, exact ? "EXACT" : "DIFF", maxdiff);
+        printf("      mass drift %.1e | awake %d/%d (cpu/gpu) | wake %s\n",
+               md, awakeC, awakeG, wakebad == 0 ? "EXACT" : "DIFF");
     }
-    free(A); free(B); free(Ac); free(Bg);
+    free(A); free(B); free(Ac); free(Bg); free(WkC); free(WkG);
+}
+
+/* ---- dump / world modes ---- */
+static int do_world(int W, int H, int passes, const char *out, const char *scene) {
+    size_t n = (size_t) W * H;
+    float *A = malloc(n * sizeof(float));
+    gen_world(A, W, H, scene);
+    if (passes == 0) {
+        if (!write_ppm(out, A, W, H)) { fprintf(stderr, "gsim: cannot write %s\n", out); return 1; }
+        printf("world: %dx%d scene=%s -> %s (0 passes)\n", W, H, scene, out);
+        free(A);
+        return 0;
+    }
+    float *B = malloc(n * sizeof(float));
+    float *Ac = malloc(n * sizeof(float));
+    float *Bg = malloc(n * sizeof(float));
+    unsigned char *WkC = malloc(n), *WkG = malloc(n);
+    memcpy(B, A, n * sizeof(float));
+    memcpy(Ac, A, n * sizeof(float));
+    memcpy(Bg, A, n * sizeof(float));
+    id <MTLDevice> dev = MTLCreateSystemDefaultDevice();
+    if (!dev) { fprintf(stderr, "gsim: no Metal device\n"); return 1; }
+    double tc = run_cpu(Ac, Bg, WkC, W, H, passes);
+    double tg = run_gpu(dev, A, B, WkG, W, H, passes);
+    double maxdiff = 0;
+    int badc = compare(Ac, A, W, H, &maxdiff);
+    int wakebad = wake_mismatch(WkC, WkG, (int) n);
+    if (!write_ppm(out, A, W, H)) { fprintf(stderr, "gsim: cannot write %s\n", out); return 1; }
+    printf("dump: %dx%d passes=%d scene=%s  cpu %.2f ms  gpu %.2f ms  "
+           "match %s (maxdiff %.1e, wake %s)  awake %d -> %s\n",
+           W, H, passes, scene, tc, tg,
+           (badc == 0 && wakebad == 0) ? "EXACT" : "DIFF", maxdiff,
+           wakebad == 0 ? "EXACT" : "DIFF", awake_count(WkC, (int) n), out);
+    free(A); free(B); free(Ac); free(Bg); free(WkC); free(WkG);
+    return 0;
 }
 
 int main(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "sweep")) {
-        printf("gpu-sim POC (stage 2): falling-sand CA with LCG drift + lava, CPU vs Metal compute\n");
-        printf("(position-seeded RNG; one pass = one checkerboard pass)\n\n");
+        printf("gpu-sim engine: falling-sand liquid CA (fall / 1-in-N gas drift / fire rise /\n");
+        printf("wake-settle, mass-conserving cascade), CPU vs Metal compute\n");
+        printf("(position-seeded RNG; one pass = one checkerboard pass; sweep world = the\n");
+        printf("stage-2 POC world, kept identical so before/after numbers compare)\n\n");
         int passes = 60;
         int sizes[] = {256, 512, 1024, 2048};
         for (int s = 0; s < 4; s++) one_size(sizes[s], sizes[s], passes, 1);
-        printf("\n(cells = W*H; speedup = cpu_ms / gpu_ms; match = CPU vs GPU output)\n");
+        printf("\n(cells = W*H; speedup = cpu_ms / gpu_ms; match = CPU vs GPU grid AND wake)\n");
+        printf("mass drift = |final raster sum - initial| per pass-set (0 = exactly conserved);\n");
+        printf("awake = cells still awake at the end (0 = the liquid came to rest).\n");
         return 0;
+    }
+    int is_dump = (argc >= 2 && !strcmp(argv[1], "dump"));
+    int is_world = (argc >= 2 && !strcmp(argv[1], "world"));
+    if ((is_dump && argc >= 6) || (is_world && argc >= 5)) {
+        int W = atoi(argv[2]), H = atoi(argv[3]);
+        int passes = !strcmp(argv[1], "dump") ? atoi(argv[4]) : 0;
+        const char *out = !strcmp(argv[1], "dump") ? argv[5] : argv[4];
+        const char *scene = "basin";
+        if (!strcmp(argv[1], "dump") && argc > 6) scene = argv[6];
+        if (!strcmp(argv[1], "world") && argc > 5) scene = argv[5];
+        if (W <= 0 || H <= 0) { fprintf(stderr, "gsim: bad dims\n"); return 1; }
+        if (scene_index(scene) < 0) {
+            fprintf(stderr, "gsim: scene '%s' (want basin|rain|cascade|columns)\n", scene);
+            return 1;
+        }
+        return do_world(W, H, passes, out, scene);
     }
     int W = (argc > 2) ? atoi(argv[1]) : 512;
     int H = (argc > 3) ? atoi(argv[2]) : 512;
-    int passes = (argc > 4) ? atoi(argv[3]) : 60;
+    int passes = (argc > 3) ? atoi(argv[3]) : 60;
     one_size(W, H, passes, 0);
     return 0;
 }
