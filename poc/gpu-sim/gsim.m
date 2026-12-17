@@ -22,8 +22,11 @@
  *       Lava is viscous: its fall only fires on a 3-in-4 roll.
  *     else a liquid DRIFTS sideways on a 1-in-N roll (water N=3 — the game's
  *       1-in-3; lava N=5, viscous) into a GAS cell only (air or fire). Drift
- *       into another liquid is off: that is what makes a settled lava/water
- *       interface come to rest instead of shimmering forever.
+ *       into another liquid is off. (The old claim — that this is what makes
+ *       a settled lava/water interface come to rest instead of shimmering
+ *       forever — is NOT established: the sensitivity replay admitting water
+ *       to lava's side test ALSO settles at the same pass (reviews 3/4), so
+ *       the settling time can't be attributed to the gas-only rule.)
  *     fire (0.25, a gas) takes the SAME liquid rules: it FALLS when the
  *       cell below is lighter (air or fire) and DRIFTS 1-in-3 into gas,
  *       like water. (move_of carries a fire-rises branch, but the liquid
@@ -152,6 +155,12 @@ struct move_stats {
     long long driftGeo;   /* roll OK but geometry/side rejected (incl. the gas-only rule) */
     long long earlyOut;   /* awake, proposed WITHOUT consuming a roll (air/stone/rise) */
     long long driftPair[16]; /* [moverCls*4 + sideCls], successful drift rolls only */
+    long long driftCand[16]; /* [moverCls*4 + sideCls], IN-RANGE SIDES of awake
+                                movers that reached drift, BEFORE the random
+                                choice (review 4 §F: Astra's independent
+                                tally — W->air 1659 / L->air 121 / L->W 48 —
+                                the candidate column the mixed-axis rates
+                                lacked) */
 };
 static int move_of_s(const float *A, int x, int y, int W, int H, unsigned pass,
                      struct move_stats *st) {
@@ -185,11 +194,30 @@ static int move_of_s(const float *A, int x, int y, int W, int H, unsigned pass,
     /* Sideways drift: 1-in-N (water 1-in-3 — the game's; lava 1-in-5,
      * viscous) into a GAS cell only. side < WATER means air or fire; any
      * liquid is denser than any gas, so the density test is implied.
-     * Drift-into-gas-only is what makes a settled lava/water interface come
-     * to rest instead of shimmering forever (a lighter liquid neighbour
-     * would oscillate: each side swaps into the other, forever). */
+     * (Review 4 §F: the old "drift-into-gas-only is what makes a settled
+     * interface come to rest instead of shimmering forever" explanation is
+     * NOT established — the sensitivity replay admitting water to lava's
+     * side test settles at the same pass, so the settling can't be
+     * attributed to this rule. The rule itself stands.) */
     unsigned den = (me == LAVA) ? 5u : 3u;
     if (st) st->driftAtt++;
+    /* Review 4 §F: the CANDIDATE count — every in-range side of an awake
+     * mover that reached the drift branch, BEFORE the random choice. This
+     * is the denominator Astra's independent tally used (W->air 1659 /
+     * L->air 121 / L->W 48); the mixed-axis rates lacked it (both-axis
+     * numerators over horizontal-only denominators). */
+    if (st) {
+        int mc = (me == LAVA) ? MC_LAVA : (me == WATER) ? MC_WATER
+               : (me == FIRE) ? MC_FIRE : MC_OTHER;
+        for (int d = -1; d <= 1; d += 2) {
+            int nx2 = x + d;
+            if (nx2 < 0 || nx2 >= W) continue;
+            float side2 = A[y * W + nx2];
+            int sc = (side2 == AIR) ? SC_AIR : (side2 == WATER) ? SC_WATER
+                   : (side2 == LAVA) ? SC_LAVA : SC_FIRE;
+            st->driftCand[mc * 4 + sc]++;
+        }
+    }
     if ((r % den) != 0u) {
         if (st) st->driftRej++;
         return MOVE_STAY;
@@ -970,6 +998,29 @@ static int cmp_u64_key(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+/* The event validator, SHARED by the CLI check and the runtime preflight
+ * (review 4 §2): the WIDE key is validated FIRST — the 40-bit source index
+ * must be in range and the direction 1-4 with the row boundaries held,
+ * BEFORE anything narrows it to 32 bits. Astra's feed exposed the hole: a
+ * pass-0 entry changed to entry 76 + 1<<32 (source 2777832 with bit 32
+ * set) narrowed to the SAME source as entry 76 — one dense source missing,
+ * the other duplicated after narrowing — and the permutation survived the
+ * whole suite (rc=0, EXACT 180357/180357, all controls green). Returns the
+ * source index, or -1 when the entry is invalid. */
+int gsim_ev_validate(uint64_t e, int W, int H) {
+    uint64_t wide = e & 0xFFFFFFFFFFull;
+    int ni = W * H;
+    if (wide >= (uint64_t) ni) return -1;
+    int i = (int) wide;
+    int m = (int) (e >> 40);
+    if (m < MOVE_DOWN || m > MOVE_UP) return -1;
+    if ((m == MOVE_LEFT && (i % W) == 0) ||
+        (m == MOVE_RIGHT && (i % W) == W - 1) ||
+        (m == MOVE_DOWN && i + W >= ni) ||
+        (m == MOVE_UP && i < W)) return -1;
+    return i;
+}
+
 static int sparse_dense_check(const float *g0, const unsigned char *mv,
                               const uint32_t *evCnt, const uint64_t *evList,
                               int passes, int W, int H,
@@ -1004,11 +1055,14 @@ static int sparse_dense_check(const float *g0, const unsigned char *mv,
         qsort(tmp, cnt, sizeof(uint64_t), cmp_u64_key);
         for (uint32_t k = 0; k < cnt; k++) {
             uint64_t e = tmp[k];
-            int i = (int) (e & 0xFFFFFFFFFFull);
+            /* the WIDE key first (review 4 §2): an invalid entry fails the
+             * suite — narrowing without validation let a bit-32 source
+             * duplicate another entry's slot */
+            int i = gsim_ev_validate(e, W, H);
+            if (i < 0) { bad = p; break; }
             int m = (int) (e >> 40);
             int j = (m == MOVE_DOWN) ? i + W : (m == MOVE_LEFT) ? i - 1 :
                     (m == MOVE_RIGHT) ? i + 1 : i - W;
-            if (j < 0 || j >= ni) continue;
             if (rec[i] != (unsigned char) m) {  /* the sparse source and the dense record disagree */
                 bad = p;
                 break;
@@ -1698,12 +1752,13 @@ static int do_checkdump(const char *path) {
     /* The negative controls (review 2 §2): ALL must fail. The density tables
      * alone passed a corrupted equal-density replay (a duplicated disjoint
      * fire/fire pair) and a zeroed pass-0 count printed DIFF yet returned 0 —
-     * the tags + the record check + the rc close both holes. Review 3 §2:
-     * the built-in duplicate picks entries 0/1 — both fire->air on this dump,
-     * so it doesn't exercise EQUAL densities: the equal-density case picks a
-     * pass-0 entry whose mover and displaced cells share a density (the
-     * fire/fire exchanges) and substitutes it for entry 0. And a SKIPPED or
-     * ALLOCATION-FAILED control must not escape bit 4 either. */
+     * the tags + the record check + the rc close both holes. Review 3 §2: a
+     * SKIPPED or ALLOCATION-FAILED control must not escape bit 4 either.
+     * Review 4 §2: the old equal-density control replaced a fire->air entry
+     * with entry 0 — losing the unequal exchange changed the density, so a
+     * density-only checker could pass the suite. The new control omits ONE
+     * density-neutral exchange and duplicates ANOTHER (disjoint): the
+     * density grid is unchanged, only the tag permutation differs. */
     int ctrlZeroed = -1, ctrlDup = -3, ctrlEq = -3;
     if (sparse) {
         uint32_t savedCnt = evCnt[0];
@@ -1717,21 +1772,37 @@ static int do_checkdump(const char *path) {
             ctrlDup = sparse_dense_check(field, mv, evCnt, evList, passes, W, H, &a, &b);
             evList[0] = saved;
         }
-        /* the equal-density case: a pass-0 entry whose move is between two
-         * cells of EQUAL density (field[i] == field[j]) — fire/fire on this
-         * dump — substituted for entry 0 */
-        for (uint32_t k = 1; ctrlEq == -3 && k < savedCnt; k++) {
-            uint64_t e = evList[k];
-            int i = (int) (e & 0xFFFFFFFFFFull);
-            int m = (int) (e >> 40);
-            int j = (m == 1) ? i + W : (m == 2) ? i - 1 : (m == 3) ? i + 1 : i - W;
-            if (i < 0 || i >= ni || j < 0 || j >= ni) continue;
-            if (e == evList[0]) continue;
-            if (field[i] != field[j]) continue;
-            uint64_t saved = evList[0];
-            evList[0] = e;
-            ctrlEq = sparse_dense_check(field, mv, evCnt, evList, passes, W, H, &a, &b);
-            evList[0] = saved;
+        /* the equal-density case (review 4 §2): BOTH exchanges must be
+         * density-neutral (mover and displaced share a density — fire/fire
+         * on this dump) and DISJOINT (no shared slot): entry `a`'s exchange
+         * is omitted, entry `b`'s is duplicated. The density grid is then
+         * unchanged — a density-only checker can't see the corruption — and
+         * only the tag permutation differs, so the tags must catch it. The
+         * old control replaced entry 0 (fire->air): losing the unequal
+         * exchange changed the density. The first valid pair on this dump is
+         * (44, 51) — Astra's case (2738940->2738939 omitted, the duplicate
+         * of 2693886->2693887; rc=2, DIFF 4880/4880). */
+        for (uint32_t ka = 0; ctrlEq == -3 && ka < savedCnt; ka++) {
+            int ia = gsim_ev_validate(evList[ka], W, H);
+            if (ia < 0) continue;
+            int ma = (int) (evList[ka] >> 40);
+            int ja = (ma == 1) ? ia + W : (ma == 2) ? ia - 1 : (ma == 3) ? ia + 1 : ia - W;
+            if (field[ia] != field[ja] || field[ia] == 0) continue;  /* density-neutral */
+            for (uint32_t kb = ka + 1; kb < savedCnt; kb++) {
+                int ib = gsim_ev_validate(evList[kb], W, H);
+                if (ib < 0) continue;
+                int mb = (int) (evList[kb] >> 40);
+                int jb = (mb == 1) ? ib + W : (mb == 2) ? ib - 1 : (mb == 3) ? ib + 1 : ib - W;
+                if (field[ib] != field[jb] || field[ib] == 0) continue;
+                if (ia == ib || ia == jb || ja == ib || ja == jb) continue;  /* disjoint */
+                uint64_t saved = evList[ka];
+                evList[ka] = evList[kb];
+                ctrlEq = sparse_dense_check(field, mv, evCnt, evList, passes, W, H, &a, &b);
+                evList[ka] = saved;
+                printf("  equal-density pair (%u, %u): %d->%d omitted, the duplicate of %d->%d\n",
+                       ka, kb, ia, ja, ib, jb);
+                break;
+            }
         }
         printf("  controls: zeroed pass-0 count -> %s | duplicated entry -> %s | "
                "equal-density entry -> %s\n",
@@ -1853,13 +1924,20 @@ static int do_checkdump(const char *path) {
  *     the denominator (review 3 §4: the old 57,600 adjacencies included
  *     them). The all-pairs adjacency counts print too, for reference.
  *   - attempts/early-outs/rolls: move_of_s's gates — fall/drift attempts,
- *     roll acceptances, the early-outs (awake, no roll consumed), and the
- *     DIRECTED drift targets (mover x side): of the successful rolls only
- *     the lava->water class distinguishes gas-only from strictly-lighter
- *     drift (review 3: 7, not 805, on the 128^2 fixture).
- *   - swaps: accepted moves by DIRECTED pair (mover x displaced, vertical
- *     or horizontal), attributed to the opportunity classes for the rates;
- *     plus mover-identity x direction (the reproduction table's shape).
+ *     roll acceptances, the air/stone no-roll cells (NOT Steam eligibility
+ *     early-outs — review 4 §F), and the DIRECTED drift targets (mover x
+ *     side): of the successful rolls only the lava->water class
+ *     distinguishes gas-only from strictly-lighter drift (review 3: 7, not
+ *     805, on the 128^2 fixture).
+ *   - candidates (review 4 §F): every in-range side of an awake mover that
+ *     reached the drift branch, BEFORE the random choice — Astra's
+ *     independent tally's candidate column (W->air 1659 / L->air 121 /
+ *     L->W 48). The MIXED-AXIS rates are DROPPED (both-axis numerators
+ *     over horizontal-only denominators); the raw matrices + the
+ *     candidate/roll/executed stratification stand. Falls stay separate.
+ *   - swaps: accepted moves by DIRECTED pair (mover x displaced), split by
+ *     axis; plus mover-identity x direction (the reproduction table's
+ *     shape).
  *   - settling: the swap curve to a SUSTAINED zero tail.
  * The probe identifies the SCALAR SUBSET — the gates, the stratification,
  * the settling — NOT the interface rule: a sensitivity replay admitting
@@ -1894,7 +1972,9 @@ static int do_probe(int W, int H, int passes) {
            W, H, passes);
     printf("  opp = horizontal pair classes with >=1 AWAKE cell (lw/ww/wa/la); all-adjacencies too\n");
     printf("  drift = successful 1-in-N rolls by DIRECTED target; L->W alone distinguishes\n");
-    printf("  gas-only from strictly-lighter drift. swaps = directed pairs, attributed.\n");
+    printf("  gas-only from strictly-lighter drift. swaps = directed pairs, by axis.\n");
+    printf("  candidates = in-range sides of awake movers that reached drift, pre-roll\n");
+    printf("  (review 4 §F: the mixed-axis rates are dropped; candidate/roll/executed stands).\n");
 
     /* The CPU reference: the same propose/apply loop as run_cpu, counting.
      * The scratch is DEDICATED (review 3 §4: the old code aliased aC through
@@ -1913,6 +1993,9 @@ static int do_probe(int W, int H, int passes) {
     /* directed drift matrix (mover x side, successful rolls): cumulative */
     long long driftPair[16];
     memset(driftPair, 0, sizeof driftPair);
+    /* drift CANDIDATES (in-range sides, pre-roll): cumulative (review 4 §F) */
+    long long driftCand[16];
+    memset(driftCand, 0, sizeof driftCand);
     /* directed swaps: mover x displaced, vertical/horizontal */
     long long swV[16], swH[16];
     memset(swV, 0, sizeof swV);
@@ -1966,6 +2049,7 @@ static int do_probe(int W, int H, int passes) {
                 }
             totEarly += st.earlyOut;
             for (int k = 0; k < 16; k++) driftPair[k] += st.driftPair[k];
+            for (int k = 0; k < 16; k++) driftCand[k] += st.driftCand[k];
             cFallAtt += st.fallAtt; cFallOK += st.fallOK; cFallRej += st.fallRej;
             cDriftAtt += st.driftAtt; cDriftOK += st.driftOK; cDriftRej += st.driftRej;
             cDriftGas += st.driftGas; cDriftGeo += st.driftGeo;
@@ -2001,7 +2085,7 @@ static int do_probe(int W, int H, int passes) {
             totSwaps += swaps;
             swPerPass[p] = swaps;
             if (p < 12 || (p % sampleStep) == 0 || p == passes - 1)
-                printf("  p=%-5d opp awake lw/ww/wa/la=%lld/%lld/%lld/%lld early=%lld | "
+                printf("  p=%-5d opp awake lw/ww/wa/la=%lld/%lld/%lld/%lld noroll=%lld | "
                        "fall a/o/r=%lld/%lld/%lld | drift a/o/r=%lld/%lld/%lld geo=%lld "
                        "disc(L->W)=%lld | swaps=%lld ->lw/ww/wa/la=%lld/%lld/%lld/%lld\n",
                        p, pLW, pWW, pWA, pLA, st.earlyOut,
@@ -2069,8 +2153,9 @@ static int do_probe(int W, int H, int passes) {
         printf("  settled: swaps=0 from pass %d through %d (tail %d passes)\n",
                settledAt, passes - 1, passes - settledAt);
     /* Totals: the directed drift matrix (the discriminating cell stands on
-     * its own), the directed swaps, the mover x direction table, and the
-     * attributed rates. */
+     * its own), the candidate stratification (review 4 §F — the mixed-axis
+     * rates are DROPPED), the directed swaps, and the mover x direction
+     * table. */
     long long driftIn = 0;
     for (int k = 0; k < 16; k++) driftIn += driftPair[k];
     printf("  drift directed (successful rolls): W->W=%lld L->L=%lld W->L=%lld "
@@ -2080,6 +2165,18 @@ static int do_probe(int W, int H, int passes) {
            driftPair[MC_WATER * 4 + SC_LAVA], driftPair[MC_LAVA * 4 + SC_WATER],
            driftPair[MC_WATER * 4 + SC_AIR], driftPair[MC_LAVA * 4 + SC_AIR],
            driftPair[MC_LAVA * 4 + SC_WATER], cDriftOK - driftIn);
+    /* Review 4 §F: the CANDIDATE -> ROLL -> EXECUTED stratification (Astra's
+     * independent tally): candidates are every in-range side of an awake
+     * mover that reached the drift branch, BEFORE the random choice; the
+     * roll column is the directed matrix above; the executed column is the
+     * horizontal directed swaps below (a horizontal move IS a drift). */
+    printf("  drift candidates (in-range sides, pre-roll): W->air=%lld L->air=%lld "
+           "L->W=%lld | executed (horizontal swaps): W->air=%lld L->air=%lld "
+           "L->W=%lld\n",
+           driftCand[MC_WATER * 4 + SC_AIR], driftCand[MC_LAVA * 4 + SC_AIR],
+           driftCand[MC_LAVA * 4 + SC_WATER],
+           swH[MC_WATER * 4 + SC_AIR], swH[MC_LAVA * 4 + SC_AIR],
+           swH[MC_LAVA * 4 + SC_WATER]);
     static const char *mcName[4] = { "lava", "water", "fire", "other" };
     static const char *scName[4] = { "air", "water", "lava", "fire" };
     for (int mc = 0; mc < 4; mc++)
@@ -2094,20 +2191,18 @@ static int do_probe(int W, int H, int passes) {
            swMD[1][0], swMD[1][1], swMD[1][2], swMD[1][3],
            swMD[2][0], swMD[2][1], swMD[2][2], swMD[2][3]);
     printf("  totals: opp awake lw/ww/wa/la=%lld/%lld/%lld/%lld; all-adjacencies "
-           "lw/ww/wa/la=%lld/%lld/%lld/%lld; swaps=%lld (early-outs=%lld)\n",
+           "lw/ww/wa/la=%lld/%lld/%lld/%lld; swaps=%lld (air/stone no-roll cells=%lld)\n",
            oppLW, oppWW, oppWA, oppLA, adjLW, adjWW, adjWA, adjLA, totSwaps, totEarly);
     printf("  gate totals: fall att/ok/rej=%lld/%lld/%lld; drift att/ok/rej=%lld/%lld/%lld "
            "gas/geo=%lld/%lld\n",
            cFallAtt, cFallOK, cFallRej,
            cDriftAtt, cDriftOK, cDriftRej, cDriftGas, cDriftGeo);
-    if (oppLW) printf("  attributed swaps per awake lava|water opportunity-pass: %.4f (%lld)\n",
-                      (double) cSwLW / (double) oppLW, cSwLW);
-    if (oppWW) printf("  attributed swaps per awake water|water opportunity-pass: %.4f (%lld)\n",
-                      (double) cSwWW / (double) oppWW, cSwWW);
-    if (oppWA) printf("  attributed swaps per awake water|air opportunity-pass: %.4f (%lld)\n",
-                      (double) cSwWA / (double) oppWA, cSwWA);
-    if (oppLA) printf("  attributed swaps per awake lava|air opportunity-pass: %.4f (%lld)\n",
-                      (double) cSwLA / (double) oppLA, cSwLA);
+    /* Review 4 §F: the MIXED-AXIS rates are DROPPED — "attributed swaps per
+     * awake X opportunity-pass" credited BOTH axes in the numerator over a
+     * HORIZONTAL-ONLY denominator (0.4401 = (1359 down + 115 side)/3349;
+     * lava 0.2589 = (40+11)/197). The raw matrices stand: the directed
+     * drift matrix, the candidate stratification above, the directed swaps
+     * by axis, and the mover x direction table. */
     printf("  note: this identifies the SCALAR SUBSET (the gates, the stratification,\n"
            "  the settling) — NOT the interface rule: a sensitivity replay admitting\n"
            "  water to lava's side test still settles at the same pass (review 3), so\n"
