@@ -120,6 +120,11 @@ Updated 2026-12-16, replacing the earlier never-re-tag convention:
   achievements through it, and the README/docs sweep lands. DMG route: the tag's
   CI run; if it starves or the packager's image write hangs on Forcepoint
   containment, the local `NOITAFORGE_ALLOW_LOCAL_DMG=1` retry lands it.
+- **Next release carries the GPU compute sim** (on the owner's go): the experimental
+  Metal sim of the live cell grid — `NOITAFORGE_SIM=gpu` runs it in real frames,
+  writeback behind a second opt-in — plus the bench tooling (`noitaforge batch`, the
+  Setup app's Bench view). The product page carries it as measured, not promised:
+  +53 ms work/frame on the jungle uncapped, so the guest CPU path stays default.
 - Re-tagging is allowed when cleanup or a bug fix needs it. Keep version numbers monotonic and,
   before reusing a number that has a published release, check the release assets and the cask.
 - 2026-12-10 cleanup: v0.1, v0.1.2 and v0.1.3 were unused (no releases, and never pushed to

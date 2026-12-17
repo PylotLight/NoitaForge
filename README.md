@@ -37,6 +37,7 @@ from your files, which is why this project is free and open.
 | 🖥 **Graphics** | Metal by default, with an honest logged fallback to host OpenGL if init fails. Every launch records what it actually used. |
 | ♨️ **Steam** | Workshop, the overlay and cloud saves through your own client — the Steamworks runtime ships inside the app, no SDK download. Your Windows AutoCloud saves import once; NoitaForge's own sync fills the macOS gap. |
 | 💾 **Saves and mods** | Per-save mod flags, named presets, snapshots with one-click rollback, and a Save Manager (validate findings, backup/delete, snapshot-first slot wipe). |
+| ⚗️ **GPU compute sim** | Experimental, and measured: the live cell grid simulated as a Metal pass inside real frames — the guest's own movement rules, the result held (or written back on a second opt-in). The jungle pays +53 ms work/frame for it, so the CPU path stays default — and `noitaforge batch` runs the numbers on your machine. |
 | 🧭 **Limits** | Every function the game calls is translated; the 51 stubs left in the bundled FMOD DLLs are counted and named, never guessed. |
 
 ## How it works
