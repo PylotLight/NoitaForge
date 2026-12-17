@@ -52,15 +52,29 @@
 //   * Sequential in-place updates, 4 checkerboard parity subpasses per
 //     frame, row-major inside a subpass [PROFILE.md: chunk update = 4
 //     checkerboard passes/frame].
-//   * Shared LCG: state = state*215069 + 2531299 (mod 2^32), roll =
-//     (state>>16)&0x7fff [gsim.m FIDELITY NOTES]. One stream consumed in
-//     update order — the game's shared-LCG semantics.
-//   * Can-move test (F_00709960) [PROFILE.md:64; gsim.m:56-58]: target
-//     density < self density (material+0x15c compare) AND a rand()%101
-//     gate. The two sources DISAGREE on direction (PROFILE: "< 75";
-//     gsim.m: ">= 75 (a ~25% pass)"). Both are run: gate-lt75 (74% pass)
-//     and gate-ge75 (26% pass). The roll is consumed only when the density
-//     test passes (assumption, flagged).
+//   * Shared LCG: state = state*214013 + 2531011 (mod 2^32), roll =
+//     (state>>16)&0x7fff — the Steam constants 0x343fd/0x269ec3 read off
+//     F_0070b200 (review 2 §4.2; the old notes' 215069/2531299 were wrong).
+//     One stream consumed in update order — the game's shared-LCG semantics.
+//     The stream's consumers (traced, review 2 §4.2): the liquid eligibility
+//     F_0070b200 (null/flag/class early-outs BEFORE the roll; then %101 < 75
+//     rejects; then the flags/density test), the slot-21 grid paths —
+//     F_0070f9e0, shared by CFireCell@grid[21] (00709fc0), CGasCell@grid[21]
+//     (0070a670) and CLiquidCell@grid[21] (via 0070fb10), consumes world+4
+//     with the same constants but a PER-CELL threshold byte (cell+0x11,
+//     0070fa0b-0070fa11) — and the fire body's own world+4 consumption
+//     (00709fe8-fc, %101 vs 35). The receiver-pool re-init (00729eb0)
+//     consumes a DIFFERENT global (0x120741c, %11), not world+4.
+//   * Can-move test (F_0070b200, disassembly 0070b200-0070b2c2): a NULL
+//     target is accepted WITHOUT consuming a roll; two vtable early-outs
+//     (the dst flag at vt+0x60, the class at vt+4 == 4) accept before the
+//     roll — the RefCA carries no flag/class members, so neither fires here
+//     (flagged: a member carrying either would diverge). Otherwise the roll
+//     comes FIRST and %101 < 75 REJECTS (the disassembly settles the
+//     direction the old notes disagreed on; gate-lt75 remains only as the
+//     sensitivity variant), and only THEN the flags/density test: the mover
+//     must be strictly denser (material+0x15c), with a both-bytes-set veto
+//     (0070b262-0070b28f, unmodeled — no RefCA flags) ahead of it.
 //   * Flow (F_0070a520 body): try DOWN into a lighter cell; else sideways
 //     drift (F_0070b5a0): 1-in-3 roll, persistent per-cell direction
 //     (cell+0x18) that flips on every successful move of that cell
@@ -398,20 +412,28 @@ struct RefCA {
     }
 
     mutating func roll() -> UInt32 {
-        lcg = lcg &* 215069 &+ 2531299
+        lcg = lcg &* 214013 &+ 2531011   // Steam F_0070b200: 0x343fd / 0x269ec3
         return (lcg >> 16) & 0x7fff
     }
-    // F_00709960: density win first (no roll consumed on density fail —
-    // flagged assumption), then the %101 gate (direction = variant).
+    // F_0070b200 (review 2 §4.2; disassembly 0070b200-0070b2c2): a NULL
+    // target is accepted WITHOUT consuming a roll; then the two vtable
+    // early-outs (dst flag vt+0x60, class vt+4 == 4) would accept before the
+    // roll — the RefCA carries no flag/class members, so neither fires here
+    // (flagged in the header). Otherwise: the roll FIRST, %101 < 75 REJECTS,
+    // and only then the flags/density test (mover strictly denser; the
+    // both-bytes veto at 0070b262-0070b28f is unmodeled).
     mutating func canMove(from: Int, toX: Int, toY: Int) -> Bool {
         guard toX >= 0, toX < W, toY >= 0, toY < H else { return false }
         let t = toY * W + toX
-        if !(grid[t] < grid[from]) { return false }
+        if grid[t] == 0 { return true }   // null target: accepted, no roll
         let r = roll() % 101
+        let pass: Bool
         switch gate {
-        case .lt75: return r < 75
-        case .ge75: return r >= 75
+        case .lt75: pass = r < 75     // sensitivity: the old PROFILE reading
+        case .ge75: pass = r >= 75    // Steam: %101 < 75 rejects
         }
+        if !pass { return false }
+        return grid[t] < grid[from]
     }
     mutating func wake(_ x: Int, _ y: Int) {
         guard x >= 0, x < W, y >= 0, y < H else { return }
