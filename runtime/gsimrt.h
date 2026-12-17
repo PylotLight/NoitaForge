@@ -21,8 +21,13 @@
  *      tables land beside it),
  *      NOITAFORGE_SIM_WRITEBACK (on|gpu = the writeback installs; default
  *      hold-only — `gpu` alone stays the safe shadow command),
+ *      NOITAFORGE_SIM_STRICTWB (the controlled no-update pair FAILS on any
+ *      delta: with the pins held, delta!=0 counts strictFail instead of
+ *      guestMoved — review 2 §1.5's "fail on any change"),
  *      NOITAFORGE_SIM_DUMP / NOITAFORGE_SIM_TRACE_CELL (diagnostics: the
  *      first writeback run's scene+log to a file; one cell's walk events),
+ *      GSIMRT_ACCDBG (print the accumulator brackets whenever they move —
+ *      the entry pre-vs-last and the commit post lines),
  *      GSIM_BL (the engine's branchless kernel selector). */
 
 void gsimrt_init(void);              /* pre-loop: resolve the switch, parse materials, Metal device */

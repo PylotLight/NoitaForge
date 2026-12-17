@@ -95,6 +95,8 @@ extern int gsim_write_ppm(const char *path, const float *g, int w, int h);
 #define RT_SIM_CELL_MAT  0x14u  /* cell+0x14: every cell vtable slot 12 returns it */
 #define RT_SIM_MAT_ID    0x34u  /* material+0x34: u16 index (the rasterizer's word) */
 #define RT_SIM_MAT_DENS  0x15cu /* material+0x15c: float move density */
+#define RT_SIM_MAT_FLAG  0x160u /* material+0x160: the eligibility veto byte
+                                 * (0070b262-0070b28f: both cells set -> no move) */
 #define RT_SIM_SLOTS     (512u * 512u)
 #define RT_SIM_MILESTONE 600ull /* artifact/record/census cadence, in runs */
 
@@ -109,7 +111,13 @@ extern int gsim_write_ppm(const char *path, const float *g, int w, int h);
 #define RT_SIM_REM_CONST  0x01053780u /* the remaining-movement threshold constant */
 #define RT_SIM_W_ACC1     0x08u       /* accumulator group 1 (x, y, weight, count) */
 #define RT_SIM_W_ACC2     0x128u      /* accumulator group 2 (x, y, weight, count) */
-#define RT_SIM_WB_VERSION 1           /* the snapshot/log format (this module) */
+#define RT_SIM_WB_VERSION 2           /* the snapshot/log format (this module) */
+#define RT_RECV_MAX 64                /* the receiver inventory cap (pooled jobs) */
+
+/* The guest image identity (main.c's gate): the writeback's layout assumptions
+ * — vtable 01017b24, the +0x45c/+0x550 offsets, the 0070cc00 sequence — are
+ * bound to THIS image (review 2 §1.6). Recorded in the init/snapshot lines. */
+extern const unsigned char EXE_SHA256[32];
 
 enum { SKIP_PENDING, SKIP_NOWORLD, SKIP_ROOT, SKIP_NOTABLE, SKIP_EMPTY,
        SKIP_BBOX, SKIP_ALLOC, SKIP_GPUCREATE, SKIP_GPURUN, SKIP_COUNT };
@@ -164,6 +172,45 @@ static struct {
     uint32_t tworld;        /* the threaded world (the writeback receiver) */
     int twLogged;
     int twDbg;
+    /* the receiver inventory (review 2 §1.2): EVERY vtable-01017b24 object
+     * whose grid is the projected table — the pooled per-job receivers, with
+     * their ownership fields. The first-match scan was a prefix of the
+     * truth, not a uniqueness count. */
+    int nrevs;
+    struct rt_recv {
+        uint32_t addr;
+        uint32_t rx, ry, rw, rh;        /* +0x540..54c region fields (job setup) */
+        uint32_t bx0, by0, bx1, by1;    /* +0x550..55c current bounds (driver, per tick) */
+        uint32_t dirty[4];              /* +0x480..48c (0072b080 expands) */
+        uint32_t folded[4];             /* +0x570..57c (0072a73d-cf folds; 007284a4-cb reads) */
+        uint32_t acc1[4], acc2[4];      /* +0x08..14 / +0x128..134 (0070cc00 step 5) */
+        int st46c, st46d, st46e;        /* the FullUpdate state bytes */
+    } revs[RT_RECV_MAX];
+    /* ownership telemetry (the commit stays on the proven receiver until the
+     * probe data picks the attribution rule) */
+    unsigned long long wbRecvEvents, wbRecvOwned, wbRecvOwnerless, wbRecvMulti, wbRecvBounds;
+    unsigned long long wbDirtyLanded, wbDirtyMissed;
+    unsigned long long wbFoldCovers, wbFoldNot, wbFoldEmpty;
+    unsigned long long wbAccMoved;
+    /* the separated counts (review 2 §2): produced / rejected (by reason) /
+     * committed (the applied prefix INCLUDED — the old mid-fail return lost
+     * it from both totals) / verified (the post-store gate). */
+    unsigned long long wbProduced, wbCommitted, wbVerified;
+    unsigned long long wbRecFails, wbDupFails, wbGeomFails, wbKindFails, wbFlagFails, wbAcctFails;
+    /* the pinned generation (review 2 §1.5): the prediction's receiver,
+     * table and swap count travel with it; the idle comparison happens only
+     * on identical pins AND extent */
+    uint32_t predRecv, predTable;
+    unsigned long long predSwaps;
+    unsigned long long wbIdlePass, wbGuestMoved, wbIdleFails;
+    int strictIdle;           /* NOITAFORGE_SIM_STRICTWB: delta != 0 fails */
+    uint32_t lastCommitBbox[4];   /* the previous commit's pixel bbox */
+    uint32_t lastAcc[8];          /* the previous commit's ACC groups (bracket) */
+    int lastCommitSet;
+    unsigned long long *cenMiss;   /* per-id density mismatches (the families) */
+    uint32_t *idVT;           /* per-id live cell vtable (the census's first live
+                               * lookup — the positive class binding) */
+    uint8_t *idFlag;          /* per-id material+0x160 byte (the eligibility veto) */
     unsigned long long predSum;   /* the predicted grid checksum */
     int predValid;                /* a writeback prediction awaits the next frame */
     int predArcX, predArcY, predStartX, predStartY;  /* the prediction's scope */
@@ -221,12 +268,14 @@ static void rt_census_dump(unsigned long long runNo) {
     snprintf(path, sizeof path, "%s/census-run%llu.txt", S.censusDir, runNo);
     FILE *f = fopen(path, "w");
     if (!f) { fprintf(stderr, "[gsimrt] census table open failed: %s\n", path); return; }
-    fprintf(f, "# census run=%llu: id count live-density xml-name xml-inherited-density\n",
+    fprintf(f, "# census run=%llu: id count live-density xml-name xml-inherited-density live-vt veto-flag miss\n",
             runNo);
     for (int i = 0; i < S.nmat; i++) {
         if (!S.cenCount[i]) continue;
-        fprintf(f, "%d %llu %.9g %s %.9g\n", i, S.cenCount[i], S.cenDens[i], S.names[i],
-                isfinite(S.xdens[i]) ? S.xdens[i] : NAN);
+        fprintf(f, "%d %llu %.9g %s %.9g %08x %d %llu\n", i, S.cenCount[i], S.cenDens[i], S.names[i],
+                isfinite(S.xdens[i]) ? S.xdens[i] : NAN,
+                S.idVT ? S.idVT[i] : 0, S.idFlag ? S.idFlag[i] : -1,
+                S.cenMiss ? S.cenMiss[i] : 0);
     }
     fclose(f);
     fprintf(stderr, "[gsimrt] census table: %s\n", path);
@@ -501,13 +550,17 @@ static int rt_cmp_ev(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* Cell-vtable classification (REVIEW-Astra §3.1/§3.3): the mover's vtable
- * slots 19/21 prove the setter AND the field layout. Liquid: set_position
- * 0070cd80 (stores +18/+1c, notifies via +3c, returns true), slot 21 marker
- * 0070c6e0, mover flag 0070b110 (the material byte, in AL). Gas: set_position
- * 0070ab80 (stores +20/+24, returns true), slot 21 marker 00709fc0. Fire
- * (CFireCell, inframe-re.md: 010096e0): set_position 0070a480 (stores
- * +18/+1c, returns true), slot 21 marker 00709fc0, mover flag 004abfb0
+/* Cell-vtable classification (REVIEW-Astra §3.1/§3.3, review 2 §1.3): the
+ * mover's vtable slots 19/21 prove the setter AND the field layout. Liquid:
+ * set_position 0070cd80 (stores +18/+1c, notifies via +3c, returns true),
+ * slot 21 marker 0070c6e0 (CLiquidCell@grid[21]), mover flag 0070b110 (the
+ * material byte, in AL). Gas: set_position 0070ab80 (stores +20/+24, returns
+ * true), slot 21 marker 0070a670 — the REAL CGasCell@grid[21] row (01007bcc:
+ * +4c=0070ab80, +54=0070a670): review 2 corrected the old table, which
+ * required fire's 00709fc0 and would reject a real gas cell. Unexercised:
+ * unsupported=0, no gas mover observed in any window. Fire (CFireCell,
+ * inframe-re.md: 010096e0): set_position 0070a480 (stores +18/+1c, returns
+ * true), slot 21 marker 00709fc0 (CFireCell@grid[21]), mover flag 004abfb0
  * (xor al,al; ret — ALWAYS zero, so the dirty merge's third argument is 1).
  * An unknown vtable holds the batch — the CA density is NOT permission to
  * write liquid +21/+24. */
@@ -516,7 +569,8 @@ static int rt_cmp_ev(const void *a, const void *b) {
 #define RT_SIM_SETPOS_FIRE   0x0070a480u
 #define RT_SIM_VT_M21_OFF    0x54u    /* vtable slot 21 */
 #define RT_SIM_VT_LIQUID_M21 0x0070c6e0u
-#define RT_SIM_VT_GAS_M21    0x00709fc0u
+#define RT_SIM_VT_GAS_M21    0x0070a670u
+#define RT_SIM_VT_FIRE_M21   0x00709fc0u
 enum { VTK_UNKNOWN = 0, VTK_LIQUID, VTK_GAS, VTK_FIRE };
 static struct { uint32_t vt; int kind; } rt_vtCache[16];
 
@@ -528,7 +582,7 @@ static int rt_vt_kind(uint32_t vt) {
     uint32_t m21 = rd32(vt + RT_SIM_VT_M21_OFF);
     if (setpos == RT_SIM_SETPOS_LIQUID && m21 == RT_SIM_VT_LIQUID_M21) kind = VTK_LIQUID;
     else if (setpos == RT_SIM_SETPOS_GAS && m21 == RT_SIM_VT_GAS_M21) kind = VTK_GAS;
-    else if (setpos == RT_SIM_SETPOS_FIRE && m21 == RT_SIM_VT_GAS_M21) kind = VTK_FIRE;
+    else if (setpos == RT_SIM_SETPOS_FIRE && m21 == RT_SIM_VT_FIRE_M21) kind = VTK_FIRE;
     for (int i = 0; i < 16; i++)
         if (!rt_vtCache[i].vt) { rt_vtCache[i].vt = vt; rt_vtCache[i].kind = kind; break; }
     return kind;
@@ -558,11 +612,60 @@ static int rt_plausible(uint32_t p) {
     return 1;
 }
 
+/* One inventory entry: every ownership field of a vtable-01017b24 object
+ * (review 2 §1.2). Deduped by address — the field passes may see the same
+ * receiver the memscan would find. Returns the slot (or -1 when full). */
+static int rt_recv_add(uint32_t p) {
+    for (int k = 0; k < S.nrevs; k++)
+        if (S.revs[k].addr == p) return k;
+    if (S.nrevs >= RT_RECV_MAX) return -1;
+    struct rt_recv *r = &S.revs[S.nrevs];
+    r->addr = p;
+    r->rx = rd32(p + 0x540); r->ry = rd32(p + 0x544);
+    r->rw = rd32(p + 0x548); r->rh = rd32(p + 0x54c);
+    r->bx0 = rd32(p + 0x550); r->by0 = rd32(p + 0x554);
+    r->bx1 = rd32(p + 0x558); r->by1 = rd32(p + 0x55c);
+    for (int k = 0; k < 4; k++) {
+        r->dirty[k] = rd32(p + 0x480 + 4 * (unsigned) k);
+        r->folded[k] = rd32(p + 0x570 + 4 * (unsigned) k);
+        r->acc1[k] = rd32(p + RT_SIM_W_ACC1 + 4 * (unsigned) k);
+        r->acc2[k] = rd32(p + RT_SIM_W_ACC2 + 4 * (unsigned) k);
+    }
+    r->st46c = rd8(p + 0x46c); r->st46d = rd8(p + 0x46d); r->st46e = rd8(p + 0x46e);
+    return S.nrevs++;
+}
+
+/* The inventory line: the receiver + its ownership fields, for the record. */
+static void rt_recv_log(const char *when, uint32_t p, int chosen) {
+    int slot = -1;
+    for (int k = 0; k < S.nrevs; k++) if (S.revs[k].addr == p) slot = k;
+    const struct rt_recv *r = slot >= 0 ? &S.revs[slot] : NULL;
+    fprintf(stderr, "[gsimrt] wb %s: receiver %08x%s region=(%u,%u,%u,%u) bounds=(%u,%u,%u,%u) "
+                    "dirty=(%u,%u,%u,%u) folded=(%u,%u,%u,%u) acc1=(%u,%u,%u,%u) acc2=(%u,%u,%u,%u) "
+                    "st46=(%d,%d,%d)\n",
+            when, p, chosen ? " [COMMIT]" : "",
+            r ? r->rx : 0, r ? r->ry : 0, r ? r->rw : 0, r ? r->rh : 0,
+            r ? r->bx0 : 0, r ? r->by0 : 0, r ? r->bx1 : 0, r ? r->by1 : 0,
+            r ? r->dirty[0] : 0, r ? r->dirty[1] : 0, r ? r->dirty[2] : 0, r ? r->dirty[3] : 0,
+            r ? r->folded[0] : 0, r ? r->folded[1] : 0, r ? r->folded[2] : 0, r ? r->folded[3] : 0,
+            r ? r->acc1[0] : 0, r ? r->acc1[1] : 0, r ? r->acc1[2] : 0, r ? r->acc1[3] : 0,
+            r ? r->acc2[0] : 0, r ? r->acc2[1] : 0, r ? r->acc2[2] : 0, r ? r->acc2[3] : 0,
+            r ? r->st46c : -1, r ? r->st46d : -1, r ? r->st46e : -1);
+}
+
 static uint32_t rt_find_tworld(uint32_t singleton, uint32_t mainWorld, uint32_t table) {
     /* The threaded world is NOT in the singleton's or main world's own
      * fields (probed): it lives behind the threaded driver, which the main
      * world stores at +0x5d0 (inframe-re.md: 00718655 stores its driver in
-     * [world+5d0]). Scan: singleton, main world, then the driver object. */
+     * [world+5d0]). Scan: singleton, main world, then the driver object —
+     * then the WHOLE guest memory. The inventory is EVERY vtable-01017b24
+     * object whose grid is the projected table, not the first match: the
+     * receivers are POOLED per job (0072956b-007295cc allocates 0x598 or pops
+     * the 01207c90/94 pool), and "two hits" was a prefix of a scan, not a
+     * uniqueness count (review 2 §1.2). The commit receiver stays the first
+     * proven one — the per-event attribution counts are the data the rule
+     * decision comes from. */
+    uint32_t chosen = 0;
     for (int pass = 0; pass < 3; pass++) {
         uint32_t obj, span;
         if (pass == 0) { obj = singleton; span = 0x100; }
@@ -579,7 +682,10 @@ static uint32_t rt_find_tworld(uint32_t singleton, uint32_t mainWorld, uint32_t 
             uint32_t p = drv, vt = rd32(p);
             if (vt == RT_SIM_TWTABLE && rd32(vt + 0xc) == RT_SIM_TW_GETGRID) {
                 uint32_t g = rd32(p + 0x45c);
-                if (rt_plausible(g) && rd32(g + 8) == table) return p;
+                if (rt_plausible(g) && rd32(g + 8) == table) {
+                    rt_recv_add(p);
+                    if (!chosen) chosen = p;
+                }
             }
             obj = drv; span = 0x400;
         }
@@ -597,39 +703,45 @@ static uint32_t rt_find_tworld(uint32_t singleton, uint32_t mainWorld, uint32_t 
                             "grid=%08x table=%08x grid+8=%08x\n",
                     p, obj, off, g, table, rt_plausible(g) ? rd32(g + 8) : 0);
             if (!rt_plausible(g) || rd32(g + 8) != table) continue;
-            return p;
+            rt_recv_add(p);
+            if (!chosen) chosen = p;
         }
     }
-    /* Last resort: the whole guest memory, one-shot. Find every object whose
-     * first word is the threaded vtable, and keep the one whose grid is OURS.
-     * The window has PROT_NONE holes (the thread-stack guards at STACKS_LO):
-     * skip the known guard slots, never fault. (A code immediate can equal
-     * the vtable value — the grid check below filters those.) */
+    /* Last resort: the whole guest memory, one-shot. Find EVERY object whose
+     * first word is the threaded vtable; keep the ones whose grid is OURS in
+     * the inventory. The window has PROT_NONE holes (the thread-stack guards
+     * at STACKS_LO): skip the whole slot region, never fault. (A code
+     * immediate can equal the vtable value — the grid check filters those.)
+     * The grid pointer found there must pass the SAME plausibility gate:
+     * skipping stack scan addresses doesn't validate the pointers found in
+     * them (the proof once dereferenced g=574 — review 2 §1.2). */
     {
         const u32u *m = (const u32u *)MEM;
-        unsigned found = 0;
+        unsigned found = 0, kept = 0;
         for (size_t k = 0; k < (size_t)1 << 30; k++) {
             uint32_t a = (uint32_t)(k * 4);
-            /* the thread-stack slot region holds PROT_NONE guards at offsets
-             * this scan must not assume (the observed guard sat at
-             * STACKS_LO+0x4000): skip the whole region — objects are heap. */
             if (a >= STACKS_LO && a < STACKS_LO + MAX_THREADS * STACK_SLOT) continue;
             if (m[k] != RT_SIM_TWTABLE) continue;
             uint32_t p = a;
-            /* the grid is BEHIND the +0x45c pointer (getgrid returns
-             * [ecx+45c]): the table is [grid+8] */
             uint32_t g = rd32(p + 0x45c);
-            if (++found <= 6)
+            int gOK = rt_plausible(g);
+            found++;
+            if (found <= 6)
                 fprintf(stderr, "[gsimrt] wb memscan: vtable-01017b24 word at %08x "
                                 "grid=%08x grid+8=%08x (table=%08x)\n",
-                        p, g, g ? rd32(g + 8) : 0, table);
-            if (g && rd32(g + 8) == table) return p;
+                        p, g, gOK ? rd32(g + 8) : 0, table);
+            if (gOK && rd32(g + 8) == table) {
+                if (rt_recv_add(p) >= 0) kept++;
+                if (!chosen) {
+                    chosen = p;
+                    rt_recv_log("memscan", p, 1);
+                }
+            }
         }
-        if (!found)
-            fprintf(stderr, "[gsimrt] wb memscan: no vtable-01017b24 word in guest "
-                            "memory\n");
+        fprintf(stderr, "[gsimrt] wb memscan: %u vtable hits, %u with our grid "
+                        "(inventory %d/%d)\n", found, kept, S.nrevs, RT_RECV_MAX);
     }
-    return 0;
+    return chosen;
 }
 
 /* The guest's own thiscall: ecx = self, stack args, eax out. call_guest
@@ -770,11 +882,16 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
             fwrite(hdr, sizeof hdr, 1, df);
             fwrite(S.field, sizeof(float), n, df);
             fwrite(mv, 1, (size_t) passes * n, df);
-            fwrite(dc, sizeof(uint32_t), (size_t) passes, df);
-            fwrite(dl, sizeof(uint64_t), (size_t) passes * GSIM_EV_CAP, df);
+            /* the sparse buffers may be ABSENT (passes > 1024 keeps them off —
+             * gsim.m's run_gpu): write them only when they exist (review 2
+             * §1.4: the old code wrote dc/dl before checking). */
+            if (dc && dl) {
+                fwrite(dc, sizeof(uint32_t), (size_t) passes, df);
+                fwrite(dl, sizeof(uint64_t), (size_t) passes * GSIM_EV_CAP, df);
+            }
             fclose(df);
-            fprintf(stderr, "[gsimrt] dump: %s (%dx%d passes=%d)\n",
-                    S.dumpPath, W, H, passes);
+            fprintf(stderr, "[gsimrt] dump: %s (%dx%d passes=%d sparse=%d)\n",
+                    S.dumpPath, W, H, passes, dc && dl);
         }
     }
     /* the receiver re-validation: the threaded world must still be the
@@ -792,6 +909,61 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
     uint32_t wvt = rd32(world);
     uint32_t fnDirty = rd32(wvt + RT_SIM_VT_WDIRTY);
     uint32_t fnRem = rd32(wvt + RT_SIM_VT_WREM);
+
+    /* Ownership telemetry (review 2 §1.2): the commit lands AFTER this tick's
+     * fold and BEFORE the next FullUpdate entry — which zeroes the ACC groups
+     * at +0x08/+0x128 (0047da20(this+8), records 0 and 4) and conditionally
+     * re-inits the dirty rect. Bracket the effects: observe whether the
+     * PREVIOUS commit's extent reached the fold (+0x570..57c, the driver's
+     * per-receiver read at 007284a4-cb), and snapshot the dirty rect + ACC
+     * groups pre-commit (the post-commit deltas are our writes). */
+    uint32_t preDirty[4], preAcc[8];
+    for (int k = 0; k < 4; k++) {
+        preDirty[k] = rd32(world + 0x480 + 4 * (unsigned) k);
+        preAcc[k] = rd32(world + RT_SIM_W_ACC1 + 4 * (unsigned) k);
+        preAcc[4 + k] = rd32(world + RT_SIM_W_ACC2 + 4 * (unsigned) k);
+    }
+    /* GSIMRT_ACCDBG: print the ACC brackets whenever the groups MOVE (entry
+     * pre vs the last commit's post; commit post vs entry pre) — capped. */
+    static const char *accDbg = NULL;
+    if (!accDbg) accDbg = getenv("GSIMRT_ACCDBG");
+    static int accDbgN = 0;
+    static uint32_t accDbgLast[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    static int accDbgInit = 0;
+    int accDbgOn = 0;
+    if (accDbg && accDbgN < 40) {
+        for (int k = 0; k < 8; k++) if (preAcc[k] != accDbgLast[k]) accDbgOn = 1;
+        if (!accDbgInit) { accDbgOn = 1; accDbgInit = 1; }
+        for (int k = 0; k < 8; k++) accDbgLast[k] = preAcc[k];
+    }
+    if (accDbgOn) {
+        accDbgN++;
+        fprintf(stderr, "[gsimrt] accdbg run #%llu entry: pre=(%u,%u,%u,%u|%u,%u,%u,%u) "
+                        "last=(%u,%u,%u,%u|%u,%u,%u,%u) set=%d\n",
+                S.runs + 1,
+                preAcc[0], preAcc[1], preAcc[2], preAcc[3],
+                preAcc[4], preAcc[5], preAcc[6], preAcc[7],
+                S.lastAcc[0], S.lastAcc[1], S.lastAcc[2], S.lastAcc[3],
+                S.lastAcc[4], S.lastAcc[5], S.lastAcc[6], S.lastAcc[7],
+                S.lastCommitSet);
+    }
+    if (S.lastCommitSet) {
+        /* the folded rect holds SIGNED world pixels (the driver's emptiness
+         * test at 007284a4-cb compares them as signed) */
+        int g0 = (int) rd32(world + 0x570), g1 = (int) rd32(world + 0x574),
+            g2 = (int) rd32(world + 0x578), g3 = (int) rd32(world + 0x57c);
+        if (g0 >= g2 || g1 >= g3) S.wbFoldEmpty++;
+        else if (g0 <= (int) S.lastCommitBbox[0] && g1 <= (int) S.lastCommitBbox[1] &&
+                 g2 >= (int) S.lastCommitBbox[2] && g3 >= (int) S.lastCommitBbox[3]) S.wbFoldCovers++;
+        else S.wbFoldNot++;
+        /* the ACC bracket: the groups moved since our last commit (the guest's
+         * own moves or the FullUpdate reset) — the consumers' side of the
+         * trace (their downstream consumer is still unidentified) */
+        int accMoved = 0;
+        for (int k = 0; k < 8; k++)
+            if (preAcc[k] != S.lastAcc[k]) accMoved = 1;
+        if (accMoved) S.wbAccMoved++;
+    }
 
     /* Phase A: the window assertion. The live grid must be byte-identical to
      * the snapshot (no mutation from either side since the projection — the
@@ -867,11 +1039,19 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
     long long events = 0;
     unsigned long long holes = 0;
     int reject = 0, rejectWhy = 0;
+    /* The whole-batch preflight (review 2 §1.4): the sparse source is NOT
+     * trusted — every entry must agree with the dense record (rec[i] == m),
+     * duplicates (same src twice in a pass) and out-of-range geometry reject
+     * the batch, and the accounting closes: every entry is either deduped or
+     * emitted. gsimrt.m's old walk skipped out-of-range destinations and
+     * never checked rec[i] == m at all. */
+    unsigned long long entriesSeen = 0, entriesDeduped = 0;
     memcpy(S.matRun, S.snapMat, n * sizeof(uint32_t));
     for (int p = 0; !reject && p < passes; p++) {
         S.evPassStart[p] = S.evCount;
         uint32_t cnt = evCnt[p];
         if (cnt > GSIM_EV_CAP) { reject = 1; rejectWhy = 1; break; }  /* a pass outgrew the list */
+        entriesSeen += cnt;
         uint64_t *ev = (uint64_t *) (evList + (size_t) p * GSIM_EV_CAP);
         qsort(ev, cnt, sizeof(uint64_t), rt_cmp_ev);
         const unsigned char *rec = mv + (size_t) p * n;
@@ -880,13 +1060,17 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
             int i = (int) (e & 0xFFFFFFFFFFull);
             int m = (int) (e >> 40);
             int j = (m == 1) ? i + W : (m == 2) ? i - 1 : (m == 3) ? i + 1 : i - W;
+            if (k && (ev[k] & 0xFFFFFFFFFFull) == (ev[k - 1] & 0xFFFFFFFFFFull)) {
+                reject = 1; rejectWhy = 7; break;  /* duplicate src in a pass */
+            }
+            if ((int) rec[i] != m) { reject = 1; rejectWhy = 6; break; }  /* record disagreement */
             if (S.traceCell && S.runs <= 1 && (i == S.traceCell || j == S.traceCell))
                 fprintf(stderr, "[gsimrt] trace: pass=%d event %d -> %d (m=%d) "
                                 "M=%08x D=%08x rec[i]=%d rec[j]=%d dedup=%d\n",
                         p, i, j, m, S.replay[i], S.replay[j], rec[i], rec[j],
                         (rec[j] == rt_opp(m) && j < i));
-            if (j < 0 || j >= ni) continue;
-            if (rec[j] == rt_opp(m) && j < i) continue;  /* mutual: emitted at j */
+            if (j < 0 || j >= ni) { reject = 1; rejectWhy = 8; break; }  /* bad geometry */
+            if (rec[j] == rt_opp(m) && j < i) { entriesDeduped++; continue; }  /* mutual: emitted at j */
             uint32_t ai = rt_slot_addr(i, W, startX, startY);
             uint32_t aj = rt_slot_addr(j, W, startX, startY);
             if (!ai || !aj) { holes++; reject = 1; rejectWhy = 2; break; }
@@ -932,6 +1116,26 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
                 reject = 1; rejectWhy = 3; break;
             }
             if (matM != S.matRun[i]) { reject = 1; rejectWhy = 4; break; }
+            /* The positive id<->class/flag binding (review 2 §1.6): the
+             * census's first live lookup registered this material's cell
+             * vtable and its +0x160 veto byte; the mover must BE them — the
+             * write is bound to the census-proven family (the name stays the
+             * XML's: no live name field located — flagged). Unknowns stay
+             * guest-owned: an unregistered vtable/flag rejects the batch. */
+            if (S.idVT && matM) {
+                unsigned idM = rd16(matM + RT_SIM_MAT_ID);
+                if (idM < (unsigned) S.nmat && S.idVT[idM] && vtM != S.idVT[idM]) {
+                    if (S.wbKindFails < 2)
+                        fprintf(stderr, "[gsimrt] wb bind: mover %08x id=%u vtable %08x "
+                                        "!= census %08x (event src=%d) — held\n",
+                                M, idM, vtM, S.idVT[idM], i);
+                    reject = 1; rejectWhy = 10; break;
+                }
+                if (idM < (unsigned) S.nmat && S.idFlag &&
+                    rd8(matM + RT_SIM_MAT_FLAG) != S.idFlag[idM]) {
+                    reject = 1; rejectWhy = 11; break;
+                }
+            }
             if (D) {
                 uint32_t vtD, matD;
                 rt_cell_probe(D, &vtD, &matD);
@@ -942,6 +1146,16 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
                     reject = 1; rejectWhy = 3; break;
                 }
                 if (matD != S.matRun[j]) { reject = 1; rejectWhy = 4; break; }
+                if (S.idVT && matD) {
+                    unsigned idD = rd16(matD + RT_SIM_MAT_ID);
+                    if (idD < (unsigned) S.nmat && S.idVT[idD] && vtD != S.idVT[idD]) {
+                        reject = 1; rejectWhy = 10; break;
+                    }
+                    if (idD < (unsigned) S.nmat && S.idFlag &&
+                        rd8(matD + RT_SIM_MAT_FLAG) != S.idFlag[idD]) {
+                        reject = 1; rejectWhy = 11; break;
+                    }
+                }
             }
             if ((size_t) S.evCount * 2 == (size_t) S.evCap) {
                 unsigned nc = S.evCap ? S.evCap * 2 : 4096;
@@ -957,14 +1171,24 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
             events++;
         }
     }
+    if (!reject && entriesSeen != entriesDeduped + (unsigned long long) S.evCount)
+        reject = 1, rejectWhy = 9;  /* the accounting closed wrong */
     if (reject) {
         /* The whole dependent batch holds: a dropped event would make a later
          * move refer to the wrong object (or a null mover). */
         if (rejectWhy == 1 || rejectWhy == 5) S.wbOverflow++;
         else if (rejectWhy == 2) S.wbHoles++;
         else if (rejectWhy == 3) S.wbUnsupported++;
-        else S.wbMatFails++;
-        unsigned long long rejects = S.wbOverflow + S.wbHoles + S.wbUnsupported + S.wbMatFails;
+        else if (rejectWhy == 4) S.wbMatFails++;
+        else if (rejectWhy == 6) S.wbRecFails++;
+        else if (rejectWhy == 7) S.wbDupFails++;
+        else if (rejectWhy == 8) S.wbGeomFails++;
+        else if (rejectWhy == 9) S.wbAcctFails++;
+        else if (rejectWhy == 10) S.wbKindFails++;
+        else if (rejectWhy == 11) S.wbFlagFails++;
+        unsigned long long rejects = S.wbOverflow + S.wbHoles + S.wbUnsupported +
+            S.wbMatFails + S.wbRecFails + S.wbDupFails + S.wbGeomFails +
+            S.wbAcctFails + S.wbKindFails + S.wbFlagFails;
         if (rejects <= 3)
             fprintf(stderr, "[gsimrt] wb reject #%llu swap=%llu why=%d holes=%llu "
                             "(the batch must be complete; held)\n",
@@ -972,6 +1196,8 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
         S.wbMs = rt_now_ms() - t0;
         return;
     }
+    S.wbProduced += (unsigned long long) events;  /* produced: counted HERE,
+     * not after the apply — a mid-fail prefix must not vanish (review 2 §2) */
 
     /* Phase B: apply — the slot swaps + the guest's side effects, over
      * exactly the materialised event list (the prediction's order), with the
@@ -980,8 +1206,18 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
      * THREADED world (the caller passes it) — the observed move context. */
     tB = rt_now_ms();
     memcpy(S.replay, S.snap, n * sizeof(uint32_t));
-    unsigned long long applied = 0, removals = 0;
+    unsigned long long applied = 0, removals = 0, verified = 0;
     int midFail = 0;
+    /* the mover family breakdown (review 2 §3's pricing data: the liquid-only
+     * batch replays the liquid fraction — the fire/gas work it never does) */
+    long famL = 0, famG = 0, famF = 0;
+    unsigned long long famLava = 0, famWater = 0;
+    /* the committed pixel bbox (the dirty merge's coordinates) + the per-event
+     * ownership counts (review 2 §1.2: which receiver's region/bounds contain
+     * each mover — the data the attribution rule comes from; the commit stays
+     * on the proven receiver until it does) */
+    int cbMinX = 0x7fffffff, cbMinY = 0x7fffffff, cbMaxX = -0x7fffffff, cbMaxY = -0x7fffffff;
+    unsigned long long attOwned = 0, attOwnerless = 0, attMulti = 0, attBounds = 0;
     for (unsigned long long e2 = 0; e2 < 2 * (unsigned long long) events; e2 += 2) {
         int i = (int) S.evBuf[e2], j = (int) S.evBuf[e2 + 1];
         uint32_t ai = rt_slot_addr(i, W, startX, startY);
@@ -989,6 +1225,24 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
         uint32_t M = S.replay[i], D = S.replay[j];
         int srcX = ox + i % W, srcY = oy + i / W;
         int dstX = ox + j % W, dstY = oy + j / W;
+        if (dstX < cbMinX) cbMinX = dstX;
+        if (dstY < cbMinY) cbMinY = dstY;
+        if (dstX > cbMaxX) cbMaxX = dstX;
+        if (dstY > cbMaxY) cbMaxY = dstY;
+        {
+            int owners = 0, boundsOwners = 0;
+            for (int k = 0; k < S.nrevs; k++) {
+                const struct rt_recv *r = &S.revs[k];
+                if ((int) r->rx <= dstX && dstX < (int) (r->rx + r->rw) &&
+                    (int) r->ry <= dstY && dstY < (int) (r->ry + r->rh)) owners++;
+                if ((int) r->bx0 <= dstX && dstX <= (int) r->bx1 &&
+                    (int) r->by0 <= dstY && dstY <= (int) r->by1) boundsOwners++;
+            }
+            if (owners > 1) attMulti++;
+            else if (owners == 1) attOwned++;
+            else attOwnerless++;
+            if (boundsOwners) attBounds++;
+        }
         /* immediate identity: the live slots still hold the expected cells */
         if (rd32(ai) != M || rd32(aj) != D) { midFail = 1; break; }
         /* immediate coordinates: the mover/displaced hold the positions the
@@ -1037,24 +1291,79 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
                 wrf32(world + base + 4, rdf32(world + base + 4) + (float) dstY * rem);
             }
         }
+        /* post-store gate (review 2 §2): both objects AND their coordinates
+         * after the callbacks — the pre-store checks caught the ENTRY state;
+         * this catches the EFFECT (a false displaced setter, a re-entrant
+         * mutation or a wrong-owner write shows here). */
+        int postOK = (rd32(aj) == M) && (rd32(ai) == (removed ? 0u : D));
+        if (postOK) {
+            uint32_t coffM2 = rt_coord_off(rt_vt_kind(rd32(M)));
+            postOK = (int) rd32(M + coffM2) == dstX && (int) rd32(M + coffM2 + 4) == dstY;
+        }
+        if (postOK && D && !removed) {
+            uint32_t coffD2 = rt_coord_off(rt_vt_kind(rd32(D)));
+            postOK = (int) rd32(D + coffD2) == srcX && (int) rd32(D + coffD2 + 4) == srcY;
+        }
+        if (!postOK) { midFail = 2; break; }
+        verified++;
+        if (kindM == VTK_LIQUID) famL++;
+        else if (kindM == VTK_GAS) famG++;
+        else if (kindM == VTK_FIRE) famF++;
+        { float fd = S.field[i];
+          if (fd == 1.5f) famLava++;
+          else if (fd == 1.0f) famWater++; }
         uint32_t t = S.replay[i]; S.replay[i] = S.replay[j]; S.replay[j] = t;
         if (removed) S.replay[i] = 0;
         applied++;
     }
     double tB2 = rt_now_ms();
+    S.wbApplied += applied;   /* committed: the applied prefix INCLUDED — the
+                               * old code accrued wbEvents/wbApplied together
+                               * after the mid-fail return, losing both */
+    S.wbVerified += verified;
+    S.wbRecvEvents += attOwned + attOwnerless + attMulti;
+    S.wbRecvOwned += attOwned;
+    S.wbRecvOwnerless += attOwnerless;
+    S.wbRecvMulti += attMulti;
+    S.wbRecvBounds += attBounds;
+    if (applied) {
+        /* the committed bbox -> the next run's fold observation */
+        S.lastCommitBbox[0] = (uint32_t) cbMinX; S.lastCommitBbox[1] = (uint32_t) cbMinY;
+        S.lastCommitBbox[2] = (uint32_t) cbMaxX; S.lastCommitBbox[3] = (uint32_t) cbMaxY;
+        uint32_t postNow[8];
+        for (int k = 0; k < 4; k++) {
+            postNow[k] = rd32(world + RT_SIM_W_ACC1 + 4 * (unsigned) k);
+            postNow[4 + k] = rd32(world + RT_SIM_W_ACC2 + 4 * (unsigned) k);
+        }
+        for (int k = 0; k < 8; k++) S.lastAcc[k] = postNow[k];
+        if (accDbgOn)
+            fprintf(stderr, "[gsimrt] accdbg post-commit: (%u,%u,%u,%u|%u,%u,%u,%u) "
+                            "applied=%llu\n",
+                    postNow[0], postNow[1], postNow[2], postNow[3],
+                    postNow[4], postNow[5], postNow[6], postNow[7], applied);
+        S.lastCommitSet = 1;
+        /* the dirty readback: the commit's extent landed on the owner's
+         * +0x480..48c rect (0072b080: +480/+484 = min, +488/+48c = max) */
+        int d0 = (int) rd32(world + 0x480), d1 = (int) rd32(world + 0x484),
+            d2 = (int) rd32(world + 0x488), d3 = (int) rd32(world + 0x48c);
+        if (d0 <= cbMinX && d1 <= cbMinY && d2 >= cbMaxX && d3 >= cbMaxY) S.wbDirtyLanded++;
+        else S.wbDirtyMissed++;
+    }
     if (midFail) {
         /* a partly committed replay cannot roll back: record ITS prediction
          * (the committed state is the new reality) and hold the rest */
         S.wbMidFails++;
         if (S.wbMidFails <= 3)
-            fprintf(stderr, "[gsimrt] wb mid-replay mismatch #%llu swap=%llu "
-                            "(partly committed; the rest held)\n", S.wbMidFails, S.swaps);
+            fprintf(stderr, "[gsimrt] wb mid-replay mismatch #%llu swap=%llu %s "
+                            "(partly committed; the rest held)\n", S.wbMidFails, S.swaps,
+                    midFail == 2 ? "post-store" : "pre-store");
         memcpy(S.prevPredict, S.replay, n * sizeof(uint32_t));
         S.predSum = rt_grid_sum(S.replay, n);
         S.predValid = 1;
         S.predArcX = W / 512; S.predArcY = H / 512;
         S.predStartX = startX; S.predStartY = startY;
         S.predNchunks = nchunks;
+        S.predRecv = world; S.predTable = table; S.predSwaps = S.swaps;
         S.wbMs = rt_now_ms() - t0;
         return;
     }
@@ -1078,48 +1387,73 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
     S.predArcX = W / 512; S.predArcY = H / 512;
     S.predStartX = startX; S.predStartY = startY;
     S.predNchunks = nchunks;
-    S.wbEvents += (unsigned long long) events;
-    S.wbApplied += applied;
+    S.predRecv = world; S.predTable = table; S.predSwaps = S.swaps;
     S.wbRemovals += removals;
     S.wbHoles += holes;
     S.wbMs = rt_now_ms() - t0;
 
     if (milestone) {
         uint64_t snapSum = rt_grid_sum(S.snap, n);
+        uint32_t postAcc[8];
+        for (int k = 0; k < 4; k++) {
+            postAcc[k] = rd32(world + RT_SIM_W_ACC1 + 4 * (unsigned) k);
+            postAcc[4 + k] = rd32(world + RT_SIM_W_ACC2 + 4 * (unsigned) k);
+        }
         fprintf(stderr, "[gsimrt] wb run #%llu: events=%lld holes=%llu applied=%llu removals=%llu "
-                        "sum %016llx->%016llx wb=%.2fms [verify=%.2f pred=%.2f apply=%.2f post=%.2f]\n",
+                        "sum %016llx->%016llx wb=%.2fms [verify=%.2f pred=%.2f apply=%.2f post=%.2f] "
+                        "attrib=owned:%llu ownerless:%llu multi:%llu bounds:%llu "
+                        "dirty=landed:%llu missed:%llu fold=covers:%llu not:%llu empty:%llu "
+                        "acc1=(%u,%u,%u,%u) acc2=(%u,%u,%u,%u) dacc1=(%+d,%+d,%+d,%+d) dacc2=(%+d,%+d,%+d,%+d)\n",
                 S.runs, events, holes, applied, removals, snapSum, S.predSum, S.wbMs,
-                tP - tA, tB - tP, tB2 - tB, S.wbMs - (tB2 - tA));
+                tP - tA, tB - tP, tB2 - tB, S.wbMs - (tB2 - tA),
+                S.wbRecvOwned, S.wbRecvOwnerless, S.wbRecvMulti, S.wbRecvBounds,
+                S.wbDirtyLanded, S.wbDirtyMissed, S.wbFoldCovers, S.wbFoldNot, S.wbFoldEmpty,
+                postAcc[0], postAcc[1], postAcc[2], postAcc[3],
+                postAcc[4], postAcc[5], postAcc[6], postAcc[7],
+                (int) postAcc[0] - (int) preAcc[0], (int) postAcc[1] - (int) preAcc[1],
+                (int) postAcc[2] - (int) preAcc[2], (int) postAcc[3] - (int) preAcc[3],
+                (int) postAcc[4] - (int) preAcc[4], (int) postAcc[5] - (int) preAcc[5],
+                (int) postAcc[6] - (int) preAcc[6], (int) postAcc[7] - (int) preAcc[7]);
+        /* the mover families this run committed (review 2 §3's pricing data):
+         * the liquid-only batch replays famL of the events; famLava/famWater
+         * name the two interface fluids by their CA densities */
+        fprintf(stderr, "[gsimrt] wb run #%llu fams: liquid=%ld gas=%ld fire=%ld lava(1.5)=%llu water(1.0)=%llu\n",
+                S.runs, famL, famG, famF, famLava, famWater);
+        /* the snapshot header: the INITIAL checksum (the snapshot's own hash —
+         * the old line printed the AFTER hash as "sum") + the prediction + the
+         * exe identity the layout is bound to (review 2 §1.5/§1.6) */
         fprintf(stderr, "[gsimrt] snapshot v%d: frame=%llu kernel=%d recv=%08x origin=(%d,%d) "
-                        "extent=%dx%d chunks=%u passes=%d sum=%016llx\n",
+                        "extent=%dx%d chunks=%u passes=%d initial=%016llx pred=%016llx exe=%02x%02x%02x%02x\n",
                 RT_SIM_WB_VERSION, S.swaps, gsim_kernel_version(), world, ox, oy, W, H,
-                nchunks, passes, S.predSum);
-        /* The reproject check: the live grid must project back to the sim's
-         * result — the writeback landed in-world, not just on paper. The
-         * expected mismatches are the hole drops and the removals. */
-        const float *res = gsim_gpu_result(gpu);
+                nchunks, passes, snapSum, S.predSum,
+                EXE_SHA256[0], EXE_SHA256[1], EXE_SHA256[2], EXE_SHA256[3]);
+        /* The reproject check against the RESIDENT mask (nchunks x 512^2 slots,
+         * not the box area — review 2 §2), comparing live POINTERS to the
+         * prediction's table — identity, not just densities. The expected
+         * mismatches are the hole drops and the removals. */
         double tR0 = rt_now_ms();
-        int mism = 0;
+        unsigned long long resident = 0, mism = 0;
         for (unsigned i = 0; i < RT_SIM_SLOTS; i++) {
             uint32_t chunk = rd32(table + 4 * i);
             if (!chunk) continue;
             uint32_t slots = rd32(chunk);
             if (!slots) continue;
+            resident += (unsigned long long) RT_SIM_SLOTS;
             unsigned cx = i & 511, cy = i >> 9;
             int baseX = (((int) cx - startX) & 511) * 512;
             int baseY = (((int) cy - startY) & 511) * 512;
             for (unsigned jj = 0; jj < RT_SIM_SLOTS; jj++) {
                 uint32_t cell = rd32(slots + 4 * jj);
                 int idx = (baseY + (int) (jj >> 9)) * W + (baseX + (int) (jj & 511));
-                float d = cell ? rt_cell_dens(cell) : 0.0f;
-                if (res[idx] != d) mism++;
+                if (cell != S.replay[idx]) mism++;
             }
         }
-        fprintf(stderr, "[gsimrt] wb reproject: %s (%d/%zu cells differ: holes/removals) %.2fms\n",
-                mism ? "MISMATCH" : "EXACT", mism, n, rt_now_ms() - tR0);
+        fprintf(stderr, "[gsimrt] wb reproject: %s (%llu/%llu resident slots differ: holes/removals) %.2fms\n",
+                mism ? "MISMATCH" : "EXACT", mism, resident, rt_now_ms() - tR0);
         /* The writeback artifact: the result's colours with every slot the
          * writeback moved highlighted — the world's own change, not a held one */
         if (S.censusDir) {
+            const float *res = gsim_gpu_result(gpu);
             char path[4400];
             snprintf(path, sizeof path, "%s/inframe-live-wb.ppm", S.censusDir);
             FILE *f = fopen(path, "wb");
@@ -1248,11 +1582,12 @@ void gsimrt_frame(CPU *c) {
      * arrays each time, so the dump is one frame's world. */
     int census = S.runs == 0 || (S.runs + 1) % RT_SIM_MILESTONE == 0;
     if (census) {
-        free(S.cenCount); free(S.cenDens);
+        free(S.cenCount); free(S.cenDens); free(S.cenMiss);
         S.cenCount = calloc((size_t) S.nmat, sizeof(unsigned long long));
         S.cenDens = calloc((size_t) S.nmat, sizeof(float));
+        S.cenMiss = calloc((size_t) S.nmat, sizeof(unsigned long long));
         S.cenMatch = S.cenTotal = 0;
-        if (!S.cenCount || !S.cenDens) census = 0;
+        if (!S.cenCount || !S.cenDens || !S.cenMiss) census = 0;
     }
     for (unsigned i = 0; i < RT_SIM_SLOTS; i++) {
         uint32_t chunk = rd32(table + 4 * i);
@@ -1282,8 +1617,18 @@ void gsimrt_frame(CPU *c) {
                         S.cenCount[id]++;
                         S.cenDens[id] = ld;
                         S.cenTotal++;
+                        /* the second live lookup (review 2 §1.6): the cell's
+                         * vtable (the class binding) and the material's veto
+                         * byte, FIRST-WINS per id (the vtable word registers —
+                         * the veto byte can legitimately be 0). The name stays
+                         * the XML's (no live name field located — flagged). */
+                        if (S.idVT && !S.idVT[id]) {
+                            S.idVT[id] = rd32(cell);
+                            if (S.idFlag) S.idFlag[id] = rd8(mat + RT_SIM_MAT_FLAG);
+                        }
                         float xd = S.xdens[id];
                         if (isfinite(xd) && fabsf(ld - xd) < 0.01f) S.cenMatch++;
+                        else if (isfinite(xd)) S.cenMiss[id]++;
                     }
                 }
             }
@@ -1329,9 +1674,34 @@ void gsimrt_frame(CPU *c) {
             }
             used[t] = best;
             if (best < 0 || !bn) break;
-            fprintf(stderr, "[gsimrt] census id=%d n=%llu live=%.4g xml=%s/%.4g\n",
+            fprintf(stderr, "[gsimrt] census id=%d n=%llu live=%.4g xml=%s/%.4g miss=%llu\n",
                     best, S.cenCount[best], S.cenDens[best], S.names[best],
-                    isfinite(S.xdens[best]) ? S.xdens[best] : -1.0f);
+                    isfinite(S.xdens[best]) ? S.xdens[best] : -1.0f,
+                    S.cenMiss ? S.cenMiss[best] : 0ull);
+        }
+        /* The mismatch families (review 2 §1.6): the ids whose live density
+         * differs from the XML's — the census's own numbers, not a
+         * hand-picked sample. Slice B's whole 421,823 mismatch was three
+         * families (255 gem_box2d_yellow_sun, 450 sand_static_bright,
+         * 463 spark_red); the trace-save world had no lava row at all. */
+        if (S.cenMiss) {
+            unsigned long long missTotal = 0;
+            for (int i = 0; i < S.nmat; i++) missTotal += S.cenMiss[i];
+            fprintf(stderr, "[gsimrt] census mismatches: %llu cells over", missTotal);
+            int mused[6];
+            for (int t = 0; t < 6; t++) {
+                int best = -1;
+                unsigned long long bn = 0;
+                for (int i = 0; i < S.nmat; i++) {
+                    int seen = 0;
+                    for (int u = 0; u < t; u++) if (mused[u] == i) { seen = 1; break; }
+                    if (!seen && S.cenMiss[i] > bn) { bn = S.cenMiss[i]; best = i; }
+                }
+                mused[t] = best;
+                if (best < 0 || !bn) break;
+                fprintf(stderr, " %d/%s(miss=%llu)", best, S.names[best], bn);
+            }
+            fprintf(stderr, "\n");
         }
         rt_census_dump(S.runs + 1);
     }
@@ -1343,9 +1713,17 @@ void gsimrt_frame(CPU *c) {
      * (REVIEW-Astra §3.5), and the hash basis matches rt_grid_sum's.
      * One merged pass: hash + delta count. */
     if (S.wb && S.snap) {
+        /* The pins (review 2 §1.5): the prediction's receiver, table and
+         * extent travel with it — a different generation drops it without
+         * comparing. Identical pins = the CONTROLLED no-update pair: delta==0
+         * is a PASS; delta!=0 under strictIdle FAILS (the probe's matched
+         * ticks), under play it is the honest "the guest sim moved cells
+         * since". The five Slice B PASS lines came from an overwritten log —
+         * the totals now live in the finish record. */
         if (S.predValid && (W / 512 != S.predArcX || H / 512 != S.predArcY ||
                             startX != S.predStartX || startY != S.predStartY ||
-                            nchunks != S.predNchunks))
+                            nchunks != S.predNchunks ||
+                            S.tworld != S.predRecv || table != S.predTable))
             S.predValid = 0;  /* a different extent/generation: no comparison */
         uint64_t sum = 1469598103934665603ull;
         int delta = 0;
@@ -1356,11 +1734,25 @@ void gsimrt_frame(CPU *c) {
         if (S.predValid) {
             S.predValid = 0;
             int milestone = S.runs == 0 || (S.runs + 1) % RT_SIM_MILESTONE == 0;
-            if (delta == 0 || milestone)
-                fprintf(stderr, "[gsimrt] idle-swap check: predicted %016llx actual %016llx "
-                                "delta=%d %s\n",
-                        S.predSum, sum, delta,
-                        delta == 0 ? "PASS" : "the guest sim moved cells since");
+            if (delta == 0) {
+                S.wbIdlePass++;
+                if (milestone || S.wbIdlePass <= 3)
+                    fprintf(stderr, "[gsimrt] idle-swap check: predicted %016llx actual %016llx "
+                                    "delta=0 PASS (pins held; swap=%llu)\n",
+                            S.predSum, sum, S.swaps);
+            } else if (S.strictIdle) {
+                S.wbIdleFails++;
+                if (milestone || S.wbIdleFails <= 3)
+                    fprintf(stderr, "[gsimrt] idle-swap check: predicted %016llx actual %016llx "
+                                    "delta=%d FAIL (strict: the generation held; swap=%llu)\n",
+                            S.predSum, sum, delta, S.swaps);
+            } else {
+                S.wbGuestMoved++;
+                if (milestone)
+                    fprintf(stderr, "[gsimrt] idle-swap check: predicted %016llx actual %016llx "
+                                    "delta=%d the guest sim moved cells since\n",
+                            S.predSum, sum, delta);
+            }
         }
     }
 
@@ -1410,11 +1802,14 @@ void gsimrt_frame(CPU *c) {
             if (!S.twLogged) {
                 S.twLogged = 1;
                 S.tworld = rt_find_tworld(singleton, world, table);
-                if (S.tworld)
-                    fprintf(stderr, "[gsimrt] wb receiver: threaded world %08x "
-                                    "(vtable 01017b24; its grid == the projected table)\n",
-                            S.tworld);
-                else {
+                if (S.tworld) {
+                    fprintf(stderr, "[gsimrt] wb receiver: %d vtable-01017b24 object(s) in "
+                                    "the inventory with our grid; commit %08x (vtable 01017b24; "
+                                    "its grid == the projected table)\n",
+                            S.nrevs, S.tworld);
+                    for (int k = 0; k < S.nrevs; k++)
+                        rt_recv_log("inventory", S.revs[k].addr, S.revs[k].addr == S.tworld);
+                } else {
                     fprintf(stderr, "[gsimrt] wb receiver: UNPROVEN (no vtable-01017b24 "
                                     "object whose +0x45c grid is the table was found: "
                                     "singleton/main-world fields, the +5d0 driver, and a "
@@ -1477,7 +1872,13 @@ void gsimrt_init(void) {
             fprintf(stderr, "[gsimrt] wb identity tables unallocatable: hold-only\n");
             S.wb = 0;
         }
+        /* the census's binding tables (review 2 §1.6): per-id live vtable +
+         * veto byte — first-wins, registered by the census walk */
+        S.idVT = calloc((size_t) S.nmat, sizeof(uint32_t));
+        S.idFlag = calloc((size_t) S.nmat, sizeof(uint8_t));
     }
+    const char *sie = getenv("NOITAFORGE_SIM_STRICTWB");
+    S.strictIdle = sie && *sie;  /* the controlled no-update pair FAILS on change */
     S.dev = MTLCreateSystemDefaultDevice();
     if (!S.dev) {
         fprintf(stderr, "[gsimrt] no Metal device: guest sim (fail-closed)\n");
@@ -1509,8 +1910,11 @@ void gsimrt_init(void) {
      * post-entry finish (the lift-ga precedent): atexit covers it; the once
      * guard below makes the two paths idempotent */
     atexit(gsimrt_finish);
-    fprintf(stderr, "[gsimrt] init mode=gpu passes=%ld materials=%d cap=%dchunks wb=%d artifact=%s\n",
-            S.passes, S.nmat, S.capChunks, S.wb, S.artifact);
+    fprintf(stderr, "[gsimrt] init mode=gpu passes=%ld materials=%d cap=%dchunks wb=%d "
+                    "exe=%02x%02x%02x%02x strictwb=%d artifact=%s\n",
+            S.passes, S.nmat, S.capChunks, S.wb,
+            EXE_SHA256[0], EXE_SHA256[1], EXE_SHA256[2], EXE_SHA256[3],
+            S.strictIdle, S.artifact);
 }
 
 void gsimrt_finish(void) {
@@ -1526,15 +1930,24 @@ void gsimrt_finish(void) {
                                     i ? " " : "", skipNames[i], S.skipped[i]);
     }
     fprintf(stderr, "[gsimrt] finish runs=%llu swaps=%llu skipped=%llu%s%s%s "
-                    "wb events=%llu applied=%llu removals=%llu holes=%llu "
+                    "wb produced=%llu committed=%llu verified=%llu removals=%llu holes=%llu "
+                    "recv events=%llu owned=%llu ownerless=%llu multi=%llu bounds=%llu "
+                    "dirty landed=%llu missed=%llu fold covers=%llu not=%llu empty=%llu accMoved=%llu "
+                    "idle pass=%llu guestMoved=%llu strictFail=%llu "
                     "verifyFails=%llu mvFails=%llu sparseFails=%llu overflow=%llu "
-                    "unsupported=%llu matFails=%llu midFails=%llu "
+                    "unsupported=%llu matFails=%llu recFails=%llu dupFails=%llu "
+                    "geomFails=%llu kindFails=%llu flagFails=%llu acctFails=%llu midFails=%llu "
                     "artifact=%s\n",
             S.runs, S.swaps, skipTotal, reasons[0] ? " [" : "", reasons,
             reasons[0] ? "]" : "",
-            S.wbEvents, S.wbApplied, S.wbRemovals, S.wbHoles,
+            S.wbProduced, S.wbApplied, S.wbVerified, S.wbRemovals, S.wbHoles,
+            S.wbRecvEvents, S.wbRecvOwned, S.wbRecvOwnerless, S.wbRecvMulti, S.wbRecvBounds,
+            S.wbDirtyLanded, S.wbDirtyMissed, S.wbFoldCovers, S.wbFoldNot, S.wbFoldEmpty,
+            S.wbAccMoved,
+            S.wbIdlePass, S.wbGuestMoved, S.wbIdleFails,
             S.wbVerifyFails, S.wbMvFails, S.wbSparseFails, S.wbOverflow,
-            S.wbUnsupported, S.wbMatFails, S.wbMidFails,
+            S.wbUnsupported, S.wbMatFails, S.wbRecFails, S.wbDupFails,
+            S.wbGeomFails, S.wbKindFails, S.wbFlagFails, S.wbAcctFails, S.wbMidFails,
             S.artifact ? S.artifact : "-");
     gsim_gpu_destroy(S.gpu);
     S.gpu = NULL;
@@ -1553,7 +1966,9 @@ void gsimrt_finish(void) {
     free(S.censusDir);
     S.censusDir = NULL;
     free(S.cenCount), free(S.cenDens);
+    free(S.cenMiss), free(S.idVT), free(S.idFlag);
     S.names = NULL, S.parentNames = NULL, S.parent = NULL, S.xdens = NULL, S.dens = NULL;
     S.cenCount = NULL, S.cenDens = NULL;
+    S.cenMiss = NULL, S.idVT = NULL, S.idFlag = NULL;
     S.on = 0;  /* once-guard: the post-entry call and the atexit call are the same finish */
 }
