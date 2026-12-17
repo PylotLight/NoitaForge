@@ -260,3 +260,178 @@ both position-setter outcomes, conditional displaced removal, dirty-region
 expansion, counter decrement, and weighted accumulators as specified in the
 [writeback recon](steam-grid-re.md#writeback-synchronization-and-data-contract).
 A failed validation must leave the guest untouched.
+
+## Outcome 4: the in-frame read point is established and the switch is installed
+
+The runtime reads the live grid at a safe frame boundary and runs the GPU sim
+on it, every quiescent frame, holding the result. The instrumented binary
+(`tools/build.swift`-built with `--no-harness`; three game launches, the
+decisive log `build/gpu-sim/inframe-live-trace3.log`) proved the boundary;
+`runtime/gsimrt.m` + `runtime/gsimrt.h` install it; one batched quiet launch
+carries the firing proof.
+
+### The boundary, as traced
+
+- **Read point**: the top of the host `SDL_GL_SwapWindow`
+  (`runtime/sdl2.c`), gated on streaming pending `[0120800c] == 0` plus a
+  valid singleton/world/vtable; anything else fails closed (guest sim stays in
+  charge, the frame is skipped and counted).
+- **Root identity**: `[[0122374c]+10]` is the main world (vtable `010013bc`,
+  slot `+0c` = `004ad900` = `lea eax,[ecx+500]; ret` -> the embedded grid).
+  Chunk-update workers' `[this+45c]` equals the main root: MATCH 59/59 (run 3)
+  and 45/45 (run 2), zero mismatches; the root is stable across ~6840 sampled
+  swaps.
+- **Lifetime**: 24 enqueues (all load bursts; `F_0095d460`, callers
+  `0095d4e9`/`0095d52c` <- `F_0073dab0`); commit=60, unload=24; save=12
+  (autosaves at ~1s cadence, main thread, caller `00743e48`), delete-all=12
+  (one per save), delete-part=96; world-bg=1 per frame (`009a48d0` <-
+  `0084c449`, joined pre-swap). `active=000` and `pending=0` at every sampled
+  swap; grid updates freeze only on pause (menu/inventory).
+- **Idle equality**: PASS at swaps 4102,4103 — checksum `f66622592f9becc2`,
+  12 resident chunks, 1,197,096 occupied slots, root `2deb7b10`. Two
+  consecutive idle swaps read identical grids: the read point is safe.
+
+### The install
+
+`runtime/gsimrt.m` (module) + `runtime/gsimrt.h` (interface), wired beside
+`poc/gpu-sim/gsim.m` through the engine's `SIM_FILES` list
+(`engine/build.swift` — launcher-only link; the test links resolve the weak
+symbols to stubs, `tools/gl_metal_stubs.c`, because Mach-O ld does not zero
+undefined weak symbols). `gsim.m` grew `GSIM_LIB` hook-facing entries (the CLI
+`main` steps aside): the library and PSO are cached process-wide, queue and
+buffers per sim object, `run` resets the wake buffers and all passes go through
+in one command buffer — mirroring `run_gpu` exactly. `sdl2.c` calls
+`gsimrt_frame` at the swap top; `main.c` brackets `gsimrt_init` (after chdir,
+so `data/` resolves) and `gsimrt_finish` (post-entry AND `atexit` — the guest
+quit exits via CRT `exit()` inside guest code, bypassing post-entry, the
+lift-ga precedent; a once-guard makes the two paths the same finish).
+
+Env contract: `NOITAFORGE_SIM` (`gpu|off`; unset/off -> guest sim; anything
+else -> warn + off), `NOITAFORGE_SIM_PASSES` (default 60),
+`NOITAFORGE_SIM_CAP` (bbox cap, chunks per side, default 10 — the trace-save
+world is 7x9 disconnected clusters; over-cap is an honest skip with
+diagnostics), `NOITAFORGE_SIM_ARTIFACT` (held density PPM; the census tables
+land beside it), `GSIM_BL` (the engine's branchless kernel selector).
+
+Per frame the module: resolves the grid (singleton -> world -> grid+8 chunk
+table); computes the resident chunks' bounding box as the smallest enclosing
+arc per axis on the wrapped 512-wide index space (largest-gap method —
+anchor-delta decode broke at the 255->256 index boundary, and the arc's start
+out-parameter was itself a dead-store elimination bug the compiler proved by
+dropping it); projects every occupied cell slot into the CA density field
+(cell+0x14 -> material, the getter `004ac0d0` shared by all five cell vtables;
+material+0x34 -> u16 id; the family table — air=0, water=1, lava=1.5,
+fire=0.25, else frozen 3, the saveprobe projection plus the engine's fire);
+runs the passes through the cached Metal pipeline; holds the result (PPM +
+stderr record at run 1, every 600 runs, and at exit). A cell whose material
+or id does not resolve is counted and frozen at 3, never a crash.
+
+### The census verdict: the id space is two-pass, not document order
+
+The first run's census (per material id: live count + the live movement
+density at material+0x15c, the `0070b2b4` comiss operand, against the
+materials.xml inherited density) **refuted** plain document order and
+established the live id space: **ids 0..223 are the CellData list in document
+order; ids 224..468 are the CellDataChild list in REVERSE document order**
+(a prepend-style registration). Evidence: id 5/8/34/116/135/140/158 ==
+sand_static/rock_static/wood_static/soil/gold/coal/grass with exact density
+matches 10/10/11/6/9/6/6; water=4, oil=1, fire=1 match too. 37 of the 39
+census ids match the inherited XML density exactly (cell-weighted
+density-match 622512/624077 = 99.75% at run 1, ~959965/1005539 = 95.5% at
+run 600 — the residual is exactly the two ids below). Both exceptions have a
+mechanism: id 203 (rock_box2d — the name also exists as a child entry under
+aluminium; the loader's overwrite leaves the child's density 8 = aluminium's)
+and id 319 (meat_cursed_dry — a grandchild registered before its parent under
+the reversed order, which falls back to the default density 10 vs chain 6).
+Full per-id tables dump to `build/gpu-sim/census-run*.txt` (run 1 + every 600
+runs). The census also caught three parser bugs on the way: the child
+attribute is `_parent`, a calloc'd 0 density masqueraded as a real 0 instead
+of NaN, and parent resolution had to become two-pass (a child's parent can
+carry a HIGHER id than the child under the reversed order).
+
+### The proof run
+
+One batched quiet launch (`NOITAFORGE_SIM=gpu`, depot `NOITAFORGE_GAME_DIR`,
+scratch `NOITAFORGE_SAVE=build/gpu-sim/trace-save/Nolla_Games_Noita`,
+`NOITAFORGE_CLICKS=115:quit`, `-no_logo_splashes -gamemode 0`; log
+`build/gpu-sim/inframe-live-gpu-final.log`):
+
+- init: `mode=gpu passes=60 materials=469 cap=10chunks`; the first swaps skip
+  fail-closed (root x3 pre-world, pending x3 mid-load), then the sim runs.
+- **run #1** swap=303 root=2debdb10, 7 resident chunks, origin (-1536,-1024),
+  extent 1536x1536, occupied=624077, mass=1872231.0, gpu=13.47ms (total
+  17.01ms), resmass identical, hash `fc7f71a3f3976283`, awake=0 (settled).
+- **run #600..#5400**: 12 resident chunks, 2048x2048, gpu 7.77-8.31ms per
+  frame, awake 574-630 (water/oil genuinely moving), mass 2991729.5-2992377.0
+  with resmass identical at every milestone (drift <= 0.022%, the CA's own
+  conservation). The sim runs EVERY quiescent frame: 5657 runs over 5961
+  swaps; finish skipped=304 (pending=252, root=52 — the load phase only).
+- The held artifact: `build/gpu-sim/inframe-live-sim.ppm` (2048x2048,
+  12,582,929 bytes), rewritten at every milestone and at exit.
+
+### Gates and harness
+
+`swift tools/check.swift 12345`: `NOITAFORGE_SIM=off` and `NOITAFORGE_SIM=gpu`
+both exit 0 (the bundle-repack WARNINGs are pre-existing noise; the launcher
+log carries the gsimrt lines — off: `guest sim in charge`; gpu: init, and the
+gate never enters the world, so the finish reports runs=0). `swift tools/noitaforge.swift gsim`
+passed 19/19 and `--bl` 24/24 — the harness stayed green through the
+`GSIM_LIB` wiring; `build/native/gsim 512 512 60` remains EXACT on both
+kernels.
+
+### Bench (owner contract: jungle, uncapped, both mods, NOITAFORGE_FPS=1)
+
+`UNCAPPED=1 swift tools/noitaforge.swift batch jungle 3` — baseline
+(`NOITAFORGE_SIM` unset) vs `NOITAFORGE_SIM=gpu`, in TWO machine-quiet
+windows. The first window predates two `tools/dev.swift` fixes this tranche
+needed: the fps-log parser read the wrong fields (the mod's lines carry frame
+avg / worst at t[5]/t[8], not t[3]/t[6] — "no valid runs" before), and the
+per-run stderr log was not truncated (`FileHandle(forWritingTo:)` overwrites
+from 0 without truncating, so a stale tail leaked into the copied fps logs).
+Window 2's gpu arm has both fixes and clean per-rep logs (1 init + 1 finish).
+Records: `build/benchbatch/20261217-{221509,221720,222621,222910}/results.txt`.
+
+| metric | base w1 | base w2 | gpu w1 | gpu w2 |
+|---|---|---|---|---|
+| fps | 63.43 (62.26-66.59) | 47.70 (46.23-48.69) | 29.72 (28.51-30.36) | 29.63 (29.46-29.74) |
+| work_ms | 15.81 (15.31-16.15) | 20.43 (19.68-21.64) | 34.09 (33.51-34.85) | 33.99 (33.92-34.47) |
+| cpu_ms | 13.42 (12.91-13.80) | 17.31 (16.64-18.68) | 22.42 (21.79-22.96) | 22.33 (22.25-22.80) |
+
+The gpu arm is stable across windows (work_ms within 0.3%); the base arm
+(CPU-bound jungle) drifts 15.81 -> 20.43 between windows — the tool's own
+usage text warns ~15% per-session noise and repeat sessions, and no owner
+input events were logged in either window. The frame effect is honest in
+both windows: the in-frame sim adds **+13.6-18.3ms of work per frame** (gpu
+34.0 vs base 15.8-20.4) and halves uncapped fps (63.4/47.7 -> 29.7/29.6).
+
+The bench's own gsimrt records (gpu arm): run #1 at swap ~640, 2048x2048 over
+10 chunks (gpu 23-29ms, first-run); milestone runs #600-#1800 at 2048x2048,
+occupied 1.65-1.85M, mass 4.86-5.41M conserved (resmass identical at every
+milestone), awake 7.4k-15.4k, gpu 8.5-11ms. The field FOLLOWS the live grid
+(the origin moved with streaming, (-1024,-1024) -> (-1536,5120)). Window-1
+rep-1 simulated 1799 of 2802 frames — the skips are the load phase (pending
+725, root 119) plus 159 bbox-cap frames where a stray chunk at (-2,13)
+stretched the resident arc to 5x16 (the diagnostic line names it; cap 10).
+The independent [fps] source (clean window-2 gpu logs) agrees with perfbench:
+settled 28.2/28.0/24.9 fps vs 29.63 median.
+
+### Repro
+
+```
+export NOITAFORGE_GAME_DIR="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101"
+build/engine build                                    # product tree (re-lifts clean)
+NOITAFORGE_SIM=gpu NOITAFORGE_ROOT=$PWD \
+  NOITAFORGE_SAVE=$PWD/build/gpu-sim/trace-save/Nolla_Games_Noita \
+  NOITAFORGE_CLICKS=115:quit \
+  build/noitaforge -no_logo_splashes -gamemode 0      # the proof run
+NOITAFORGE_SIM=off swift tools/check.swift 12345      # gate, both arms exit 0
+NOITAFORGE_SIM=gpu swift tools/check.swift 12345
+UNCAPPED=1 swift tools/noitaforge.swift batch jungle 3                    # bench baseline
+UNCAPPED=1 NOITAFORGE_SIM=gpu swift tools/noitaforge.swift batch jungle 3 # bench switch arm
+```
+
+Artifacts (untracked, `build/`): `inframe-live-gpu-final.log`,
+`inframe-live-trace3.log` (the decisive trace), `census-run*.txt`,
+`inframe-live-sim.ppm`, `check-off.log`, `check-gpu.log`, `bench-*.txt`
+(the first, superseded flood-config runs), `benchbatch/<stamp>/` (the
+owner-contract matrices).
