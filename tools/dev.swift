@@ -1497,7 +1497,9 @@ func benchbatchUsage() -> String {
     # surprise. Per scene: medians with min-max over reps; a metric whose min-max span
     # exceeds 2x is flagged unstable (the harness/perfab discipline — a single run is
     # noise). Env knobs apply to the WHOLE batch: UNCAPPED=1 (vsync off, framerate 1000),
-    # NOITAFORGE_SIM=off|gpu, NOITAFORGE_BIN, PROFILE=.
+    # NOITAFORGE_SIM=off|gpu (+ NOITAFORGE_SIM_WRITEBACK=on|gpu for the writeback arm,
+    # NOITAFORGE_SIM_PASSES, NOITAFORGE_SIM_CAP — all recorded in the header),
+    # NOITAFORGE_BIN, PROFILE=.
     # Mods: perfbench + noitaforge_fps — both installed and enabled per run; with
     # NOITAFORGE_FPS=1 each rep's [fps] log lines are captured as an independent fps
     # source beside the perfbench metrics.
@@ -1517,7 +1519,16 @@ func benchbatch(_ args: [String]) -> Int32 {
         : ["jungle"]
     let reps = args.count >= 2 ? (Int(args[1]) ?? 3) : 3
     guard reps > 0, !scenes.isEmpty else { say(benchbatchUsage()); return 2 }
-    let knobs = [env["UNCAPPED"] ?? "", env["NOITAFORGE_SIM"] ?? "",
+    /* The effective sim mode, writeback, passes and cap: the gpu arm and the
+     * gpu+wb arm differ only in the writeback, and the record must tell them
+     * apart (review 2 §1.1: both were recorded as "1 gpu"). Defaults match
+     * gsimrt_init (passes 60, cap 10). */
+    let simMode = (env["NOITAFORGE_SIM"] ?? "").isEmpty ? "off" : env["NOITAFORGE_SIM"]!
+    let simWB = (env["NOITAFORGE_SIM_WRITEBACK"] ?? "").isEmpty ? "-" : env["NOITAFORGE_SIM_WRITEBACK"]!
+    let simPasses = (env["NOITAFORGE_SIM_PASSES"] ?? "").isEmpty ? "60" : env["NOITAFORGE_SIM_PASSES"]!
+    let simCap = (env["NOITAFORGE_SIM_CAP"] ?? "").isEmpty ? "10" : env["NOITAFORGE_SIM_CAP"]!
+    let knobs = [env["UNCAPPED"] ?? "",
+                 "sim=\(simMode) wb=\(simWB) passes=\(simPasses) cap=\(simCap)",
                  env["NOITAFORGE_BIN"] ?? "", env["PROFILE"] ?? ""]
         .filter { !$0.isEmpty }.joined(separator: " ")
     let outRel = "build/benchbatch/" + dateStamp()

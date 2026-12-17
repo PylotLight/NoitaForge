@@ -1539,6 +1539,10 @@ final class BenchRunModel: ObservableObject {
         case "gpu": e["NOITAFORGE_SIM"] = "gpu"
         default: e.removeValue(forKey: "NOITAFORGE_SIM")
         }
+        /* The GUI's gpu preset IS the shadow arm: an exported writeback
+         * variable must not leak into it (review 2 §1.1) — the wb arm is
+         * launched from dev benchbatch with the variable set explicitly. */
+        e.removeValue(forKey: "NOITAFORGE_SIM_WRITEBACK")
         let bo = binOverride.trimmingCharacters(in: .whitespaces)
         let pr = profile.trimmingCharacters(in: .whitespaces)
         if bo.isEmpty { e.removeValue(forKey: "NOITAFORGE_BIN") } else { e["NOITAFORGE_BIN"] = bo }
