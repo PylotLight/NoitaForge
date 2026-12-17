@@ -18,6 +18,7 @@
 #include "opengl32.h"
 
 #include "devkit.h"  // mod/dev kit slice 1a: the console server (no-op unless NOITAFORGE_DEV=1)
+#include "gsimrt.h"  // GPU sim at the frame boundary (NOITAFORGE_SIM=gpu|off, fail-closed)
 #include "lift_null.h"  // cont55: lifted-fmod game-path routing (bind-time wrap; inert unless AUDIO_MODE=lifted-fmod)
 #include "lifted_manifest.h"  // cont58: EMBEDDED combined manifest hash (engine-generated; placeholder only in this header's absence is a build bug)
 
@@ -505,6 +506,7 @@ int main(int argc, char **argv) {
     crt_init(argc, argv);
     if (chdir(dir)) { perror(dir); return 2; }  // the game finds data/ etc. relative to its own directory
     if (rt_trace) fprintf(stderr, "[noitaforge] mapped %s, bound %d import slots, entry %#x\n", path, slots, entry);
+    gsimrt_init();  // GPU sim switch: after chdir (data/materials.xml), before the guest entry
     devkit_server_start();  // devkit A4: the console thread; no-op unless NOITAFORGE_DEV=1
 
     for (int i = 0; i < ndlls; i++) {  // DllMain(hinstDLL, DLL_PROCESS_ATTACH, lpReserved)
@@ -523,6 +525,7 @@ int main(int argc, char **argv) {
     guest_call(&c, entry);
     devkit_server_stop();  // clean exit: the server thread joins and dev.sock goes away with it
     fprintf(stderr, "[noitaforge] entry point returned %#x\n", c.eax);
+    gsimrt_finish();  // final artifact + summary (no-op unless NOITAFORGE_SIM=gpu)
     if (lift_game_auhal_finish() < 0) return 4;  // cont55: lifted verdict/teardown fail-closed (no-op when not lifted)
     return (int)c.eax;
 }

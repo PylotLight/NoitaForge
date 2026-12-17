@@ -22,6 +22,7 @@
 
 __attribute__((weak)) void gl_ctx_set(int);  // GLECTX cache in opengl32.c; stubbed for the test links
 __attribute__((weak)) int lift_null_dsp_clock_snapshot(uint64_t *, uint64_t *);  // cont55: lift_null.c (launcher link); NULL in sdltest links
+__attribute__((weak)) void gsimrt_frame(void);  // GPU sim boundary module (gsimrt.m, launcher link); NULL in the test links
 
 enum { HDR = 16, MAGIC = 0x484c4453 /* "SDLH" */ };
 enum { K_OPAQUE, K_SURFACE, K_FORMAT, K_PALETTE };
@@ -920,6 +921,7 @@ HOST_CDECL(SDL2, SDL_GL_SetAttribute) {  // int SDL_GL_SetAttribute(SDL_GLattr a
 }
 
 HOST_CDECL(SDL2, SDL_GL_SwapWindow) {  // void SDL_GL_SwapWindow(SDL_Window *window)
+    if (gsimrt_frame) gsimrt_frame();  // GPU sim: read + sim + hold at the proven boundary (NULL off)
     static int fd = -2;
     static double wall0, cpu0;
     if (fd == -2) {

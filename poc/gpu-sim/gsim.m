@@ -1031,6 +1031,166 @@ done:
     return rc;
 }
 
+/* ---- hook-facing entries -------------------------------------------------
+ * The runtime links this file into the launcher with GSIM_LIB (engine/build.swift;
+ * main() is excluded there, the CLI build keeps it). runtime/gsimrt.m drives the
+ * SAME kernel the CLI drives at the game's frame boundary: one cached sim per
+ * grid size, the live density field in, N passes, the held result out. The MSL
+ * library and the compute pipeline are the expensive part and compile once per
+ * process; a size change re-allocates buffers only. run() mirrors run_gpu's
+ * semantics exactly: W_0 all-awake / W_-1 zero, pass indices 0..N-1, every pass
+ * in one command buffer, ping-pong A/B, final density + wake copied out. */
+
+typedef struct GsimGpu {
+    id<MTLDevice> dev;
+    id<MTLCommandQueue> queue;
+    int w, h;
+    id<MTLBuffer> bufA, bufB, bufW0, bufW1, bufD;
+    float *result;      /* w*h floats: the final density field */
+    unsigned char *wk;  /* w*h bytes: the final wake bits (0/1 per cell) */
+    double last_ms;
+} GsimGpu;
+
+/* Process-wide cache: device-bound library + pipeline. One device in practice;
+ * a different device re-compiles (the old cache is simply replaced). */
+static id<MTLDevice> GSIM_CACHE_DEV;
+static id<MTLLibrary> GSIM_CACHE_LIB;
+static id<MTLFunction> GSIM_CACHE_FN;
+static id<MTLComputePipelineState> GSIM_CACHE_PSO;
+
+static int gsim_cache_pso(id<MTLDevice> dev) {
+    if (GSIM_CACHE_DEV == dev && GSIM_CACHE_PSO) return 1;
+    NSError *e = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:@(MSL) options:nil error:&e];
+    if (!lib) { fprintf(stderr, "gsim: MSL compile: %s\n", [[e localizedDescription] UTF8String]); return 0; }
+    /* env knob: GSIM_BL=1 -> the branchless proposal kernel (gsim_step_bl). */
+    const char *stepName = getenv("GSIM_BL") ? "gsim_step_bl" : "gsim_step";
+    id<MTLFunction> fn = [lib newFunctionWithName:@(stepName)];
+    if (!fn) { fprintf(stderr, "gsim: MSL function lookup failed\n"); return 0; }
+    id<MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:fn error:&e];
+    if (!pso) { fprintf(stderr, "gsim: PSO: %s\n", [[e localizedDescription] UTF8String]); return 0; }
+    GSIM_CACHE_DEV = dev, GSIM_CACHE_LIB = lib, GSIM_CACHE_FN = fn, GSIM_CACHE_PSO = pso;
+    return 1;
+}
+
+GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h);
+void gsim_gpu_destroy(GsimGpu *g);
+
+GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h) {
+    if (!dev || w <= 0 || h <= 0 || (size_t) w * h > 16777216) return NULL;
+    if (!gsim_cache_pso(dev)) return NULL;
+    GsimGpu *g = calloc(1, sizeof *g);
+    size_t n = (size_t) w * h, words = (n + 31) / 32;
+    if (!g) return NULL;
+    g->dev = dev, g->w = w, g->h = h;
+    g->bufA = [dev newBufferWithLength:sizeof(float) * n options:MTLResourceStorageModeShared];
+    g->bufB = [dev newBufferWithLength:sizeof(float) * n options:MTLResourceStorageModeShared];
+    /* Wake buffers bit-packed like run_gpu: W_0 = all awake, W_-1 = all zero
+     * (pass 0's wkPrev — nothing was written yet, so no skip may fire there). */
+    uint *w0 = calloc(words, sizeof(uint)), *w1 = calloc(words, sizeof(uint));
+    if (!g->bufA || !g->bufB || !w0 || !w1) { free(w0); free(w1); gsim_gpu_destroy(g); return NULL; }
+    for (size_t k = 0; k < words; k++) w0[k] = ~0u;
+    g->bufW0 = [dev newBufferWithBytes:w0 length:words * sizeof(uint) options:MTLResourceStorageModeShared];
+    g->bufW1 = [dev newBufferWithBytes:w1 length:words * sizeof(uint) options:MTLResourceStorageModeShared];
+    struct { unsigned x, y; } dims = { (unsigned) w, (unsigned) h };
+    g->bufD = [dev newBufferWithBytes:&dims length:sizeof(dims) options:MTLResourceStorageModeShared];
+    free(w0), free(w1);
+    g->result = calloc(n, sizeof(float));
+    g->wk = calloc(n, 1);
+    if (!g->bufW0 || !g->bufW1 || !g->bufD || !g->result || !g->wk) { gsim_gpu_destroy(g); return NULL; }
+    /* One warmup step (run_gpu's discipline: the first dispatch pays the PSO
+     * state setup; the timed loop re-runs pass 0 over the same state — the
+     * writes are idempotent). Buffers hold zeros here; that is fine. */
+    g->queue = [dev newCommandQueue];
+    id<MTLCommandQueue> q = g->queue;
+    id<MTLCommandBuffer> cb = [q commandBuffer];
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (!cb || !enc) { gsim_gpu_destroy(g); return NULL; }
+    unsigned pz = 0;
+    MTLSize tg = MTLSizeMake(16, 16, 1);
+    MTLSize grid = MTLSizeMake(((unsigned) w + 15) / 16 * 16, ((unsigned) h + 15) / 16 * 16, 1);
+    [enc setComputePipelineState:GSIM_CACHE_PSO];
+    [enc setBuffer:g->bufA offset:0 atIndex:0];
+    [enc setBuffer:g->bufW0 offset:0 atIndex:1];
+    [enc setBuffer:g->bufW1 offset:0 atIndex:2];
+    [enc setBuffer:g->bufW1 offset:0 atIndex:3];
+    [enc setBuffer:g->bufB offset:0 atIndex:4];
+    [enc setBuffer:g->bufD offset:0 atIndex:5];
+    [enc setBytes:&pz length:sizeof(pz) atIndex:6];
+    [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) { gsim_gpu_destroy(g); return NULL; }
+    return g;
+}
+
+int gsim_gpu_run(GsimGpu *g, const float *density, int passes) {
+    if (!g || !density || passes < 1 || passes > 100000) return -1;
+    size_t n = (size_t) g->w * g->h, words = (n + 31) / 32;
+    memcpy([g->bufA contents], density, sizeof(float) * n);
+    uint *w0 = [g->bufW0 contents], *w1 = [g->bufW1 contents];
+    for (size_t k = 0; k < words; k++) w0[k] = ~0u, w1[k] = 0;  /* fresh wake state per run */
+    id<MTLCommandBuffer> cb = [g->queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (!cb || !enc) return -1;
+    MTLSize tg = MTLSizeMake(16, 16, 1);
+    MTLSize grid = MTLSizeMake(((unsigned) g->w + 15) / 16 * 16, ((unsigned) g->h + 15) / 16 * 16, 1);
+    [enc setComputePipelineState:GSIM_CACHE_PSO];
+    double t0 = now_ms();
+    for (int p = 0; p < passes; p++) {
+        id<MTLBuffer> rd = (p % 2 == 0) ? g->bufA : g->bufB;
+        id<MTLBuffer> wr = (p % 2 == 0) ? g->bufB : g->bufA;
+        id<MTLBuffer> rwk = (p % 2 == 0) ? g->bufW0 : g->bufW1;
+        id<MTLBuffer> wwk = (p % 2 == 0) ? g->bufW1 : g->bufW0;
+        unsigned pv = (unsigned) p;
+        [enc setBuffer:rd offset:0 atIndex:0];
+        [enc setBuffer:rwk offset:0 atIndex:1];
+        [enc setBuffer:wwk offset:0 atIndex:2];   /* WkPrev = W_{p-1} */
+        [enc setBuffer:wwk offset:0 atIndex:3];   /* WkN = W_{p+1} (read-before-write) */
+        [enc setBuffer:wr offset:0 atIndex:4];
+        [enc setBuffer:g->bufD offset:0 atIndex:5];
+        [enc setBytes:&pv length:sizeof(pv) atIndex:6];
+        [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+    }
+    [enc endEncoding];
+    [cb commit];
+    [cb waitUntilCompleted];
+    g->last_ms = now_ms() - t0;
+    if (cb.status != MTLCommandBufferStatusCompleted) return -1;
+    memcpy(g->result, (passes % 2 == 0) ? [g->bufA contents] : [g->bufB contents], sizeof(float) * n);
+    const uint *fw = (passes % 2 == 0) ? [g->bufW0 contents] : [g->bufW1 contents];
+    for (size_t k = 0; k < n; k++) g->wk[k] = (unsigned char) ((fw[k >> 5] >> (k & 31u)) & 1u);
+    return 0;
+}
+
+const float *gsim_gpu_result(const GsimGpu *g) { return g ? g->result : NULL; }
+const unsigned char *gsim_gpu_wake(const GsimGpu *g) { return g ? g->wk : NULL; }
+int gsim_gpu_w(const GsimGpu *g) { return g ? g->w : 0; }
+int gsim_gpu_h(const GsimGpu *g) { return g ? g->h : 0; }
+double gsim_gpu_last_ms(const GsimGpu *g) { return g ? g->last_ms : 0; }
+
+void gsim_gpu_destroy(GsimGpu *g) {
+    if (!g) return;
+    free(g->result), free(g->wk);
+    g->result = NULL, g->wk = NULL;
+    /* Drop the buffer refs explicitly: g is calloc'd, so free() alone would
+     * leak the ARC-strong members. */
+    g->bufA = nil, g->bufB = nil, g->bufW0 = nil, g->bufW1 = nil, g->bufD = nil;
+    g->queue = nil;
+    free(g);
+}
+
+/* Artifact helpers over the engine's own colouring, so the held result reads
+ * exactly like the CLI's dump PPMs. */
+void gsim_cell_rgb(float d, unsigned char *r, unsigned char *gg, unsigned char *b) {
+    cell_rgb(d, r, gg, b);
+}
+int gsim_write_ppm(const char *path, const float *g, int w, int h) {
+    return write_ppm(path, g, w, h);
+}
+
+#ifndef GSIM_LIB
 int main(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "grid")) {
         if (argc != 7) {
@@ -1074,3 +1234,4 @@ int main(int argc, char **argv) {
     one_size(W, H, passes, 0);
     return 0;
 }
+#endif /* GSIM_LIB: the runtime build links this file without the CLI main */

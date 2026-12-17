@@ -29,6 +29,13 @@ __attribute__((weak)) int lift_null_dsp_clock_snapshot(uint64_t *dsp_frames, uin
     return 0;
 }
 
+/* Slice A: sdltest links sdl2.c (weak gsimrt_frame reference at the swap
+ * boundary) without gsimrt.m; same Mach-O rule, same weak stub. The boundary
+ * hook is a no-op here (the test drives the swap path directly). Real
+ * definition in runtime/gsimrt.m; the launcher link uses it. */
+__attribute__((weak)) void gsimrt_frame(void) {
+}
+
 /* Cont59: lift_null.c verdict reads sdl2-owned event maxima weakly; test
  * links without sdl2.c (envtest) resolve to these zero stubs. */
 __attribute__((weak)) uint64_t nf_input_max_dwell_ms(void) { return 0; }

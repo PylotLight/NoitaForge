@@ -6,6 +6,10 @@ let LAUNCHER = ["main.c", "heap.c", "proc.c", "crash.c", "msvcr120.c", "msvcr120
                 "fmod_native.c", "fmodbank.c", "fsb5.c", "stb_vorbis.c", "opengl32.c", "glmetal.m", "gltrans.c", "thread.c", "sdl2_stdlib.c", "joblog.c", "sched.c", "engine_settings.c"]
 let SDL_FILES = ["sdl2.c"]  // runtime files of the SDL2 bridge (launcher only; host SDL2's flags)
 let LUA_FILES = ["lua51.c", "devkit.c"]  // the LuaJIT bridge + mod/dev kit (launcher only; LUA_CFLAGS, LUAJIT_LIB)
+// GPU sim: the engine (poc/gpu-sim/gsim.m, compiled with GSIM_LIB so its CLI main
+// steps aside) + the frame-boundary module (runtime/gsimrt.m). Launcher only:
+// both need Metal, and only the launcher links runtime-list consumers.
+let SIM_FILES = ["poc/gpu-sim/gsim.m", "runtime/gsimrt.m"]
 let CHUNKS = 128
 
 let LIFT_VERSION = 40  // cont78: x87 m80 fld/fstp (rdf80/wrf80) + frndint; cont37: KTEST ZF independent
@@ -307,6 +311,7 @@ func engineBuild(_ args: [String]) {
     srcs += LAUNCHER.map { root + "/runtime/" + $0 }
     srcs += SDL_FILES.map { root + "/runtime/" + $0 }
     srcs += LUA_FILES.map { root + "/runtime/" + $0 }
+    srcs += SIM_FILES.map { root + "/" + $0 }
 
     func stemOf(_ p: String) -> String { ((p as NSString).lastPathComponent as NSString).deletingPathExtension }
     // Flint S2: content-only object keys go stale on header-only edits (the rm build/gen_all/*.o
@@ -388,8 +393,11 @@ func engineBuild(_ args: [String]) {
         let slotReuse = ((stem == "proc" || stem == "thread" || stem == "joblog" || stem == "crash") &&
                          ProcessInfo.processInfo.environment["LIFT_THREAD_SLOT_REUSE"] == "1")
             ? ["-DLIFT_THREAD_SLOT_REUSE=1"] : []
+        // The GPU-sim engine compiles into the launcher without its CLI main.
+        let gsimLib = stem == "gsim" ? ["-DGSIM_LIB=1"] : []
         return sha8("-\(opt) " + ltoFlags.joined(separator: " ") + " " + pgoFlags.joined(separator: " ") +
-                    " " + sdl.joined(separator: " ") + " " + lua.joined(separator: " ") + " " + fakeStall.joined(separator: " ") + " " + slotReuse.joined(separator: " "))
+                    " " + sdl.joined(separator: " ") + " " + lua.joined(separator: " ") + " " + fakeStall.joined(separator: " ") + " " + slotReuse.joined(separator: " ") +
+                    " " + gsimLib.joined(separator: " "))
     }
     // Cont58 embedded-manifest phase 1: placeholder header so main.c
     // compiles in the pool below; the real combined hash is written
@@ -411,10 +419,11 @@ func engineBuild(_ args: [String]) {
         let slotReuse = ((stem == "proc" || stem == "thread" || stem == "joblog" || stem == "crash") &&  // cont65: keep flagsKey == job flags
                          ProcessInfo.processInfo.environment["LIFT_THREAD_SLOT_REUSE"] == "1")
             ? ["-DLIFT_THREAD_SLOT_REUSE=1"] : []
+        let gsimLib = stem == "gsim" ? ["-DGSIM_LIB=1"] : []  // keep flagsKey == job flags
         let obj = objOf(s, flagsKey: flagsKeyFor(s))
         if FileManager.default.fileExists(atPath: obj) { cachedObjs += 1; continue }
         jobs.append(["clang", "-c", "-\(opt)", "-ffp-contract=off", "-fno-strict-aliasing", "-w"]
-            + sdl + lua + fakeStall + slotReuse + extra + ["-I", root + "/runtime", "-I", genDir, s, "-o", obj])
+            + sdl + lua + fakeStall + slotReuse + gsimLib + extra + ["-I", root + "/runtime", "-I", genDir, s, "-o", obj])
     }
     bprog(60, "compile", "\(jobs.count) objects" + (cachedObjs > 0 ? ", \(cachedObjs) cached" : ""))
     runPool(jobs, width: ProcessInfo.processInfo.activeProcessorCount) { done, total in
@@ -462,7 +471,7 @@ func engineBuild(_ args: [String]) {
 
     bprog(90, "luajit", "building")
     let luaLib = buildLuajit()
-    let launcherNames = LAUNCHER + SDL_FILES + LUA_FILES + ["sdl2_gen.c", "gl_gen.c"]
+    let launcherNames = LAUNCHER + SDL_FILES + LUA_FILES + SIM_FILES + ["sdl2_gen.c", "gl_gen.c"]
     let onlyStems = Set(["harness", "bench", "benchrun", "bench_store", "tsangate"] + launcherNames.map { stemOf($0) })
     let common = srcs.filter { !onlyStems.contains(stemOf($0)) }.map { objOf($0, flagsKey: flagsKeyFor($0)) }
     var link = ["clang"] + Array(pgoFlags.prefix(1))
