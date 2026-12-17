@@ -53,15 +53,18 @@ reports **median cpu/gpu/speedup with min–max**, perfab-style; a row whose GPU
 span exceeds 2× is flagged "unstable — indicative only". Exactness is never
 medianed: every rep must be EXACT. Raise `--reps` before quoting a speedup.
 
-## Known issue: branchless kernel diverges on fire
+## Fixed: branchless kernel on fire scenes
 
-As of 2026-12-17, `GSIM_BL=1` is **exact** on the fire-free single-mode world
-but **diverges on every fire scene** (basin/rain/cascade/columns). In
-`gsim.m`, `move_of_bl`'s `liquid` test (`0 < me < STONE`) includes fire
-(density 0.25), so fire falls/drifts there; `move_of` lets fire only rise.
-Mass stays conserved (still a permutation) — only fire's arrangement differs.
-Run `swift poc/gpu-sim/harness.swift --bl` to see it as a failing check; the
-default suite excludes it. (Engine fix belongs to `gsim.m`, not the harness.)
+`GSIM_BL=1` was exact on the fire-free single-mode world but diverged on
+every fire scene (maxdiff 1.5). The mechanism (measured with a probe against
+`move_of` itself): fire (0.25) is inside `(AIR, STONE)`, so the branchy path
+runs it through the LIQUID rules — it falls into air and drifts 1-in-3 into
+gas; `move_of`'s gas-rise branch is unreachable. `move_of_bl` mirrored the
+fall/drift but carried an extra gas-rise line, so fire rose where the
+branchy path stays. Fix: `move_of_bl` now folds the live path only (no rise,
+no dead `gas`/`up` reads) — exact on all four fire scenes; `--bl` is a real
+check and passes. (The "fire rises" wording in older docs described the dead
+branch; `gsim.m`'s header now states the live rule.)
 
 Background: `docs/EXECUTION-MODEL.md` (the 88% CPU-bound cell sim, determinism
 answer, integration path). The harness header comment documents exactly what

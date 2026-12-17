@@ -64,15 +64,17 @@
 //                              left->right = passes 0, 30, 120, 600
 //   results.txt                the full report table
 //
-// KNOWN ISSUE (engine, not harness): the branchless proposal kernel
-// (GSIM_BL=1) diverges from the CPU reference on every scene containing
+// FORMERLY KNOWN ISSUE (fixed in the engine): the branchless proposal kernel
+// (GSIM_BL=1) diverged from the CPU reference on every scene containing
 // FIRE (basin/rain/cascade/columns) while staying exact on the fire-free
-// single-mode world. Reading gsim.m: move_of_bl counts fire (density
-// 0.25, between AIR and STONE) as a liquid, so fire falls/drifts there,
-// whereas move_of lets fire only rise. Mass is still conserved (proposals
-// still permute cells) — only fire's arrangement differs. `--bl` runs it
-// as a real check (it will FAIL until the engine is fixed); the default
-// suite does not include it. See poc/gpu-sim/README.md.
+// single-mode world. Mechanism (probe against move_of itself): fire (0.25)
+// is inside (AIR, STONE), so move_of runs it through the LIQUID rules —
+// fire falls into air and drifts 1-in-3 into gas; its gas-rise branch is
+// unreachable. move_of_bl mirrored the fall/drift but carried an extra
+// gas-rise line, so fire rose where the branchy path stays (maxdiff 1.5;
+// mass still conserved — only fire's arrangement differed). move_of_bl now
+// folds the live path only; --bl is a real check and passes on every
+// scene. See poc/gpu-sim/README.md.
 //
 // Engine CLI driven here (gsim.m main):
 //   gsim [W] [H] [passes]                     CPU vs GPU, exactness, timing
@@ -488,8 +490,8 @@ usage: harness.swift [--quick] [--bl] [--sweep] [--reps N] [--build|--no-build]
   --scene NAME      restrict scene dumps to NAME (repeatable; basin|rain|
                     cascade|columns)
   --sweep           also run the engine's own `gsim sweep` (256..2048 @60)
-  --bl              also test the branchless kernel GSIM_BL=1 (known to
-                    FAIL on fire scenes until the engine is fixed)
+  --bl              also test the branchless kernel GSIM_BL=1 (exact on
+                    all scenes: fire takes the liquid path, as move_of does)
   --reps N          engine invocations per configuration for timing
                     medians (default 3). A single run is noise: GPU
                     wall-times swing several-fold run-to-run on this
@@ -778,7 +780,7 @@ if optBL && optSize == nil {
         rowsD.append(dumpScene(scene, SCENE_PASSES, OUT_DIR + "/\(scene)_bl.ppm", bl: true))
     }
     for row in rowsD { checks += 1; if !row.ok { failures += 1 } }
-    report += printTable(title: "branchless kernel GSIM_BL=1 (expect FAIL on fire scenes — known engine bug)",
+    report += printTable(title: "branchless kernel GSIM_BL=1 (exact on every scene — fire takes the liquid path, as move_of does)",
                          rows: rowsD)
 }
 
@@ -805,7 +807,7 @@ artifacts: \(OUT_DIR)/
 print(summary)
 report += summary
 if failures == 0 && !optBL {
-    print("(branchless kernel GSIM_BL=1 not tested — pass --bl; known engine divergence on fire scenes, see header)")
+    print("(branchless kernel GSIM_BL=1 not tested — pass --bl; exact on all scenes since the move_of_bl fire fix)")
 }
 try? report.write(toFile: OUT_DIR + "/results.txt", atomically: true, encoding: .utf8)
 exit(failures == 0 ? 0 : 1)
