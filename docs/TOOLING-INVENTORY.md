@@ -19,10 +19,12 @@ as historical migration records; the current status is summarized first.
 - **Dispatcher:** `tools/noitaforge.swift` is the Swift entry point and every route is native
   (`test` → `check.swift`, `cloud` → `steam-sync-wrapper`, `doctor`/`gui-smoke` → dev verbs,
   `run` execs the built game); no route shells out to a script any more.
-- **Build:** `tools/build.swift` provides `engine`, `gui`, `innoextract` and `gsim` (the
-  GPU-sim engine; its test harness is `poc/gpu-sim/harness.swift`, run directly or
-  via the dispatcher's `gsim` verb — the harness auto-builds the engine when stale). Removed-output builds, signatures and GUI
-  SHA-stamp/cache behavior were checked against the existing outputs.
+- **Build:** `tools/build.swift` provides `engine`, `gui`, `innoextract`, `gsim` and
+  `gsimfidelity` (the GPU-sim engine and its fidelity reference; their test harnesses are
+  `poc/gpu-sim/harness.swift` and `poc/gpu-sim/fidelity.swift`, run directly or via the
+  dispatcher's `gsim`/`gsimfid` verbs — each auto-builds its binary when stale).
+  Removed-output builds, signatures and GUI SHA-stamp/cache behavior were checked
+  against the existing outputs.
   The engine test reused vendored Capstone build files.
 - **Release:** CI compiles `tools/package.swift` and `tools/update_tap.swift`. An earlier
   shell/Swift setup comparison found matching 864-entry trees and valid signatures; the bundle
@@ -58,7 +60,7 @@ proven before deletion, see docs/CLOUD-AND-SAVE-HANDOFF.md).
 
 | Script | Purpose | Callers / references | Risk notes |
 | --- | --- | --- | --- |
-| noitaforge.swift (dispatcher; was noitaforge.sh, deleted cont-deletion) | Single entry point over the toolchain; 20 verbs (below); fmod/steam exec the native wizard, mod/snapshot/save/cloudfetch exec their native binaries | README, docs (APP-MAP, APP-VISION, DEVELOPMENT, ROADMAP, TESTING, QUEUE, TRACK3-4), .github/workflows/lint.yml; dispatches to 12 scripts | Verb contract must stay identical; the usage text is the spec |
+| noitaforge.swift (dispatcher; was noitaforge.sh, deleted cont-deletion) | Single entry point over the toolchain; 21 verbs (below); fmod/steam exec the native wizard, mod/snapshot/save/cloudfetch exec their native binaries | README, docs (APP-MAP, APP-VISION, DEVELOPMENT, ROADMAP, TESTING, QUEUE, TRACK3-4), .github/workflows/lint.yml; dispatches to 12 scripts | Verb contract must stay identical; the usage text is the spec |
 | dev doctor (was doctor.sh, deleted) | Read-only install diagnostics: deps, game install + pinned sha, saves, packaged app, build freshness | noitaforge.sh (doctor verb), docs/APP-VISION | Low: changes no state |
 | mod.swift (466) → build/native/noitaforge-mod | Mod management (native; the retired mod-cli.sh): copy mod dirs into the game, flip per-slot mod_config.xml enabled flags (attribute order preserved), named presets | noitaforge.sh (mod verb execs the binary), selftest.sh, docs (APP-VISION, ROADMAP, QUEUE, TRACK3-4) | Medium: XML fidelity; parity was proven 63/63 byte-for-byte vs the retired sh (tools/mod_parity.swift) before deletion |
 | save-snapshot.sh (RETIRED) | Retired 2026-12-12, the first queue-item-7 migration: whole-save snapshot/restore under ~/Library/Application Support/noitaforge/snapshots/, replaced by build/native/noitaforge-save. The dispatcher's snapshot verb routes its four verbs onto the manager (save=snapshot, restore=restore-all, delete=delete-snapshot, list=list) | selftest.sh (retirement checks), steam-sync.sh (pull snapshots, now via the manager), docs (SAVE-SYSTEM, CLOUD-AND-SAVE-HANDOFF, QUEUE item 7) | Deletion gated on a side-by-side parity transcript (25 matched, 0 diffed; accepted differences documented): docs/CLOUD-AND-SAVE-HANDOFF.md appendix |

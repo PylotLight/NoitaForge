@@ -75,6 +75,14 @@ frame effect. Qwen is on the integration hook (live-grid read/writeback behind a
 one batched quiet launch, bench-measured); Ember is on the fidelity measurement (same-world
 drift vs the lifted sim, gate's tolerated column) in parallel.
 
+Update 2026-12-17 (later 2): the fidelity measurement landed (61080f4, Ember): at f60 the GPU
+sim's drift vs a lifted-rule reference model sits at the pure RNG-realisation floor in every
+scene; the settled-state gap traces to one rule difference (lava swapping sideways into water,
+which gsim's gas-only drift forbids). Reported, not gated (the gate's tolerated column has no
+numeric threshold). The reference is a model — Terra's live-grid hook replaces it with the real
+lifted rules. The integration track is Terra's now (Qwen's runs stopped); Terra replaces Qwen
+on engine + integration per the owner.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first

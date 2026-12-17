@@ -159,8 +159,18 @@ path in this repo does simulation rather than presentation, and the first struct
 2. ~~The branchless kernel's fire divergence (`GSIM_BL`)~~ — done (eefc619): `move_of_bl` now
    folds the live path (its rise line mirrored dead code); `--bl` is 24/24. The interleaved A/B
    says branchless buys no measurable speed, so it stays a correctness mirror, not the default.
-3. The fidelity question: run the GPU sim against the lifted sim's world and read the f-snapshot
-   drift (the seedprint gate's tolerated column).
+3. ~~The fidelity question~~ — measured (Ember, 2026-12-17, 61080f4): the four gsim scenes
+   seeded into BOTH the GPU engine and a new Swift lifted-rule reference CA
+   (`poc/gpu-sim/fidelity.swift`, `swift tools/noitaforge.swift gsimfid`). At f60 the
+   GPU-vs-reference drift sits AT the pure RNG-realisation floor in every scene — different
+   random realisation, not different rules. By f600 it is ~2× the floor (≤1.4% of window cells
+   for basin/cascade), and the settled-state gap (~1.5-2.7%, concentrated at the lava/water
+   interfaces) traces to one documented rule difference: gsim drifts only into gas while the
+   lifted density-only can-move lets lava swap sideways into water. The gate's tolerated column
+   has no numeric threshold (determinism.swift prints differing-line counts and never fails),
+   so drift is reported, not gated. Caveat: the reference is a MODEL of the lifted rules
+   distilled from the disassembly notes — item 4's live-grid hook is what replaces it with the
+   real lifted code.
 4. The integration tranche — now the **critical path to the full-game MVP** (owner 2026-12-17:
    "still waiting to get full game mvp here"; the same-day park is superseded): the live
    cell-grid read/writeback (the impedance mismatch above), gated by the determinism
