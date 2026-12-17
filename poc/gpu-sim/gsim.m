@@ -89,6 +89,7 @@
  *   build/native/gsim sweep                    (size sweep 256..2048)
  *   build/native/gsim dump W H passes out.ppm [scene]  (simulate + PPM)
  *   build/native/gsim world W H out.ppm [scene]        (world-gen only)
+ *   build/native/gsim grid W H passes in.f32 out.f32   (raw density grid)
  *   scenes: basin (default), rain, cascade, columns
  *   env: GSIM_BL=1 — the branchless propose kernel (gsim_step_bl); it is
  *        bit-exact with the branchy path on every scene (harness --bl).
@@ -649,6 +650,7 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
      * skip may fire there). */
     uint *w1s = calloc(words, sizeof(uint));
     uint *w0s = malloc(words * sizeof(uint));
+    if (!w0s || !w1s) { free(w0s); free(w1s); return -1; }
     for (size_t k = 0; k < words; k++) w0s[k] = ~0u;
     id <MTLBuffer> bufW0 = [dev newBufferWithBytes:w0s length:words * sizeof(uint)
                                           options:MTLResourceStorageModeShared];
@@ -658,6 +660,9 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
     struct { unsigned x, y; } dims = { (unsigned) W, (unsigned) H };
     id <MTLBuffer> bufD = [dev newBufferWithBytes:&dims length:sizeof(dims)
                                           options:MTLResourceStorageModeShared];
+    if (!bufA || !bufB || !bufW0 || !bufW1 || !bufD) {
+        fprintf(stderr, "gsim: Metal buffer allocation failed\n"); return -1;
+    }
     NSError *e = nil;
     id <MTLLibrary> lib = [dev newLibraryWithSource:@(MSL) options:nil error:&e];
     if (!lib) { fprintf(stderr, "gsim: MSL compile: %s\n", [[e localizedDescription] UTF8String]); return -1; }
@@ -667,6 +672,7 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
     id <MTLComputePipelineState> pso = [dev newComputePipelineStateWithFunction:fs error:&e];
     if (!pso) { fprintf(stderr, "gsim: PSO: %s\n", [[e localizedDescription] UTF8String]); return -1; }
     id <MTLCommandQueue> q = [dev newCommandQueue];
+    if (!q) { fprintf(stderr, "gsim: Metal queue creation failed\n"); return -1; }
 
     /* The tile IS the threadgroup: 16x16 (the halo geometry is baked into
      * the kernel), so GSIM_TG has nothing to say here. */
@@ -677,6 +683,7 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
          * state; the writes are idempotent). */
         id <MTLCommandBuffer> cb = [q commandBuffer];
         id <MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (!cb || !enc) { fprintf(stderr, "gsim: Metal warmup encoding failed\n"); return -1; }
         unsigned pz = 0;
         [enc setComputePipelineState:pso];
         [enc setBuffer:bufA offset:0 atIndex:0];
@@ -690,11 +697,15 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
         [enc endEncoding];
         [cb commit];
         [cb waitUntilCompleted];
+        if (cb.status != MTLCommandBufferStatusCompleted) {
+            fprintf(stderr, "gsim: Metal warmup failed\n"); return -1;
+        }
     }
 
     double t0 = now_ms();
     id <MTLCommandBuffer> cb = [q commandBuffer];
     id <MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (!cb || !enc) { fprintf(stderr, "gsim: Metal encoding failed\n"); return -1; }
     [enc setComputePipelineState:pso];
     for (int p = 0; p < passes; p++) {
         id <MTLBuffer> rd  = (p % 2 == 0) ? bufA : bufB;
@@ -714,6 +725,9 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
     [enc endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
+    if (cb.status != MTLCommandBufferStatusCompleted) {
+        fprintf(stderr, "gsim: Metal execution failed\n"); return -1;
+    }
     double t1 = now_ms();
 
     id <MTLBuffer> finalGPU = (passes % 2 == 0) ? bufA : bufB;
@@ -953,7 +967,78 @@ static int do_world(int W, int H, int passes, const char *out, const char *scene
     return 0;
 }
 
+/* Offline bridge probe. Files are exactly W*H native-endian IEEE float32
+ * densities in raster order. This is NOT a cell-object snapshot: density
+ * alone cannot identify equal-density materials or preserve per-cell state.
+ * Do not publish output unless CPU and GPU agree bit-for-bit, including wake. */
+static int do_grid(int W, int H, int passes, const char *input, const char *output) {
+    if (W <= 0 || H <= 0 || W > 16384 || H > 16384 || passes < 1 ||
+        passes > 100000 || (size_t)W * (size_t)H > 16777216 ||
+        !strcmp(input, output)) {
+        fprintf(stderr, "gsim: invalid grid dimensions, passes, or identical paths\n");
+        return 1;
+    }
+    size_t n = (size_t)W * H, bytes = n * sizeof(float);
+    float *a = malloc(bytes), *b = malloc(bytes), *cpu = malloc(bytes), *scratch = malloc(bytes);
+    unsigned char *wg = malloc(n), *wc = malloc(n);
+    FILE *f = NULL;
+    id <MTLDevice> dev = nil;
+    int rc = 1;
+    if (!a || !b || !cpu || !scratch || !wg || !wc) {
+        fprintf(stderr, "gsim: grid allocation failed\n");
+        goto done;
+    }
+    f = fopen(input, "rb");
+    if (!f || fread(a, 1, bytes, f) != bytes || fgetc(f) != EOF || ferror(f)) {
+        fprintf(stderr, "gsim: input must contain exactly %zu bytes\n", bytes);
+        goto done;
+    }
+    fclose(f); f = NULL;
+    for (size_t i = 0; i < n; i++) {
+        if (!isfinite(a[i]) || a[i] < 0) {
+            fprintf(stderr, "gsim: invalid density at %zu\n", i);
+            goto done;
+        }
+    }
+    memcpy(b, a, bytes);
+    memcpy(cpu, a, bytes);
+    memcpy(scratch, a, bytes);
+    dev = MTLCreateSystemDefaultDevice();
+    if (!dev) { fprintf(stderr, "gsim: no Metal device\n"); goto done; }
+    double tc = run_cpu(cpu, scratch, wc, W, H, passes);
+    double tg = run_gpu(dev, a, b, wg, W, H, passes);
+    if (tg < 0 || memcmp(a, cpu, bytes) || memcmp(wg, wc, n)) {
+        fprintf(stderr, "gsim: grid CPU/GPU mismatch or Metal failure; no output\n");
+        goto done;
+    }
+    f = fopen(output, "wb");
+    if (!f || fwrite(a, 1, bytes, f) != bytes) {
+        fprintf(stderr, "gsim: cannot write grid output\n");
+        goto done;
+    }
+    if (fclose(f)) {
+        f = NULL;
+        fprintf(stderr, "gsim: cannot finish grid output\n");
+        goto done;
+    }
+    f = NULL;
+    printf("grid: %dx%d passes=%d cpu %.2f ms gpu %.2f ms grid+wake EXACT -> %s\n",
+           W, H, passes, tc, tg, output);
+    rc = 0;
+done:
+    if (f) fclose(f);
+    free(a); free(b); free(cpu); free(scratch); free(wg); free(wc);
+    return rc;
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 2 && !strcmp(argv[1], "grid")) {
+        if (argc != 7) {
+            fprintf(stderr, "usage: gsim grid W H passes in.f32 out.f32\n");
+            return 1;
+        }
+        return do_grid(atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), argv[5], argv[6]);
+    }
     if (argc >= 2 && !strcmp(argv[1], "sweep")) {
         printf("gpu-sim engine: falling-sand liquid CA (fall / 1-in-N gas drift /\n");
         printf("wake-settle, mass-conserving cascade), CPU vs Metal compute\n");
