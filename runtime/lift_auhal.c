@@ -107,7 +107,8 @@ int lift_auhal_stage_init(LiftAuhalStage *s, const LiftAuhalPrerequisites *p) {
     if (!LIFT_AUHAL_STAGING || !p->explicit_runtime_enable ||
         !p->anomaly_rc31_resolved_and_accepted || !p->null_proof_accepted ||
         p->rate != 48000 || p->channels != LIFT_AUHAL_CHANNELS ||
-        (p->block_frames != LIFT_AUHAL_FRAMES_PER_BLOCK && p->block_frames != 256) || p->num_buffers != 4 ||  // cont36: probe fixed 1024 / game negotiated 256
+        (p->block_frames != LIFT_AUHAL_FRAMES_PER_BLOCK && p->block_frames != 512 &&
+         p->block_frames != 256) || p->num_buffers != 4 ||  // cont36: probe fixed 1024 / game negotiated 256; P2.3 chunk knob adds 512
         !p->pcm_float || !atomic_is_lock_free(&s->pub_word) ||
         !atomic_is_lock_free(&s->read_frame) ||
         !atomic_is_lock_free(&s->underrun_frames) ||

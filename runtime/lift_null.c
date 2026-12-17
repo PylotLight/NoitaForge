@@ -1070,6 +1070,23 @@ HOST_STDCALL(liftoutput, init, 40) {  // (state, driver, flags, *rate, *mode, *c
     NP.state_va = ARG(0);
     NP.rate = 48000; NP.channels = 2; NP.format = L_FORMAT_PCMFLOAT;
     NP.buflen = buflen; NP.numbuf = numbuf; NP.block_frames = buflen;
+    /* P2.3 chunk knob: the guest negotiates dspbuflen (256 in practice) and the
+     * worker pulls one block per device-paced read, so the chunk size sets the
+     * guest-mixer crossings per second (256 frames = ~188/s at 48 kHz). The
+     * stage, gain buffer and scratch already support up to 1024; this raises
+     * the negotiated block coherently — buflen feeds the stage block_frames and
+     * request_len feeds the read, so req_len == stage_block still holds.
+     * Unset keeps the guest's own size. The guest must still FILL the larger
+     * block: the m4b-read touched census validates it, since a short fill would
+     * publish silent tail frames and stretch the audio. */
+    { const char *bf = getenv("NOITAFORGE_LIFT_AUHAL_BLOCK_FRAMES");
+      if (bf && *bf) {
+          uint32_t v = (uint32_t)strtoul(bf, NULL, 10);
+          if (v == 256 || v == 512 || v == 1024) {
+              NP.buflen = v; NP.block_frames = v; NP.request_len = v;
+              fprintf(stderr, "[lift-null] P2.3 block override: %u frames (env NOITAFORGE_LIFT_AUHAL_BLOCK_FRAMES; guest negotiated %u)\n", v, buflen);
+          }
+      } }
     pthread_mutex_unlock(&NP.mu);
     NP.scratch_va = heap_calloc(1, NP_SCRATCH_BYTES + 2 * NP_GUARD);
     if (!NP.scratch_va) return ret_i32(c, L_FAIL);
