@@ -405,7 +405,7 @@ path in this repo does simulation rather than presentation, and the first struct
    sign-off or write-enabled play-test is due, and no further measurement
    changes the call. The corrections are Slice E (in flight): the timing
    sum (18.45 → 29.01 excl-apply, sum-based), the drift scene (the quoted
-   54/35 belongs to columns; basin ge75 f600 medians are 88/88, the
+   54/35 and 88/88 belong to columns; basin ge75 f600 is 84/87, the basin
    seed-pair distance 29), the historical pointers (252% only for B; C is
    326.6%; D is 384.8%), the blind control (replaced with the disjoint
    density-neutral pair) and the mixed-axis rates (dropped; the raw
@@ -413,3 +413,22 @@ path in this repo does simulation rather than presentation, and the first struct
    witnessed delivery, fail-closed replay. The reopening trigger's first
    number: removable liquid-job time on the same restored tick — it
    bounds the entire bridge budget.
+
+   **Slice E landed (2026-12-18, c694242 → 4081971): the track closes for
+   ratification.** Every review-4 finding gets a disposition (Outcome 8):
+   the blind control is replaced with the disjoint density-neutral pair
+   (all three controls fail as required); the wide-key hole is closed by
+   the shared validator in both paths (Astra's 1<<32 feed now fails
+   rc=2); failed prefixes are contained (rejected prefix counted
+   separately, prediction invalidated on mid-fail, verified-only bbox);
+   the inventory revalidates per run (attrStale=0) and the degenerate
+   rect stops owning (0,0); the scan's authority claim is corrected —
+   it IS the commit authority, real job authority owed; the pricing table
+   is sum-based (29.01 vs C's 23.25, same convention) with the scan cost
+   marked UNESTABLISHED; the probe rates are dropped for the
+   candidate/roll/executed stratification (reproducing Astra's tally);
+   the canMove suite is 13 mutation-proven tests; the drift scene
+   attribution is fixed. Gates: checkdump rc=0 (3 controls), harness
+   19/19 + 24/24 --bl, probe rc=0, fidelity 13/13, proof run final8
+   (produced=committed=verified=2,065,098, all gates zero). The only
+   thing left is the owner's ratification.

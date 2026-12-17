@@ -218,9 +218,10 @@ Astra's independent replay exactly (1,525 moves, last at 110, 7 discriminating);
 hardened (three controls fail as required, dense coverage before mutation, mutations counted
 before verification, predSwaps tested, census skips counted, idle pair owed); attribution
 recomputed with the corrected coordinates (jungle owned=337/multi=426 of 123M — thin; grid
-equality operative, the scan stays a diagnostic until a reopening tranche); pricing corrected
+equality operative — and the scan IS the commit authority, final7 logs it at [COMMIT]; Slice E
+revalidates the inventory per run and records the owed real authority); pricing corrected
 into the record (326.6%/384.8%, 0.394% liquid, three claims retracted, new bench floor
-18.45 ms excl-apply — corrected to 29.01 sum-based by review 4, update 14); the canMove gate executed 8/8. Outcome 7 carries an 11-row supersede
+18.45 ms excl-apply — corrected to 29.01 sum-based by review 4, update 14); the canMove gate executed 8/8 — Slice E rebuilds it to 13 mutation-proven tests. Outcome 7 carries an 11-row supersede
 table and the owed list. The decision stands: KEEP LIFTED, writeback research-only. The
 owner's ratification is pending (the ask timed out; working default: ratify). Astra review 4
 is in flight.
@@ -230,8 +231,8 @@ Update 2026-12-18 (review 4): Astra's fourth review (poc/gpu-sim/REVIEW-Astra-4-
 writeback parked ... Nothing between here and ratification. The owner has a decision to record,
 not a test to run. An ask timing out isn't assent." The corrections are Slice E: the timing sum
 (18.45 excl-apply was a median-of-components — the sum-based floor is 29.01, vs C's 23.25 on the
-same convention), the drift scene (54/35 belongs to columns; basin ge75 f600 medians 88/88,
-seed-pair distance 29), the historical pointers (252% only for B; C 326.6%; D 384.8%; 97.7/2.3
+same convention), the drift scene (54/35 and 88/88 belong to columns; basin ge75 f600 is
+84/87, the basin seed-pair distance 29), the historical pointers (252% only for B; C 326.6%; D 384.8%; 97.7/2.3
 retired as representative; 474,294 is the fire count, not the denominator), the blind control
 (replaced with the disjoint density-neutral pair), the mixed-axis rates (dropped; raw matrix
 preserved), the 40-bit wide-key hole (validate before narrowing; share the validator with the
@@ -239,6 +240,20 @@ CLI), the Swift tests that never reach their branches (reset to a known passing 
 input at a time), and the ownership claims (the scan still selects — final7 logs it at
 [COMMIT]; all 337/426 attribution hits are by run 600). Outcome 8 records the dispositions.
 The ratification awaits the owner's word; the working default remains ratify.
+
+Update 2026-12-18 (Slice E): the last correctness tranche landed (c694242, a2450c4, 1fcba2d,
+4081971) — Outcome 8 records a disposition for every review-4 finding: the blind control
+replaced (disjoint density-neutral pair, all three fail as required), the wide-key hole closed
+(shared validator, both paths; Astra's 1<<32 feed now fails rc=2), failed prefixes contained
+(rejected counted, prediction invalidated on mid-fail, verified-only bbox), inventory
+revalidated per run (attrStale=0; degenerate rect no longer owns (0,0)), the scan's authority
+claim corrected (it IS the commit authority; real job authority owed), pricing sum-based (29.01
+vs C's 23.25, same convention; scan cost UNESTABLISHED), probe rates replaced by the
+candidate/roll/executed stratification (Astra's tally reproduced), the canMove suite rebuilt to
+13 mutation-proven tests, drift scene attribution fixed. Gates: checkdump rc=0 (3 controls),
+harness 19/19 + 24/24 --bl, probe rc=0, fidelity 13/13, proof run final8 (2,065,098 events,
+all gates zero). The track closes: only the owner's ratification is outstanding (working
+default: ratify).
 
 ## Queued, in order
 
