@@ -83,6 +83,17 @@ numeric threshold). The reference is a model — Terra's live-grid hook replaces
 lifted rules. The integration track is Terra's now (Qwen's runs stopped); Terra replaces Qwen
 on engine + integration per the owner.
 
+Update 2026-12-17 (later 3): rotation reshuffled after Terra's hook wall (no safe in-frame read
+point; rt_hook misses the inline-cache direct calls). Sol (gpt-6.2-sol) takes slice A — the
+in-frame read point on a three-outcome fallback ladder (crack it / batched capture mode /
+documented substitute). Terra takes slice B's offline RE, landed (8c8d107): a faithful
+writeback needs ordered move identities, validated exclusive access and preservation of the
+guest path's side effects — final densities or a permutation alone are not enough; a cascade is
+a sequence of move calls, removal happens only when a position setter returns false, and the
+world notification is a bounding-rectangle expansion, not a per-neighbour wake. Sync contract +
+the live lava/water measurement plan are documented; open RE: accumulator consumers, the
+complete sync guarantee. Ember keeps the real-save grid tranche (area_*.bin).
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first
