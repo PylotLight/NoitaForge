@@ -756,6 +756,12 @@ bug, the guard-page crash), `live-scene.bin` (the checkdump input),
 
 ## Outcome 6: the transaction clears the bar — priced, probed, kept experimental
 
+> **Superseded in part.** Review 3 corrected the pricing and ownership claims
+> (Outcome 7 §6's supersede table); review 4 corrected the timing sum, the
+> drift scene attribution, the control and the rates (Outcome 8). The blocks
+> below are kept as history — where a number still matters, Outcome 7 §6 and
+> Outcome 8 point at the correction.
+
 Basis: [review 2](REVIEW-Astra-2-2026-12-18.md) — its six corrections and the
 verdict they carry ("fail closed **before mutation** and prove update
 ownership ... Don't widen live writes on the strength of these runs"). Slice C
@@ -816,6 +822,13 @@ BEFORE the next reset):
 
 ### 2. The transaction: separated counts, whole-batch preflight, gates
 
+> *Corrected (review 4 §2, Outcome 8 §2): the rejected batch's materialised
+> prefix now counts separately (`rejected`); a post-store mid-fail INVALIDATES
+> the prediction and captures the actual slots (the old code recorded the
+> replay's prediction, which cannot represent callback effects); removals
+> accrue before the mid-fail return; midFails=0 means the path was never
+> exercised in the proof run.*
+
 - **produced / committed / verified counted separately**: `wbProduced` at
   materialization; `wbApplied += applied` AFTER the loop — a mid-fail prefix
   INCLUDED (the old code accrued events+applied together after the return,
@@ -866,6 +879,11 @@ writes `dc/dl` only when the sparse buffers exist (passes > 1024).
 
 ### 4. The controlled no-update pair (strict idle)
 
+> *Corrected (review 4 §2, Outcome 8 §2): strict FAILS count-and-continue —
+> it never holds a batch; the check scene's `runs=0 swaps=2981` (launcher
+> log, not 2,983) supplies no controlled no-update comparison — the pair is
+> OWED; predDrops=6/7/7 confirm the adjacency test.*
+
 The prediction now pins `predRecv/predTable/predSwaps` — a different
 generation drops it without comparing. `NOITAFORGE_SIM_STRICTWB` makes the
 check strict: with the pins held, delta==0 PASS; **delta!=0 FAILS**
@@ -878,6 +896,13 @@ retired — the totals live in the finish record
 (`idle pass/guestMoved/strictFail` counted separately).
 
 ### 5. The interface probe (review 2 §4.2)
+
+> *Corrected (review 3 §4, review 4 §F, Outcome 8 §1): "zero lava
+> opportunities in-world" stands, but the probe's numbers were rebuilt — the
+> buffer-lifetime bug is fixed, driftGeo=805 is NOT the gas-only rule's
+> doing (only 7 L→W rolls discriminate it), the causal settling claim is
+> retracted (the sensitivity replay settles too), and the mixed-axis rates
+> are dropped for the candidate/roll/executed stratification.*
 
 The live worlds have no lava: the trace-save census has no lava row
 (saveprobe: 8153 water, 95 water_fading, no lava) and the jungle reps' fams
@@ -910,6 +935,13 @@ per-pass swap counts: **EXACT**. Results (128×128, 1200 passes):
   gates, stratified, not guest parity (steam-grid-re's rule-gap contract).
 
 ### 6. Pricing the liquid-only batch (review 2 §3/§4.3)
+
+> *Corrected (review 4 §3, Outcome 8 §3): the 2.26%/97.7%/2.3% mix is the
+> run-1-distorted sample count, not a representative rate (0.394%/0.419%
+> later milestones); "only apply scales / at most 6.5 ms / 44×" are retracted
+> (removing fire changes proposals and wake); "10–15 ms" is replaced by the
+> per-row sums (23.25 C / 29.01 D excl-run-1); the displacement row is
+> B 252% / C 326.6% / D 384.8%.*
 
 Fams telemetry (per-run mover family breakdown, vtable-classified): jungle
 milestone samples — **liquid=19,461 (2.26%), fire=840,849 (97.7%), gas=0,
@@ -993,6 +1025,13 @@ needed" stands until a world produces gas.
   removals=0 holes=0; every reject counter 0; midFails=0; reproject EXACT.
 
 ### 11. What Slice C does NOT claim
+
+> *Corrected (review 3 §1/§3, review 4 §1, Outcome 8 §1): the fold
+> consumer's covers/not/empty counts observe the fold RECT only — the fold
+> and read sites are sampled by nothing, so empty is also consistent with
+> never-folded; the region rule got thin jungle data (owned=337/multi=426 of
+> 123M, all at run 600); the ~6ms increment growth is cross-window, the scan
+> cost unestablished.*
 
 - **The attribution rule**: the region/bounds telemetry says ownerless —
   the grid-match proof remains operative; a region-based ownership rule has
@@ -1141,8 +1180,11 @@ as the promotion prerequisite, not to declining it.
   on an empty one; covFails=0 across every run). The full source index is
   checked BEFORE narrowing/indexing `rec[i]`: direction 1-4, row boundaries,
   then the record. Null movers reject EXPLICITLY (reason 12 — the zero-key
-  memo can return stale values; nullFails=0). The scan costs 7-12 ms/run
-  (8-byte all-zero-word skip; ~33 GB/s) — recorded, kept.
+  memo can return stale values; nullFails=0). The scan's cost was recorded
+  as 7-12 ms/run (8-byte all-zero-word skip; ~33 GB/s) — *(corrected:
+  review 4 §3 — no isolated scan timer or matched gates-off arm
+  establishes it; it is an arithmetic estimate, marked UNESTABLISHED. The
+  scan stays.)*
 - **Mutations counted BEFORE verification.** The replay swap + `applied++`
   now follow the WRITES; `verified++` follows the post-store gate — a failed
   postcheck's write is in the committed count AND the saved prefix prediction
@@ -1189,18 +1231,26 @@ only.
 conclusion, grid-match operative. Jungle (bench 063842, rep 1):
 **owned=337, multi=426, ownerless=123,040,408** (frozen-bounds contrast:
 310). The live bounds rects DO contain committed destinations — owned+multi
-together are 0.0006% of events — because the rects are the jobs' CURRENT
-active extents and the commit happens between active windows. The region rule
-now has a little data, not none; it still doesn't identify which job advanced
-a mover across a seam. **Grid equality stays the operative ownership test —
-it proves shared storage, precisely why a wrong receiver can pass every slot
-test.**
+together are 0.0006% of events. *(Corrected — review 4 §1, Outcome 8 §1:
+ALL 337+426 hits are by run 600 (jungle_1's #600 milestone already shows
+them; neither count rises over the remaining 90,458,652 events). That is
+destination overlap with a capped sample — it does NOT establish "the commit
+happens between active windows", nor that the unique hit was the receiver
+used. The region rule has a little data, not none; it still doesn't identify
+which job advanced a mover across a seam.)* **Grid equality stays the
+operative ownership test — it proves shared storage, precisely why a wrong
+receiver can pass every slot test.**
 
 **The frozen-inventory reconciliation — which is true.** `S.twLogged` takes
 the inventory ONCE; the kept≤64 cap means "449 vtable hits, 64 with our grid"
 establishes AT LEAST 64 (kept counts successful insertions); first-match
 still wins commit selection; the full-memory scan is retired from commit
-selection only on reopen, not tuned. What IS revalidated per run: the chosen
+selection only on reopen, not tuned. *(Corrected — review 4 §1: "the scan
+stays a diagnostic" (QUEUE:221) isn't — `if (!chosen)` still selects at
+gsimrt.m:749-752, and final7:1540 logs "wb memscan: receiver 2b18f610
+[COMMIT]". The scan IS the commit authority today; grid equality proves
+shared storage only. Retire it before any more write trials — see the owed
+list.)* What IS revalidated per run: the chosen
 receiver's vtable and its grid (`+0x45c` → `[grid+8] == table`, every run).
 What was frozen and is now live: the attribution's bounds fields. Outcome 5/6
 said "revalidated per run" — true of the chosen receiver only.
@@ -1218,14 +1268,17 @@ reject an unassigned batch. Not another scan cap.
   1,822 of 1,825). Containment after the write; not delivery.
 - **Fold**: the observation says `not` when a nonempty rect DOESN'T contain
   the previous bbox — Outcome 6 reversed that implication. Jungle totals:
-  60 covers / 5,409 not; final5: 3,109 empty observations. Empty is also
+  60 covers / 5,409 not (SLICE C's window, 053841); final5: 3,109 empty
+  observations. *(Slice E adds D's: rep 1 shows fold covers=27 of 1,771 and
+  accMoved=6 — 063842/jungle_1's finish line.)* Empty is also
   consistent with NEVER folded. Nothing samples `0072a73d–cf` folding these
   edits or `007284a4–cb` reading them; present comes after that path. The
   claim "the effect reaches the consumer" was consistent, not proven.
 - **ACC**: accMoved=0 means EQUAL ENDPOINTS, not "nothing touches" — reads
   are invisible; reset and reuse can be too. accdbg2.log shows 0→0, 14→14,
   49→49 at the three printed brackets (the change happened inside an earlier
-  commit's window). Jungle rep 1:2126 does show count +42 inside a commit —
+  commit's window). Jungle rep 1:2126 does show count +42 inside a commit
+  (SLICE C's window) —
   real, but its attribution (the rem-gated merge vs the setter's optional
   `+3c` callback) is NOT isolated. Nothing proves a consumer saw either group
   before `0047da20(this+8)` cleared it. Reopening traces a known nonzero
@@ -1243,8 +1296,9 @@ telemetry cost. The mix: the published 19,461 liquid / 840,849 fire adds up,
 but 16,137 liquid events are the three run-1 samples before the jungle
 window; the nine later milestones give **3,324/844,173 = 0.394%** liquid —
 and neither mix is time-weighted guest work. Review 2's 94.5% meant fire
-MOVERS (46,747 of 180,357), not fire/fire. No sampled lava is not an
-exhaustive opportunity census. The floor (per-row medians, 053841):
+MOVERS — 170,404 of 180,357 (replayed mover densities), of which 46,747 are
+fire/fire (density-neutral) — not "46,747 of 180,357". No sampled lava is
+not an exhaustive opportunity census. The floor (per-row medians, 053841):
 verify 2.06 (1.94–2.29) / pred 4.61 (2.78–7.40) / apply 5.82 (3.67–8.16) /
 post 4.11 (3.90–4.25) / gpu 11.66 (11.47–13.85); the per-row sum EXCLUDING
 apply has median **23.25 ms**, not 10–15; dropping all pred and apply still
@@ -1265,14 +1319,18 @@ old log isn't a liquid-only run.
 
 The increment: **+53.07 ms** (displacement 384.8%; deleting the baseline
 leaves 39.28 ms = 74.0% to cut). The growth over review 2's window (+8.82 ms)
-is the new gates' own cost (the dense-coverage scan inside pred, the live
-bounds re-reads, the census-binding checks) plus cross-window — not
-isolated. The new floor (10 milestone rows): verify 2.19 (2.05–5.65) /
+is cross-window — no isolated scan timer or matched gates-off arm isolates
+the gates' own cost (review 4 §3; the 7-12 ms scan estimate is unestablished,
+§2 above). The new floor (10 milestone rows): verify 2.19 (2.05–5.65) /
 pred 12.03 (10.58–21.82, dense scan included) / apply 4.08 (1.27–6.80) /
-post 4.13 (4.02–5.05) / gpu 11.58 (11.45–71.72); excl-apply per-row sum
-median **18.45 ms**; verify+post+gpu ≈ 17.90 ms. Fams with the MOVING
+post 4.13 (4.02–5.05) / gpu 11.58 (11.45–71.72); the per-row sums excl-apply
+(verify+pred+post+gpu) have medians **30.525 ms (all 10) / 29.01 ms (excluding
+the three run-1 rows)**; verify+post+gpu: 17.965 / 17.78 (the 18.45 figure
+Slice D reported was below every observed sum — a median-of-components,
+corrected by review 4 §3 and Outcome 8 §3). Fams with the MOVING
 material counted (the fix — the old labels read the original S.field[i]):
-later-milestone samples give **liquid=1,994 / fire=474,294 = 0.419%**,
+later-milestone samples give **liquid=1,994 of 476,288 (liquid+fire movers)
+= 0.419%** — 474,294 is the FIRE count, not the denominator;
 dens1.5=0, dens1.0=1,994 (every liquid mover is a density-1.0 material);
 run #1 is 100% liquid (the early world before fire shows) — the run-1
 distortion, measured.
@@ -1289,22 +1347,31 @@ documented-not-executed — now **executed**: `runCanMoveTests` runs the full
 Steam gate (0070b200-b2c2, re-read) on a model with per-cell members: null
 target accepted without a roll; gas (+60) accepted without a roll; fire
 (class 4) accepted without a roll; the +58 requirement; the both-+160 veto;
-the %101<75 gate across 200 LCG values (both veto sides); the lighter mover
-never accepted even on a gate pass. Eight tests, all pass; a failure exits 1
-before any drift comparison is quoted. The scene-driven RefCA keeps
-density-only cells (the early-outs stay dormant there — the PPM carries no
-gas/flag/veto members); `.lt75` stays the sensitivity reading only.
+the %101<75 gate across 200 LCG values; the lighter mover never accepted
+even on a gate pass. Eight tests, all pass; a failure exits 1 before any
+drift comparison is quoted. *(Corrected — review 4 §4, Outcome 8 §4: "8/8"
+overstated coverage — at seed 123456789 the first two consumed rolls mod
+101 are 28 and 7, so the +58 and veto cases rejected BEFORE their branches;
+deleting both flag checks still passed. Slice E resets each case to a known
+passing roll and checks the exact next state — 13 tests, each proven to
+reach its branch by mutation.)* The scene-driven RefCA keeps density-only
+cells (the early-outs stay dormant there — the PPM carries no gas/flag/veto
+members); `.lt75` stays the sensitivity reading only. SteamGateModel is a
+SEPARATE model — not the RefCA scene, not a guest differential test.
 
 **The old drift comparisons, rerun for the corrected model**
 (`build/gpu-sim/fidelity-sliced.log`, artifacts in
-`build/gpu-sim-fidelity/`): basin ge75 — f1 70/128 differing lines, f60
-67-75/128, f600 87-88/128; the RNG floor (ref seed vs seed, same gate) at
-f600: 54/128 (ge75), 35/128 (lt75) — the drift runs ABOVE the pure-
-realisation floor (87-88 vs 54 at f600), consistent with the tool's own
-validation note: rule and time-scale differences may contribute; the numbers
-are on the gate's scale, reported not gated. The world+4 sites are real,
-including `0070f9f1` and `00709fe8`; a single model stream doesn't trace
-per-receiver consumption after suppression (owed with the live experiment).
+`build/gpu-sim-fidelity/`): *(scene attribution corrected — review 4 §E,
+Outcome 8 §4: the 54/35 floor and the 87-88 f600 medians belong to
+COLUMNS, whose ge75 f600 medians are 88/88 (range 87-88). BASIN ge75 line
+medians are 13/22 (f1), 62/65 (f60), 84/87 (f600) — 1×/4× passes at each
+frame — and basin's own f600 seed-pair distance is 29 (lt75 33). Both
+scenes exceed their seed-pair comparison; one seed pair is NOT a general
+noise bound.)* Consistent with the tool's own validation note: rule and
+time-scale differences may contribute; the numbers are on the gate's scale,
+reported not gated. The world+4 sites are real, including `0070f9f1` and
+`00709fe8`; a single model stream doesn't trace per-receiver consumption
+after suppression (owed with the live experiment).
 
 ### 6. Outcome 6's numbers, superseded
 
@@ -1317,8 +1384,8 @@ per-receiver consumption after suppression (owed with the live experiment).
 | "driftGeo=805 rejected by the gas-only rule" | only 7 (L→W) distinguish the rules; 805 included equal/heavier targets both rules reject (§1 above) |
 | "swaps per lava\|water opportunity-pass: 0.0265" | retracted — all swaps / lw denominator; sleeping pairs contributed; the corrected attribution gives 0 L→W accepted swaps (§1 above) |
 | "2.26% liquid (jungle fams)" | run-1 samples dominated; 0.394% later milestones (053841), 0.419% with moving-material labels (063842) (§4 above) |
-| "only apply scales / at most 6.5 ms / 44× less mover work" | retracted; excl-apply median 23.25 (053841) / 18.45 (063842); fire removal changes proposals and wake (§4 above) |
-| "verify+pred+post+GPU ≈ 10–15 ms" | the per-row sum excl-apply: 23.25 / 18.45 ms; dropping all pred+apply leaves 18.05 ms (§4 above) |
+| "only apply scales / at most 6.5 ms / 44× less mover work" | retracted; excl-apply sums 23.25 (053841) / 29.01 excl-run-1 (063842), both sum-based; fire removal changes proposals and wake (§4 above) |
+| "verify+pred+post+GPU ≈ 10–15 ms" | the per-row sums: 23.25 (C, excl-run-1) / 30.525 all / 29.01 excl-run-1 (D); verify+post+gpu 17.965/17.78 (D) (§4 above, Outcome 8 §3) |
 | "reproject EXACT 0/2,621,440" | final5's run-1 line is 0/1,835,008 (seven chunks, four moves, same initial and final hash); 0/2,621,440 is jungle rep 1 — compare like masks |
 | "the five overwritten PASS lines retired" | kept retired; predSwaps now tested (predDrops=6 catches non-adjacent pairs); the controlled idle pair is OWED (§2 above) |
 
@@ -1382,3 +1449,306 @@ Evidence: `build/gpu-sim/{inframe-live-wb-final7.log, probe-interface.txt,
 checkdump-final.txt, fidelity-sliced.log, census-run*.txt}`,
 `build/benchbatch/20261218-{063641,063842}/`,
 `build/gpu-sim-fidelity/`.
+
+## Outcome 8: Slice E — the last correctness tranche; the track closes for ratification
+
+Basis: [review 4](REVIEW-Astra-4-2026-12-18.md) — ON TRACK WITH CORRECTIONS,
+closing the track: **"Ratify KEEP LIFTED now. Close the track with writeback
+parked... Nothing between here and ratification. The owner has a decision to
+record, not a test to run. An ask timing out isn't assent."** Slice E is pure
+correctness: no new measurements, no new benches, no strategy. Every
+review-4 finding gets a disposition below — **FIXED** (code or control),
+**CORRECTED-ON-PAPER** (the record), or **OWED-WITH-REASON** (a gate for
+reopening/promotion, not for the default). The corrections are folded into
+Outcome 7's text at the cited lines (pointers, not deletions); Outcome 6's
+heading and status blocks carry the supersede pointers review 4 §5 directs.
+
+### 0. The decision
+
+Unchanged: **KEEP the lifted default, park the live writes.** Review 4 adds
+the closure — nothing stands between here and the owner's ratification, and
+an ask timing out isn't assent. The reopening trigger's FIRST NUMBER
+(review 4 §5): **removable liquid-job time on the same restored tick** — it
+bounds the entire bridge budget. Outcome 7 §0's reopen criteria are
+sufficient; no new ones.
+
+### 1. Ownership — the coordinate correction holds; the inference doesn't (review 4 §1)
+
+- **256/256 shifted origins hold** across final7 and the three 063842
+  inventories ((c,d)=64×(a,b) for every logged receiver).
+- **FIXED — the degenerate rects.** The containment test counted (0,0,0,0)
+  as owning pixel (0,0); 63/64 final7 rows start all-zero, and the guest's
+  chunk sampling loop skips equal endpoints (`00726b94–b6`). The live bounds
+  now skip the all-zero rect — no active membership is inferred from a
+  successful range comparison.
+- **FIXED — the per-run revalidation.** The attribution loop re-read bounds
+  at FROZEN addresses without checking the receivers' lifetime, grid,
+  assignment or generation. Every run now revalidates the WHOLE inventory
+  (the vtable word, the getgrid slot behind it, the grid at `+0x45c` must
+  still head the projected table); stale receivers are skipped by
+  attribution and counted (`attrStale`). Final8: `attrStale=0` — no stale
+  receivers in the trace-save world.
+- **CORRECTED-ON-PAPER — the hits' timing.** All 337 single + 426 multiple
+  hits are by run 600 (063842/jungle_1's #600 milestone); neither count
+  rises over the remaining 90,458,652 events (finish: owned=337, multi=426,
+  ownerless=123,040,408; reps 2/3 likewise reach their final counts by 600).
+  That is destination overlap with a capped sample — it does NOT establish
+  Outcome 7's "the commit happens between active windows", nor that the
+  unique hit, when unique, was the receiver used.
+- **CORRECTED-ON-PAPER — the scan's authority.** "The scan stays a
+  diagnostic" (QUEUE:221) isn't: `if (!chosen)` still selects at
+  gsimrt.m:749-752, and final7:1540 logs "wb memscan: receiver 2b18f610
+  [COMMIT]". The scan IS the commit authority today — grid equality proves
+  shared storage only, precisely why a wrong receiver can pass every slot
+  test. Retire it before any more write trials. Real authority (owed, §6):
+  the actual `this`/world at `0072a150`/`0070cc00`, keyed by tick, job and
+  source, through submission/join and reuse; reject unassigned batches.
+- **Brackets — corrected on paper, appropriately.** Dirty containment after
+  the fact, fold non-containment/emptiness, equal ACC endpoints: the
+  observations; none witnesses delivery. The 60/5,409 fold and the +42 ACC
+  examples are **SLICE C's window**; D rep 1 has fold covers=27 of 1,771 and
+  `accMoved=6`. The fold/read and nonzero-ACC-through-consumer-before-reset
+  traces stay owed (§6).
+
+### 2. Transaction — a counted write is still a write (review 4 §2)
+
+- **FIXED — the blind control.** The built-in equal-density control replaced
+  entry 0 (fire→air) with 44 (fire→fire): losing the unequal exchange
+  changed density, so a density-only checker could pass the suite. Replaced
+  with Astra's case — a DISJOINT, DENSITY-NEUTRAL pair: entry 44
+  (2738940→2738939) omitted, entry 51 (2693886→2693887) duplicated. The
+  generic first-valid-pair scan lands on exactly (44, 51) on this dump. All
+  three controls fail as required; rc=0. Zeroing pass 0 now returns 6 (DIFF
+  plus skipped controls); bit 4 is fixed for sparse dumps.
+- **FIXED — the wide-key hole.** gsimrt.m narrowed the 40-bit source to
+  `int` BEFORE the bounds check: sort and duplicate detection used 40 bits,
+  lookup used 32. Astra's feed (pass-0 entry 58 changed to entry 76 +
+  1<<32) survived the whole suite — rc=0, EXACT 180357/180357, all controls
+  green — one dense source missing, the other duplicated after narrowing;
+  the permutation survived. A completeness failure, not evidence about a
+  live permutation. The shared validator (`gsim_ev_validate`) validates the
+  WIDE key FIRST — source in range, direction 1-4, row boundaries held — in
+  BOTH paths (the CLI checkdump and the runtime preflight). The feed now
+  returns rc=2 (DIFF); the suite returns rc=0 on the clean dump.
+- **FIXED — the failed prefix's accounting.** (a) The rejected batch's
+  materialised prefix counts separately (`rejected`) — produced still starts
+  after acceptance, so the input no longer vanishes from the record.
+  (b) A post-store mid-fail INVALIDATES the prediction and captures the
+  actual slot contents: the saved replay said M at aj while the live grid
+  said otherwise (a callback moved it), and the prediction cannot represent
+  callback/dirty/accumulator effects. A pre-store mid-fail keeps its
+  prediction — no write happened past the prefix, so the replay IS the
+  reality. (c) Removals accrue BEFORE the mid-fail return (they were lost
+  after it). (d) The bbox + attribution count VERIFIED events only — a
+  failed event's destination never committed (the old code counted a failed
+  pre-store event's destination).
+- **OWED-WITH-REASON — the path itself.** `midFails=0` in every proof run:
+  the partial-failure path is never exercised by the live worlds, and the
+  zero-midFails runs don't exercise it (review 4 §2). First-touch
+  coordinates remain checked in phase B — the coordinate expectation depends
+  on earlier events' setters, so it cannot be preflighted read-only. The
+  two failure shapes (right slots wrong coordinates; callback changed aj to
+  non-M) are caught, but a failing strict trial with real coverage is owed
+  (§6, fail-closed replay).
+- **Visibility, restated (corrected on paper).** `unbound=50,571,126`
+  counts mover AND displaced lookups (gsimrt.m:1177-1222), not distinct
+  events or IDs; a missing vtable binding still faces the zero-initialized
+  flag check; missing `idFlag` alone skips without `bindSkip`; first-wins
+  isn't a positive build/material allowlist; the moving object's CA label
+  follows it correctly (:825-830,1384) but is an XML-DERIVED mapping, not a
+  read of its physical density. `predDrops=6/7/7` confirms the adjacency
+  test. `strictFail=2584` — strict counts and CONTINUES (:1837-1849), it
+  never holds a batch. `build/check/launcher.log:12559` is `runs=0
+  swaps=2981` (not 2,983). Neither supplies a controlled no-update
+  comparison — the idle pair stays owed (§6).
+
+### 3. Pricing — keep the stop, correct the sum (review 4 §3)
+
+The stop holds: work **13.79 → 66.86 ms**, median of rep p95s **18.31 →
+78.85**, fps **71.97 → 15.28**; holding +53.07 fixed requires **384.8%**
+displacement; even removing the whole baseline leaves **39.28 ms** to cut.
+
+- **CORRECTED — the timing sum.** "18.45 ms excluding apply" was below
+  every observed sum — a median-of-components, not a sum-of-medians taken
+  correctly (rep 1 #600 alone: 2.10 + 10.58 + 4.13 + 11.55 = 28.36). The
+  per-row sums, then medians (063842, the 10 milestone rows):
+
+  | Per-row sums, then median (ms) | All 10 | Exclude three run-1 rows |
+  |---|---:|---:|
+  | verify + pred + post + gpu | 30.525 | **29.01** |
+  | verify + post + gpu | 17.965 | 17.78 |
+
+  The seven later sums span **28.36–31.64** including pred. Compare 29.01
+  with **C's 23.25** on the same sampling convention (per-row sums, median
+  over the non-run-1 rows; 053841: 23.88 all / 23.25 excl-run-1). These are
+  samples, not replacement floors — they omit projection, entry hash,
+  transfers/readout and changed guest work. (Outcome 7 §4 and both supersede
+  table rows carry the correction; EXECUTION-MODEL/QUEUE were folded by the
+  coordinator.)
+- **CORRECTED — the denominator.** 474,294 is the FIRE count, not the
+  denominator: later D samples are **1,994 / 476,288 = 0.419%** liquid.
+- **CORRECTED-ON-PAPER — the +8.82 increment change.** Cross-window: no
+  isolated scan timer or matched gates-off arm establishes the 7-12 ms scan
+  cost — the figure is an arithmetic estimate (~33 GB/s word scan), marked
+  UNESTABLISHED. The growth over C is cross-window, not attributed.
+- **CORRECTED-ON-PAPER — the 94.5% parenthesis.** Review 2's 94.5% meant
+  fire MOVERS: **170,404 of 180,357** (replayed mover densities — the
+  initial-field count gives 88,380, because movers move), of which **46,747
+  are fire/fire** (density-neutral). Not "46,747 of 180,357".
+- No avoided guest time was measured. Suppress-only, matched no-store,
+  active rectangles plus halos at actual cadence, and heavy/jungle/flood
+  remain deferred (items 5(a-c); Outcome 7 §0's reopen criteria suffice).
+
+### 4. Fidelity — the fixture reproduced; the tests reach their branches (review 4 §4)
+
+- **The probe, reproduced.** rc=0 on `gsim probe 128 128` with 2, 3 and
+  1,200 passes; per-pass direction bytes EXACT, final wake EXACT, final grid
+  EXACT; last move 110; all 1,525 moves into air; 7 L→W rolls (all at p0)
+  discriminate the two side tests. Agreement about this CA — it doesn't
+  select a guest rule. **FIXED — the "shimmering forever" comment** (both
+  sites, gsim.m's header and the drift branch): the sensitivity replay
+  admitting water to lava's side test settles at the same pass, so the
+  settling is not attributed to the gas-only rule. The rule stands on its
+  own; the comment no longer claims the causal role.
+- **FIXED — the mixed-axis rates.** DROPPED: 0.4401 = (1359 down + 115
+  side)/3349 horizontal; lava's 0.2589 = (40+11)/197 — both-axis numerators
+  over horizontal-only denominators. PRESERVED: the raw matrices plus the
+  candidate/roll/executed stratification, which reproduces Astra's
+  independent tally EXACTLY (probe-interface.txt:34):
+
+  | Directed side | Candidate sides | Roll selected | Executed sideways |
+  |---|---:|---:|---:|
+  | W→air | 1,659 | 284 | 115 |
+  | L→air | 121 | 14 | 11 |
+  | L→W | 48 | 7 | 0 |
+
+  Candidates = each in-range side of an awake mover that reached the drift
+  branch, BEFORE the random choice. Falls stay separate (water 1,359/1,359;
+  lava 40/54 — the gate totals). `earlyOut` renamed: it counts air/stone
+  cells (13,312 at p0), NOT Steam eligibility early-outs.
+- **FIXED — the Swift tests.** "8/8" overstated coverage: at seed 123456789
+  the first two consumed rolls mod 101 are 28 and 7; `canMove(3)` and
+  `(4)` rejected BEFORE +58 or both-+160; deleting both flag checks still
+  printed all eight labels with zero failures; the old lines 585/587
+  asserted the same `gateOK` twice. The suite now resets each case to a
+  known PASSING roll (state 563814604 draws 84 next), flips ONE input at a
+  time, includes EQUALITY, and checks the EXACT next state (the roll is
+  consumed exactly once on the gate path, never on an early-out). **13
+  tests, all pass.** PROOF the branches are reached (mutation): delete the
+  +58 check and test 4 fails; delete the both-veto check and test 5 fails;
+  make the density test `>=` and the equality test fails. SteamGateModel is
+  a SEPARATE model — not the RefCA scene, not a guest differential test
+  (the header says so); the Boolean simplification of Steam's two +58 calls
+  (`0070b262`, `0070b28f`) matches the scalar reading. The exit-on-failure
+  hook is real (exit 1 before any drift comparison).
+- **CORRECTED-ON-PAPER — the drift scene.** The quoted 54/35 belongs to
+  COLUMNS (fidelity-sliced.log:139-155), whose ge75 f600 medians are
+  **88/88** (range 87-88). BASIN ge75 line medians are **13/22 (f1),
+  62/65 (f60), 84/87 (f600)** — 1×/4× passes at each frame — and basin's
+  own f600 seed-pair distance is **29** (lt75 33). Both scenes exceed their
+  seed-pair comparison; ONE seed pair is NOT a general noise bound. The
+  rerun (fidelity-sliced.log, Slice E) reproduces the cited numbers.
+
+### 5. Record pointers (review 4 §5)
+
+- Supersede pointers added AT Outcome 6's heading and in the old status
+  blocks (§2 transaction, §4 strict idle, §5 probe, §6 pricing, §11
+  does-not-claim). Outcome 7's own text carries the corrections inline
+  (the timing sum, the drift scene, the ownership inference, the scan's
+  authority, the brackets' window labels, the 94.5% parenthesis).
+- **The displacement row, recorded once** (it was missing):
+
+  | Window | Bench records | Displacement to hold the increment |
+  |---|---|---|
+  | B (Slice B) | — | **252%** (15.28 → 53.73) |
+  | C (review 2's window) | 053638/053841 | **326.6%** |
+  | D (Slice D) | 063641/063842 | **384.8%** |
+
+  252% is kept ONLY for B; 053638/053841 is C. 97.7/2.3 retired as
+  representative (kept as historical sample counts).
+- Marked superseded: **"Transaction clears"** (a counted write is still a
+  write — the bar required fail-closed replay, §6), **"zero lava
+  opportunities"** (a census-window fact, not a world fact — and the
+  pricing built on it retracted), **"mixes via vertical exchange"** (all
+  1,525 moves go into air; L→W accepted swaps = 0), **causal settling**
+  (the sensitivity replay settles too), **"no batch closes"** (the
+  full-box stop is measured; the replacement hypothesis is UNPRICED),
+  **P6.8 as the Replace gate** (a separate question; the reopen trigger's
+  first number is removable liquid-job time), and **items 5-6's old "live"
+  probe + pre-call write test** (the live guest experiment is owed; the
+  write-enabled play-test defers until ownership and fail-closed replay are
+  proven).
+
+### 6. The owed list (gates reopening/promotion, NOT the default)
+
+Outcome 7 §7's debts stand, with review 4's additions:
+
+- **Fail-closed replay** (explicit, review 4 §5): wide-key validation
+  (DONE — `gsim_ev_validate`), first-touch coordinates (phase B only — the
+  expectation depends on earlier setters), binding (unbound counts lookups,
+  not distinct ids), the callback/removal policy (the post-store gate
+  catches divergence; the prediction cannot represent it), the
+  partial-failure stop (midFails=0 — never exercised live), and A FAILING
+  STRICT TRIAL WITH REAL COVERAGE.
+- **The control and denominator gaps**: the disjoint density-neutral
+  control (DONE), the candidate/roll/executed stratification (DONE), and
+  the live-world denominators the probe cannot supply.
+- **Real job ownership**: the actual `this`/world at `0072a150`/`0070cc00`,
+  keyed by tick/job/source, through submission/join and reuse; reject
+  unassigned batches; retire the scan's commit authority (it still selects).
+- **Consumer delivery**: a known nonzero ACC contribution traced through the
+  actual read and reset; the fold/read sites sampled.
+- **The controlled idle pair**: an independently witnessed no-update
+  interval — the swap hook has no update token.
+- **The live guest experiment**: directed opportunities, rolls, identity
+  swaps, stream consumption and matched-tick flux — the promotion
+  prerequisite.
+- **Exactly-once Replace + in-world f600 coverage**; **the gas row**
+  (unexercised); **guest RNG parity** (semantics validated, not the RNG).
+
+### 7. Gates (Slice E, final binaries)
+
+- `build/engine build` clean; checkdump rc=0 — the disjoint density-neutral
+  control (44, 51) fails as required, all three controls fail, sparse==dense
+  EXACT 180,357; the wide-key feed returns rc=2 (the hole closed).
+- Harness 19/19 + 24/24 `--bl`; `check.swift 12345` off and gpu+wb+strict
+  rc=0.
+- Probe rc=0 on 128×128×{2, 3, 1200}; 512² EXACT (102,220 events); cascade
+  EXACT (43,454).
+- Fidelity: 13 gate tests pass; the three mutations each fail exactly their
+  own test (the branches are reached); full rerun rc=0, drift quoted.
+- Proof run final8 (trace-save, STRICTWB=1): runs=1866,
+  produced=committed=verified=2,065,098, every reject counter zero,
+  `attrStale=0`, `strictFail=1863` (counts and continues — active play).
+- No new benches (the pricing data is 063641/063842's).
+
+### 8. Numbers and repro
+
+```sh
+# CLI proofs (all rc=0)
+build/native/gsim checkdump build/gpu-sim/live-scene.bin   # 3 controls fail as required
+build/native/gsim probe 128 128 2                          # the regression config
+build/native/gsim probe 128 128 1200                       # the fixture (Astra's replay)
+build/native/gsim 512 512 60                               # EXACT, 102220 events
+build/native/gsim dump 512 512 60 out.ppm cascade          # EXACT, 43454 events
+
+# gates
+swift tools/noitaforge.swift gsim          # 19/19
+swift tools/noitaforge.swift gsim --bl    # 24/24
+NOITAFORGE_SIM=off swift tools/check.swift 12345
+NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on NOITAFORGE_SIM_STRICTWB=1 \
+    swift tools/check.swift 12345
+
+# fidelity (the 13 gate tests run first; a failure exits 1)
+build/native/gsim-fidelity --no-build
+
+# the proof run (final8)
+NOITAFORGE_GAME_DIR=<depot_881101> NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on \
+NOITAFORGE_SIM_STRICTWB=1 NOITAFORGE_ROOT=$PWD \
+NOITAFORGE_SAVE=$PWD/build/gpu-sim/trace-save/Nolla_Games_Noita \
+NOITAFORGE_CLICKS=115:quit build/noitaforge -no_logo_splashes -gamemode 0
+```
+
+Evidence: `build/gpu-sim/{inframe-live-wb-final8.log, probe-interface.txt,
+checkdump-final.txt, fidelity-sliced.log}`, `build/benchbatch/
+20261218-{063641,063842}/` (unchanged — no new benches).
