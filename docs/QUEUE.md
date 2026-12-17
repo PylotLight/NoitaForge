@@ -103,6 +103,16 @@ grids). Blockers in order: the petri bitstream primitives (the 0x9b3xxx serializ
 the 32-cell segment layout, then the material index->density table. The round-trip and
 fidelity-on-real-grid wait on it.
 
+Update 2026-12-17 (later 5): the petri bitstream stays undecoded after two bites (Ember's
+provider limit, then Terra's run; ae0cb41): savegrid --grid fails closed and the new --prefix
+probe reports reproducible raw-byte evidence (the all-air and snow candidates share a 0xff run
+from byte 21, spanning 1,027 and 997 bytes) without assigning cells to it. Two leads corrected:
+the 32-cell loop dispatches rasterization jobs, not serialized records (later jobs delete
+cells), and several 0x9b3xxx serializer entries are adjusting thunks to byte-oriented readers.
+Petri is parked as an optional RE; the real-grid validation now rides on slice A — batch
+capture dumps the LIVE grid (real Noita data) to a file, which fidelity's real-grid mode will
+consume, so the parked bitstream no longer gates anything.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first
