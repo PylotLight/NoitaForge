@@ -123,6 +123,15 @@ install, the in-frame read point (streaming-at-present unproven; the candidate r
 lacks live identity proof), frame-effect numbers from one batched quiet launch, and slice B's
 ordered move log. Terra takes fidelity's real-grid mode over the save chunk's grid.
 
+Update 2026-12-17 (later 7): fidelity's real-grid mode landed (Terra): on the decoded saved
+raster the GPU-vs-reference drift sits AT the RNG-realisation floor — 0.11% of window cells
+(5-6 differing lines per 128) at f60 and f600 against floors of 0.10% / 0.07% — LOWER than the
+synthetic basin's 0.43% / 0.92%, and same-order with the floor means realisation, not rules.
+The chunk has no lava, so the rule gap stays undetermined on real data; the offline-projection
+caveat stands. Sol takes the in-frame read-point proof (streaming trace + candidate-root live
+identity + idle-swap checksum), then the switch install + one batched quiet launch + the
+frame-effect numbers.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first
