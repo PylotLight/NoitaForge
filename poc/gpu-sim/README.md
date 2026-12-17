@@ -94,3 +94,19 @@ reference's own seed-vs-seed RNG floor for basin/rain/cascade; settled
 the drift-into-liquid rule difference at lava/water interfaces. The
 definitive real-world number still needs the parked live-cell-grid
 integration (see the `fidelity.swift` header for the full scope answer).
+
+## Save-world parser front-end (`savegrid.swift`)
+
+Inventories the owner's `save00/world/` petri files and verifies framing
+(`[u32 payloadBytes == filesize-8][u32 fieldB][payload]` — 58/58 files OK).
+The cell grid lives in `world_<x>_<y>.png_petri` (512×512, u16 material
+index + bit15 extra array per the lifted rasterizer) in the engine's
+custom petri bitstream, which is **not yet decoded** — `--grid` refuses
+(exit 1) rather than fabricate cells. Findings + identified lifted
+functions are documented in the `savegrid.swift` header.
+
+```sh
+swift poc/gpu-sim/savegrid.swift            # inventory + framing report
+swift tools/noitaforge.swift gsimgrid       # same, via dispatcher
+swift tools/build.swift gsimgrid            # build the -O binary only
+```

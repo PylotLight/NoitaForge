@@ -53,6 +53,8 @@ VERIFY
   gsimfid [flags]         GPU-sim fidelity measurement: poc/gpu-sim/fidelity.swift — GPU sim
                           vs lifted-rule reference drift in seedprint-gate units
                           (tolerated column), artifacts under build/gpu-sim-fidelity/
+  gsimgrid [flags]        save-world parser: poc/gpu-sim/savegrid.swift — inventories
+                          save00/world petri chunks + framing (grid decode pending petri RE)
 BENCH
   bench <install|run|remove> <noitaforge|wine> [out]
                          dev perfbench: install/undo the benchmark mod or run one benchmark
@@ -373,6 +375,11 @@ case "gsimfid":  // fidelity measurement (script self-builds the -O binary when 
         execChild(ROOT + "/build/native/gsim-fidelity", rest, cwd: ROOT)
     }
     execChild("/usr/bin/env", ["swift", ROOT + "/poc/gpu-sim/fidelity.swift"] + rest, cwd: ROOT)
+case "gsimgrid":  // save-world petri parser front-end (poc/gpu-sim/savegrid.swift)
+    if fm.isExecutableFile(atPath: ROOT + "/build/native/gsim-grid") {
+        execChild(ROOT + "/build/native/gsim-grid", rest, cwd: ROOT)
+    }
+    execChild("/usr/bin/env", ["swift", ROOT + "/poc/gpu-sim/savegrid.swift"] + rest, cwd: ROOT)
 case "app": execChild("/usr/bin/env", ["swift", ROOT + "/tools/package.swift"] + rest, cwd: ROOT)  // cont-deletion: native packager
 case "engine-parity": nativeBinary("engine-parity", rest)  // cont85 new verb
 case "pgo": nativeBinary("pgo", rest)  // cont85 new verb

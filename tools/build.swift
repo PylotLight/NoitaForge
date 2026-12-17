@@ -301,6 +301,14 @@ func gsimfidelity() throws {
     try run("xcrun", ["swiftc", "-O", "-o", "build/native/gsim-fidelity", "poc/gpu-sim/fidelity.swift"])
     print("build/native/gsim-fidelity")
 }
+func gsimgrid() throws {
+    // Save-world parser front-end (poc/gpu-sim/savegrid.swift): inventories
+    // save00/world petri chunks and verifies framing; grid decode pending
+    // petri RE (see its header). Same no-codesign dev-binary pattern as gsim.
+    try mkdir("build/native")
+    try run("xcrun", ["swiftc", "-O", "-o", "build/native/gsim-grid", "poc/gpu-sim/savegrid.swift"])
+    print("build/native/gsim-grid")
+}
 do {
     let args = Array(CommandLine.arguments.dropFirst())
     switch args.first {
@@ -309,7 +317,8 @@ do {
     case "innoextract": guard args.count == 1 else { throw fail("usage: build innoextract") }; try innoextract()
     case "gsim": guard args.count == 1 else { throw fail("usage: build gsim") }; try gsim()
     case "gsimfidelity": guard args.count == 1 else { throw fail("usage: build gsimfidelity") }; try gsimfidelity()
-    default: throw fail("usage: build engine [--clean] | gui | innoextract | gsim | gsimfidelity")
+    case "gsimgrid": guard args.count == 1 else { throw fail("usage: build gsimgrid") }; try gsimgrid()
+    default: throw fail("usage: build engine [--clean] | gui | innoextract | gsim | gsimfidelity | gsimgrid")
     }
 } catch {
     fputs("build: \(error.localizedDescription)\n", stderr)
