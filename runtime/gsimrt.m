@@ -197,6 +197,14 @@ static struct {
      * it from both totals) / verified (the post-store gate). */
     unsigned long long wbProduced, wbCommitted, wbVerified;
     unsigned long long wbRecFails, wbDupFails, wbGeomFails, wbKindFails, wbFlagFails, wbAcctFails;
+    /* review 3 §2's gates: null movers (the zero-key memo would probe stale),
+     * dense-coverage failures (the sparse list must account for EVERY nonzero
+     * dense record — "0 = 0 + 0" closed on a supplied-empty list), the census
+     * binding's honest skips (an unregistered id passes; the tables can be
+     * unallocatable), and the idle check's intermediate-swap drops (predSwaps
+     * now TESTED: anything but the very next swap is not a controlled pair). */
+    unsigned long long wbNullFails, wbCovFails, wbUnbound, wbBindSkip, wbPredDrops;
+    unsigned long long revsPairOK, revsPairBad; /* the region pair: (c,d)==64x(a,b) */
     /* the pinned generation (review 2 §1.5): the prediction's receiver,
      * table and swap count travel with it; the idle comparison happens only
      * on identical pins AND extent */
@@ -623,6 +631,12 @@ static int rt_recv_add(uint32_t p) {
     r->addr = p;
     r->rx = rd32(p + 0x540); r->ry = rd32(p + 0x544);
     r->rw = rd32(p + 0x548); r->rh = rd32(p + 0x54c);
+    /* Review 3 §1: +540/+544 are INDICES; +548/+54c are the same values
+     * shifted by CL (x64) — an origin pair in two units, NOT a rect (the
+     * old attribution read (c,d) as widths). All 256 logged rows satisfy
+     * (c,d) = 64 x (a,b); count violations honestly. */
+    if (r->rw == 64u * r->rx && r->rh == 64u * r->ry) S.revsPairOK++;
+    else S.revsPairBad++;
     r->bx0 = rd32(p + 0x550); r->by0 = rd32(p + 0x554);
     r->bx1 = rd32(p + 0x558); r->by1 = rd32(p + 0x55c);
     for (int k = 0; k < 4; k++) {
@@ -739,7 +753,9 @@ static uint32_t rt_find_tworld(uint32_t singleton, uint32_t mainWorld, uint32_t 
             }
         }
         fprintf(stderr, "[gsimrt] wb memscan: %u vtable hits, %u with our grid "
-                        "(inventory %d/%d)\n", found, kept, S.nrevs, RT_RECV_MAX);
+                        "(inventory %d/%d — the cap means AT LEAST %d; region pair "
+                        "(c,d)==64x(a,b): %llu ok, %llu bad)\n",
+                found, kept, S.nrevs, RT_RECV_MAX, S.nrevs, S.revsPairOK, S.revsPairBad);
     }
     return chosen;
 }
@@ -1039,12 +1055,15 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
     long long events = 0;
     unsigned long long holes = 0;
     int reject = 0, rejectWhy = 0;
-    /* The whole-batch preflight (review 2 §1.4): the sparse source is NOT
-     * trusted — every entry must agree with the dense record (rec[i] == m),
-     * duplicates (same src twice in a pass) and out-of-range geometry reject
-     * the batch, and the accounting closes: every entry is either deduped or
-     * emitted. gsimrt.m's old walk skipped out-of-range destinations and
-     * never checked rec[i] == m at all. */
+    /* The whole-batch preflight (review 2 §1.4, review 3 §2): the sparse
+     * source is NOT trusted — every entry must agree with the dense record
+     * (rec[i] == m); duplicates (same src twice in a pass), out-of-range
+     * geometry, a direction outside 1-4, a row boundary violation and a NULL
+     * mover (the zero-key memo can return stale values) reject the batch;
+     * the dense record is scanned INDEPENDENTLY — every nonzero record must
+     * be accounted by the supplied list (the old accounting closed 0 = 0 + 0
+     * on an empty one); and the entries close: every entry is either deduped
+     * or emitted. */
     unsigned long long entriesSeen = 0, entriesDeduped = 0;
     memcpy(S.matRun, S.snapMat, n * sizeof(uint32_t));
     for (int p = 0; !reject && p < passes; p++) {
@@ -1055,10 +1074,39 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
         uint64_t *ev = (uint64_t *) (evList + (size_t) p * GSIM_EV_CAP);
         qsort(ev, cnt, sizeof(uint64_t), rt_cmp_ev);
         const unsigned char *rec = mv + (size_t) p * n;
+        /* Independent dense coverage (review 3 §2): every nonzero dense
+         * record must be accounted by the supplied list — the old
+         * entriesSeen = deduped + emitted only accounted for the supplied
+         * sparse list (zero counts with nonzero dense records closed
+         * 0 = 0 + 0). Scan the record row; the counts must match exactly.
+         * 8 bytes at a time: an all-zero word (the settled bulk of the
+         * record — the movers are a tiny fraction of a quiet field) skips
+         * its bytes entirely. */
+        long long denseNZ = 0;
+        {
+            size_t z = 0;
+            for (; z + 8 <= n; z += 8) {
+                uint64_t v;
+                memcpy(&v, rec + z, 8);
+                if (!v) continue;
+                const unsigned char *b = (const unsigned char *) &v;
+                for (int q = 0; q < 8; q++) denseNZ += b[q] != 0;
+            }
+            for (; z < n; z++) denseNZ += rec[z] != 0;
+        }
+        if ((long long) cnt != denseNZ) { reject = 1; rejectWhy = 13; break; }
         for (uint32_t k = 0; k < cnt; k++) {
             uint64_t e = ev[k];
             int i = (int) (e & 0xFFFFFFFFFFull);
             int m = (int) (e >> 40);
+            /* The full source index BEFORE narrowing/indexing rec[i]
+             * (review 3 §2): direction 1-4, row boundaries held, only
+             * then the record is indexed. */
+            if (i < 0 || i >= ni || m < 1 || m > 4) { reject = 1; rejectWhy = 8; break; }
+            if ((m == 2 && (i % W) == 0) || (m == 3 && (i % W) == W - 1) ||
+                (m == 1 && i + W >= ni) || (m == 4 && i < W)) {
+                reject = 1; rejectWhy = 8; break;
+            }
             int j = (m == 1) ? i + W : (m == 2) ? i - 1 : (m == 3) ? i + 1 : i - W;
             if (k && (ev[k] & 0xFFFFFFFFFFull) == (ev[k - 1] & 0xFFFFFFFFFFull)) {
                 reject = 1; rejectWhy = 7; break;  /* duplicate src in a pass */
@@ -1101,6 +1149,10 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
                 }
                 if (!shown) fprintf(stderr, "[gsimrt]   (no earlier event touched src)\n");
             }
+            /* the null mover rejects EXPLICITLY (review 3 §2): the old code
+             * logged and then probed anyway — the zero-key memo can return
+             * stale values, and a null mover has no identity to verify. */
+            if (!M) { reject = 1; rejectWhy = 12; break; }
             uint32_t vtM, matM;
             rt_cell_probe(M, &vtM, &matM);
             if (rt_vt_kind(vtM) == VTK_UNKNOWN) {
@@ -1124,17 +1176,25 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
              * guest-owned: an unregistered vtable/flag rejects the batch. */
             if (S.idVT && matM) {
                 unsigned idM = rd16(matM + RT_SIM_MAT_ID);
-                if (idM < (unsigned) S.nmat && S.idVT[idM] && vtM != S.idVT[idM]) {
-                    if (S.wbKindFails < 2)
-                        fprintf(stderr, "[gsimrt] wb bind: mover %08x id=%u vtable %08x "
-                                        "!= census %08x (event src=%d) — held\n",
-                                M, idM, vtM, S.idVT[idM], i);
-                    reject = 1; rejectWhy = 10; break;
+                if (idM < (unsigned) S.nmat) {
+                    /* An id with NO registered vtable PASSES (review 3 §2):
+                     * counted, not silent — the census registers first-wins
+                     * on milestones, so between milestones new ids are the
+                     * world's honest growth. */
+                    if (!S.idVT[idM]) S.wbUnbound++;
+                    else if (vtM != S.idVT[idM]) {
+                        if (S.wbKindFails < 2)
+                            fprintf(stderr, "[gsimrt] wb bind: mover %08x id=%u vtable %08x "
+                                            "!= census %08x (event src=%d) — held\n",
+                                    M, idM, vtM, S.idVT[idM], i);
+                        reject = 1; rejectWhy = 10; break;
+                    }
+                    if (S.idFlag && rd8(matM + RT_SIM_MAT_FLAG) != S.idFlag[idM]) {
+                        reject = 1; rejectWhy = 11; break;
+                    }
                 }
-                if (idM < (unsigned) S.nmat && S.idFlag &&
-                    rd8(matM + RT_SIM_MAT_FLAG) != S.idFlag[idM]) {
-                    reject = 1; rejectWhy = 11; break;
-                }
+            } else if (matM) {
+                S.wbBindSkip++;  /* the binding tables are unallocatable: no checks */
             }
             if (D) {
                 uint32_t vtD, matD;
@@ -1148,13 +1208,17 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
                 if (matD != S.matRun[j]) { reject = 1; rejectWhy = 4; break; }
                 if (S.idVT && matD) {
                     unsigned idD = rd16(matD + RT_SIM_MAT_ID);
-                    if (idD < (unsigned) S.nmat && S.idVT[idD] && vtD != S.idVT[idD]) {
-                        reject = 1; rejectWhy = 10; break;
+                    if (idD < (unsigned) S.nmat) {
+                        if (!S.idVT[idD]) S.wbUnbound++;
+                        else if (vtD != S.idVT[idD]) {
+                            reject = 1; rejectWhy = 10; break;
+                        }
+                        if (S.idFlag && rd8(matD + RT_SIM_MAT_FLAG) != S.idFlag[idD]) {
+                            reject = 1; rejectWhy = 11; break;
+                        }
                     }
-                    if (idD < (unsigned) S.nmat && S.idFlag &&
-                        rd8(matD + RT_SIM_MAT_FLAG) != S.idFlag[idD]) {
-                        reject = 1; rejectWhy = 11; break;
-                    }
+                } else if (matD) {
+                    S.wbBindSkip++;
                 }
             }
             if ((size_t) S.evCount * 2 == (size_t) S.evCap) {
@@ -1186,9 +1250,12 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
         else if (rejectWhy == 9) S.wbAcctFails++;
         else if (rejectWhy == 10) S.wbKindFails++;
         else if (rejectWhy == 11) S.wbFlagFails++;
+        else if (rejectWhy == 12) S.wbNullFails++;
+        else if (rejectWhy == 13) S.wbCovFails++;
         unsigned long long rejects = S.wbOverflow + S.wbHoles + S.wbUnsupported +
             S.wbMatFails + S.wbRecFails + S.wbDupFails + S.wbGeomFails +
-            S.wbAcctFails + S.wbKindFails + S.wbFlagFails;
+            S.wbAcctFails + S.wbKindFails + S.wbFlagFails +
+            S.wbNullFails + S.wbCovFails;
         if (rejects <= 3)
             fprintf(stderr, "[gsimrt] wb reject #%llu swap=%llu why=%d holes=%llu "
                             "(the batch must be complete; held)\n",
@@ -1213,9 +1280,11 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
     long famL = 0, famG = 0, famF = 0;
     unsigned long long famLava = 0, famWater = 0;
     /* the committed pixel bbox (the dirty merge's coordinates) + the per-event
-     * ownership counts (review 2 §1.2: which receiver's region/bounds contain
-     * each mover — the data the attribution rule comes from; the commit stays
-     * on the proven receiver until it does) */
+     * ownership counts (review 3 §1: LIVE bounds re-reads — the inventory's
+     * region pair (+540..54c) is an origin in two units (indices and their
+     * x64 shift), not a rect; the FROZEN bounds count is kept for contrast;
+     * the commit stays on the proven receiver — grid equality — until real
+     * job ownership exists) */
     int cbMinX = 0x7fffffff, cbMinY = 0x7fffffff, cbMaxX = -0x7fffffff, cbMaxY = -0x7fffffff;
     unsigned long long attOwned = 0, attOwnerless = 0, attMulti = 0, attBounds = 0;
     for (unsigned long long e2 = 0; e2 < 2 * (unsigned long long) events; e2 += 2) {
@@ -1233,15 +1302,22 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
             int owners = 0, boundsOwners = 0;
             for (int k = 0; k < S.nrevs; k++) {
                 const struct rt_recv *r = &S.revs[k];
-                if ((int) r->rx <= dstX && dstX < (int) (r->rx + r->rw) &&
-                    (int) r->ry <= dstY && dstY < (int) (r->ry + r->rh)) owners++;
+                /* The LIVE bounds re-read (review 3 §1): the inventory froze
+                 * these fields — "CURRENT BOUNDS" wasn't current, and the
+                 * region pair (+540..54c) is an origin in two units (indices
+                 * and their x64 shift), NOT a rect. The bounds rect is
+                 * inclusive, signed pixels. */
+                int bx0 = (int) rd32(r->addr + 0x550), by0 = (int) rd32(r->addr + 0x554),
+                    bx1 = (int) rd32(r->addr + 0x558), by1 = (int) rd32(r->addr + 0x55c);
+                if (bx0 <= bx1 && by0 <= by1 &&
+                    bx0 <= dstX && dstX <= bx1 && by0 <= dstY && dstY <= by1) owners++;
                 if ((int) r->bx0 <= dstX && dstX <= (int) r->bx1 &&
                     (int) r->by0 <= dstY && dstY <= (int) r->by1) boundsOwners++;
             }
             if (owners > 1) attMulti++;
             else if (owners == 1) attOwned++;
             else attOwnerless++;
-            if (boundsOwners) attBounds++;
+            if (boundsOwners) attBounds++;  /* the FROZEN bounds, for contrast */
         }
         /* immediate identity: the live slots still hold the expected cells */
         if (rd32(ai) != M || rd32(aj) != D) { midFail = 1; break; }
@@ -1291,6 +1367,23 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
                 wrf32(world + base + 4, rdf32(world + base + 4) + (float) dstY * rem);
             }
         }
+        /* The mutation is committed HERE — the replay swap and the committed
+         * count follow the WRITES, before the verification (review 3 §2: a
+         * failed postcheck's write was in neither count nor the saved prefix
+         * prediction; now the prefix prediction carries it). */
+        uint32_t t = S.replay[i]; S.replay[i] = S.replay[j]; S.replay[j] = t;
+        if (removed) S.replay[i] = 0;
+        applied++;
+        if (kindM == VTK_LIQUID) famL++;
+        else if (kindM == VTK_GAS) famG++;
+        else if (kindM == VTK_FIRE) famF++;
+        /* the MOVING material (review 3 §3: the old labels read the ORIGINAL
+         * S.field[i] after earlier passes moved objects — final5 run 1 had
+         * four liquid movers but only two water labels): the mover's own
+         * material's CA density, read off the cell. */
+        float fd = rt_cell_dens(M);
+        if (fd == 1.5f) famLava++;
+        else if (fd == 1.0f) famWater++;
         /* post-store gate (review 2 §2): both objects AND their coordinates
          * after the callbacks — the pre-store checks caught the ENTRY state;
          * this catches the EFFECT (a false displaced setter, a re-entrant
@@ -1306,15 +1399,6 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
         }
         if (!postOK) { midFail = 2; break; }
         verified++;
-        if (kindM == VTK_LIQUID) famL++;
-        else if (kindM == VTK_GAS) famG++;
-        else if (kindM == VTK_FIRE) famF++;
-        { float fd = S.field[i];
-          if (fd == 1.5f) famLava++;
-          else if (fd == 1.0f) famWater++; }
-        uint32_t t = S.replay[i]; S.replay[i] = S.replay[j]; S.replay[j] = t;
-        if (removed) S.replay[i] = 0;
-        applied++;
     }
     double tB2 = rt_now_ms();
     S.wbApplied += applied;   /* committed: the applied prefix INCLUDED — the
@@ -1414,10 +1498,13 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
                 (int) postAcc[2] - (int) preAcc[2], (int) postAcc[3] - (int) preAcc[3],
                 (int) postAcc[4] - (int) preAcc[4], (int) postAcc[5] - (int) preAcc[5],
                 (int) postAcc[6] - (int) preAcc[6], (int) postAcc[7] - (int) preAcc[7]);
-        /* the mover families this run committed (review 2 §3's pricing data):
-         * the liquid-only batch replays famL of the events; famLava/famWater
-         * name the two interface fluids by their CA densities */
-        fprintf(stderr, "[gsimrt] wb run #%llu fams: liquid=%ld gas=%ld fire=%ld lava(1.5)=%llu water(1.0)=%llu\n",
+        /* the mover families this run committed (review 2 §3's pricing data,
+         * review 3 §3's correction): famL/G/F are the vtable CLASSES; the
+         * dens fields count the MOVING material's own CA density (read off
+         * the cell — the old labels read the original S.field[i] after
+         * earlier passes moved objects) */
+        fprintf(stderr, "[gsimrt] wb run #%llu fams: liquid=%ld gas=%ld fire=%ld "
+                        "dens1.5=%llu dens1.0=%llu (moving material)\n",
                 S.runs, famL, famG, famF, famLava, famWater);
         /* the snapshot header: the INITIAL checksum (the snapshot's own hash —
          * the old line printed the AFTER hash as "sum") + the prediction + the
@@ -1713,18 +1800,25 @@ void gsimrt_frame(CPU *c) {
      * (REVIEW-Astra §3.5), and the hash basis matches rt_grid_sum's.
      * One merged pass: hash + delta count. */
     if (S.wb && S.snap) {
-        /* The pins (review 2 §1.5): the prediction's receiver, table and
-         * extent travel with it — a different generation drops it without
-         * comparing. Identical pins = the CONTROLLED no-update pair: delta==0
-         * is a PASS; delta!=0 under strictIdle FAILS (the probe's matched
-         * ticks), under play it is the honest "the guest sim moved cells
-         * since". The five Slice B PASS lines came from an overwritten log —
-         * the totals now live in the finish record. */
-        if (S.predValid && (W / 512 != S.predArcX || H / 512 != S.predArcY ||
+        /* The pins (review 2 §1.5, review 3 §2): the prediction's receiver,
+         * table, extent AND swap count travel with it — a different
+         * generation drops it without comparing. predSwaps is now TESTED:
+         * the comparison must happen on the VERY NEXT quiescent swap; an
+         * intermediate skip means the interval wasn't controlled (the guest
+         * may have updated without a writeback). Identical pins = the
+         * controlled no-update pair: delta==0 PASS; delta!=0 under
+         * strictIdle FAILS; under play it is the honest "the guest sim moved
+         * cells since". What the pins do NOT give: an independently witnessed
+         * no-update interval (no guest update token exists — owed) nor chunk
+         * generations beyond the extent/count. */
+        if (S.predValid && (S.swaps != S.predSwaps + 1 ||
+                            W / 512 != S.predArcX || H / 512 != S.predArcY ||
                             startX != S.predStartX || startY != S.predStartY ||
                             nchunks != S.predNchunks ||
-                            S.tworld != S.predRecv || table != S.predTable))
-            S.predValid = 0;  /* a different extent/generation: no comparison */
+                            S.tworld != S.predRecv || table != S.predTable)) {
+            if (S.swaps != S.predSwaps + 1) S.wbPredDrops++;
+            S.predValid = 0;  /* a different extent/generation/interval: no comparison */
+        }
         uint64_t sum = 1469598103934665603ull;
         int delta = 0;
         for (size_t k = 0; k < (size_t) W * H; k++) {
@@ -1933,10 +2027,11 @@ void gsimrt_finish(void) {
                     "wb produced=%llu committed=%llu verified=%llu removals=%llu holes=%llu "
                     "recv events=%llu owned=%llu ownerless=%llu multi=%llu bounds=%llu "
                     "dirty landed=%llu missed=%llu fold covers=%llu not=%llu empty=%llu accMoved=%llu "
-                    "idle pass=%llu guestMoved=%llu strictFail=%llu "
+                    "idle pass=%llu guestMoved=%llu strictFail=%llu predDrops=%llu "
                     "verifyFails=%llu mvFails=%llu sparseFails=%llu overflow=%llu "
                     "unsupported=%llu matFails=%llu recFails=%llu dupFails=%llu "
-                    "geomFails=%llu kindFails=%llu flagFails=%llu acctFails=%llu midFails=%llu "
+                    "geomFails=%llu kindFails=%llu flagFails=%llu acctFails=%llu "
+                    "nullFails=%llu covFails=%llu unbound=%llu bindSkip=%llu midFails=%llu "
                     "artifact=%s\n",
             S.runs, S.swaps, skipTotal, reasons[0] ? " [" : "", reasons,
             reasons[0] ? "]" : "",
@@ -1944,10 +2039,11 @@ void gsimrt_finish(void) {
             S.wbRecvEvents, S.wbRecvOwned, S.wbRecvOwnerless, S.wbRecvMulti, S.wbRecvBounds,
             S.wbDirtyLanded, S.wbDirtyMissed, S.wbFoldCovers, S.wbFoldNot, S.wbFoldEmpty,
             S.wbAccMoved,
-            S.wbIdlePass, S.wbGuestMoved, S.wbIdleFails,
+            S.wbIdlePass, S.wbGuestMoved, S.wbIdleFails, S.wbPredDrops,
             S.wbVerifyFails, S.wbMvFails, S.wbSparseFails, S.wbOverflow,
             S.wbUnsupported, S.wbMatFails, S.wbRecFails, S.wbDupFails,
-            S.wbGeomFails, S.wbKindFails, S.wbFlagFails, S.wbAcctFails, S.wbMidFails,
+            S.wbGeomFails, S.wbKindFails, S.wbFlagFails, S.wbAcctFails,
+            S.wbNullFails, S.wbCovFails, S.wbUnbound, S.wbBindSkip, S.wbMidFails,
             S.artifact ? S.artifact : "-");
     gsim_gpu_destroy(S.gpu);
     S.gpu = NULL;
