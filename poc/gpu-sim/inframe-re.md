@@ -435,3 +435,321 @@ Artifacts (untracked, `build/`): `inframe-live-gpu-final.log`,
 `inframe-live-sim.ppm`, `check-off.log`, `check-gpu.log`, `bench-*.txt`
 (the first, superseded flood-config runs), `benchbatch/<stamp>/` (the
 owner-contract matrices).
+
+## Outcome 5: the result lands — the writeback is installed, proven, measured
+
+The GPU sim's densities now write back onto the game's cell objects at the
+same proven frame boundary (top of host `SDL_GL_SwapWindow`, gated on
+streaming pending == 0): the kernel records every accepted move, the runtime
+validates the log against the live grid, and the guest's own move sequence
+(position setters, conditional displaced removal, dirty-region merge, counter
+decrement, weighted accumulators) replays through the guest's vtable slots on
+the **threaded world** receiver — inside the same exclusive window the read
+took. Writes are explicit opt-in (`NOITAFORGE_SIM_WRITEBACK=on|gpu`); `gpu`
+alone stays the safe shadow command (Slice A's hold-only semantics). The proof
+run (trace-save world): **1826 runs, 112,848,026 events, every one applied,
+every failure counter zero, reproject EXACT**. The bench rep (jungle): 1786
+runs, 109,523,060 events, zero counters; the idle-swap checksum assertion
+holds in both directions (delta != 0 logged under play; delta=0 PASS on quiet
+intervals — five lines in the probe rep, below). The frame cost is honest:
+jungle UNCAPPED work_ms 15.28 -> 53.73 (fps 63.4 -> 18.8), ~+20ms/frame over
+Slice A's hold-only arm.
+
+### The contract as built
+
+- **Versioned snapshot** (`RT_SIM_WB_VERSION`): the projection snapshots the
+  slot table (cell pointer per raster slot) + the material pointer per slot
+  (`snapMat`) + the resident chunks' slot-array bases, and logs
+  `snapshot v1: frame=... kernel=3 recv=... origin=... extent=... chunks=...
+  passes=... sum=...` (the executable/kernel versions, the frame, the world
+  root, the scope and the initial checksum — the contract's header).
+- **Event log**: the kernel's sparse mover lists (u64 entries
+  `i | dir<<40` — a 40-bit index covers the 5120² default cap; the review's
+  "24-bit index fits 4096², not the default cap" is answered by the widening)
+  + the dense `Mv` rec log (every slot written every pass — no stale records).
+  One exchange per unordered slot pair: mutual head-on pairs deduped (the
+  lower-index mover emits), chain events replay in raster order, and the mover
+  is whatever occupies src at replay time — the contract's own identification
+  rule. Sequential swap replay reproduces the kernel's simultaneous
+  resolution: proven EXACT on every CLI scene AND, for the first time,
+  **per pass on the live scene** (below).
+- **Phase A — validate before the first store**: the live grid must be
+  byte-identical to the snapshot (a full re-read of the resident slots — the
+  exclusive window) and the chunk table unchanged; then every event is
+  prefetched read-only: the cell at each position must still be the expected
+  one, with its material (`matRun` — the running expected materials, swapped
+  along with the pointers) and a PROVEN vtable. Any incompleteness — a
+  missing-chunk event, a pass that outgrew the sparse list, an unsupported
+  setter, a material drift — rejects the WHOLE dependent batch (a dropped
+  event would make a later move refer to the wrong object or a null mover).
+- **Hole handling**: missing chunks are masked as STONE 3.0f in the field (the
+  guest's moves verify present slots — the `0089c0d0` sentinel is not
+  writable), so the sim never proposes moves into object-less hole air; an
+  empty slot in a RESIDENT chunk is air. Holes in the log would reject the
+  batch — measured: holes=0 across the whole proof window.
+- **Phase B — apply with immediate verification**: the slot swaps + the
+  guest's side effects through `call_guest` thiscalls, each event's live slots
+  and the mover's/displaced's coordinates re-checked at apply time (a
+  partly-committed replay cannot roll back: it records ITS prediction and
+  holds the rest). The displaced setter's FALSE AL removes the cell from the
+  grid (world slot 18); the mover flag (slot 25) feeds the dirty-region merge
+  (world slot 5) as `!AL`; the counter decrement + weighted accumulators run
+  on LIQUID movers only — both accumulator groups (+08 and +128) share the
+  layout (x-weighted, y-weighted, weight, count), and a false BYTE can select
+  the true accumulator (the AL-vs-full-register fix).
+- **The idle-swap assertion extends to the writeback path**: the replayed
+  table's checksum is the prediction; the next quiescent swap's grid checksum
+  must equal it slot-for-slot — compared only on an identical extent +
+  generation (origin, chunk count, extent travel with the prediction), with
+  the SAME hash initial values both sides (FNV u32 steps, basis
+  1469598103934665603). During active play the guest sim legitimately moves
+  cells between writebacks (delta != 0 — logged); on a quiet interval the
+  prediction lands: `idle-swap check: predicted == actual delta=0 PASS`
+  (x5 in the probe rep's window; the final bench reps logged delta != 0
+  lines instead — the guest sim was active between their writebacks).
+
+### The receiver: the threaded world, found by breadth not chain
+
+The review's table row `01017b24` (grid `+0c` = `007222b0`, dirty `+14` =
+`0072b080`, removal `+48` = `0072b320`) matches the observed move context —
+and the observed move context is NOT the main world the frame resolves.
+Discovery, in order: (1) the singleton's and main world's own fields — no
+match; (2) the threaded driver at `[mainWorld+0x5d0]` (inframe-re.md:
+`00718655` stores its driver there) — the field holds a value whose first word
+is not a vtable in this state (`vtable=00000080`); (3) a full guest-memory
+scan for the vtable word — two hits: `00729c5c` (a code immediate inside a
+constructor instruction — its "+0x45c" is adjacent code bytes, rejected by
+the grid check) and the real object. The receiver is re-validated per run
+(vtable + its grid's table identity).
+
+Two facts the scan had to learn the hard way:
+
+- **`GridWorldThreaded@grid` returns `[ecx+45c]` — the grid is BEHIND a
+  pointer** (unlike the main world's embedded grid at +500): the table is
+  `[grid+8]`, not `[world+0x464]`. The first implementation read the wrong
+  offset and found nothing.
+- **The window has PROT_NONE holes and sentinels.** A raw field scan reads
+  values that are not object pointers: `-1` sentinels (a word read at
+  `0xFFFFFFFF` crosses the 4 GiB mapping's end) and stack-region pointers
+  (the bench jungle world's main world holds `0x1A004000` — on the thread
+  stack guard, at `STACKS_LO+0x4000`, NOT at a slot boundary). The scan's
+  plausibility gate skips `[0x10000, 0xC0000000)` and the whole thread-stack
+  slot region; the full-memory scan skips the same region (the per-slot guard
+  arithmetic covered the observed guard only by luck).
+
+### The movers are not just liquid: CFireCell classified
+
+The first live mover that failed classification was a FIRE cell (vtable
+`010096e0` = `CFireCell`, the vtable row at the top of this file; material id=1
+fire, XML density 1 -> CA 0.25). The guest code bytes settle it:
+
+| vtable | slot 19 (set_position) | coords | returns | slot 25 (mover flag) | slot 21 marker |
+|---|---|---|---|---|---|
+| CLiquidCell | `0070cd80` (`mov [ecx+18],eax; mov [ecx+1c],edx`; notifies via `+3c`) | +18/+1c | true | `0070b110` (material byte, AL) | `0070c6e0` |
+| CGasCell | `0070ab80` (`mov [ecx+20],eax; mov [ecx+24],edx`) | +20/+24 | true | — | `00709fc0` |
+| CFireCell | `0070a480` (`mov [ecx+18],eax; mov [ecx+1c],edx`) | +18/+1c | true | `004abfb0` = `xor al,al; ret` — ALWAYS 0 | `00709fc0` |
+
+So fire movers get the proven setter + the dirty merge (third argument 1,
+since their flag is always 0) — and NOT the counter/accumulator step (step 5
+stays liquid-only: "a CA density is not permission to write liquid +21/+24").
+An unknown vtable still rejects the batch; across the proof window the
+counter stayed zero (`unsupported=0`): liquid/gas/fire cover every mover and
+displaced cell the sim actually produces.
+
+### The bug the proof exposed: a u32 pointer into a u64 list
+
+The prediction walk initially declared the sparse list as
+`const uint32_t *evList` (the pre-widening type) — `evList + p *
+GSIM_EV_CAP` then advanced 4 bytes per entry instead of 8, so the walk's
+"pass p" read the wrong region of the list (pass 4 read pass 2's entries).
+Symptoms: null movers with `rec[i]=0` — the event belonged to an earlier
+pass than the rec it was validated against. The CLI had already proven
+sparse==dense per pass (the check there used the right type); the live walk
+had not. Fixed to `const uint64_t *evList`; the null-mover diagnostics
+(backward scan of the materialised list for the slot's earlier touches,
+per-pass boundary bookkeeping) stay — they found the bug and cost nothing on
+the clean path. Same family as the review's `mv[j]` vs `mv[p*n+j]` find:
+index arithmetic that the dense path hides.
+
+### Per-pass proof on the live scene (`checkdump`)
+
+The CLI scenes only ever proved replay==kernel at the FINAL table; the
+writeback needs it per pass. `NOITAFORGE_SIM_DUMP=path` writes the first
+writeback run's scene (the projected field + the rec log + the sparse lists);
+`build/native/gsim checkdump FILE` then runs the kernel's own pass machinery
+(the CPU reference the harness proves bit-exact vs the GPU kernel) against a
+sequential replay of the log, EVERY pass, and compares the rec logs. On the
+live trace-save scene (2048x2048, 60 passes, 180357 events):
+
+```
+checkdump: 2048x2048 passes=60
+  sparse==dense: EXACT (dense 180357 events, sparse 180357)
+  rec log cpu==gpu: EXACT at ALL passes
+  per-pass kernel == sequential replay: EXACT at ALL passes (unless diverged above)
+```
+
+The equal-density identities the review warned about (two waters swapping —
+invisible in a density table) are exactly what this check covers with
+pointers on the writeback side and densities on the kernel side.
+
+### The review's six corrections, as resolved
+
+(REVIEW-Astra-2026-12-17.md §3 + verdict; cited throughout.)
+
+1. **Fail-closed writes via explicit opt-in** — `NOITAFORGE_SIM_WRITEBACK`
+   `on|gpu` installs; `gpu` alone stays hold-only (Slice A's semantics);
+   unknown values warn and hold. The shadow commands are safe to run again.
+2. **Threaded-world receiver** — discovered by breadth (fields -> driver ->
+   full-memory scan), re-validated per run; the dirty merge, the removal
+   handoff and the +08/+128 accumulator groups all go through the threaded
+   world's vtable slots (the review's "don't assume +08/+128 writes on main
+   reach those aggregates"). The `0070cc00` world argument is captured by
+   construction: the receiver IS the object whose vtable row matches the
+   observed move context, and its grid is checked to be the projected table.
+3. **AL byte returns** — the mover flag and the displaced setter are tested
+   as `(r & 0xff)`; a false byte can select the true accumulator (both
+   branches compared against the guest's move semantics in the contract).
+4. **Incomplete logs rejected before the first store** — hole/overflow/
+   unknown-setter/material-drift reject the whole dependent batch; missing
+   chunks masked as stone (holes=0 measured); the sparse index widened to 40
+   bits (u64 entries — the 5120² cap fits); the mutual check reads
+   `rec[j]` with `rec = mv + p*n` (the review's off-by-pass find).
+5. **Transaction validation** — pinned scope (origin/extent/chunk count
+   travel with the prediction; the idle comparison happens only on identical
+   extent + generation); per-event preflight of identity, material (`matRun`)
+   and proven vtable before the first store; immediate slot+coordinate
+   verification at apply time; both hash sides start at the same FNV basis;
+   a recreated cell can reuse an address — the coordinate check catches it.
+6. **The census needs a wider sample** — the census runs at every milestone
+   (run 1 + every 600): `census-run1/600/1200/1800.txt` survive from the
+   proof run (03:53-03:55), and `census-run2400..5400.txt` from the probe
+   rep killed mid-window (02:48-02:50 — the final bench reps reached 1786
+   runs, and their own census files were overwritten by the later proof
+   run). The review's evidence stands and is reproduced live:
+   `census id=255 n=338298 live=10
+   xml=gem_box2d_yellow_sun/8` (bench log
+   `20261217-222910/jungle_1.fps.log`) — the two-pass ordering stays a
+   working map, not an identity oracle; per-admitted-family name/density
+   verification (fire id=1: `1 5783 1 fire 1` — live density == XML density);
+   unknown builds/mappings stay lifted (frozen 3 + counted: bad-mat=0
+   bad-id=0; density-match 971533/1393356 on the trace-save world — the
+   residual is the gem/box2d family, exactly the wider-sample story).
+
+### The proof run (final binary)
+
+One batched quiet launch (`NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on`,
+trace-save scratch, `NOITAFORGE_CLICKS=115:quit`; log
+`build/gpu-sim/inframe-live-wb-final3.log`):
+
+- init: `mode=gpu passes=60 materials=469 cap=10chunks wb=1`; the receiver
+  found (threaded world, vtable `01017b24`, its grid == the projected table).
+- **run #1**: swap=320, 10 chunks, 2048x2048, 31585 events, all applied;
+  `wb=15.51ms [verify=3.30 pred=6.07 apply=1.55 post=4.59]`;
+  **`wb reproject: EXACT (0/4194304 cells differ: holes/removals)`** — the
+  writeback landed in-world, not just on paper.
+- **milestones #1200/#1800**: ~57-58k events each, wb=12.0-12.3ms.
+- **finish**: `runs=1826 swaps=2147 skipped=321 [pending=253 root=68] wb
+  events=112848026 applied=112848026 removals=0 holes=0 verifyFails=0
+  mvFails=0 sparseFails=0 overflow=0 unsupported=0 matFails=0 midFails=0`.
+- The idle-swap deltas are non-zero here (the guest sim genuinely moves cells
+  between writebacks during active play — logged at milestones; zero PASS
+  lines in this run's log); the PASS lines (predicted == actual, delta=0)
+  come from the probe rep's quiet intervals — five of them, below — the
+  assertion holds when the world is quiet, exactly as contracted.
+- The wb artifact: `build/gpu-sim/inframe-live-wb.ppm` (the result's colours
+  with every slot the writeback moved highlighted white — the world's own
+  change), beside the held `inframe-live-sim.ppm`.
+
+The bench rep (jungle, the final binary) carries the same record under play:
+`runs=1786 swaps=2835 skipped=1049 [pending=731 root=151 bbox-cap=167] wb
+events=109523060 applied=109523060` + every counter zero, reproject EXACT
+(3 lines in the rep's log, 0/4194304 cells differ), and idle-swap deltas
+non-zero under play (the guest sim genuinely moves cells between writebacks —
+the honest case). The five `idle-swap check: predicted == actual delta=0 PASS`
+lines belong to the probe rep killed mid-window (its fps log was overwritten
+by later reps; `census-run2400..5400.txt` survive from it) — the assertion
+holds when the world is quiet, exactly as contracted.
+
+The bench also stress-tested the scope machinery the review asked for: the
+field FOLLOWS the live grid (sim recreated across 2048x2048 -> 2560x2048 ->
+15-chunk bboxes -> 2048x5120 -> ...; the bbox-cap skips are honest diagnostics;
+the pending prediction is dropped, never compared, across an extent change).
+
+### Bench (owner contract: jungle, uncapped, both mods, NOITAFORGE_FPS=1)
+
+ONE machine-quiet window, two arms, `swift tools/noitaforge.swift batch
+jungle 3`: records `build/benchbatch/20261218-031915/` (base) and
+`build/benchbatch/20261218-032144/` (gpu+wb). The gpu arm needed
+`TIMEOUT=600` — at ~19 fps the mod's 1800-frame window outlasts the default
+120 s wait (the first 300 s attempt was killed mid-window; its writeback
+record was clean to the kill point — every counter zero, five idle-swap PASS
+lines, reproject EXACT — but the mod's window never completed, so it scores
+no fps).
+
+| metric | base | gpu+wb |
+|---|---|---|
+| fps | 63.40 (56.07-63.86) | 18.82 (18.63-18.94) |
+| work_ms | 15.28 (14.42-16.71) | 53.73 (53.70-54.61) |
+| cpu_ms | 12.97 (11.82-13.94) | 40.67 (40.47-41.07) |
+
+The frame effect: **+38.45ms of work per frame** (15.28 -> 53.73), fps 63.4
+-> 18.8. Against Slice A's hold-only arm (work_ms 33.99-34.09, fps 29.6-29.7,
+same bench, prior window): the writeback adds **~+20ms of work per frame**
+(~11 fps) — the wb's own ~10-15ms on quiescent frames (verify ~2-3, pred
+~2-6, apply ~1.2-1.9, post ~4-5; measured at the milestones), plus the
+guest's own sim paying for a world that genuinely changes. The gpu arm's
+reps are tight (work_ms span 1.7%) — the sim dominates the frame
+deterministically; the base arm drifts 12% (the tool's known session noise).
+`fps_per_300_frames 19.6 -> 16.6` and the independent `[fps]` source
+(15.4-16.2 late) show the entity-accumulation tail both arms have.
+
+### Gates and harness (final binary)
+
+`swift tools/check.swift 12345`: `NOITAFORGE_SIM=off` and
+`NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on` both exit 0 (one x87
+difftest trial timed out at 10 s under the bench window's load — a flake,
+clean on the re-run). `swift tools/noitaforge.swift gsim` passed 19/19 and
+`--bl` 24/24. The CLI: `build/native/gsim 512 512 60` match=EXACT + move log
+EXACT (102220 events) + replay EXACT + sparse==dense EXACT on BOTH kernels,
+the cascade scene EXACT (43454 events), the 4-size sweep EXACT throughout;
+`checkdump` per-pass EXACT on the live scene (above).
+
+### Repro
+
+```
+export NOITAFORGE_GAME_DIR="$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_881100/depot_881101"
+build/engine build                                    # product tree
+clang -O2 -fobjc-arc -framework Metal -framework Foundation \
+  -o build/native/gsim poc/gpu-sim/gsim.m             # the CLI proofs
+NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on NOITAFORGE_ROOT=$PWD \
+  NOITAFORGE_SAVE=$PWD/build/gpu-sim/trace-save/Nolla_Games_Noita \
+  NOITAFORGE_CLICKS=115:quit \
+  build/noitaforge -no_logo_splashes -gamemode 0      # the proof run
+NOITAFORGE_SIM=off swift tools/check.swift 12345      # gate, both arms exit 0
+NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on swift tools/check.swift 12345
+UNCAPPED=1 swift tools/noitaforge.swift batch jungle 3                    # bench base
+UNCAPPED=1 NOITAFORGE_SIM=gpu NOITAFORGE_SIM_WRITEBACK=on TIMEOUT=600 \
+  swift tools/noitaforge.swift batch jungle 3                              # bench wb arm
+```
+
+Artifacts (untracked, `build/`): `inframe-live-wb-final3.log` (the proof),
+`inframe-live-wb-final2.log` (the pre-fix proof — the u64-list walk),
+`wb-dbg*.log` (the discovery chain: receiver, fire cell, the u32/u64 list
+bug, the guard-page crash), `live-scene.bin` (the checkdump input),
+`inframe-live-wb.ppm` + `inframe-live-sim.ppm`, `census-run*.txt`,
+`benchbatch/20261218-{031915,032144}/` (the owner-contract window).
+
+### What Slice B does NOT claim (later tranches)
+
+- The Swift RNG constants vs Steam `0070b200`'s (the sim's hash3 is the
+  engine's own — the eligibility decisions are the sim's, validated against
+  the guest's move SEMANTICS, not the guest's RNG).
+- The mass-spread reading (the field's density mapping is the saveprobe
+  projection; the live densities at material+0x15c differ per material).
+- The Metal kernel races (`smAny |=`, the `WkPrev`/`WkN` aliasing) — proven
+  benign for the final table and the rec log (checkdump: cpu==gpu EXACT at
+  every pass), not re-derived from first principles.
+- The replacement bench arm (guest vs exactly-once GPU) — the double-
+  simulation cost is measured, not removed.
+- The live lava/water interface probe before any default-consideration: the
+  writeback is opt-in; making it default needs that probe.
