@@ -264,6 +264,19 @@ path in this repo does simulation rather than presentation, and the first struct
    rejects, mutations counted before verification, predSwaps tested); the
    equal-density control joins the checkdump fixtures — all three fail as
    required. Consumer delivery and the controlled idle pair stay owed.
+
+   **Review 4 corrects the inference (2026-12-18): the scan still selects.**
+   The coordinate correction holds (256/256 shifted origins across final7
+   and the three inventories) — but the relation test runs once at
+   insertion and tests none of the four words the containment test uses;
+   the test counts (0,0,0,0) as owning pixel (0,0) and 63/64 rows start
+   that way, so active membership can't be inferred from a range
+   comparison. All 337 single + 426 multiple attribution hits are by run
+   600 and don't rise over the remaining 90.4M events — destination
+   overlap with a capped sample. And "the scan stays a diagnostic" was
+   wrong: first-match still selects, and final7 logs the memscan receiver
+   at [COMMIT]. The authority retires before any more write trials; Slice
+   E corrects the record.
 5. The replacement milestone (Astra's review, 2026-12-17 —
    poc/gpu-sim/REVIEW-Astra-2026-12-17.md): Slice B proves the guest objects survive a
    GPU-directed move; neither B nor A shortens a single guest chunk job. The missing step
@@ -377,8 +390,26 @@ path in this repo does simulation rather than presentation, and the first struct
    interface rule); the canMove gate executes 8/8 against Steam's
    0070b200; the pricing corrections retract "only apply scales," "≤6.5 ms"
    and "44×" (326.6%/384.8% displacement; 0.394% liquid; the new bench
-   floor is 18.45 ms excl-apply). Outcome 7 carries an 11-row supersede
+   floor is 29.01 ms excl-apply, sum-based — review 4 corrects the 18.45
+   median-of-components figure Slice D reported). Outcome 7 carries an 11-row supersede
    table and the owed list. The full-box stop (measured) and the
    replacement hypothesis (unpriced) record separately. The owner's
    ratification is pending — the ask timed out; the working default is
    ratify. Astra review 4 verifies the tranche.
+
+   **Review 4 closes the track (2026-12-18): ratify KEEP LIFTED now.**
+   Slice D clears the bar for declining promotion — it doesn't clear the
+   bar for another live write. "The owner has a decision to record, not a
+   test to run. An ask timing out isn't assent." Nothing stands between
+   here and ratification: no product-page entry, packaging change, shadow
+   sign-off or write-enabled play-test is due, and no further measurement
+   changes the call. The corrections are Slice E (in flight): the timing
+   sum (18.45 → 29.01 excl-apply, sum-based), the drift scene (the quoted
+   54/35 belongs to columns; basin ge75 f600 medians are 88/88, the
+   seed-pair distance 29), the historical pointers (252% only for B; C is
+   326.6%; D is 384.8%), the blind control (replaced with the disjoint
+   density-neutral pair) and the mixed-axis rates (dropped; the raw
+   matrix preserved). Before any more live write: real job authority,
+   witnessed delivery, fail-closed replay. The reopening trigger's first
+   number: removable liquid-job time on the same restored tick — it
+   bounds the entire bridge budget.

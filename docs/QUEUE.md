@@ -220,10 +220,25 @@ before verification, predSwaps tested, census skips counted, idle pair owed); at
 recomputed with the corrected coordinates (jungle owned=337/multi=426 of 123M — thin; grid
 equality operative, the scan stays a diagnostic until a reopening tranche); pricing corrected
 into the record (326.6%/384.8%, 0.394% liquid, three claims retracted, new bench floor
-18.45 ms excl-apply); the canMove gate executed 8/8. Outcome 7 carries an 11-row supersede
+18.45 ms excl-apply — corrected to 29.01 sum-based by review 4, update 14); the canMove gate executed 8/8. Outcome 7 carries an 11-row supersede
 table and the owed list. The decision stands: KEEP LIFTED, writeback research-only. The
 owner's ratification is pending (the ask timed out; working default: ratify). Astra review 4
 is in flight.
+
+Update 2026-12-18 (review 4): Astra's fourth review (poc/gpu-sim/REVIEW-Astra-4-2026-12-18.md)
+— ON TRACK WITH CORRECTIONS — CLOSES THE TRACK: "Ratify KEEP LIFTED now. Close the track with
+writeback parked ... Nothing between here and ratification. The owner has a decision to record,
+not a test to run. An ask timing out isn't assent." The corrections are Slice E: the timing sum
+(18.45 excl-apply was a median-of-components — the sum-based floor is 29.01, vs C's 23.25 on the
+same convention), the drift scene (54/35 belongs to columns; basin ge75 f600 medians 88/88,
+seed-pair distance 29), the historical pointers (252% only for B; C 326.6%; D 384.8%; 97.7/2.3
+retired as representative; 474,294 is the fire count, not the denominator), the blind control
+(replaced with the disjoint density-neutral pair), the mixed-axis rates (dropped; raw matrix
+preserved), the 40-bit wide-key hole (validate before narrowing; share the validator with the
+CLI), the Swift tests that never reach their branches (reset to a known passing roll, flip one
+input at a time), and the ownership claims (the scan still selects — final7 logs it at
+[COMMIT]; all 337/426 attribution hits are by run 600). Outcome 8 records the dispositions.
+The ratification awaits the owner's word; the working default remains ratify.
 
 ## Queued, in order
 
