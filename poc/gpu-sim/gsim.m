@@ -24,7 +24,11 @@
  *       1-in-3; lava N=5, viscous) into a GAS cell only (air or fire). Drift
  *       into another liquid is off: that is what makes a settled lava/water
  *       interface come to rest instead of shimmering forever.
- *     fire RISES when the cell above is lighter (i.e. into air). No drift.
+ *     fire (0.25, a gas) takes the SAME liquid rules: it FALLS when the
+ *       cell below is lighter (air or fire) and DRIFTS 1-in-3 into gas,
+ *       like water. (move_of carries a fire-rises branch, but the liquid
+ *       test AIR < d < STONE makes it unreachable — fire is never outside
+ *       the liquid set. Dead code, kept; GSIM_BL mirrors the live path.)
  *     Rolls: r = hash3(x, y, pass); the direction bit and the 1-in-N test
  *     both come from r.
  *
@@ -70,7 +74,8 @@
  *   - One pass is one full-grid double-buffered step; the game's four
  *     checkerboard passes over 512x512 chunks would be four engine passes.
  *   - Fire has no lifetime/burn (the game's F_0070d020 burn rolls are out
- *     of scope); fire is a rising gas marker.
+ *     of scope); fire is a gas marker that moves by the liquid rules
+ *     (falls into air, drifts 1-in-3 — it never rises; see Phase 1).
  *   - The density field carries material identity exactly (densities are
  *     exact constants and moves copy them), so multi-material behaviour
  *     (water/lava/fire/stone) is exercised, but per-material reactions
@@ -85,9 +90,9 @@
  *   build/native/gsim dump W H passes out.ppm [scene]  (simulate + PPM)
  *   build/native/gsim world W H out.ppm [scene]        (world-gen only)
  *   scenes: basin (default), rain, cascade, columns
- *   env: GSIM_BL=1 branchless propose kernel, GSIM_TG=<x>,<y> threadgroup
- *        size (default 16,16) — measurement knobs, see docs/PROFILE.md-style
- *        notes at the bottom of this file.
+ *   env: GSIM_BL=1 — the branchless propose kernel (gsim_step_bl); it is
+ *        bit-exact with the branchy path on every scene (harness --bl).
+ *        The threadgroup tile is 16x16, baked into the kernel.
  */
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -131,7 +136,10 @@ static int move_of(const float *A, int x, int y, int W, int H, unsigned pass) {
     int i = y * W + x;
     float me = A[i];
     if (!(me > AIR && me < STONE)) {
-        /* not a liquid: fire (a gas) rises; air and stone never move. */
+        /* Air and stone never move. NOTE: fire never reaches here — its
+         * 0.25 is inside (AIR, STONE), so fire takes the liquid path below
+         * (falls into air, drifts 1-in-3 into gas). The rise rule is dead
+         * for the current material set; kept, and the header says so. */
         if (me > AIR && me < WATER) {
             float up = (y > 0) ? A[i - W] : STONE;   /* closed box */
             return (up < me) ? MOVE_UP : MOVE_STAY;
@@ -384,26 +392,29 @@ static const char *MSL =
     "  if (side < WATER) return (dir > 0) ? 3 : 2;\n"
     "  return 0;\n"
     "}\n"
+    "/* Branchless mirror of move_of: the same LIVE path, select-folded.\n"
+    " * Fire takes the liquid path here exactly as in move_of (its 0.25 is\n"
+    " * inside (AIR, STONE)): it falls into air and drifts 1-in-3 into gas.\n"
+    " * There is no rise, because move_of's gas-rise branch is unreachable\n"
+    " * (the liquid test already claims every AIR < d < STONE material).\n"
+    " * An earlier BL carried a gas-rise line; that made fire rise where the\n"
+    " * branchy path stays, and the four fire scenes diverged (maxdiff 1.5). */\n"
     "int move_of_bl(device const float *A, uint x, uint y, uint W, uint H, uint pass) {\n"
     "  uint i = y * W + x;\n"
     "  float me = A[i];\n"
     "  if (me <= AIR || me >= STONE) return 0;   /* air/stone: warp-uniform skip */\n"
     "  uint r = hash3(x, y, pass);\n"
     "  float down = (y + 1 < H) ? A[i + W] : STONE;\n"
-    "  float up   = (y > 0)     ? A[i - W] : STONE;\n"
     "  int dir = ((r >> 8) & 1u) ? 1 : -1;\n"
     "  int nx = int(x) + dir;\n"
     "  bool inr = (nx >= 0) && (nx < int(W));\n"
     "  float side = inr ? A[y * W + uint(nx)] : STONE;\n"
-    "  bool liquid = (me > AIR) && (me < STONE);\n"
-    "  bool gas = (me > AIR) && (me < WATER);\n"
-    "  bool fall = liquid && (down < me) && (me != LAVA || (r % 4u) < 3u);\n"
+    "  bool fall = (down < me) && (me != LAVA || (r % 4u) < 3u);\n"
     "  uint den = (me == LAVA) ? 5u : 3u;\n"
-    "  bool drift = liquid && !(down < me) && (r % den) == 0u && inr && (side < WATER);\n"
+    "  bool drift = !(down < me) && (r % den) == 0u && inr && (side < WATER);\n"
     "  int m = 0;\n"
     "  m = fall ? 1 : m;\n"
     "  m = drift ? ((dir > 0) ? 3 : 2) : m;\n"
-    "  m = (m == 0 && gas && (up < me)) ? 4 : m;\n"
     "  return m;\n"
     "}\n"
     "/* exec_of over the tile's shared proposals. (lc, ly) is always within\n"
@@ -944,7 +955,7 @@ static int do_world(int W, int H, int passes, const char *out, const char *scene
 
 int main(int argc, char **argv) {
     if (argc >= 2 && !strcmp(argv[1], "sweep")) {
-        printf("gpu-sim engine: falling-sand liquid CA (fall / 1-in-N gas drift / fire rise /\n");
+        printf("gpu-sim engine: falling-sand liquid CA (fall / 1-in-N gas drift /\n");
         printf("wake-settle, mass-conserving cascade), CPU vs Metal compute\n");
         printf("(position-seeded RNG; one pass = one checkerboard pass; sweep world = the\n");
         printf("stage-2 POC world, kept identical so before/after numbers compare)\n\n");
