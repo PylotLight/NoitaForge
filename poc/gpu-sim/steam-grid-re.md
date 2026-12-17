@@ -38,3 +38,23 @@ blindly replay `0070cc00`: cascades can be multi-cell cycles, its virtual setter
 can fail, it has additional side effects, and concurrent guest jobs and chunk
 boundaries need a proven synchronization point. None of those properties is
 validated by the existing offline density round-trip.
+
+## Read-only shadow-simulation constraints
+
+`runtime/sdl2.c` presents at `SDL_GL_SwapWindow`, but that call by itself does
+not expose a grid pointer or prove that all writers and chunk lifetime changes
+are quiescent. A read-only host thread can still race with guest workers or
+dereference a chunk as it is freed. A frame-boundary assertion therefore needs
+an identified world/grid root and a verified barrier, not just the rendering
+callback. Material access through guest virtual calls also needs a valid
+guest `CPU`/stack context; invoking it speculatively outside the owning update
+context is not established safe.
+
+`rt_hook` is not a general interception point for these functions. For example,
+`build/noita/gen/chunk015.c` at guest call site `0072a5eb` checks the vtable
+target and calls `F_0070c6e0` or `F_0070a670` directly for the inline-cache
+hits. `runtime/rt.c` explicitly warns that those paths bypass `rt_hook`;
+ordinary direct lifted calls also bypass it. A capture mechanism must either
+use a proven uncached outer call, instrument the lifter/call site, or obtain
+the world root another way. Until then, `NOITAFORGE_SIM=gpu` cannot honestly
+mean in-frame live-grid compute.
