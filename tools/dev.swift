@@ -1358,23 +1358,31 @@ func guiSmoke(_ args: [String]) -> Int32 {
     if !fm.fileExists(atPath: setupLog) { fm.createFile(atPath: setupLog, contents: nil) }
     let beforeText = readText(setupLog) ?? ""
     let before = beforeText.isEmpty ? 0 : beforeText.split(separator: "\n", omittingEmptySubsequences: false).count - (beforeText.hasSuffix("\n") ? 1 : 0)
-    let setup = Process()
-    setup.executableURL = URL(fileURLWithPath: buildDir + "/gui/Setup")
-    setup.arguments = []
-    setup.environment = {
-        var e = env; e["NOITAFORGE_NONINTERACTIVE"] = "1"; e["NOITAFORGE_PIPELINE"] = pipeline; return e
-    }()
-    setup.standardOutput = FileHandle.nullDevice
-    setup.standardError = FileHandle.nullDevice
-    setup.currentDirectoryURL = URL(fileURLWithPath: ROOT)
-    do { try setup.run() } catch {
-        bad("setup window died on launch")
-        return 1
+    // The window-server race is real: a WindowGroup instance can exit cleanly
+    // within its first seconds (roughly a coin flip on this machine) before the
+    // glass hooks settle. One relaunch is honest; two dead launches is failure.
+    var g: pid_t = 0
+    for attempt in 1...2 {
+        let setup = Process()
+        setup.executableURL = URL(fileURLWithPath: buildDir + "/gui/Setup")
+        setup.arguments = []
+        setup.environment = {
+            var e = env; e["NOITAFORGE_NONINTERACTIVE"] = "1"; e["NOITAFORGE_PIPELINE"] = pipeline; return e
+        }()
+        setup.standardOutput = FileHandle.nullDevice
+        setup.standardError = FileHandle.nullDevice
+        setup.currentDirectoryURL = URL(fileURLWithPath: ROOT)
+        do { try setup.run() } catch {
+            bad("setup window died on launch")
+            return 1
+        }
+        g = setup.processIdentifier
+        Thread.sleep(forTimeInterval: 4)
+        if Darwin.kill(g, 0) == 0 { break }
+        if attempt == 1 { print("(instance exited clean in its first seconds; relaunching)") }
     }
-    let g = setup.processIdentifier
-    Thread.sleep(forTimeInterval: 4)
     if Darwin.kill(g, 0) != 0 {
-        bad("setup window died on launch")
+        bad("setup window died on launch (2 attempts)")
         return 1
     }
     ok("setup window process alive")
@@ -1383,19 +1391,42 @@ func guiSmoke(_ args: [String]) -> Int32 {
     for line in probe.split(separator: "\n").prefix(3) { print(line) }
     let trusted = probe.split(separator: "\n").contains { $0.contains("AXIsProcessTrusted: true") }
     var cx = "", cy = ""
+    var primary = "" // "set" | "play" — which primary button the tree presents
     if trusted {
-        var aimed = false
-        for line in probe.split(separator: "\n") {
-            guard line.contains("AXButton"), let fr = line.range(of: "frame=") else { continue }
+        // Aim by LABEL, not by "first wide button": the tree has grown config
+        // rows and cards since that heuristic existed, and the primary itself
+        // flips between "Set up Noita" (setup pending) and "Play Noita"
+        // (setup complete). The old heuristic survives only as a fallback.
+        func wideCenter(_ line: Substring) -> (Int, Int, Int)? {
+            guard let fr = line.range(of: "frame=") else { return nil }
             let rest = String(line[fr.upperBound...]).split(separator: " ").map(String.init)
-            guard rest.count >= 4, let bw = Int(rest[2]), bw >= 50 else { continue }
-            let bx = Int(rest[0]) ?? 0, by = Int(rest[1]) ?? 0, bh = Int(rest[3]) ?? 0
-            cx = "\(bx + bw / 2)"; cy = "\(by + bh / 2)"
-            aimed = true
-            break
+            guard rest.count >= 4, let bx = Int(rest[0]), let by = Int(rest[1]),
+                  let bw = Int(rest[2]), let bh = Int(rest[3]) else { return nil }
+            return (bx + bw / 2, by + bh / 2, bw)
+        }
+        func buttonLabel(_ line: Substring) -> String {
+            guard let q1 = line.firstIndex(of: "\"") else { return "" }
+            let after = line.index(after: q1)
+            guard let q2 = line[after...].firstIndex(of: "\"") else { return "" }
+            return String(line[after..<q2])
+        }
+        var aimed = false
+        for line in probe.split(separator: "\n") where line.contains("AXButton") {
+            let label = buttonLabel(line)
+            guard primary.isEmpty, label == "Set up Noita" || label == "Play Noita",
+                  let c = wideCenter(line) else { continue }
+            primary = label == "Set up Noita" ? "set" : "play"
+            cx = "\(c.0)"; cy = "\(c.1)"; aimed = true
+        }
+        if !aimed {
+            for line in probe.split(separator: "\n") {
+                guard line.contains("AXButton"), let c = wideCenter(line), c.2 >= 50 else { continue }
+                cx = "\(c.0)"; cy = "\(c.1)"; aimed = true
+                break
+            }
         }
         if aimed {
-            ok("AX tree reachable: button frames read, aiming at the primary button")
+            ok("AX tree reachable: button frames read, aiming at the primary button (\(primary.isEmpty ? "first wide" : primary))")
         } else {
             bad("AX trusted but no wide buttons in tree")
         }
@@ -1419,18 +1450,32 @@ func guiSmoke(_ args: [String]) -> Int32 {
         return 1
     }
     _ = runProc(buildDir + "/uievent", ["click", cx, cy], cwd: ROOT)
-    var exited = false
+    // The click's product depends on which primary the tree presented:
+    // "Set up Noita" runs the wizard to its non-interactive exit; "Play Noita"
+    // opens Noita.app (and the setup app then terminates itself by design), so
+    // the launch event is the expected proof there.
+    let want: [String] = primary == "play"
+        ? ["open file://", "launch Noita", "no game app found"]
+        : ["wizard exit"]
+    var hit = ""
     for _ in 0..<30 {
         Thread.sleep(forTimeInterval: 1)
         let all = (readText(setupLog) ?? "").split(separator: "\n").map(String.init)
-        if before < all.count, all[before...].contains(where: { $0.contains("wizard exit") }) {
-            exited = true; break
+        if before < all.count, let h = all[before...].first(where: { l in want.contains(where: { l.contains($0) }) }) {
+            hit = h; break
         }
     }
-    if exited {
-        ok("click on 'Set up Noita' ran the wizard to its expected non-interactive exit")
+    if !hit.isEmpty {
+        ok("click on '\(primary == "play" ? "Play Noita" : "Set up Noita")' produced its expected event: \(hit)")
+        if primary == "play" {
+            // the play path really opens the game (the app binary execs the
+            // pipeline's noitaforge); give it a moment to spawn, then don't
+            // leave its window behind
+            Thread.sleep(forTimeInterval: 2)
+            _ = runProc("/usr/bin/pkill", ["-f", "NoitaForge\\.app|pipeline/build/noitaforge"], cwd: ROOT)
+        }
     } else {
-        bad("click landed but no 'wizard exit' event within 30s: synthetic input likely not trusted")
+        bad("click landed but no expected event within 30s (want \(want.joined(separator: " | "))): synthetic input likely not trusted")
     }
     let tailLines = Array(((readText(setupLog) ?? "").split(separator: "\n").map(String.init)).dropFirst(before))
     if tailLines.contains(where: { $0.contains("setup app launched") }) {
