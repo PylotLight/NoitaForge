@@ -47,6 +47,9 @@ RUN
 VERIFY
   test [seed]             full verification gate: tools/check.swift (default: random seed, printed)
   doctor                  dev doctor: deps, game install + pinned sha, saves, app, build freshness
+  gsim [flags]            the GPU-sim test harness: poc/gpu-sim/harness.swift — CPU vs Metal
+                          exactness gate, median-of-reps timings, visual artifacts under
+                          build/gpu-sim/ (record: docs/EXECUTION-MODEL.md)
 BENCH
   bench <install|run|remove> <noitaforge|wine> [out]
                          dev perfbench: install/undo the benchmark mod or run one benchmark
@@ -361,6 +364,7 @@ case "play": devVerb("playprof", rest)
 case "cloud": nativeBinary("steam-sync-wrapper", rest)  // cont85: incl. import/export verbs
 case "shot": devVerb("screenshot", rest)
 case "determinism": execChild("/usr/bin/env", ["swift", ROOT + "/tools/determinism.swift"] + rest, cwd: ROOT)  // cont85
+case "gsim": execChild("/usr/bin/env", ["swift", ROOT + "/poc/gpu-sim/harness.swift"] + rest, cwd: ROOT)  // GPU-sim MVP test suite
 case "app": execChild("/usr/bin/env", ["swift", ROOT + "/tools/package.swift"] + rest, cwd: ROOT)  // cont-deletion: native packager
 case "engine-parity": nativeBinary("engine-parity", rest)  // cont85 new verb
 case "pgo": nativeBinary("pgo", rest)  // cont85 new verb

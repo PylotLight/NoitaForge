@@ -12,6 +12,7 @@ across sizes/scenes, reports the speedup, and emits viewable dumps.
 swift poc/gpu-sim/harness.swift            # full suite + artifacts (builds engine if stale)
 swift poc/gpu-sim/harness.swift --quick    # smoke subset
 swift poc/gpu-sim/harness.swift --help     # all flags (--size/--scene/--sweep/--bl/--out/…)
+swift tools/noitaforge.swift gsim          # same harness through the dispatcher
 ```
 
 Exit 0 = every exactness/mass check passed; 1 = something diverged. Artifacts
