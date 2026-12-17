@@ -81,6 +81,7 @@ extern int gsim_gpu_w(const GsimGpu *g);
 extern int gsim_gpu_h(const GsimGpu *g);
 extern double gsim_gpu_last_ms(const GsimGpu *g);
 extern int gsim_kernel_version(void);
+extern int gsim_ev_validate(uint64_t e, int W, int H);  /* the shared wide-key validator (review 4 §2) */
 extern void gsim_gpu_destroy(GsimGpu *g);
 extern void gsim_cell_rgb(float d, unsigned char *r, unsigned char *g, unsigned char *b);
 extern int gsim_write_ppm(const char *path, const float *g, int w, int h);
@@ -185,6 +186,10 @@ static struct {
         uint32_t folded[4];             /* +0x570..57c (0072a73d-cf folds; 007284a4-cb reads) */
         uint32_t acc1[4], acc2[4];      /* +0x08..14 / +0x128..134 (0070cc00 step 5) */
         int st46c, st46d, st46e;        /* the FullUpdate state bytes */
+        int attrValid;                  /* revalidated THIS run: vtable + grid still ours
+                                           (review 4 §1: the inventory's addresses are
+                                           frozen — a generation that moved attributes
+                                           nothing) */
     } revs[RT_RECV_MAX];
     /* ownership telemetry (the commit stays on the proven receiver until the
      * probe data picks the attribution rule) */
@@ -205,6 +210,11 @@ static struct {
      * now TESTED: anything but the very next swap is not a controlled pair). */
     unsigned long long wbNullFails, wbCovFails, wbUnbound, wbBindSkip, wbPredDrops;
     unsigned long long revsPairOK, revsPairBad; /* the region pair: (c,d)==64x(a,b) */
+    /* review 4 §2: the rejected batch's materialised prefix counted SEPARATELY
+     * (produced starts after the rejection — the input must not vanish), and
+     * the attribution revalidation's stale receivers (frozen addresses whose
+     * generation moved). */
+    unsigned long long wbRejected, wbAttrStale;
     /* the pinned generation (review 2 §1.5): the prediction's receiver,
      * table and swap count travel with it; the idle comparison happens only
      * on identical pins AND extent */
@@ -922,6 +932,26 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
         S.wbMs = rt_now_ms() - t0;
         return;
     }
+    /* Review 4 §1: revalidate the WHOLE inventory every run — the attribution
+     * loop below re-reads bounds at FROZEN addresses, and a receiver whose
+     * generation moved (freed, or reused by the 01207c90/94 pool) attributes
+     * nothing. The insertion test applied to every entry: the vtable word,
+     * the getgrid slot behind it, and the grid at +0x45c must still head the
+     * projected table. Stale receivers are skipped by attribution and
+     * counted (wbAttrStale) — the claim is per-run, not per-inventory. */
+    {
+        unsigned staleNow = 0;
+        for (int k = 0; k < S.nrevs; k++) {
+            struct rt_recv *r = &S.revs[k];
+            uint32_t vt = rd32(r->addr);
+            uint32_t g = rd32(r->addr + 0x45c);
+            int valid = (vt == RT_SIM_TWTABLE && rt_plausible(g) &&
+                         rd32(vt + 0xc) == RT_SIM_TW_GETGRID && rd32(g + 8) == table);
+            r->attrValid = valid;
+            if (!valid) staleNow++;
+        }
+        S.wbAttrStale += staleNow;
+    }
     uint32_t wvt = rd32(world);
     uint32_t fnDirty = rd32(wvt + RT_SIM_VT_WDIRTY);
     uint32_t fnRem = rd32(wvt + RT_SIM_VT_WREM);
@@ -1097,16 +1127,15 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
         if ((long long) cnt != denseNZ) { reject = 1; rejectWhy = 13; break; }
         for (uint32_t k = 0; k < cnt; k++) {
             uint64_t e = ev[k];
-            int i = (int) (e & 0xFFFFFFFFFFull);
+            /* The WIDE key is validated FIRST (review 4 §2) — the shared
+             * validator (gsim.m): the 40-bit source in range, direction
+             * 1-4, row boundaries held — before anything narrows it to 32
+             * bits. A bit-32 source narrowed onto another entry's slot
+             * (one dense source missing, the other duplicated) survived the
+             * old narrowing-first order; the validator closes it. */
+            int i = gsim_ev_validate(e, W, H);
+            if (i < 0) { reject = 1; rejectWhy = 8; break; }
             int m = (int) (e >> 40);
-            /* The full source index BEFORE narrowing/indexing rec[i]
-             * (review 3 §2): direction 1-4, row boundaries held, only
-             * then the record is indexed. */
-            if (i < 0 || i >= ni || m < 1 || m > 4) { reject = 1; rejectWhy = 8; break; }
-            if ((m == 2 && (i % W) == 0) || (m == 3 && (i % W) == W - 1) ||
-                (m == 1 && i + W >= ni) || (m == 4 && i < W)) {
-                reject = 1; rejectWhy = 8; break;
-            }
             int j = (m == 1) ? i + W : (m == 2) ? i - 1 : (m == 3) ? i + 1 : i - W;
             if (k && (ev[k] & 0xFFFFFFFFFFull) == (ev[k - 1] & 0xFFFFFFFFFFull)) {
                 reject = 1; rejectWhy = 7; break;  /* duplicate src in a pass */
@@ -1117,7 +1146,8 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
                                 "M=%08x D=%08x rec[i]=%d rec[j]=%d dedup=%d\n",
                         p, i, j, m, S.replay[i], S.replay[j], rec[i], rec[j],
                         (rec[j] == rt_opp(m) && j < i));
-            if (j < 0 || j >= ni) { reject = 1; rejectWhy = 8; break; }  /* bad geometry */
+            /* (the j-range check the validator subsumes: gsim_ev_validate
+             * holds the row boundaries, so j is in range by construction) */
             if (rec[j] == rt_opp(m) && j < i) { entriesDeduped++; continue; }  /* mutual: emitted at j */
             uint32_t ai = rt_slot_addr(i, W, startX, startY);
             uint32_t aj = rt_slot_addr(j, W, startX, startY);
@@ -1260,6 +1290,10 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
             fprintf(stderr, "[gsimrt] wb reject #%llu swap=%llu why=%d holes=%llu "
                             "(the batch must be complete; held)\n",
                     rejects, S.swaps, rejectWhy, holes);
+        /* Review 4 §2: the materialised prefix of a REJECTED batch is counted
+         * separately — produced starts after acceptance, so the input must
+         * not vanish from the record. */
+        S.wbRejected += (unsigned long long) events;
         S.wbMs = rt_now_ms() - t0;
         return;
     }
@@ -1294,31 +1328,6 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
         uint32_t M = S.replay[i], D = S.replay[j];
         int srcX = ox + i % W, srcY = oy + i / W;
         int dstX = ox + j % W, dstY = oy + j / W;
-        if (dstX < cbMinX) cbMinX = dstX;
-        if (dstY < cbMinY) cbMinY = dstY;
-        if (dstX > cbMaxX) cbMaxX = dstX;
-        if (dstY > cbMaxY) cbMaxY = dstY;
-        {
-            int owners = 0, boundsOwners = 0;
-            for (int k = 0; k < S.nrevs; k++) {
-                const struct rt_recv *r = &S.revs[k];
-                /* The LIVE bounds re-read (review 3 §1): the inventory froze
-                 * these fields — "CURRENT BOUNDS" wasn't current, and the
-                 * region pair (+540..54c) is an origin in two units (indices
-                 * and their x64 shift), NOT a rect. The bounds rect is
-                 * inclusive, signed pixels. */
-                int bx0 = (int) rd32(r->addr + 0x550), by0 = (int) rd32(r->addr + 0x554),
-                    bx1 = (int) rd32(r->addr + 0x558), by1 = (int) rd32(r->addr + 0x55c);
-                if (bx0 <= bx1 && by0 <= by1 &&
-                    bx0 <= dstX && dstX <= bx1 && by0 <= dstY && dstY <= by1) owners++;
-                if ((int) r->bx0 <= dstX && dstX <= (int) r->bx1 &&
-                    (int) r->by0 <= dstY && dstY <= (int) r->by1) boundsOwners++;
-            }
-            if (owners > 1) attMulti++;
-            else if (owners == 1) attOwned++;
-            else attOwnerless++;
-            if (boundsOwners) attBounds++;  /* the FROZEN bounds, for contrast */
-        }
         /* immediate identity: the live slots still hold the expected cells */
         if (rd32(ai) != M || rd32(aj) != D) { midFail = 1; break; }
         /* immediate coordinates: the mover/displaced hold the positions the
@@ -1398,6 +1407,41 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
             postOK = (int) rd32(D + coffD2) == srcX && (int) rd32(D + coffD2 + 4) == srcY;
         }
         if (!postOK) { midFail = 2; break; }
+        /* Review 4 §2: the bbox + attribution count VERIFIED events ONLY —
+         * a failed event's destination never committed (the old code counted
+         * its destination before the identity check). */
+        if (dstX < cbMinX) cbMinX = dstX;
+        if (dstY < cbMinY) cbMinY = dstY;
+        if (dstX > cbMaxX) cbMaxX = dstX;
+        if (dstY > cbMaxY) cbMaxY = dstY;
+        {
+            int owners = 0, boundsOwners = 0;
+            for (int k = 0; k < S.nrevs; k++) {
+                const struct rt_recv *r = &S.revs[k];
+                if (!r->attrValid) continue;  /* review 4 §1: stale generation */
+                /* The LIVE bounds re-read (review 3 §1): the inventory froze
+                 * these fields — "CURRENT BOUNDS" wasn't current, and the
+                 * region pair (+540..54c) is an origin in two units (indices
+                 * and their x64 shift), NOT a rect. The bounds rect is
+                 * inclusive, signed pixels. */
+                int bx0 = (int) rd32(r->addr + 0x550), by0 = (int) rd32(r->addr + 0x554),
+                    bx1 = (int) rd32(r->addr + 0x558), by1 = (int) rd32(r->addr + 0x55c);
+                /* Review 4 §1: (0,0,0,0) is the UNINITIALISED rect — the
+                 * guest's chunk sampling loop (00726b94-b6) skips equal
+                 * endpoints, and 63/64 final7 rows start all-zero. Do NOT
+                 * infer active membership from a successful range
+                 * comparison. */
+                int degen = (bx0 == 0 && bx1 == 0 && by0 == 0 && by1 == 0);
+                if (!degen && bx0 <= bx1 && by0 <= by1 &&
+                    bx0 <= dstX && dstX <= bx1 && by0 <= dstY && dstY <= by1) owners++;
+                if ((int) r->bx0 <= dstX && dstX <= (int) r->bx1 &&
+                    (int) r->by0 <= dstY && dstY <= (int) r->by1) boundsOwners++;
+            }
+            if (owners > 1) attMulti++;
+            else if (owners == 1) attOwned++;
+            else attOwnerless++;
+            if (boundsOwners) attBounds++;  /* the FROZEN bounds, for contrast */
+        }
         verified++;
     }
     double tB2 = rt_now_ms();
@@ -1410,8 +1454,13 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
     S.wbRecvOwnerless += attOwnerless;
     S.wbRecvMulti += attMulti;
     S.wbRecvBounds += attBounds;
-    if (applied) {
-        /* the committed bbox -> the next run's fold observation */
+    /* Review 4 §2: removals accrue BEFORE the mid-fail return — the old code
+     * accrued them after, losing a failed prefix's removals. */
+    S.wbRemovals += removals;
+    S.wbHoles += holes;
+    if (verified) {
+        /* the committed bbox -> the next run's fold observation (VERIFIED
+         * events only — a failed event's destination never committed) */
         S.lastCommitBbox[0] = (uint32_t) cbMinX; S.lastCommitBbox[1] = (uint32_t) cbMinY;
         S.lastCommitBbox[2] = (uint32_t) cbMaxX; S.lastCommitBbox[3] = (uint32_t) cbMaxY;
         uint32_t postNow[8];
@@ -1434,20 +1483,40 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
         else S.wbDirtyMissed++;
     }
     if (midFail) {
-        /* a partly committed replay cannot roll back: record ITS prediction
-         * (the committed state is the new reality) and hold the rest */
+        /* A partly committed replay cannot roll back: hold the rest. TWO
+         * failure shapes (review 4 §2):
+         *  - pre-store (midFail=1): no writes past the prefix; the replay IS
+         *    the reality — record it as the prediction and keep it valid.
+         *  - post-store (midFail=2): the gate caught a divergence — the saved
+         *    replay says M at aj, the live grid says otherwise (a callback
+         *    changed it, a dirty/accumulator effect the replay cannot
+         *    represent). INVALIDATE the prediction and capture the actual
+         *    slot contents instead. */
         S.wbMidFails++;
         if (S.wbMidFails <= 3)
             fprintf(stderr, "[gsimrt] wb mid-replay mismatch #%llu swap=%llu %s "
                             "(partly committed; the rest held)\n", S.wbMidFails, S.swaps,
                     midFail == 2 ? "post-store" : "pre-store");
-        memcpy(S.prevPredict, S.replay, n * sizeof(uint32_t));
-        S.predSum = rt_grid_sum(S.replay, n);
-        S.predValid = 1;
-        S.predArcX = W / 512; S.predArcY = H / 512;
-        S.predStartX = startX; S.predStartY = startY;
-        S.predNchunks = nchunks;
-        S.predRecv = world; S.predTable = table; S.predSwaps = S.swaps;
+        if (midFail == 2) {
+            unsigned long long fe = 2 * (applied ? applied - 1 : 0);
+            int fi = (int) S.evBuf[fe], fj = (int) S.evBuf[fe + 1];
+            uint32_t fai = rt_slot_addr(fi, W, startX, startY);
+            uint32_t faj = rt_slot_addr(fj, W, startX, startY);
+            if (S.wbMidFails <= 3)
+                fprintf(stderr, "[gsimrt] wb mid-replay actual: src=%d dst=%d "
+                                "slot[i]=%08x slot[j]=%08x (the replay expected the "
+                                "swap; prediction invalidated)\n",
+                        fi, fj, rd32(fai), rd32(faj));
+            S.predValid = 0;
+        } else {
+            memcpy(S.prevPredict, S.replay, n * sizeof(uint32_t));
+            S.predSum = rt_grid_sum(S.replay, n);
+            S.predValid = 1;
+            S.predArcX = W / 512; S.predArcY = H / 512;
+            S.predStartX = startX; S.predStartY = startY;
+            S.predNchunks = nchunks;
+            S.predRecv = world; S.predTable = table; S.predSwaps = S.swaps;
+        }
         S.wbMs = rt_now_ms() - t0;
         return;
     }
@@ -1472,8 +1541,6 @@ static void rt_writeback(CPU *c, uint32_t world, uint32_t table,
     S.predStartX = startX; S.predStartY = startY;
     S.predNchunks = nchunks;
     S.predRecv = world; S.predTable = table; S.predSwaps = S.swaps;
-    S.wbRemovals += removals;
-    S.wbHoles += holes;
     S.wbMs = rt_now_ms() - t0;
 
     if (milestone) {
@@ -2032,6 +2099,7 @@ void gsimrt_finish(void) {
                     "unsupported=%llu matFails=%llu recFails=%llu dupFails=%llu "
                     "geomFails=%llu kindFails=%llu flagFails=%llu acctFails=%llu "
                     "nullFails=%llu covFails=%llu unbound=%llu bindSkip=%llu midFails=%llu "
+                    "rejected=%llu attrStale=%llu "
                     "artifact=%s\n",
             S.runs, S.swaps, skipTotal, reasons[0] ? " [" : "", reasons,
             reasons[0] ? "]" : "",
@@ -2044,6 +2112,7 @@ void gsimrt_finish(void) {
             S.wbUnsupported, S.wbMatFails, S.wbRecFails, S.wbDupFails,
             S.wbGeomFails, S.wbKindFails, S.wbFlagFails, S.wbAcctFails,
             S.wbNullFails, S.wbCovFails, S.wbUnbound, S.wbBindSkip, S.wbMidFails,
+            S.wbRejected, S.wbAttrStale,
             S.artifact ? S.artifact : "-");
     gsim_gpu_destroy(S.gpu);
     S.gpu = NULL;
