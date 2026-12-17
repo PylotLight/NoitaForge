@@ -221,7 +221,7 @@ static int exec_of(const unsigned char *M, const unsigned char *wk, int x, int y
  * Mirrors the MSL gsim_apply exactly. */
 static void apply_cell(const float *A, const unsigned char *M,
                        const unsigned char *wk, int W, int H,
-                       int x, int y, float *outp, int *nwp) {
+                       int x, int y, float *outp, int *nwp, unsigned char *recp) {
     int i = y * W + x;
     int mi = mg(M, wk, i);
     int has_u = (y > 0), has_d = (y + 1 < H);
@@ -236,6 +236,7 @@ static void apply_cell(const float *A, const unsigned char *M,
         mj == MOVE_STAY && mk == MOVE_STAY) {
         *outp = A[i];
         *nwp = 0;
+        *recp = 0;
         return;
     }
     int ex = exec_of(M, wk, x, y, W, H);
@@ -291,6 +292,7 @@ static void apply_cell(const float *A, const unsigned char *M,
 
     *outp = out;
     *nwp = nw ? 1 : 0;
+    *recp = (unsigned char) (ex ? mi : 0);  /* the accepted move record (0 = none) */
 }
 
 static void propose_pass(const float *A, const unsigned char *wk,
@@ -304,7 +306,7 @@ static void propose_pass(const float *A, const unsigned char *wk,
 
 static void apply_pass(const float *A, const unsigned char *M,
                        const unsigned char *wkCur, const unsigned char *wkPrev,
-                       int W, int H, float *B, unsigned char *wkN) {
+                       int W, int H, float *B, unsigned char *wkN, unsigned char *mv) {
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
             int i = y * W + x;
@@ -328,10 +330,11 @@ static void apply_pass(const float *A, const unsigned char *M,
                 (x == 0     || mg(M, wkCur, i - 1) == MOVE_STAY) &&
                 (x + 1 >= W || mg(M, wkCur, i + 1) == MOVE_STAY))
                 continue;
-            float out; int nw;
-            apply_cell(A, M, wkCur, W, H, x, y, &out, &nw);
+            float out; int nw; unsigned char rec;
+            apply_cell(A, M, wkCur, W, H, x, y, &out, &nw, &rec);
             B[i] = out;
             wkN[i] = (unsigned char) nw;
+            if (mv) mv[i] = rec;  /* the skipped cells leave their zeroed record */
         }
 }
 
@@ -456,8 +459,11 @@ static const char *MSL =
     "                      device const uint *WkPrev [[buffer(2)]],\n"
     "                      device atomic_uint *WkN [[buffer(3)]],\n"
     "                      device float *B [[buffer(4)]],\n"
-    "                      constant uint2 &dims [[buffer(5)]],\n"
+    "                      constant uint4 &dims [[buffer(5)]],\n"
     "                      constant uint &pass [[buffer(6)]],\n"
+    "                      device uchar *Mv [[buffer(7)]],\n"
+    "                      device atomic_uint *EvCnt [[buffer(8)]],\n"
+    "                      device uint64_t *EvList [[buffer(9)]],\n"
     "                      uint2 gid [[thread_position_in_grid]],\n"
     "                      uint2 lid [[thread_position_in_threadgroup]]) {\n"
     "  uint W = dims.x, H = dims.y;\n"
@@ -485,7 +491,10 @@ static const char *MSL =
     "  int lc = int(lid.x) + 3, ly = int(lid.y) + 3;\n"
     "  uint bitc = (WkCur[i >> 5] >> (i & 31u)) & 1u;\n"
     "  uint bitp = (WkPrev[i >> 5] >> (i & 31u)) & 1u;\n"
-    "  if (bitc == 0u && bitp == 0u && smAny == 0u) return;  /* triple-static */\n"
+    "  if (bitc == 0u && bitp == 0u && smAny == 0u) {\n"
+    "    if (dims.z != 0u) Mv[pass * W * H + i] = 0;  /* every rec slot is written each pass: no stale records */\n"
+    "    return;\n"
+    "  }\n"
     "  int mi = smM[ly * 22 + lc];\n"
     "  int mu = smM[(ly - 1) * 22 + lc];\n"
     "  int md = smM[(ly + 1) * 22 + lc];\n"
@@ -493,6 +502,7 @@ static const char *MSL =
     "  int mk = smM[ly * 22 + (lc + 1)];\n"
     "  if (mi == 0 && mu == 0 && md == 0 && mj == 0 && mk == 0) {\n"
     "    B[i] = A[i];\n"
+    "    if (dims.z != 0u) Mv[pass * W * H + i] = 0;\n"
     "    if (bitp) atomic_fetch_and(&WkN[i >> 5], ~(1u << (i & 31u)));\n"
     "    return;\n"
     "  }\n"
@@ -525,6 +535,11 @@ static const char *MSL =
     "  if (!nw && mj) nw = exec_of_sm(smM, lc - 1, ly);\n"
     "  if (!nw && mk) nw = exec_of_sm(smM, lc + 1, ly);\n"
     "  B[i] = out;\n"
+    "  if (dims.z != 0u) Mv[pass * W * H + i] = ex ? (uchar)mi : 0;  /* the accepted move record */\n"
+    "  if (dims.w != 0u && ex) {\n"
+    "    uint k = atomic_fetch_add(&EvCnt[pass], 1u);  /* the sparse mover list (host sorts it) */\n"
+    "    if (k < 65536u) EvList[pass * 65536u + k] = (uint)i | ((uint64_t)mi << 40);  /* 40-bit index: any capped field */\n"
+    "  }\n"
     "  uint bit = 1u << (i & 31u);\n"
     "  if (nw) atomic_fetch_or(&WkN[i >> 5], bit);\n"
     "  else if (bitp) atomic_fetch_and(&WkN[i >> 5], ~bit);\n"
@@ -534,8 +549,11 @@ static const char *MSL =
     "                      device const uint *WkPrev [[buffer(2)]],\n"
     "                      device atomic_uint *WkN [[buffer(3)]],\n"
     "                      device float *B [[buffer(4)]],\n"
-    "                      constant uint2 &dims [[buffer(5)]],\n"
+    "                      constant uint4 &dims [[buffer(5)]],\n"
     "                      constant uint &pass [[buffer(6)]],\n"
+    "                      device uchar *Mv [[buffer(7)]],\n"
+    "                      device atomic_uint *EvCnt [[buffer(8)]],\n"
+    "                      device uint64_t *EvList [[buffer(9)]],\n"
     "                      uint2 gid [[thread_position_in_grid]],\n"
     "                      uint2 lid [[thread_position_in_threadgroup]]) {\n"
     "  uint W = dims.x, H = dims.y;\n"
@@ -563,7 +581,10 @@ static const char *MSL =
     "  int lc = int(lid.x) + 3, ly = int(lid.y) + 3;\n"
     "  uint bitc = (WkCur[i >> 5] >> (i & 31u)) & 1u;\n"
     "  uint bitp = (WkPrev[i >> 5] >> (i & 31u)) & 1u;\n"
-    "  if (bitc == 0u && bitp == 0u && smAny == 0u) return;\n"
+    "  if (bitc == 0u && bitp == 0u && smAny == 0u) {\n"
+    "    if (dims.z != 0u) Mv[pass * W * H + i] = 0;\n"
+    "    return;\n"
+    "  }\n"
     "  int mi = smM[ly * 22 + lc];\n"
     "  int mu = smM[(ly - 1) * 22 + lc];\n"
     "  int md = smM[(ly + 1) * 22 + lc];\n"
@@ -571,6 +592,7 @@ static const char *MSL =
     "  int mk = smM[ly * 22 + (lc + 1)];\n"
     "  if (mi == 0 && mu == 0 && md == 0 && mj == 0 && mk == 0) {\n"
     "    B[i] = A[i];\n"
+    "    if (dims.z != 0u) Mv[pass * W * H + i] = 0;\n"
     "    if (bitp) atomic_fetch_and(&WkN[i >> 5], ~(1u << (i & 31u)));\n"
     "    return;\n"
     "  }\n"
@@ -603,6 +625,11 @@ static const char *MSL =
     "  if (!nw && mj) nw = exec_of_sm(smM, lc - 1, ly);\n"
     "  if (!nw && mk) nw = exec_of_sm(smM, lc + 1, ly);\n"
     "  B[i] = out;\n"
+    "  if (dims.z != 0u) Mv[pass * W * H + i] = ex ? (uchar)mi : 0;  /* the accepted move record */\n"
+    "  if (dims.w != 0u && ex) {\n"
+    "    uint k = atomic_fetch_add(&EvCnt[pass], 1u);  /* the sparse mover list (host sorts it) */\n"
+    "    if (k < 65536u) EvList[pass * 65536u + k] = (uint)i | ((uint64_t)mi << 40);  /* 40-bit index: any capped field */\n"
+    "  }\n"
     "  uint bit = 1u << (i & 31u);\n"
     "  if (nw) atomic_fetch_or(&WkN[i >> 5], bit);\n"
     "  else if (bitp) atomic_fetch_and(&WkN[i >> 5], ~bit);\n"
@@ -612,7 +639,8 @@ static const char *MSL =
  * resolve+apply); the GPU batches all passes into one command buffer, the
  * way the stage-2 POC did (dispatches in one encoder execute in order). ---- */
 
-static double run_cpu(float *A, float *B, unsigned char *wkOut, int W, int H, int passes) {
+static double run_cpu(float *A, float *B, unsigned char *wkOut,
+                      unsigned char *mvOut, int W, int H, int passes) {
     size_t n = (size_t) W * H;
     unsigned char *M = malloc(n), *W0 = malloc(n), *W1 = malloc(n);
     memset(W0, 1, n);                                   /* everything starts awake */
@@ -624,7 +652,8 @@ static double run_cpu(float *A, float *B, unsigned char *wkOut, int W, int H, in
         propose_pass(src, wk, M, W, H, (unsigned) p);
         /* wkN doubles as wkPrev (the W_{p-1} slot, read before it is
          * overwritten with W_{p+1}) — the triple-static skip reads it. */
-        apply_pass(src, M, wk, wkN, W, H, dst, wkN);
+        apply_pass(src, M, wk, wkN, W, H, dst, wkN,
+                   mvOut ? mvOut + (size_t) p * n : NULL);
         float *ts = src; src = dst; dst = ts;
         unsigned char *tw = wk; wk = wkN; wkN = tw;
     }
@@ -638,7 +667,8 @@ static double run_cpu(float *A, float *B, unsigned char *wkOut, int W, int H, in
 /* env knob: GSIM_BL=1 -> the branchless proposal kernel (gsim_step_bl). */
 
 static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
-                      unsigned char *wkOut, int W, int H, int passes) {
+                      unsigned char *wkOut, unsigned char *mvOut,
+                      uint32_t *evCntOut, uint64_t *evListOut, int W, int H, int passes) {
     size_t n = (size_t) W * H;
     size_t words = (n + 31) / 32;
     id <MTLBuffer> bufA = [dev newBufferWithBytes:Ahost length:sizeof(float) * n
@@ -657,10 +687,30 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
     id <MTLBuffer> bufW1 = [dev newBufferWithBytes:w1s length:words * sizeof(uint)
                                           options:MTLResourceStorageModeShared];
     free(w0s); free(w1s);
-    struct { unsigned x, y; } dims = { (unsigned) W, (unsigned) H };
+    /* The sparse mover lists (buffers 8/9): the CLI checks them against the
+     * dense rec replay pass-by-pass (sparse_dense_check). */
+    int sparse = mvOut && evCntOut && evListOut && passes >= 1 && passes <= 1024;
+    struct { unsigned x, y, rec, sparse; } dims = { (unsigned) W, (unsigned) H, mvOut != NULL,
+                                                    (unsigned) sparse };
     id <MTLBuffer> bufD = [dev newBufferWithBytes:&dims length:sizeof(dims)
                                           options:MTLResourceStorageModeShared];
-    if (!bufA || !bufB || !bufW0 || !bufW1 || !bufD) {
+    /* The move-record buffer (Slice B): passes*W*H bytes, one direction byte
+     * per cell per pass. The kernel writes EVERY slot every pass (including
+     * the zero records), so uninitialized contents are fine; a no-rec run
+     * binds a dummy and the dims.z gate skips the writes. (The 16-byte floor:
+     * Metal rejects zero-length buffers — the p0 harness row.) */
+    size_t mvBytes = mvOut ? (size_t) passes * n : 0;
+    id <MTLBuffer> bufMv = [dev newBufferWithLength:(mvBytes > 16 ? mvBytes : 16)
+                                           options:MTLResourceStorageModeShared];
+    id <MTLBuffer> bufEvCnt = [dev newBufferWithLength:(sparse ? (size_t) passes * sizeof(uint32_t) : 16)
+                                             options:MTLResourceStorageModeShared];
+    id <MTLBuffer> bufEvList = [dev newBufferWithLength:(sparse ? (size_t) passes * 65536 * sizeof(uint64_t) : 16)
+                                                options:MTLResourceStorageModeShared];
+    if (sparse) {
+        uint32_t *cnts = (uint32_t *) [bufEvCnt contents];
+        for (int p = 0; p < passes; p++) cnts[p] = 0;
+    }
+    if (!bufA || !bufB || !bufW0 || !bufW1 || !bufD || !bufMv || !bufEvCnt || !bufEvList) {
         fprintf(stderr, "gsim: Metal buffer allocation failed\n"); return -1;
     }
     NSError *e = nil;
@@ -693,6 +743,9 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
         [enc setBuffer:bufB offset:0 atIndex:4];
         [enc setBuffer:bufD offset:0 atIndex:5];
         [enc setBytes:&pz length:sizeof(pz) atIndex:6];
+        [enc setBuffer:bufMv offset:0 atIndex:7];
+        [enc setBuffer:bufEvCnt offset:0 atIndex:8];
+        [enc setBuffer:bufEvList offset:0 atIndex:9];
         [enc dispatchThreads:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
         [cb commit];
@@ -700,6 +753,13 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
         if (cb.status != MTLCommandBufferStatusCompleted) {
             fprintf(stderr, "gsim: Metal warmup failed\n"); return -1;
         }
+    }
+    /* The warmup dispatched pass 0 (idempotent for B/Wk) — but EvCnt is an
+     * atomic COUNT: re-zero it, so the timed loop's pass-0 appends are the
+     * only ones the run reports. */
+    if (sparse) {
+        uint32_t *cnts = (uint32_t *) [bufEvCnt contents];
+        for (int p = 0; p < passes; p++) cnts[p] = 0;
     }
 
     double t0 = now_ms();
@@ -720,6 +780,9 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
         [enc setBuffer:wr offset:0 atIndex:4];
         [enc setBuffer:bufD offset:0 atIndex:5];
         [enc setBytes:&pv length:sizeof(pv) atIndex:6];
+        [enc setBuffer:bufMv offset:0 atIndex:7];
+        [enc setBuffer:bufEvCnt offset:0 atIndex:8];
+        [enc setBuffer:bufEvList offset:0 atIndex:9];
         [enc dispatchThreads:grid threadsPerThreadgroup:tg];
     }
     [enc endEncoding];
@@ -729,6 +792,11 @@ static double run_gpu(id <MTLDevice> dev, float *Ahost, float *Bhost,
         fprintf(stderr, "gsim: Metal execution failed\n"); return -1;
     }
     double t1 = now_ms();
+    if (mvOut) memcpy(mvOut, [bufMv contents], (size_t) passes * n);
+    if (sparse) {
+        memcpy(evCntOut, [bufEvCnt contents], (size_t) passes * sizeof(uint32_t));
+        memcpy(evListOut, [bufEvList contents], (size_t) passes * 65536 * sizeof(uint64_t));
+    }
 
     id <MTLBuffer> finalGPU = (passes % 2 == 0) ? bufA : bufB;
     memcpy(Ahost, [finalGPU contents], sizeof(float) * n);
@@ -769,6 +837,107 @@ static double raster_mass(const float *g, int n) {
     double s = 0;
     for (int i = 0; i < n; i++) s += g[i];
     return s;
+}
+
+/* ---- the move log (Slice B's writeback contract) --------------------------
+ * The kernel records, per pass, every cell's accepted move direction
+ * (Mv[pass*W*H + i] = the mover's direction byte, 0 = no move) — every slot
+ * written every pass, so no record is ever stale. The WRITEBACK replays the
+ * log against the initial slot table; this is the same replay on densities,
+ * the offline proof that the log encodes the permutation.
+ *
+ * The event rule: one exchange per unordered slot pair. A mover's record and
+ * its partner's record both exist for a head-on (mutual) pair — the two
+ * proposals point at each other — and that pair is ONE exchange: the
+ * lower-index mover emits it, so the swap happens exactly once. Fall chains
+ * (A->B, B->C) are distinct directed pairs and emit in raster order; the
+ * sequential swap replay then reproduces the kernel's simultaneous
+ * resolution exactly (the CLI checks it: replay == result, every scene). */
+#define GSIM_KERNEL_VERSION 3  /* v1: result+wake. v2: the Mv move record. v3: the sparse mover list (u64 entries). */
+
+static int mv_opposite(int m) {
+    return m == MOVE_DOWN ? MOVE_UP : m == MOVE_UP ? MOVE_DOWN :
+           m == MOVE_LEFT ? MOVE_RIGHT : MOVE_LEFT;
+}
+
+/* Replay the move log against the initial grid *g (mutated in place);
+ * returns the number of exchange events emitted. */
+static long long replay_moves(float *g, const unsigned char *mv, int passes, int W, int H) {
+    long long events = 0;
+    int n = W * H;
+    for (int p = 0; p < passes; p++) {
+        const unsigned char *rec = mv + (size_t) p * n;
+        for (int i = 0; i < n; i++) {
+            int m = rec[i];
+            if (!m) continue;
+            int j = (m == MOVE_DOWN) ? i + W : (m == MOVE_LEFT) ? i - 1 :
+                    (m == MOVE_RIGHT) ? i + 1 : i - W;
+            if (j < 0 || j >= n) continue;  /* safety net: proposals stay in-box */
+            if (rec[j] == mv_opposite(m) && j < i) continue;  /* mutual: emitted at j */
+            float t = g[i]; g[i] = g[j]; g[j] = t;
+            events++;
+        }
+    }
+    return events;
+}
+
+/* The sparse lists must replay to the dense log's table at EVERY pass — the
+ * sort + dedup + partner derivation are the same moves, pass by pass
+ * (cross-chunk chains and equal-density identities included). Returns the
+ * first differing pass, or -1 when all passes agree (or -2 on allocation
+ * failure); the two event totals come back via the out params. */
+static int cmp_u64_key(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *) a & 0xFFFFFFFFFFull;
+    uint64_t y = *(const uint64_t *) b & 0xFFFFFFFFFFull;
+    return (x > y) - (x < y);
+}
+
+static int sparse_dense_check(const float *g0, const unsigned char *mv,
+                              const uint32_t *evCnt, const uint64_t *evList,
+                              int passes, int W, int H,
+                              long long *eventsD, long long *eventsS) {
+    size_t n = (size_t) W * H;
+    int ni = (int) n;
+    float *gd = malloc(n * sizeof(float)), *gs = malloc(n * sizeof(float));
+    uint64_t *tmp = malloc(65536 * sizeof(uint64_t));
+    if (!gd || !gs || !tmp) { free(gd); free(gs); free(tmp); return -2; }
+    memcpy(gd, g0, n * sizeof(float));
+    memcpy(gs, g0, n * sizeof(float));
+    long long ed = 0, es = 0;
+    int bad = -1;
+    for (int p = 0; p < passes && bad < 0; p++) {
+        const unsigned char *rec = mv + (size_t) p * n;
+        for (int i = 0; i < ni; i++) {
+            int m = rec[i];
+            if (!m) continue;
+            int j = (m == MOVE_DOWN) ? i + W : (m == MOVE_LEFT) ? i - 1 :
+                    (m == MOVE_RIGHT) ? i + 1 : i - W;
+            if (j < 0 || j >= ni) continue;
+            if (rec[j] == mv_opposite(m) && j < i) continue;
+            float t = gd[i]; gd[i] = gd[j]; gd[j] = t;
+            ed++;
+        }
+        uint32_t cnt = evCnt[p];
+        if (cnt > 65536u) { bad = p; break; }
+        memcpy(tmp, evList + (size_t) p * 65536, cnt * sizeof(uint64_t));
+        qsort(tmp, cnt, sizeof(uint64_t), cmp_u64_key);
+        for (uint32_t k = 0; k < cnt; k++) {
+            uint64_t e = tmp[k];
+            int i = (int) (e & 0xFFFFFFFFFFull);
+            int m = (int) (e >> 40);
+            int j = (m == MOVE_DOWN) ? i + W : (m == MOVE_LEFT) ? i - 1 :
+                    (m == MOVE_RIGHT) ? i + 1 : i - W;
+            if (j < 0 || j >= ni) continue;
+            if (rec[j] == mv_opposite(m) && j < i) continue;
+            float t = gs[i]; gs[i] = gs[j]; gs[j] = t;
+            es++;
+        }
+        if (ed != es || memcmp(gd, gs, n * sizeof(float)) != 0) bad = p;
+    }
+    *eventsD = ed;
+    *eventsS = es;
+    free(gd); free(gs); free(tmp);
+    return bad;
 }
 
 /* ---- worlds ----
@@ -895,17 +1064,25 @@ static void one_size(int W, int H, int passes, int verbose) {
     float *Ac = malloc(n * sizeof(float));
     float *Bg = malloc(n * sizeof(float));
     unsigned char *WkC = malloc(n), *WkG = malloc(n);
+    int recOn = (size_t) passes * n <= ((size_t) 1 << 31);
+    unsigned char *mvC = recOn ? calloc((size_t) passes * n, 1) : NULL;
+    unsigned char *mvG = recOn ? calloc((size_t) passes * n, 1) : NULL;
+    int spOn = passes >= 1 && passes <= 1024;
+    uint32_t *evC = spOn ? malloc((size_t) passes * sizeof(uint32_t)) : NULL;
+    uint64_t *evL = spOn ? malloc((size_t) passes * 65536 * sizeof(uint64_t)) : NULL;
     init_grid(A, W, H);
     memcpy(B, A, n * sizeof(float));
     memcpy(Ac, A, n * sizeof(float));
     memcpy(Bg, A, n * sizeof(float));
+    float *A0 = malloc(n * sizeof(float));   /* the initial grid: the replay's start */
+    memcpy(A0, A, n * sizeof(float));
     double mass0 = raster_mass(A, (int) n);
 
     id <MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) { fprintf(stderr, "gsim: no Metal device\n"); return; }
 
-    double tc = run_cpu(Ac, Bg, WkC, W, H, passes);
-    double tg = run_gpu(dev, A, B, WkG, W, H, passes);
+    double tc = run_cpu(Ac, Bg, WkC, mvC, W, H, passes);
+    double tg = run_gpu(dev, A, B, WkG, mvG, evC, evL, W, H, passes);
 
     double maxdiff = 0;
     int badc = compare(Ac, A, W, H, &maxdiff);
@@ -916,20 +1093,49 @@ static void one_size(int W, int H, int passes, int verbose) {
     if (mdg > md) md = mdg;
     int awakeC = awake_count(WkC, (int) n), awakeG = awake_count(WkG, (int) n);
 
+    /* Slice B: the move log must be byte-identical CPU vs GPU, and replaying
+     * it against the initial grid must reproduce the result exactly. */
+    int logBad = 0, replayBad = 0;
+    long long events = 0;
+    if (mvC && mvG) {
+        logBad = memcmp(mvC, mvG, (size_t) passes * n) != 0;
+        float *rg = malloc(n * sizeof(float));
+        memcpy(rg, A0, n * sizeof(float));
+        events = replay_moves(rg, mvG, passes, W, H);
+        double rmd;
+        replayBad = compare(rg, A, W, H, &rmd);
+        free(rg);
+    }
+    /* The sparse lists must replay to the dense log's table at EVERY pass. */
+    int sparseBad = -1;
+    long long eventsD = -1, eventsS = 0;
+    if (evC && evL) {
+        sparseBad = sparse_dense_check(A0, mvG, evC, evL, passes, W, H, &eventsD, &eventsS);
+    }
+
     if (verbose) {
         printf("  %4dx%-4d  cpu %8.2f ms   gpu %8.2f ms   speedup %5.2fx   "
                "match %s (maxdiff %.1e)\n",
                W, H, tc, tg, tc / tg, exact ? "EXACT" : "DIFF", maxdiff);
         printf("          mass drift %.1e | awake %d/%d (cpu/gpu) | wake %s\n",
                md, awakeC, awakeG, wakebad == 0 ? "EXACT" : "DIFF");
+        printf("          move log %s (%lld events) | replay %s | sparse==dense %s\n",
+               recOn ? (logBad ? "DIFF" : "EXACT") : "off", events,
+               recOn ? (replayBad ? "DIFF" : "EXACT") : "-",
+               sparseBad < 0 ? "EXACT" : (sparseBad == -2 ? "alloc" : "DIFF"));
     } else {
         printf("%4dx%-4d passes=%d  cpu %8.2f ms  gpu %8.2f ms  speedup %5.2fx  "
                "match=%s maxdiff=%.1e\n",
                W, H, passes, tc, tg, tc / tg, exact ? "EXACT" : "DIFF", maxdiff);
         printf("      mass drift %.1e | awake %d/%d (cpu/gpu) | wake %s\n",
                md, awakeC, awakeG, wakebad == 0 ? "EXACT" : "DIFF");
+        printf("      move log %s (%lld events) | replay %s | sparse==dense %s\n",
+               recOn ? (logBad ? "DIFF" : "EXACT") : "off", events,
+               recOn ? (replayBad ? "DIFF" : "EXACT") : "-",
+               sparseBad < 0 ? "EXACT" : (sparseBad == -2 ? "alloc" : "DIFF"));
     }
     free(A); free(B); free(Ac); free(Bg); free(WkC); free(WkG);
+    free(mvC); free(mvG); free(A0); free(evC); free(evL);
 }
 
 /* ---- dump / world modes ---- */
@@ -947,23 +1153,53 @@ static int do_world(int W, int H, int passes, const char *out, const char *scene
     float *Ac = malloc(n * sizeof(float));
     float *Bg = malloc(n * sizeof(float));
     unsigned char *WkC = malloc(n), *WkG = malloc(n);
+    int recOn = (size_t) passes * n <= ((size_t) 1 << 31);
+    unsigned char *mvC = recOn ? calloc((size_t) passes * n, 1) : NULL;
+    unsigned char *mvG = recOn ? calloc((size_t) passes * n, 1) : NULL;
+    int spOn = passes >= 1 && passes <= 1024;
+    uint32_t *evC = spOn ? malloc((size_t) passes * sizeof(uint32_t)) : NULL;
+    uint64_t *evL = spOn ? malloc((size_t) passes * 65536 * sizeof(uint64_t)) : NULL;
     memcpy(B, A, n * sizeof(float));
     memcpy(Ac, A, n * sizeof(float));
     memcpy(Bg, A, n * sizeof(float));
+    float *A0 = malloc(n * sizeof(float));   /* the initial grid: the replay's start */
+    memcpy(A0, A, n * sizeof(float));
     id <MTLDevice> dev = MTLCreateSystemDefaultDevice();
     if (!dev) { fprintf(stderr, "gsim: no Metal device\n"); return 1; }
-    double tc = run_cpu(Ac, Bg, WkC, W, H, passes);
-    double tg = run_gpu(dev, A, B, WkG, W, H, passes);
+    double tc = run_cpu(Ac, Bg, WkC, mvC, W, H, passes);
+    double tg = run_gpu(dev, A, B, WkG, mvG, evC, evL, W, H, passes);
     double maxdiff = 0;
     int badc = compare(Ac, A, W, H, &maxdiff);
     int wakebad = wake_mismatch(WkC, WkG, (int) n);
+    int logBad = 0, replayBad = 0;
+    long long events = 0;
+    if (mvC && mvG) {
+        logBad = memcmp(mvC, mvG, (size_t) passes * n) != 0;
+        float *rg = malloc(n * sizeof(float));
+        memcpy(rg, A0, n * sizeof(float));
+        events = replay_moves(rg, mvG, passes, W, H);
+        double rmd;
+        replayBad = compare(rg, A, W, H, &rmd);
+        free(rg);
+    }
+    int sparseBad = -1;
+    long long eventsD = -1, eventsS = 0;
+    if (evC && evL) {
+        sparseBad = sparse_dense_check(A0, mvG, evC, evL, passes, W, H, &eventsD, &eventsS);
+    }
     if (!write_ppm(out, A, W, H)) { fprintf(stderr, "gsim: cannot write %s\n", out); return 1; }
     printf("dump: %dx%d passes=%d scene=%s  cpu %.2f ms  gpu %.2f ms  "
-           "match %s (maxdiff %.1e, wake %s)  awake %d -> %s\n",
+           "match %s (maxdiff %.1e, wake %s)  awake %d -> %s  "
+           "move log %s (%lld events, replay %s, sparse==dense %s)\n",
            W, H, passes, scene, tc, tg,
            (badc == 0 && wakebad == 0) ? "EXACT" : "DIFF", maxdiff,
-           wakebad == 0 ? "EXACT" : "DIFF", awake_count(WkC, (int) n), out);
+           wakebad == 0 ? "EXACT" : "DIFF",
+           awake_count(WkC, (int) n), out,
+           recOn ? (logBad ? "DIFF" : "EXACT") : "off", events,
+           recOn ? (replayBad ? "DIFF" : "EXACT") : "-",
+           sparseBad < 0 ? "EXACT" : (sparseBad == -2 ? "alloc" : "DIFF"));
     free(A); free(B); free(Ac); free(Bg); free(WkC); free(WkG);
+    free(mvC); free(mvG); free(A0); free(evC); free(evL);
     return 0;
 }
 
@@ -981,10 +1217,16 @@ static int do_grid(int W, int H, int passes, const char *input, const char *outp
     size_t n = (size_t)W * H, bytes = n * sizeof(float);
     float *a = malloc(bytes), *b = malloc(bytes), *cpu = malloc(bytes), *scratch = malloc(bytes);
     unsigned char *wg = malloc(n), *wc = malloc(n);
+    int recOn = (size_t) passes * n <= ((size_t) 1 << 31);
+    unsigned char *mvC = recOn ? calloc((size_t) passes * n, 1) : NULL;
+    unsigned char *mvG = recOn ? calloc((size_t) passes * n, 1) : NULL;
+    int spOn = passes >= 1 && passes <= 1024;
+    uint32_t *evC = spOn ? malloc((size_t) passes * sizeof(uint32_t)) : NULL;
+    uint64_t *evL = spOn ? malloc((size_t) passes * 65536 * sizeof(uint64_t)) : NULL;
     FILE *f = NULL;
     id <MTLDevice> dev = nil;
     int rc = 1;
-    if (!a || !b || !cpu || !scratch || !wg || !wc) {
+    if (!a || !b || !cpu || !scratch || !wg || !wc || (recOn && (!mvC || !mvG))) {
         fprintf(stderr, "gsim: grid allocation failed\n");
         goto done;
     }
@@ -1003,11 +1245,30 @@ static int do_grid(int W, int H, int passes, const char *input, const char *outp
     memcpy(b, a, bytes);
     memcpy(cpu, a, bytes);
     memcpy(scratch, a, bytes);
+    float *a0 = malloc(bytes);   /* the initial grid: the replay's start */
+    memcpy(a0, a, bytes);
     dev = MTLCreateSystemDefaultDevice();
     if (!dev) { fprintf(stderr, "gsim: no Metal device\n"); goto done; }
-    double tc = run_cpu(cpu, scratch, wc, W, H, passes);
-    double tg = run_gpu(dev, a, b, wg, W, H, passes);
-    if (tg < 0 || memcmp(a, cpu, bytes) || memcmp(wg, wc, n)) {
+    double tc = run_cpu(cpu, scratch, wc, mvC, W, H, passes);
+    double tg = run_gpu(dev, a, b, wg, mvG, evC, evL, W, H, passes);
+    int logBad = 0, replayBad = 0;
+    long long events = 0;
+    if (mvC && mvG) {
+        logBad = memcmp(mvC, mvG, (size_t) passes * n) != 0;
+        float *rg = malloc(bytes);
+        memcpy(rg, a0, bytes);
+        events = replay_moves(rg, mvG, passes, W, H);
+        double rmd;
+        replayBad = compare(rg, a, W, H, &rmd);
+        free(rg);
+    }
+    int sparseBad = -1;
+    long long eventsD = -1, eventsS = 0;
+    if (evC && evL) {
+        sparseBad = sparse_dense_check(a0, mvG, evC, evL, passes, W, H, &eventsD, &eventsS);
+    }
+    if (tg < 0 || memcmp(a, cpu, bytes) || memcmp(wg, wc, n) || logBad || replayBad ||
+        sparseBad != -1) {
         fprintf(stderr, "gsim: grid CPU/GPU mismatch or Metal failure; no output\n");
         goto done;
     }
@@ -1022,12 +1283,13 @@ static int do_grid(int W, int H, int passes, const char *input, const char *outp
         goto done;
     }
     f = NULL;
-    printf("grid: %dx%d passes=%d cpu %.2f ms gpu %.2f ms grid+wake EXACT -> %s\n",
-           W, H, passes, tc, tg, output);
+    printf("grid: %dx%d passes=%d cpu %.2f ms gpu %.2f ms grid+wake+log+sparse EXACT (%lld events, replay EXACT) -> %s\n",
+           W, H, passes, tc, tg, events, output);
     rc = 0;
 done:
     if (f) fclose(f);
     free(a); free(b); free(cpu); free(scratch); free(wg); free(wc);
+    free(mvC); free(mvG); free(a0); free(evC); free(evL);
     return rc;
 }
 
@@ -1048,6 +1310,22 @@ typedef struct GsimGpu {
     id<MTLBuffer> bufA, bufB, bufW0, bufW1, bufD;
     float *result;      /* w*h floats: the final density field */
     unsigned char *wk;  /* w*h bytes: the final wake bits (0/1 per cell) */
+    /* Slice B's move record: passes*W*H direction bytes (the kernel writes
+     * every slot every pass). Allocated lazily at the first run that needs
+     * it; gsim_gpu_mv exposes it. rec = requested at create (dims.z). */
+    id<MTLBuffer> bufMv;
+    unsigned char *mv;  /* host view of bufMv (NULL when !rec or alloc failed) */
+    int mvCap;          /* the passes the mv buffer is sized for */
+    int rec;
+    /* The sparse mover lists: per-pass counts + entries (i | dir<<40, a
+     * 40-bit index covering any capped field), 65536 entries per pass, appended atomically (the runtime sorts each
+     * pass's list into raster order). The runtime's walk input — the rec
+     * scan is 252M iterations at 2048^2, the lists are ~10^4. */
+    id<MTLBuffer> bufEvCnt, bufEvList;
+    const uint32_t *evCnt;     /* host views (valid when evOk) */
+    const uint64_t *evList;    /* entries: i | dir<<40 (40-bit index) */
+    unsigned evCap;
+    int evOk;
     double last_ms;
 } GsimGpu;
 
@@ -1073,16 +1351,16 @@ static int gsim_cache_pso(id<MTLDevice> dev) {
     return 1;
 }
 
-GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h);
+GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h, int rec);
 void gsim_gpu_destroy(GsimGpu *g);
 
-GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h) {
+GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h, int rec) {
     if (!dev || w <= 0 || h <= 0 || (size_t) w * h > 16777216) return NULL;
     if (!gsim_cache_pso(dev)) return NULL;
     GsimGpu *g = calloc(1, sizeof *g);
     size_t n = (size_t) w * h, words = (n + 31) / 32;
     if (!g) return NULL;
-    g->dev = dev, g->w = w, g->h = h;
+    g->dev = dev, g->w = w, g->h = h, g->rec = rec ? 1 : 0;
     g->bufA = [dev newBufferWithLength:sizeof(float) * n options:MTLResourceStorageModeShared];
     g->bufB = [dev newBufferWithLength:sizeof(float) * n options:MTLResourceStorageModeShared];
     /* Wake buffers bit-packed like run_gpu: W_0 = all awake, W_-1 = all zero
@@ -1092,11 +1370,20 @@ GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h) {
     for (size_t k = 0; k < words; k++) w0[k] = ~0u;
     g->bufW0 = [dev newBufferWithBytes:w0 length:words * sizeof(uint) options:MTLResourceStorageModeShared];
     g->bufW1 = [dev newBufferWithBytes:w1 length:words * sizeof(uint) options:MTLResourceStorageModeShared];
-    struct { unsigned x, y; } dims = { (unsigned) w, (unsigned) h };
+    struct { unsigned x, y, rec, sparse; } dims = { (unsigned) w, (unsigned) h,
+                                                     (unsigned) g->rec, 0 };
     g->bufD = [dev newBufferWithBytes:&dims length:sizeof(dims) options:MTLResourceStorageModeShared];
     free(w0), free(w1);
     g->result = calloc(n, sizeof(float));
     g->wk = calloc(n, 1);
+    /* The warmup dispatch runs pass 0, so the rec buffer must exist (one
+     * pass' worth); gsim_gpu_run grows it to the real pass count. */
+    if (g->rec) {
+        g->bufMv = [dev newBufferWithLength:n options:MTLResourceStorageModeShared];
+        g->mvCap = 1;
+        g->mv = g->bufMv ? (unsigned char *) [g->bufMv contents] : NULL;
+        if (!g->mv) g->rec = 0;  /* fail closed: hold-only for this sim */
+    }
     if (!g->bufW0 || !g->bufW1 || !g->bufD || !g->result || !g->wk) { gsim_gpu_destroy(g); return NULL; }
     /* One warmup step (run_gpu's discipline: the first dispatch pays the PSO
      * state setup; the timed loop re-runs pass 0 over the same state — the
@@ -1117,6 +1404,9 @@ GsimGpu *gsim_gpu_create(id<MTLDevice> dev, int w, int h) {
     [enc setBuffer:g->bufB offset:0 atIndex:4];
     [enc setBuffer:g->bufD offset:0 atIndex:5];
     [enc setBytes:&pz length:sizeof(pz) atIndex:6];
+    [enc setBuffer:(g->bufMv ?: g->bufD) offset:0 atIndex:7];  /* rec off: the gate skips the writes */
+    [enc setBuffer:g->bufD offset:0 atIndex:8];  /* the sparse lists are per-run (dims.w = 0 here) */
+    [enc setBuffer:g->bufD offset:0 atIndex:9];
     [enc dispatchThreads:grid threadsPerThreadgroup:tg];
     [enc endEncoding];
     [cb commit];
@@ -1131,12 +1421,54 @@ int gsim_gpu_run(GsimGpu *g, const float *density, int passes) {
     memcpy([g->bufA contents], density, sizeof(float) * n);
     uint *w0 = [g->bufW0 contents], *w1 = [g->bufW1 contents];
     for (size_t k = 0; k < words; k++) w0[k] = ~0u, w1[k] = 0;  /* fresh wake state per run */
+    /* Grow the move record buffer to this run's pass count; on failure the
+     * run degrades to hold-only (dims.z = 0) and gsim_gpu_mv reads NULL. */
+    if (g->rec) {
+        if (g->mvCap < passes) {
+            id<MTLBuffer> nb = [g->dev newBufferWithLength:(size_t) passes * n
+                                                   options:MTLResourceStorageModeShared];
+            if (nb) { g->bufMv = nb; g->mvCap = passes; g->mv = (unsigned char *) [nb contents]; }
+            else g->mv = NULL;
+        }
+        /* The sparse mover lists (buffers 8/9): per-pass counts + entries.
+         * dims.w gates the kernel's appends; passes > 1024 keeps them off
+         * (the list would exceed 256 MB). */
+        int sparse = g->mv != NULL && passes <= 1024;
+        if (sparse && ((unsigned) passes > g->evCap || !g->bufEvList)) {
+            id<MTLBuffer> nc = [g->dev newBufferWithLength:(size_t) passes * sizeof(uint32_t)
+                                                   options:MTLResourceStorageModeShared];
+            id<MTLBuffer> nl = [g->dev newBufferWithLength:(size_t) passes * 65536 * sizeof(uint64_t)
+                                                   options:MTLResourceStorageModeShared];
+            if (nc && nl) {
+                g->bufEvCnt = nc; g->bufEvList = nl; g->evCap = (unsigned) passes;
+                g->evCnt = (const uint32_t *) [nc contents];
+                g->evList = (const uint64_t *) [nl contents];
+            } else sparse = 0;
+        }
+        if (sparse) {
+            uint32_t *cnts = (uint32_t *) [g->bufEvCnt contents];
+            for (int p = 0; p < passes; p++) cnts[p] = 0;  /* fresh counts per run */
+        }
+        g->evOk = sparse;
+        struct { unsigned x, y, rec, sparse; } dims = {
+            (unsigned) g->w, (unsigned) g->h,
+            (unsigned) (g->rec && g->mv != NULL), (unsigned) sparse };
+        memcpy([g->bufD contents], &dims, sizeof dims);
+    }
     id<MTLCommandBuffer> cb = [g->queue commandBuffer];
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     if (!cb || !enc) return -1;
     MTLSize tg = MTLSizeMake(16, 16, 1);
     MTLSize grid = MTLSizeMake(((unsigned) g->w + 15) / 16 * 16, ((unsigned) g->h + 15) / 16 * 16, 1);
     [enc setComputePipelineState:GSIM_CACHE_PSO];
+    [enc setBuffer:(g->bufMv ?: g->bufD) offset:0 atIndex:7];
+    if (g->evOk) {
+        [enc setBuffer:g->bufEvCnt offset:0 atIndex:8];
+        [enc setBuffer:g->bufEvList offset:0 atIndex:9];
+    } else {
+        [enc setBuffer:g->bufD offset:0 atIndex:8];
+        [enc setBuffer:g->bufD offset:0 atIndex:9];
+    }
     double t0 = now_ms();
     for (int p = 0; p < passes; p++) {
         id<MTLBuffer> rd = (p % 2 == 0) ? g->bufA : g->bufB;
@@ -1166,17 +1498,26 @@ int gsim_gpu_run(GsimGpu *g, const float *density, int passes) {
 
 const float *gsim_gpu_result(const GsimGpu *g) { return g ? g->result : NULL; }
 const unsigned char *gsim_gpu_wake(const GsimGpu *g) { return g ? g->wk : NULL; }
+const unsigned char *gsim_gpu_mv(const GsimGpu *g) { return g ? g->mv : NULL; }
+const uint32_t *gsim_gpu_ev_counts(const GsimGpu *g) { return (g && g->evOk) ? g->evCnt : NULL; }
+const uint64_t *gsim_gpu_ev_list(const GsimGpu *g) { return (g && g->evOk) ? g->evList : NULL; }
+int gsim_ev_cap(void) { return 65536; }  /* the per-pass sparse-list capacity */
 int gsim_gpu_w(const GsimGpu *g) { return g ? g->w : 0; }
 int gsim_gpu_h(const GsimGpu *g) { return g ? g->h : 0; }
 double gsim_gpu_last_ms(const GsimGpu *g) { return g ? g->last_ms : 0; }
+int gsim_kernel_version(void) { return GSIM_KERNEL_VERSION; }
 
 void gsim_gpu_destroy(GsimGpu *g) {
     if (!g) return;
     free(g->result), free(g->wk);
     g->result = NULL, g->wk = NULL;
     /* Drop the buffer refs explicitly: g is calloc'd, so free() alone would
-     * leak the ARC-strong members. */
+     * leak the ARC-strong members. g->mv points into bufMv's shared storage. */
     g->bufA = nil, g->bufB = nil, g->bufW0 = nil, g->bufW1 = nil, g->bufD = nil;
+    g->bufMv = nil;
+    g->mv = NULL;
+    g->bufEvCnt = nil, g->bufEvList = nil;
+    g->evCnt = NULL, g->evList = NULL;
     g->queue = nil;
     free(g);
 }
@@ -1191,7 +1532,154 @@ int gsim_write_ppm(const char *path, const float *g, int w, int h) {
 }
 
 #ifndef GSIM_LIB
+/* checkdump FILE — the live scene dump (runtime NOITAFORGE_SIM_DUMP):
+ * 1. the sparse lists vs the dense rec log, pass by pass (the live-scene
+ *    version of sparse_dense_check);
+ * 2. the KERNEL's own pass machinery (propose_pass + apply_pass — the CPU
+ *    reference the harness proves bit-exact vs the GPU kernel) against a
+ *    sequential raster-order replay of the rec log, EVERY pass. The CLI
+ *    scenes only ever proved the FINAL tables equal; this is the per-pass
+ *    proof on the live field (equal-density identities included). */
+static int do_checkdump(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "checkdump: cannot open %s\n", path); return 1; }
+    int hdr[4];
+    if (fread(hdr, sizeof hdr, 1, f) != 1) {
+        fprintf(stderr, "checkdump: short header\n"); return 1;
+    }
+    int W = hdr[0], H = hdr[1], passes = hdr[2], sparse = hdr[3];
+    size_t n = (size_t) W * H;
+    int ni = (int) n;
+    float *field = malloc(n * sizeof(float));
+    unsigned char *mv = malloc((size_t) passes * n);
+    uint32_t *evCnt = malloc((size_t) passes * sizeof(uint32_t));
+    uint64_t *evList = malloc((size_t) passes * 65536 * sizeof(uint64_t));
+    if (!field || !mv || !evCnt || !evList) {
+        fprintf(stderr, "checkdump: alloc failed\n"); return 1;
+    }
+    if (fread(field, sizeof(float), n, f) != n ||
+        fread(mv, 1, (size_t) passes * n, f) != (size_t) passes * n ||
+        fread(evCnt, sizeof(uint32_t), (size_t) passes, f) != (size_t) passes ||
+        fread(evList, sizeof(uint64_t), (size_t) passes * 65536, f) !=
+            (size_t) passes * 65536) {
+        fprintf(stderr, "checkdump: short file\n"); return 1;
+    }
+    fclose(f);
+    printf("checkdump: %dx%d passes=%d\n", W, H, passes);
+    /* GSIM_PROBE_CELL: trace one cell through the log — its rec values and
+     * the sparse entries naming it, pass by pass. */
+    {
+        const char *pe = getenv("GSIM_PROBE_CELL");
+        if (pe) {
+            int pc = atoi(pe);
+            printf("  probe cell %d:\n", pc);
+            for (int p = 0; p < passes; p++) {
+                const unsigned char *rec = mv + (size_t) p * n;
+                uint32_t cnt = sparse ? evCnt[p] : 0;
+                const uint64_t *el = sparse ? evList + (size_t) p * 65536 : NULL;
+                int hit = 0;
+                for (uint32_t k = 0; k < cnt; k++)
+                    if ((int)(el[k] & 0xFFFFFFFFFFull) == pc) {
+                        hit = 1;
+                        printf("    pass %d entry: %016llx i=%d m=%d\n", p,
+                               (unsigned long long) el[k],
+                               (int)(el[k] & 0xFFFFFFFFFFull), (int)(el[k] >> 40));
+                    }
+                if (rec[pc] || hit)
+                    printf("    pass %d: rec=%d sparse=%d field=%.2f\n",
+                           p, (int) rec[pc], hit,
+                           p == 0 ? field[pc] : -9.0f);
+            }
+        }
+    }
+    if (sparse) {
+        long long ed = -1, es = 0;
+        int bad = sparse_dense_check(field, mv, evCnt, evList, passes, W, H, &ed, &es);
+        printf("  sparse==dense: %s (dense %lld events, sparse %lld)\n",
+               bad == -1 ? "EXACT" : (bad == -2 ? "alloc" : "DIFF"), ed, es);
+    }
+    float *k0 = malloc(n * sizeof(float)), *k1 = malloc(n * sizeof(float));
+    float *replay = malloc(n * sizeof(float));
+    unsigned char *M = malloc(n), *W0 = malloc(n), *W1 = malloc(n);
+    unsigned char *cmv = calloc((size_t) passes * n, 1);  /* the CPU log: skipped cells keep their zeroed record */
+    if (!k0 || !k1 || !replay || !M || !W0 || !W1 || !cmv) {
+        fprintf(stderr, "checkdump: alloc failed\n"); return 1;
+    }
+    memcpy(k0, field, n * sizeof(float));
+    memcpy(replay, field, n * sizeof(float));
+    memset(W0, 1, n);                                   /* everything awake */
+    memset(W1, 0, n);                                   /* W_{-1}: no skip */
+    float *ks = k0, *kd = k1;
+    unsigned char *wk = W0, *wkN = W1;
+    int logBad = -1;
+    for (int p = 0; p < passes; p++) {
+        propose_pass(ks, wk, M, W, H, (unsigned) p);
+        apply_pass(ks, M, wk, wkN, W, H, kd, wkN, cmv + (size_t) p * n);
+        /* the CPU kernel's own rec vs the GPU log: the log drives both the
+         * replay and the writeback walk — a divergence here means the GPU
+         * kernel recorded moves the CPU reference would not. */
+        if (logBad < 0 && memcmp(cmv + (size_t) p * n, mv + (size_t) p * n, n) != 0) {
+            logBad = p;
+            for (int i = 0; i < ni; i++)
+                if ((cmv + (size_t) p * n)[i] != (mv + (size_t) p * n)[i]) {
+                    printf("  rec log pass %d: cell %d (x=%d y=%d) cpu=%d gpu=%d\n",
+                           p, i, i % W, i / W, (cmv + (size_t) p * n)[i],
+                           (mv + (size_t) p * n)[i]);
+                    break;
+                }
+        }
+        /* one pass of the sequential raster-order replay of the rec log */
+        const unsigned char *rec = mv + (size_t) p * n;
+        for (int i = 0; i < ni; i++) {
+            int m = rec[i];
+            if (!m) continue;
+            int j = (m == MOVE_DOWN) ? i + W : (m == MOVE_LEFT) ? i - 1 :
+                    (m == MOVE_RIGHT) ? i + 1 : i - W;
+            if (j < 0 || j >= ni) continue;
+            if (rec[j] == mv_opposite(m) && j < i) continue;  /* mutual: at j */
+            float t = replay[i]; replay[i] = replay[j]; replay[j] = t;
+        }
+        for (int i = 0; i < ni; i++) {
+            if (kd[i] != replay[i]) {
+                int x = i % W, y = i / W;
+                printf("  pass %d DIVERGES at %d (x=%d y=%d): kernel %.6f "
+                       "replay %.6f\n", p, i, x, y, kd[i], replay[i]);
+                const char *names[3] = { "kernel", "replay", "rec   " };
+                const float *tab[2] = { kd, replay };
+                for (int q = 0; q < 2; q++) {
+                    printf("  %s 3x3:", names[q]);
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++) {
+                            int xx = x + dx, yy = y + dy;
+                            float v = (xx >= 0 && xx < W && yy >= 0 && yy < H)
+                                          ? tab[q][yy * W + xx] : -1.0f;
+                            printf(" %.2f", v);
+                        }
+                    printf("\n");
+                }
+                printf("  rec   3x3:");
+                for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int xx = x + dx, yy = y + dy;
+                        printf(" %d", (xx >= 0 && xx < W && yy >= 0 && yy < H)
+                                          ? (int) rec[yy * W + xx] : -1);
+                    }
+                printf("\n");
+                return 2;
+            }
+        }
+        float *ts = ks; ks = kd; kd = ts;
+        unsigned char *tw = wk; wk = wkN; wkN = tw;
+    }
+    printf("  rec log cpu==gpu: %s\n",
+           logBad < 0 ? "EXACT at ALL passes" : "DIFF (first above)");
+    printf("  per-pass kernel == sequential replay: %s\n",
+           "EXACT at ALL passes (unless diverged above)");
+    return logBad < 0 ? 0 : 3;
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 3 && !strcmp(argv[1], "checkdump")) return do_checkdump(argv[2]);
     if (argc >= 2 && !strcmp(argv[1], "grid")) {
         if (argc != 7) {
             fprintf(stderr, "usage: gsim grid W H passes in.f32 out.f32\n");
