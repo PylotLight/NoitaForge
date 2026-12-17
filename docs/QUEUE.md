@@ -94,6 +94,15 @@ world notification is a bounding-rectangle expansion, not a per-neighbour wake. 
 the live lava/water measurement plan are documented; open RE: accumulator consumers, the
 complete sync guarantee. Ember keeps the real-save grid tranche (area_*.bin).
 
+Update 2026-12-17 (later 4): the save-grid tranche landed partially (Ember, 9c974d2):
+area_*.bin is NOT the cell grid — the real grid lives in world_<x>_<y>.png_petri (a u16
+material-id grid + sparse extra array, full material identity per the lifted rasterizer
+F_007406b0). savegrid.swift inventories the save, verifies the petri framing on 58/58 files and
+extracts material palettes, and refuses --grid until the bitstream is decoded (no fabricated
+grids). Blockers in order: the petri bitstream primitives (the 0x9b3xxx serializer cluster) +
+the 32-cell segment layout, then the material index->density table. The round-trip and
+fidelity-on-real-grid wait on it.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first
