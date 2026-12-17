@@ -212,6 +212,19 @@ corrected record numbers, control hardening (equal-density fixture, pre-mutation
 completeness, mutations-before-verification), and the drift rerun for the corrected
 fidelity model. The owner's ratification of the default path goes to them in parallel.
 
+Update 2026-12-18 (Slice D): the correction tranche landed (42b8d3b, fae24c6, 2504414,
+763a124) — the probe's buffer lifetime fixed (rc=0 on 2/3/1200) and its fixture reproduces
+Astra's independent replay exactly (1,525 moves, last at 110, 7 discriminating); the gates
+hardened (three controls fail as required, dense coverage before mutation, mutations counted
+before verification, predSwaps tested, census skips counted, idle pair owed); attribution
+recomputed with the corrected coordinates (jungle owned=337/multi=426 of 123M — thin; grid
+equality operative, the scan stays a diagnostic until a reopening tranche); pricing corrected
+into the record (326.6%/384.8%, 0.394% liquid, three claims retracted, new bench floor
+18.45 ms excl-apply); the canMove gate executed 8/8. Outcome 7 carries an 11-row supersede
+table and the owed list. The decision stands: KEEP LIFTED, writeback research-only. The
+owner's ratification is pending (the ask timed out; working default: ratify). Astra review 4
+is in flight.
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first

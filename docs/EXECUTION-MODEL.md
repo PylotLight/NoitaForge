@@ -251,6 +251,19 @@ path in this repo does simulation rather than presentation, and the first struct
    through submission/join and reuse), consumer delivery, and pre-mutation
    completeness — the cached receiver is not authority, and the full-memory
    scan retires from commit selection.
+
+   **Slice D landed (2026-12-18, 42b8d3b → 763a124): the record corrected,
+   the decision held.** The attribution coordinate reading is fixed
+   (+540/+544 indices; +548/+54c ×64 shifted origins — the runtime checks
+   the relation: 64 ok, 0 bad; bounds re-read live per event). Jungle now
+   has data — owned=337, multi=426 of 123M — thin, so grid equality stays
+   operative and the full-memory scan remains a diagnostic; it retires from
+   commit selection on a reopening tranche, not now. The pre-mutation
+   completeness gate landed (independent dense coverage before any store,
+   full source-index/direction/row-boundary checks, explicit null-mover
+   rejects, mutations counted before verification, predSwaps tested); the
+   equal-density control joins the checkdump fixtures — all three fail as
+   required. Consumer delivery and the controlled idle pair stay owed.
 5. The replacement milestone (Astra's review, 2026-12-17 —
    poc/gpu-sim/REVIEW-Astra-2026-12-17.md): Slice B proves the guest objects survive a
    GPU-directed move; neither B nor A shortens a single guest chunk job. The missing step
@@ -356,3 +369,16 @@ path in this repo does simulation rather than presentation, and the first struct
    prerequisite to promotion, not to declining. Shadow inspection is optional;
    the write-enabled play-test defers until ownership and fail-closed replay
    are proven. The call itself goes to the owner as a ratification.
+
+   **Slice D landed (2026-12-18): the decision held; the record corrected.**
+   The probe's buffer-lifetime regression is fixed and its fixture
+   reproduces review 3's independent replay exactly (1,525 moves, last at
+   110, 7 discriminating — the probe identifies the scalar subset, not the
+   interface rule); the canMove gate executes 8/8 against Steam's
+   0070b200; the pricing corrections retract "only apply scales," "≤6.5 ms"
+   and "44×" (326.6%/384.8% displacement; 0.394% liquid; the new bench
+   floor is 18.45 ms excl-apply). Outcome 7 carries an 11-row supersede
+   table and the owed list. The full-box stop (measured) and the
+   replacement hypothesis (unpriced) record separately. The owner's
+   ratification is pending — the ask timed out; the working default is
+   ratify. Astra review 4 verifies the tranche.
