@@ -164,6 +164,23 @@ The play-test shape is defined: shadow mode signs off no gameplay; opt-in write 
 save is the first visible integration smoke; the replacement arm is the owner's gameplay
 comparison.
 
+Update 2026-12-18: Slice B landed (bcabd60, a9cc4c1, 94bc769): the writeback is installed,
+proven (1826 runs / 112.8M events, applied=all, reproject EXACT, per-pass checkdump
+kernel==replay at all 60 passes; the wb artifact verified distinct from the hold-only one —
+the world's own change) and measured (jungle uncapped, both mods: base 15.28 ms work / 63.40
+fps vs gpu+wb 53.73 ms / 18.82 — +38.45 ms work/frame, ~+20 ms over the hold-only arm).
+Astra's SECOND review (poc/gpu-sim/REVIEW-Astra-2-2026-12-18.md): ON TRACK WITH CORRECTIONS
+— item 4 closes as a live integration demonstration and writes stay experimental, but the
+transaction-safety bar is open: the threaded receiver is pooled per job (first-match scan +
+cached receiver ≠ ownership), a corrupted equal-density replay passed every EXACT check, and
+break-even now needs 252% baseline displacement. The tranche in flight: tick/region receiver
+ownership, real identity/failure gates (negative controls that fail; separate
+produced/rejected/committed/verified counts), and pricing a LIQUID-ONLY batch against
+suppress-only (94.5% of replay movers were fire/fire at 0.25, zero lava) with the live
+lava/water probe and the fidelity RNG-constants fix. Item 5 is reshaped: price the batch
+first, build Replace only if the budget closes; the play test runs in two stages (shadow,
+then opt-in write on a disposable save).
+
 ## Queued, in order
 
 ### 1. Hard audio phase, hardest bits first

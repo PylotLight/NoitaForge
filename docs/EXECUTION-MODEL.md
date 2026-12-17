@@ -196,6 +196,23 @@ path in this repo does simulation rather than presentation, and the first struct
    order), which Slice B's writeback mapping rides on. Slice B: versioned snapshot +
    ordered per-pass move log, exclusive-access window, idle-swap checksum extended to
    the writeback, densities landing on the cell objects per steam-grid-re.md's contract.
+
+   **Astra review 2 (2026-12-18, poc/gpu-sim/REVIEW-Astra-2-2026-12-18.md): item 4
+   closes as a LIVE INTEGRATION DEMONSTRATION; writes stay experimental.** Slice B
+   (bcabd60, a9cc4c1, 94bc769) clears the integration milestone — the result lands on
+   live objects (1826 runs / 112.8M events, applied=all, reproject EXACT, the wb
+   artifact verified distinct from the hold-only one) — but not review 1's
+   transaction-safety bar: the threaded receiver is POOLED per job (a first-match scan
+   plus a cached receiver is not ownership), a deliberately corrupted equal-density
+   replay still passed every EXACT check, and the measured overhead (+38.45 ms
+   work/frame; ~+20 ms over the hold-only arm) would need **252%** baseline
+   displacement to break even. The corrections are the tranche in flight: tick/region
+   receiver ownership with effects proven to reach their consumers before reset; real
+   identity and failure gates (negative controls that fail, separate
+   produced/rejected/committed/verified counts, resident-mask reprojection, live
+   post-store identities); and pricing a LIQUID-ONLY batch against suppress-only —
+   94.5% of replay movers were fire/fire at density 0.25 and zero were lava — before
+   the full Replace arm is built.
 5. The replacement milestone (Astra's review, 2026-12-17 —
    poc/gpu-sim/REVIEW-Astra-2026-12-17.md): Slice B proves the guest objects survive a
    GPU-directed move; neither B nor A shortens a single guest chunk job. The missing step
@@ -215,6 +232,28 @@ path in this repo does simulation rather than presentation, and the first struct
    Gate: a repeatable win beyond session noise with no material jungle/tail regression, skips
    counted in the product number. If the only safe split needs a GPU round trip per cell, stop:
    there is no batch to accelerate.
+
+   **Review 2 reshapes this (2026-12-18): price the batch FIRST, build second.**
+   The 252% break-even rules out transplanting B unchanged, not replacement — 94.5%
+   of the replay movers were fire/fire at density 0.25 and zero were lava, and a
+   liquid-only batch never does that work. The order now: (a) measure ownership —
+   instrument 00726340 / 0072a150 / the three liquid bodies / 0070b200+0070cc00
+   across inline, cached and worker paths, on one isolated verified water region
+   plus its read halo; if safe batching needs a round trip per cell, stop;
+   (b) price a liquid-only batch against suppress-only while running the live
+   lava/water probe with those hooks (fidelity's RNG constants fixed to Steam's
+   214013/2531011 with the %101<75 reject, null accepted without a roll);
+   (c) time a no-store B on the same accepted work with bench-marked breakdowns
+   (projection, encode, Metal start/end + exposed wait, readout, apply, barrier
+   tails) and active rectangles at measured cadence — if the cheapest safe bridge
+   already costs the removable time, keep this experimental; (d) play-test in two
+   stages — shadow (guest physics slower, held PPM inspected), then opt-in write
+   on a disposable save with a one-shot on the next real update and a
+   tick/region/owner/verified-moves readout (breach a marked pool at a seam,
+   pause/inventory, resume, stream out/back, save/reload, quit); (e) only then
+   exactly-once Replace at matched ticks with the in-world f600 seedprint gate and
+   nonzero accepted coverage. Build and play-test Replace only if the budget
+   closes; otherwise the lifted default stays.
 6. Only then the strategic call — does the compute sim become the default cell path? Astra's
    correction on the second half: P6.8 stays parked — moving work to Metal SPENDS GPU time
    (4.41–5.28 ms busy in ~8.7 ms on flood, docs/METAL-POC.md); reopen it only on a combined
