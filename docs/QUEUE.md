@@ -66,10 +66,14 @@ mass-conserving cascade, settle/wake, exactness everywhere, ~an order of magnitu
 artifacts; `swift poc/gpu-sim/harness.swift`, and `noitaforge.swift gsim` from c408797). The
 branchless kernel's fire divergence is fixed (eefc619: `move_of_bl` folded onto the live path —
 its rise line mirrored dead code; `--bl` 24/24; interleaved A/B is a wash, so branchless stays a
-correctness mirror, not the default). Next, in order: the fidelity question (GPU sim vs the
-lifted sim's f-snapshot drift), then the live cell-grid read/writeback tranche — parked by owner
-2026-12-17 (MVP first; it was scoped as mostly API/bridge plumbing; the Lua API only exposes
-coarse Raytrace).
+correctness mirror, not the default).
+
+Update 2026-12-17 (later): the owner re-prioritized — the **full-game MVP** (the GPU sim on the
+LIVE cell grid inside real frames) is the target, superseding the same-day park of the
+integration. Done-when: the sim runs on the real grid in a real frame, gated, with a measured
+frame effect. Qwen is on the integration hook (live-grid read/writeback behind an env switch,
+one batched quiet launch, bench-measured); Ember is on the fidelity measurement (same-world
+drift vs the lifted sim, gate's tolerated column) in parallel.
 
 ## Queued, in order
 

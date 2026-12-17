@@ -161,8 +161,14 @@ path in this repo does simulation rather than presentation, and the first struct
    says branchless buys no measurable speed, so it stays a correctness mirror, not the default.
 3. The fidelity question: run the GPU sim against the lifted sim's world and read the f-snapshot
    drift (the seedprint gate's tolerated column).
-4. The integration tranche: the live cell-grid read/writeback (the impedance mismatch above), gated
-   by the determinism fingerprint. Owner 2026-12-17: parked for now — MVP first; it was scoped as
-   mostly API/bridge plumbing, so it waits behind the fidelity question.
+4. The integration tranche — now the **critical path to the full-game MVP** (owner 2026-12-17:
+   "still waiting to get full game mvp here"; the same-day park is superseded): the live
+   cell-grid read/writeback (the impedance mismatch above), gated by the determinism
+   fingerprint. Done-when for the full-game MVP: the GPU sim runs on the live game's cell
+   grid inside a real frame — read the real 512² chunk grid into the density buffer, run
+   passes, write density back onto the cell objects — verified in one batched quiet launch,
+   gated, with a measured frame-time effect on the real bench. Qwen owns the hook; the
+   fidelity question (item 3) runs beside it and answers whether the rules approximate well
+   enough for item 5 (the owner's call).
 5. Only then the strategic call — does the compute sim become the default cell path, and does it
    reopen P6.8 (a renderer that finally has GPU headroom to spend)?
