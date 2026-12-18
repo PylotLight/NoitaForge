@@ -1,0 +1,27 @@
+{
+  "name": "NSH Spike",
+  "id": "com.example.nshspike",
+  "version": "1.0.0",
+  "build": 1,
+  "theme": {
+    "background": "#16141D",
+    "card": "#1E1B27",
+    "card-foreground": "#EFEDF5",
+    "popover": "#1E1B27",
+    "popover-foreground": "#EFEDF5",
+    "foreground": "#EFEDF5",
+    "muted": "#262231",
+    "muted-foreground": "#9C94B4",
+    "border": "#312C40",
+    "input": "#262231",
+    "primary": "#8B5CF6",
+    "primary-foreground": "#FFFFFF",
+    "secondary": "#2A2736",
+    "secondary-foreground": "#EFEDF5",
+    "accent": "#8B5CF6",
+    "accent-foreground": "#FFFFFF",
+    "destructive": "#E5484D",
+    "ring": "#8B5CF6",
+    "radius": 14
+  }
+}
