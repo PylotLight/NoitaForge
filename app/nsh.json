@@ -1,8 +1,13 @@
 {
-  "name": "NSH Spike",
+  "name": "NoitaForge",
   "id": "com.example.nshspike",
   "version": "1.0.0",
   "build": 1,
+  "capabilities": {
+    "process": {
+      "env": ["HOME", "NOITAFORGE_BENCH_DIR"]
+    }
+  },
   "theme": {
     "background": "#16141D",
     "card": "#1E1B27",
