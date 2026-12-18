@@ -34,13 +34,12 @@ const STEPS: Step[] = [
 export function WizardSurface() {
   const step = signal(0);
   const last = STEPS.length - 1;
-  const at = STEPS[step()];
   return (
     <View class="gap-4">
       <Eyebrow text="First run" />
       <Text class="text-[22px] font-bold text-foreground">Set up Noita</Text>
       <WizardProgress step={step()} total={STEPS.length} />
-      <WizardStepCard title={at.title} body={at.body} />
+      <WizardStepCard title={STEPS[step()].title} body={STEPS[step()].body} />
       <View class="flex-row gap-3">
         <GlassButton
           title="Back"

@@ -1,9 +1,10 @@
 {
   "name": "NoitaForge",
-  "id": "com.example.nshspike",
+  "id": "local.noitaforge.NoitaForgeCompanion",
   "version": "1.0.0",
   "build": 1,
   "capabilities": {
+    "windows": true,
     "picker": true,
     "fs": {
       "read": ["${homeDir}/Library/Application Support/noitaforge", "${homeDir}/Library/Application Support/Steam"]

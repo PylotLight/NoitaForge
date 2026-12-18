@@ -9,7 +9,10 @@ if a[1] == "click" {
     guard a.count >= 4 else { print("usage: uievent click X Y"); exit(2) }
     let pt = CGPoint(x: Double(a[2])!, y: Double(a[3])!)
     CGWarpMouseCursorPosition(pt)
+    // A move first, so a hit-testing host's pointer state matches the target.
+    post(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left))
     post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: pt, mouseButton: .left))
+    usleep(60_000)
     post(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: pt, mouseButton: .left))
 } else if a[1] == "key" {
     guard a.count >= 3 else { print("usage: uievent key CODE [PID]"); exit(2) }

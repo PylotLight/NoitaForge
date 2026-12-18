@@ -21,3 +21,12 @@ deployments too; the NSH package does not yet bundle them.
 
 QR login and FMOD installer execution are not yet connected. Use the existing
 CLI or Swift setup app for those flows.
+
+## Standalone test build
+
+`build/nsh/NoitaForge.app` is a self-contained app: the five native helpers
+(`noitaforge-save`, `engines_write`, `fmodprobe`, `steam-sync-wrapper`,
+`noitaforge-cloudfetch`) are bundled beside the runner, and its launcher puts
+them — and, when the app sits inside the repo, `build/native` and
+`NOITAFORGE_PIPELINE` — on PATH before exec'ing the NSH runner. Open it with
+`open build/nsh/NoitaForge.app`.
