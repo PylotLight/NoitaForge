@@ -4,29 +4,38 @@
   "version": "1.0.0",
   "build": 1,
   "capabilities": {
+    "picker": true,
+    "fs": {
+      "read": ["${homeDir}/Library/Application Support/noitaforge", "${homeDir}/Library/Application Support/Steam"]
+    },
     "process": {
-      "env": ["HOME", "NOITAFORGE_BENCH_DIR"]
+      "env": ["HOME", "NOITAFORGE_BENCH_DIR", "NOITAFORGE_SAVE", "NOITAFORGE_AUDIO", "NOITAFORGE_GL", "NOITAFORGE_FMOD", "NOITAFORGE_PIPELINE", "NOITAFORGE_CLOUDFETCH_SERVICE", "NOITAFORGE_GUI_PROTOCOL"],
+      "execute": ["noitaforge-save", "noitaforge-cloudfetch", "engines_write", "fmodprobe", "steam-sync-wrapper", "/usr/bin/pgrep", "/usr/bin/lipo", "/usr/bin/curl", "/usr/bin/open", "/usr/bin/osascript"]
     }
   },
   "theme": {
-    "background": "#16141D",
-    "card": "#1E1B27",
-    "card-foreground": "#EFEDF5",
-    "popover": "#1E1B27",
-    "popover-foreground": "#EFEDF5",
-    "foreground": "#EFEDF5",
-    "muted": "#262231",
-    "muted-foreground": "#9C94B4",
-    "border": "#312C40",
-    "input": "#262231",
-    "primary": "#8B5CF6",
-    "primary-foreground": "#FFFFFF",
-    "secondary": "#2A2736",
-    "secondary-foreground": "#EFEDF5",
-    "accent": "#8B5CF6",
-    "accent-foreground": "#FFFFFF",
-    "destructive": "#E5484D",
-    "ring": "#8B5CF6",
-    "radius": 14
+    "cssVars": {
+      "theme": {
+        "background": "#16141D",
+        "card": "#1E1B27",
+        "card-foreground": "#EFEDF5",
+        "popover": "#1E1B27",
+        "popover-foreground": "#EFEDF5",
+        "foreground": "#EFEDF5",
+        "muted": "#262231",
+        "muted-foreground": "#9C94B4",
+        "border": "#312C40",
+        "input": "#262231",
+        "primary": "#8B5CF6",
+        "primary-foreground": "#FFFFFF",
+        "secondary": "#2A2736",
+        "secondary-foreground": "#EFEDF5",
+        "accent": "#8B5CF6",
+        "accent-foreground": "#FFFFFF",
+        "destructive": "#E5484D",
+        "ring": "#8B5CF6",
+        "radius": "14px"
+      }
+    }
   }
 }

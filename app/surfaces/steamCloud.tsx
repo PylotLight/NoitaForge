@@ -1,16 +1,15 @@
 import { Image, signal, Text, View } from "nsh";
+import * as fs from "fs/promises";
+import process from "process";
+import type { ChildProcess } from "process";
+import { helper } from "../tools";
 import { Dialog, Input } from "nsh/base";
 import { ACCENT, GlassButton, GlassPanel } from "../components/Glass";
 
 // Steam Cloud card + login sheet, ported from SteamCloudModel (~582) and
 // SteamLoginSheet (~1485) in tools/setup_gui/SetupApp.swift, with the card
 // UI from ContentView (~1856). State fields mirror the Swift model 1:1.
-// STUB: the real password/QR login flows (tools/cloudfetch_core.swift:
-// runLoginFlow / runQRLoginFlow, ending with the steamLoginSecure cookie
-// in the Keychain) are not wired yet — startLogin/startQRLogin validate
-// and report progress exactly like Swift, then surface a stub error
-// instead of touching the network or the Keychain. Session status is
-// likewise a stub: no Keychain marker is read, so "no session stored".
+// Password login delegates to cloudfetch; status reads its non-secret marker.
 
 type LoginMode = "password" | "qr";
 
@@ -33,12 +32,12 @@ function guardOfferLabel(o: GuardOffer): string {
     case GUARD_EMAIL_CONFIRMATION:
       return "approve the sign-in via the email Steam sent";
     default:
-      return `wait for the approval (guard type ${o.type})`;
+      return o.message || `wait for the approval (guard type ${o.type})`;
   }
 }
 
 const LOGIN_STUB =
-  "Steam login is not wired in the NSH port yet (stub) — use noitaforge-cloudfetch login for now.";
+  "QR login is not wired in the NSH port yet — use noitaforge-cloudfetch login --qr for now.";
 
 // Segmented-picker pill (Password / Scan QR code), disabled while busy.
 function ModePill(props: {
@@ -83,8 +82,8 @@ export function SteamCloudSurface() {
   const username = signal("");
   const password = signal("");
   const guardCode = signal("");
-  // Detected from the Steam client's local loginusers.vdf in Swift;
-  // the NSH port reads no local files yet (empty = none detected).
+  // TODO: parse loginusers.vdf for the most recent local Steam account.
+  // A successful cloudfetch login also records the account in the marker.
   const detectedAccount = signal("");
   const cloudAuthFailed = signal(false);
   const loginMode = signal<LoginMode>("password");
@@ -96,16 +95,22 @@ export function SteamCloudSurface() {
   // accordion; the shell composes surfaces, not accordion cards).
   const expanded = signal(true);
 
-  // Stub for refreshStatus(): Swift reads the Keychain session marker
-  // (presence + age only, never the cookie value).
-  const refreshStatus = () => {
-    hasSession.set(false);
-    statusText.set("no session stored (or not checked yet)");
+  // This non-secret marker is written by cloudfetch on a successful Keychain
+  // read or login; it avoids a Keychain prompt on every status refresh.
+  const refreshStatus = async () => {
+    try {
+      const marker = JSON.parse(await fs.readFile(`${process.env.HOME}/Library/Application Support/noitaforge/cloud-session.json`, "utf8")) as { modified?: unknown; account?: unknown; service?: unknown };
+      if (typeof marker.modified !== "number" || (marker.service !== undefined && marker.service !== (process.env.NOITAFORGE_CLOUDFETCH_SERVICE || "noitaforge-cloudfetch"))) throw new Error("invalid session marker");
+      hasSession.set(true);
+      const days = Math.floor(Math.max(0, Date.now() / 1000 - marker.modified) / 86400);
+      statusText.set(`session stored (${days === 0 ? "today" : `${days} day(s) ago`})`);
+      if (typeof marker.account === "string" && marker.account) detectedAccount.set(marker.account);
+    } catch { hasSession.set(false); statusText.set("no session stored (or not checked yet)"); }
   };
-  refreshStatus();
+  void refreshStatus();
 
   const refreshSession = () => {
-    refreshStatus();
+    void refreshStatus();
     sheetMessage.update((m) => m + `[steam cloud] session status refreshed (${statusText()})\n`);
   };
 
@@ -113,10 +118,12 @@ export function SteamCloudSurface() {
     cloudAuthFailed.set(true);
   };
 
+  let loginChild: ChildProcess | null = null;
+  let loginCancelled = false;
   const cancelLogin = () => {
+    if (loginChild) { loginCancelled = true; loginChild.kill(); }
     if (busy()) {
-      // Swift flags cancellation and the flow exits at its next check;
-      // the stub has no flow in flight, so it just stops being busy.
+      // The child is terminated above before clearing the sheet.
       busy.set(false);
       sheetMessage.set("");
       sheetError.set("");
@@ -139,26 +146,46 @@ export function SteamCloudSurface() {
   };
 
   const chooseGuard = (index: number) => {
-    // Swift unblocks the login thread's semaphore with this index.
-    sheetMessage.update((m) => m + `Steam Guard method ${index + 1} chosen\n`);
+    try { loginChild?.write(`${index + 1}\n`); guardOffers.set([]); }
+    catch (e) { sheetError.set(String(e)); }
   };
 
   const startLogin = () => {
     if (busy()) return;
     const u = username().trim();
-    if (u === "" || password() === "") {
-      sheetError.set("username and password are required");
-      return;
-    }
-    // guardCode is read (trimmed) by the flow in Swift; kept for parity.
-    void guardCode().trim();
-    busy.set(true);
-    sheetError.set("");
-    sheetMessage.set("starting the Steam login...\n");
-    // TODO: runLoginFlow (password + adaptive Steam Guard) off-thread,
-    // then keychainSave the cookie, clear secrets and refreshStatus().
-    busy.set(false);
-    sheetError.set(LOGIN_STUB);
+    if (!u || !password()) { sheetError.set("username and password are required"); return; }
+    if (u.includes("\n") || password().includes("\n") || guardCode().includes("\n")) { sheetError.set("Credentials cannot contain newlines"); return; }
+    busy.set(true); sheetError.set(""); sheetMessage.set("starting the Steam login...\n");
+    loginCancelled = false;
+    try {
+      const child = process.spawn(helper("noitaforge-cloudfetch"), ["login", u], { stdin: "pipe" });
+      loginChild = child;
+      child.write(`${password()}\n`); password.set("");
+      let buffer = "";
+      let sentCode = false, choiceShown = false;
+      child.on("stderr", (text) => {
+        buffer += text;
+        if (!sentCode && buffer.includes("Steam Guard code (5 characters from the Steam app)")) {
+          sentCode = true;
+          if (guardCode().trim()) { child.write(`${guardCode().trim()}\n`); guardCode.set(""); }
+          else { sheetError.set("A Steam Guard code is required; cancel and retry with your code."); child.kill(); }
+        }
+        if (!choiceShown && /guard method \[1-\d+\]/.test(buffer)) {
+          choiceShown = true;
+          const offers: GuardOffer[] = [];
+          for (const match of buffer.matchAll(/cloudfetch:\s+\d+\. ([^\n]+)/g)) offers.push({ type: 0, message: match[1] });
+          guardOffers.set(offers);
+        }
+        // The CLI outputs diagnostics, never credentials.
+        sheetMessage.set(buffer.slice(-4000));
+      });
+      child.on("exit", (exit) => {
+        loginChild = null; busy.set(false); guardCode.set(""); guardOffers.set([]);
+        if (loginCancelled) return;
+        if (exit.code === 0) { showLogin.set(false); cloudAuthFailed.set(false); void refreshStatus(); }
+        else if (!sheetError()) sheetError.set(exit.error || `Login failed (${exit.code ?? exit.signal}); see details above.`);
+      });
+    } catch (e) { loginChild = null; busy.set(false); password.set(""); sheetError.set(String(e)); }
   };
 
   const startQRLogin = () => {

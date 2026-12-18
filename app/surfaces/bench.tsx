@@ -1,4 +1,6 @@
 import { signal, Text, View } from "nsh";
+import * as fs from "fs/promises";
+import process from "process";
 import { Select } from "nsh/base";
 import type { SelectItem } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
@@ -12,13 +14,7 @@ import { GlassButton, GlassPanel } from "../components/Glass";
 // model 1:1; the diff is direction-aware (fps up is good, every ms metric
 // wants to go down) with the 2.0% verdict threshold, the scene/machine
 // mismatch warnings and the "[baseline]" marker included.
-// STUB: the store listing is not wired yet — benchListStore below reads
-// synthetic fixtures (bench_test.swift's shape) instead of the real store
-// dir, and refresh()/compare() keep the Swift control flow (the picker
-// defaults, the "pick two runs first" guard) without touching the
-// filesystem. Recording a run stays CLI-side (benchrun record
-// <perfbench.txt>), as in Swift: the card's buttons are Compare and
-// Refresh.
+// Recording remains CLI-side; the card lists and compares real stored runs.
 
 // MARK: - the record (bench_core.swift ~37)
 
@@ -258,121 +254,25 @@ type BenchStoreListing = {
   baselineMissing: boolean; // the baseline names a record not in the store
 };
 
-// STUB for benchListStore (bench_core.swift ~131): Swift lists the store
-// dir and parses every *.txt plus the one-line "baseline" file. The NSH
-// port has no filesystem layer wired yet, so the listing comes from
-// synthetic fixtures in bench_test.swift's shape — the doc's example record
-// (marked baseline), a cross-machine flood run and a newer jungle run —
-// parsed by the ported benchParseRecord, so the card's structure (run rows,
-// the pickers, the diff table) is live. One fixture is corrupt on purpose
-// (a wrong header version), to keep the corrupt-file path honest.
-// TODO: read the real store (fs readdir/readFile over benchStoreDir()) here.
-const FIXTURE_BASELINE_ID = "20261211-173416-adade1";
-
-const FIXTURE_RECORDS: { name: string; text: string }[] = [
-  {
-    name: "20261211-173416-adade1",
-    text:
-      [
-        "noitaforge-bench-run 1",
-        "id 20261211-173416-adade1",
-        "date 2026-12-11T17:34:16Z",
-        "version v0.1.1-test",
-        "scene jungle",
-        "label base",
-        "binary build/noitaforge",
-        "machine AU_KPXY60649J",
-        "machine_id 68e47a505d75",
-        "status complete",
-        "source /path/to/perfbench.txt",
-        "frames 1799",
-        "fps 59.940000",
-        "frame_ms_median 16.700000",
-        "work_ms_median 4.200000",
-        "cpu_ms_median 9.900000",
-        "meta.binary=build/noitaforge",
-        "meta.uncapped=1",
-      ].join("\n") + "\n",
-  },
-  {
-    name: "20261212-043000-f00dbab",
-    text:
-      [
-        "noitaforge-bench-run 1",
-        "id 20261212-043000-f00dbab",
-        "date 2026-12-12T04:30:00Z",
-        "version v0.1.1-test",
-        "scene flood",
-        "label base",
-        "binary build/noitaforge",
-        "machine AU_WORKSHOP",
-        "machine_id 112233445566",
-        "status complete",
-        "source /path/to/perfbench.txt",
-        "frames 1799",
-        "fps 51.200000",
-        "frame_ms_median 19.500000",
-        "work_ms_median 6.100000",
-        "cpu_ms_median 12.400000",
-        "meta.binary=build/noitaforge",
-      ].join("\n") + "\n",
-  },
-  {
-    name: "20261213-091500-dead01",
-    text:
-      [
-        "noitaforge-bench-run 1",
-        "id 20261213-091500-dead01",
-        "date 2026-12-13T09:15:00Z",
-        "version v0.1.2-test",
-        "scene jungle",
-        "label base",
-        "binary build/noitaforge",
-        "machine AU_KPXY60649J",
-        "machine_id 68e47a505d75",
-        "status complete",
-        "source /path/to/perfbench.txt",
-        "frames 1799",
-        "fps 61.300000",
-        "frame_ms_median 16.680000",
-        "work_ms_median 4.520000",
-        "cpu_ms_median 9.850000",
-        "meta.binary=build/noitaforge",
-        "meta.uncapped=1",
-      ].join("\n") + "\n",
-  },
-  {
-    // Corrupt on purpose: a future header version reads as corrupt, exactly
-    // as the C reader agrees (bench_test.swift's corrupt-wrongversion).
-    name: "corrupt-wrongversion",
-    text:
-      ["noitaforge-bench-run 2", "id 20261210-000000-cafe00", "date 2026-12-10T00:00:00Z"].join(
-        "\n",
-      ) + "\n",
-  },
-];
-
-function benchListStore(dir: string): BenchStoreListing {
+async function benchListStore(dir: string): Promise<BenchStoreListing> {
   const runs: BenchRunRecord[] = [];
   const corruptFiles: string[] = [];
-  for (const rec of FIXTURE_RECORDS) {
-    const parsed = benchParseRecord(rec.text, `${dir}/${rec.name}.txt`);
-    if (parsed === null) corruptFiles.push(rec.name);
-    else runs.push(parsed);
+  let names: string[];
+  try { names = await fs.readdir(dir); } catch (e) {
+    if ((e as { code?: string }).code !== "ENOENT") throw e;
+    return { storeDir: dir, dirExists: false, runs, corruptFiles, baselineID: null, baselineMissing: false };
   }
-  // Name order is chronological (ids start with the UTC stamp): sort by id,
-  // then reverse — newest first, like bench_list_store.
-  runs.sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+  for (const name of names.filter((n) => n.length > 4 && n.endsWith(".txt")).sort()) {
+    try {
+      const record = benchParseRecord(await fs.readFile(`${dir}/${name}`, "utf8"), `${dir}/${name}`);
+      if (record) runs.push(record); else corruptFiles.push(name);
+    } catch { corruptFiles.push(name); }
+  }
   runs.reverse();
-  const baselineID = FIXTURE_BASELINE_ID;
-  return {
-    storeDir: dir,
-    dirExists: true,
-    runs,
-    corruptFiles,
-    baselineID,
-    baselineMissing: !runs.some((r) => r.id === baselineID),
-  };
+  let baselineID: string | null = null;
+  try { baselineID = (await fs.readFile(`${dir}/baseline`, "utf8")).trim().split(/\s+/)[0] || null; } catch { /* no baseline */ }
+  return { storeDir: dir, dirExists: true, runs, corruptFiles, baselineID,
+    baselineMissing: baselineID !== null && !runs.some((r) => r.id === baselineID) };
 }
 
 // BenchModel.statusText(for:) (SetupApp.swift ~1454).
@@ -457,17 +357,13 @@ export function BenchSurface() {
   // the shell composes surfaces, not accordion cards).
   const expanded = signal(true);
 
-  // BenchModel.refresh() (~1426): resolve the store dir, list it, keep the
-  // pickers valid (the base defaults to the baseline run or the oldest, the
-  // compared run to the newest) and clear the diff. The listing itself is
-  // the fixture stub above; the resolver and the picker defaults are real.
-  // The fixture replaces benchListStore and reads no store dir, so it lists
-  // even where the dir is unresolvable (HOME unset — e.g. the test host);
-  // Swift's "unresolvable" empty state returns with the real store reader.
-  const refresh = () => {
+  // Resolve the store and preserve valid picker selections on refresh.
+  const refresh = async () => {
     const dir = benchStoreDir();
     storeDir.set(dir ?? "");
-    const listing = benchListStore(dir ?? "");
+    if (!dir) { statusText.set("bench store unavailable (HOME is unset)"); return; }
+    let listing: BenchStoreListing;
+    try { listing = await benchListStore(dir); } catch (e) { statusText.set(`Cannot read bench store: ${String(e)}`); return; }
     const rs = listing.runs;
     runs.set(rs);
     corruptCount.set(listing.corruptFiles.length);
@@ -516,11 +412,7 @@ export function BenchSurface() {
     result.set(benchFormatDiffSummary(d));
   };
 
-  refresh();
-  // The Swift card shows the diff only after a Compare press; the port runs
-  // one comparison up front so the diff table is visible alongside the stub
-  // store. Compare stays wired to the button.
-  compare();
+  void refresh();
 
   // CollapsibleCard summary for the bench card (~2052).
   const summary = () =>
@@ -634,6 +526,9 @@ export function BenchSurface() {
           </If>
 
           {diffSection()}
+          <If when={diff() === null && result() !== ""}>
+            <Text class="text-[10px] text-muted-foreground">{result()}</Text>
+          </If>
 
           <View class="flex-row items-center gap-2">
             <GlassButton title="Compare" onPress={compare} />

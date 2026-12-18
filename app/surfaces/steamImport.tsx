@@ -1,4 +1,7 @@
 import { signal, Text, View } from "nsh";
+import process from "process";
+import type { ChildProcess } from "process";
+import { helper } from "../tools";
 import { Dialog, Progress } from "nsh/base";
 import { GlassButton, GlassPanel } from "../components/Glass";
 
@@ -7,12 +10,7 @@ import { GlassButton, GlassPanel } from "../components/Glass";
 // UI (and its state-dynamic button bar) from ContentView (~1902). State
 // fields mirror the Swift model 1:1, including the import-progress parsing
 // (the @@ markers from the GUI protocol) and the progress-summary format.
-// STUB: the real wiring is not in yet — refresh() does not probe Steam's
-// CEF debug port (127.0.0.1:8080), check for a running Steam process, or
-// count remotecache.vdf entries (steam_sync_core.swift); prepare()/
-// runEnsure() do not launch/restart Steam, and startImport() does not spawn
-// the steam-sync-wrapper import-cloud subprocess. Those handlers keep the
-// Swift control flow and terminal states, then surface a stub message.
+// Steam preparation and imports use the existing system and wrapper tools.
 
 type SteamDebugState =
   | "unknown"
@@ -22,13 +20,6 @@ type SteamDebugState =
   | "runningNoPort"
   | "portTaken"
   | "failed";
-
-const PROBE_STUB =
-  "Steam debug-port probing is not wired in the NSH port yet (stub) — use the Swift app for now.";
-const ENSURE_STUB =
-  "Preparing Steam is not wired in the NSH port yet (stub) — start Steam manually with: open -a Steam --args -cef-enable-debugging";
-const IMPORT_STUB =
-  "Windows-saves import is not wired in the NSH port yet (stub) — use the steam-sync wrapper (swift tools/build.swift gui) for now.";
 
 // SteamDebugState.label (SetupApp.swift ~857).
 function stateLabel(state: SteamDebugState): string {
@@ -75,6 +66,7 @@ export function SteamImportSurface() {
   const importProgress = signal("");
   const importResult = signal("");
   const lastImportFailed = signal(false);
+  // TODO: enumerate Steam userdata's remotecache.vdf to show the detected count.
   const detectedText = signal("");
   const importFetched = signal(0);
   const importTotal = signal(0);
@@ -131,17 +123,34 @@ export function SteamImportSurface() {
   const progressPct = () =>
     importTotal() > 0 ? Math.min(100, Math.max(0, (importFetched() * 100) / importTotal())) : 0;
 
-  // Stub for refresh(): Swift probes steamDebugProbe() (8080 CDP shape),
-  // steamAppRunning() and steamDetectedWindowsSaveCount() off-thread, then
-  // applyProbe() maps them onto state/debugText/detectedText. The NSH port
-  // reads nothing yet; the state stays .unknown ("checking") and the text
-  // says so. (Swift also re-probes on a 3 s timer and on app activation;
-  // omitted with the probe itself.)
-  const refresh = () => {
-    if (debugBusy() || importBusy()) return;
-    debugText.set(PROBE_STUB);
+  const probe = async (): Promise<"ready" | "foreign" | "none"> => {
+    const r = await process.run("/usr/bin/curl", ["--noproxy", "*", "--max-time", "2", "-sS", "-w", "\n%{http_code}", "http://127.0.0.1:8080/json/version"], { timeoutMs: 4000 });
+    if (r.code !== 0) return "none";
+    const i = r.stdout.lastIndexOf("\n");
+    try {
+      const body = JSON.parse(r.stdout.slice(0, i)) as { webSocketDebuggerUrl?: unknown };
+      return r.stdout.slice(i + 1).trim() === "200" && typeof body.webSocketDebuggerUrl === "string" ? "ready" : "foreign";
+    } catch { return "foreign"; }
   };
-  refresh();
+  const steamRunning = async () => {
+    for (const args of [["-x", "steam_osx"], ["-f", "/Applications/Steam.app"]]) {
+      const r = await process.run("/usr/bin/pgrep", args);
+      if (r.code === 0) return true;
+      if (r.code !== 1) throw new Error("Steam process check failed");
+    }
+    return false;
+  };
+  const refresh = async () => {
+    if (debugBusy() || importBusy()) return;
+    try {
+      const [p, running] = await Promise.all([probe(), steamRunning()]);
+      const next = p === "ready" ? "portReady" : p === "foreign" ? "portTaken" : running ? "runningNoPort" : "steamClosed";
+      state.set(next);
+      if (next !== "runningNoPort") restartConsented = false;
+      debugText.set(next === "portReady" ? "Steam debug port ready" : next === "portTaken" ? "Port 8080 is in use by another application" : next === "runningNoPort" ? "Steam is running without debugging" : "Steam is not running");
+    } catch (e) { state.set("failed"); debugText.set(`Steam probe failed: ${String(e)}`); }
+  };
+  void refresh();
 
   const prepare = () => {
     if (debugBusy() || importBusy()) return;
@@ -183,28 +192,34 @@ export function SteamImportSurface() {
     showDebugSheet.set(false);
   };
 
-  // Stub for runEnsure(): Swift runs ensureSteamDebugPort off-thread
-  // (graceful quit within 30 s, never a force-quit; launch with
-  // -cef-enable-debugging, wait up to 90 s), streaming progress into
-  // sheetProgress/debugText, then finishEnsure() lands the terminal state.
-  const runEnsure = (restart: boolean) => {
+  const runEnsure = async (restart: boolean) => {
     if (debugBusy()) return;
     debugBusy.set(true);
-    sheetProgress.set(
-      restart
-        ? "asking Steam to quit… (up to 30 s)"
-        : "starting Steam with -cef-enable-debugging… (up to 90 s)",
-    );
-    // TODO: ensureSteamDebugPort(allowRestart: restart), then
-    // finishEnsure(failure): on failure state = .failed(msg) and
-    // restartConsented clears; on success re-probe via refresh().
-    debugBusy.set(false);
-    showDebugSheet.set(false);
-    sheetProgress.set("");
-    state.set("failed");
-    failureText.set(ENSURE_STUB);
-    debugText.set(ENSURE_STUB);
-    restartConsented = false;
+    try {
+      if (await probe() === "foreign") throw new Error("port 8080 is owned by another application");
+      if (restart && await steamRunning()) {
+        sheetProgress.set("asking Steam to quit… (up to 30 s)");
+        await process.run("/usr/bin/osascript", ["-e", 'tell application "Steam" to quit']);
+        const deadline = Date.now() + 30000;
+        while (await steamRunning()) {
+          if (Date.now() >= deadline) throw new Error("Steam did not quit within 30s — quit it manually");
+          await new Promise<void>((resolve) => setTimeout(resolve, 500));
+        }
+      }
+      sheetProgress.set("starting Steam with debugging… (up to 90 s)");
+      const launched = await process.run("/usr/bin/open", ["-a", "Steam", "--args", "-cef-enable-debugging"]);
+      if (launched.code !== 0) throw new Error(launched.stderr || "Could not start Steam");
+      const deadline = Date.now() + 90000;
+      while (await probe() !== "ready") {
+        if (Date.now() >= deadline) throw new Error("Steam debug port did not come up within 90s");
+        await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+      }
+      debugBusy.set(false); showDebugSheet.set(false); sheetProgress.set("");
+      await refresh();
+    } catch (e) {
+      debugBusy.set(false); showDebugSheet.set(false); sheetProgress.set("");
+      state.set("failed"); failureText.set(String(e)); debugText.set(String(e)); restartConsented = false;
+    }
   };
 
   const resetImportProgress = () => {
@@ -221,45 +236,34 @@ export function SteamImportSurface() {
     importStart = null;
   };
 
-  // Stub for startImport(): Swift spawns `steam-sync-wrapper import-cloud`
-  // (plus --restart-steam-debug when consented) with
-  // NOITAFORGE_GUI_PROTOCOL=1 and parses its @@ markers off the pipe. The
-  // reset below mirrors Swift's; the spawn/stream is the TODO.
+  let child: ChildProcess | null = null;
+  let cancelled = false;
   const startImport = () => {
     if (importBusy() || debugBusy() || !canImport()) return;
-    importBusy.set(true);
-    importResult.set("");
-    importProgress.set("importing…");
-    importFilesSeen = 0;
-    importBuf = "";
-    resetImportProgress();
-    importStart = Date.now();
-    lastImportFailed.set(false);
-    // TODO: spawn the wrapper, feed stdout lines to handleImportLine(),
-    // and land finishImport() on exit (then refresh the save manager).
-    importBusy.set(false);
-    importProgress.set("");
-    resetImportProgress();
-    lastImportFailed.set(true);
-    importResult.set(IMPORT_STUB);
+    importBusy.set(true); importResult.set(""); importProgress.set("importing…");
+    importFilesSeen = 0; importBuf = ""; resetImportProgress(); importStart = Date.now();
+    lastImportFailed.set(false); cancelled = false;
+    try {
+      child = process.spawn(helper("steam-sync-wrapper"), ["import-cloud"], { lines: true });
+      const onLine = (line: string) => { handleImportLine(line); if (!line.startsWith("@@") && line.trim()) importProgress.set(line); };
+      child.on("stdout", onLine).on("stderr", onLine).on("exit", (exit) => {
+        child = null; importBusy.set(false); importProgress.set(""); resetImportProgress();
+        if (cancelled) { lastImportFailed.set(true); importResult.set("import cancelled — any snapshot taken is listed under Save Manager"); }
+        else if (exit.code !== 0) { lastImportFailed.set(true); if (!importResult()) importResult.set(exit.error || `Import failed (${exit.code ?? exit.signal})`); }
+        else if (!importResult()) importResult.set("Import completed; refresh Save Manager to see the results.");
+        void refresh();
+      });
+    } catch (e) { child = null; importBusy.set(false); importProgress.set(""); lastImportFailed.set(true); importResult.set(String(e)); }
   };
 
   const cancelImport = () => {
-    if (!importBusy()) return;
-    // Swift SIGTERMs the wrapper, whose termination handler lands
-    // finishImport() and rewrites this message; the stub has no process
-    // in flight, so it lands the same terminal state directly.
-    importBusy.set(false);
-    importProgress.set("");
-    resetImportProgress();
-    lastImportFailed.set(true);
-    importResult.set(
-      "import cancelled — any snapshot taken is listed under Save Manager",
-    );
+    if (!child) return;
+    cancelled = true;
+    child.kill();
   };
 
   // handleImportLine (~1122): parses the wrapper's @@ progress markers.
-  // Kept ready for the subprocess stub above; the rate is a ~10 s rolling
+  // The rate is a ~10 s rolling
   // window, EMA-smoothed, and stays nil ("measuring speed…") until >=5
   // samples spanning >=1 s exist.
   const handleImportLine = (line: string) => {
@@ -343,8 +347,6 @@ export function SteamImportSurface() {
       importResult.set(line);
     }
   };
-  // Referenced by the (stubbed) import stream; kept for the wiring TODO.
-  void handleImportLine;
   void importStart;
   void importBuf;
 

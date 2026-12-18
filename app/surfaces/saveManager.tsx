@@ -1,4 +1,7 @@
 import { signal, Text, View } from "nsh";
+import * as fs from "fs/promises";
+import process from "process";
+import { helper } from "../tools";
 import { Dialog, Select } from "nsh/base";
 import type { SelectItem } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
@@ -8,13 +11,7 @@ import { GlassButton, GlassPanel } from "../components/Glass";
 // (~1595) in tools/setup_gui/SetupApp.swift, with the card UI from
 // ContentView (~1966) and the listing/formatting helpers from
 // tools/save_core.swift (saveFormatBytes/saveFormatDate/saveIsSlotName).
-// State fields mirror the Swift model 1:1. Restore and Wipe stay
-// snapshot-first, exactly as in Swift. STUB: the local save layer
-// (saveListSlots/Snapshots/Backups, saveValidate/saveCreateSnapshot/
-// saveCreateBackup/saveRestoreFromSnapshot/saveWipeSlot/...) is not wired
-// yet, so refresh() lists nothing (the "no save root yet" state) and every
-// action runs through the same busy/result flow as Swift's run(), then
-// surfaces a stub message instead of touching the filesystem.
+// Mutations use the native CLI, including its snapshot-first safety checks.
 
 // save_core.swift SaveSlotInfo / SaveEntryInfo (`modified` as epoch ms,
 // formatted by formatSaveDate like Swift's Date?).
@@ -35,13 +32,36 @@ type SaveEntryInfo = {
   modified: number | null;
 };
 
-const SAVE_STUB =
-  "The local save layer is not wired in the NSH port yet (stub) — use noitaforge-save for now.";
+const home = process.env.HOME ?? "";
+const base = `${home}/Library/Application Support/noitaforge`;
+const saveRoot = process.env.NOITAFORGE_SAVE || `${base}/AppData/LocalLow/Nolla_Games_Noita`;
 
-// saveResolvedPath(saveRootDir()) as the Swift refresh shows it when no
-// save root exists yet; the port resolves no paths yet.
-const SAVE_ROOT_STUB =
-  "~/Library/Application Support/noitaforge/AppData/LocalLow/Nolla_Games_Noita";
+async function listEntries(root: string): Promise<SaveEntryInfo[]> {
+  let entries: Awaited<ReturnType<typeof fs.readdir>>;
+  try { entries = await fs.readdir(root); } catch (e) {
+    if ((e as { code?: string }).code === "ENOENT") return [];
+    throw e;
+  }
+  const result: SaveEntryInfo[] = [];
+  for (const name of entries.sort()) {
+    const path = `${root}/${name}`;
+    const stat = await fs.stat(path);
+    if (!stat.isDirectory()) continue;
+    let bytes = 0, files = 0;
+    const walk = async (dir: string) => {
+      for (const child of await fs.readdir(dir)) {
+        const p = `${dir}/${child}`;
+        const st = await fs.lstat(p);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) await walk(p);
+        else { bytes += st.size; files++; }
+      }
+    };
+    await walk(path);
+    result.push({ name, path, bytes, files, modified: stat.mtimeMs });
+  }
+  return result;
+}
 
 // saveFormatBytes (save_core.swift ~284).
 function formatSaveBytes(n: number): string {
@@ -144,46 +164,39 @@ export function SaveManagerSurface() {
   // the shell composes surfaces, not accordion cards).
   const expanded = signal(true);
 
-  // Stub for refresh(): Swift lists the save root, snapshots and backups
-  // (save_core.swift) and keeps the pickers valid (first slot name, newest
-  // snapshot/backup last). With no filesystem layer wired, every list is
-  // empty and the status line reads as Swift's "no save root yet".
-  const refresh = () => {
-    slots.set([]);
-    snapshots.set([]);
-    backups.set([]);
-    statusText.set(`no save root yet (${SAVE_ROOT_STUB})`);
-    chosenSlot.set("");
-    chosenSnapshot.set("");
-    chosenBackup.set("");
-  };
-  refresh();
-
-  // run() (~1274): busy/result flow identical to Swift; the work itself is
-  // the stub. Swift runs it off-thread and re-refreshes on landing.
-  const run = (label: string, work: () => string) => {
-    if (busy()) return;
-    void label; // Swift logs "<label> started/finished" to the Setup log.
-    busy.set(true);
-    result.set("");
-    // TODO: run the save_core operation off-thread, put its message (or
-    // the SaveRuntimeFault/SaveUsageFault text) in result, then refresh().
+  const refresh = async () => {
     try {
-      result.set(work());
-    } catch (e) {
-      result.set(e instanceof Error ? e.message : String(e));
-    }
+      const [ss, snaps, backs] = await Promise.all([
+        listEntries(saveRoot), listEntries(`${base}/snapshots`), listEntries(`${base}/backups`),
+      ]);
+      const sl = ss.map((s) => ({ ...s, isSlotName: isSlotName(s.name) }));
+      slots.set(sl); snapshots.set(snaps); backups.set(backs);
+      statusText.set(sl.length ? `${sl.filter((s) => s.isSlotName).length} slot(s), ${snaps.length} snapshot(s), ${backs.length} backup(s)` : `no save root yet (${saveRoot})`);
+      if (!sl.some((s) => s.name === chosenSlot())) chosenSlot.set(sl.find((s) => s.isSlotName)?.name ?? sl[0]?.name ?? "");
+      if (!snaps.some((s) => s.name === chosenSnapshot())) chosenSnapshot.set(snaps[snaps.length - 1]?.name ?? "");
+      if (!backs.some((s) => s.name === chosenBackup())) chosenBackup.set(backs[backs.length - 1]?.name ?? "");
+    } catch (e) { statusText.set(`Cannot read saves: ${String(e)}`); }
+  };
+  void refresh();
+
+  const run = async (_label: string, args: string[]) => {
+    if (busy()) return;
+    busy.set(true); result.set("");
+    try {
+      const output = await process.run(helper("noitaforge-save"), args, { timeoutMs: 300000 });
+      result.set([output.stdout.trim(), output.stderr.trim()].filter(Boolean).join("\n") || (output.code === 0 ? "Done" : `Command failed (${output.code})`));
+    } catch (e) { result.set(String(e)); }
     busy.set(false);
-    refresh();
+    await refresh();
   };
 
   const validate = () => {
     // Swift returns the full saveFormatReport(r) findings text.
-    run("validate", () => SAVE_STUB);
+    void run("validate", ["validate"]);
   };
 
   const snapshotNow = () => {
-    run("snapshot", () => SAVE_STUB);
+    void run("snapshot", ["snapshot"]);
   };
 
   const backupChosen = () => {
@@ -192,7 +205,7 @@ export function SaveManagerSurface() {
       return;
     }
     const slot = chosenSlot();
-    run(`backup ${slot}`, () => SAVE_STUB);
+    void run(`backup ${slot}`, ["backup", "--slot", slot]);
   };
 
   const restoreChosen = () => {
@@ -201,37 +214,48 @@ export function SaveManagerSurface() {
       return;
     }
     const slot = chosenSlot();
-    run(`restore ${slot}`, () => SAVE_STUB);
+    void run(`restore ${slot}`, ["restore", "--slot", slot, "--from", chosenSnapshot()]);
   };
 
   const deleteChosenSnapshot = () => {
     if (chosenSnapshot() === "") return;
-    run("delete snapshot", () => SAVE_STUB);
+    void run("delete snapshot", ["delete-snapshot", chosenSnapshot()]);
   };
 
   const deleteChosenBackup = () => {
     if (chosenBackup() === "") return;
-    run("delete backup", () => SAVE_STUB);
+    void run("delete backup", ["delete-backup", chosenBackup()]);
   };
 
   // The steam-sync game-closed pattern: never wipe under a running game.
   // Swift checks pgrep; the port has no process check wired yet.
-  const gameIsRunning = () => false;
+  const gameIsRunning = async () => {
+    for (const args of [["-x", "noitaforge"], ["-x", "NoitaForge"], ["-f", "MacOS/noitaforge"], ["-f", "MacOS/NoitaForge"], ["-f", "noita\\.exe"]]) {
+      const r = await process.run("/usr/bin/pgrep", args);
+      if (r.code === 0) return true;
+      if (r.code !== 1) throw new Error("Could not check whether the game is running");
+    }
+    return false;
+  };
 
-  const wipeChosenSlot = () => {
+  const wipeChosenSlot = async () => {
     if (busy() || chosenSlot() === "") return;
-    if (gameIsRunning()) {
+    try { if (await gameIsRunning()) {
       result.set("the game is running — close it first, then wipe a slot");
       return;
     }
     showWipeSheet.set(true);
+    } catch (e) { result.set(`Cannot safely wipe: ${String(e)}`); }
   };
 
-  const confirmWipeSlot = () => {
+  const confirmWipeSlot = async () => {
     showWipeSheet.set(false);
     if (chosenSlot() === "") return;
     const slot = chosenSlot();
-    run(`wipe slot ${slot}`, () => SAVE_STUB);
+    try {
+      if (await gameIsRunning()) { result.set("the game is running — close it first, then wipe a slot"); return; }
+      void run(`wipe slot ${slot}`, ["wipe-slot", slot]);
+    } catch (e) { result.set(`Cannot safely wipe: ${String(e)}`); }
   };
 
   const cancelWipe = () => {
@@ -260,10 +284,6 @@ export function SaveManagerSurface() {
     snapshots().map((s) => ({ value: s.name, title: s.name }));
   const backupItems = (): SelectItem[] =>
     backups().map((b) => ({ value: b.name, title: b.name }));
-
-  // Referenced for parity with the stubbed listings (save_core.swift):
-  // refresh() keeps a first-slot-name picker default via isSlotName.
-  void isSlotName;
 
   return (
     <View class="gap-3">

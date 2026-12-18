@@ -1,4 +1,7 @@
 import { Picker, signal, Text, View } from "nsh";
+import * as fs from "fs/promises";
+import process from "process";
+import { helper } from "../tools";
 import { ACCENT, GlassPanel } from "../components/Glass";
 
 // Backends card, ported from BackendsModel + BackendChoice in
@@ -6,9 +9,7 @@ import { ACCENT, GlassPanel } from "../components/Glass";
 // card UI in ContentView ~1794). Defaults mirror the Swift model: graphics
 // "metal", audio "lifted-fmod", saved values nil until a refresh reads the
 // settings file, FMOD probe not checked.
-// STUB: settings persistence goes through the locked engines_write helper
-// in Swift (Backends.write). Here writeBackend() is a placeholder that
-// always succeeds; wire it to the host/CLI before shipping.
+// Backend writes use the same locked helper as the Swift app.
 
 type ChoiceProps = {
   title: string;
@@ -92,39 +93,59 @@ export function BackendsSurface() {
           : audio();
   const glLabel = () => (gl() === "metal" ? "Metal" : "OpenGL");
 
-  // STUB for Backends.write (engines_write helper, one key per call).
-  const writeBackend = (_key: string, _value: string): boolean => true;
-
-  // Stub for BackendsModel.refresh(): Swift re-reads the settings file,
-  // the NOITAFORGE_AUDIO / NOITAFORGE_GL env overrides and probes FMOD.
-  // Keeping the probe "not checked" preserves the stock look until ported.
-  const refresh = () => {
-    savedAudio.set(audio());
-    savedGL.set(gl());
-    fmodReason.set("not checked");
+  // The helper serializes writes with the in-game settings writer.
+  const writeBackend = async (key: string, value: string): Promise<boolean> => {
+    try {
+      const r = await process.run(helper("engines_write"), [key === "NOITAFORGE_AUDIO" ? "audio" : key === "NOITAFORGE_GL" ? "graphics" : key, value], { timeoutMs: 5000 });
+      return r.code === 0;
+    } catch { return false; }
   };
 
-  const choose = (
-    sel: ReturnType<typeof signal<string>>,
-    key: string,
-    value: string,
-  ) => {
+  const refresh = async () => {
+    envAudio.set(process.env.NOITAFORGE_AUDIO || null);
+    envGL.set(process.env.NOITAFORGE_GL || null);
+    let a: string | null = null, g: string | null = null;
+    try {
+      const text = await fs.readFile(`${process.env.HOME}/Library/Application Support/noitaforge/settings`, "utf8");
+      for (const line of text.split("\n")) {
+        const m = line.match(/^\s*(NOITAFORGE_AUDIO|NOITAFORGE_GL)\s*=\s*([^\s]+)\s*$/);
+        if (m?.[1] === "NOITAFORGE_AUDIO" && ["native", "fmod", "lifted-fmod"].includes(m[2])) a = m[2];
+        if (m?.[1] === "NOITAFORGE_GL" && ["gl", "metal"].includes(m[2])) g = m[2];
+      }
+    } catch (e) { if ((e as { code?: string }).code !== "ENOENT") fmodNote.set(`Cannot read settings: ${String(e)}`); }
+    savedAudio.set(a); savedGL.set(g); audio.set(a ?? "lifted-fmod"); gl.set(g ?? "metal");
+    fmodOK.set(false); fmodDir.set(null);
+    const explicit = process.env.NOITAFORGE_FMOD;
+    const pipeline = process.env.NOITAFORGE_PIPELINE;
+    const candidates = explicit ? [explicit] : pipeline ? [`${pipeline}/build/fmod_api/lib`] : [];
+    fmodReason.set("no candidate dirs (set NOITAFORGE_FMOD or NOITAFORGE_PIPELINE)");
+    for (const dir of candidates) {
+      try {
+        for (const lib of ["libfmod.dylib", "libfmodstudio.dylib"]) {
+          const r = await process.run("/usr/bin/lipo", ["-archs", `${dir}/${lib}`], { timeoutMs: 5000 });
+          if (r.code !== 0 || !r.stdout.split(/\s+/).includes("arm64")) throw new Error(`${lib} missing or has no arm64 slice`);
+        }
+        const probe = await process.run(helper("fmodprobe"), [dir], { timeoutMs: 5000 });
+        if (probe.code !== 0) throw new Error(`FMOD probe failed (${probe.code}): ${probe.stderr || probe.stdout}`);
+        fmodOK.set(true); fmodDir.set(dir); fmodReason.set("ok"); break;
+      } catch (e) { fmodReason.set(String(e)); }
+    }
+  };
+  void refresh();
+
+  const choose = async (sel: ReturnType<typeof signal<string>>, key: string, value: string) => {
     const prev = sel();
     sel.set(value);
-    writeFailed.set(!writeBackend(key, value));
+    writeFailed.set(!await writeBackend(key, value));
     if (writeFailed()) sel.set(prev);
+    else { if (key === "NOITAFORGE_AUDIO") savedAudio.set(value); else savedGL.set(value); }
   };
 
-  const resetToDefaults = () => {
-    const okG = writeBackend("graphics", "default");
-    const okA = writeBackend("audio", "default");
-    if (okG && okA) {
-      gl.set("metal");
-      audio.set("lifted-fmod");
-      refresh();
-    } else {
-      writeFailed.set(true);
-    }
+  const resetToDefaults = async () => {
+    const okG = await writeBackend("graphics", "default");
+    const okA = await writeBackend("audio", "default");
+    writeFailed.set(!okG || !okA);
+    await refresh();
   };
 
   // SwiftUI: tapping unavailable "FMOD Dylib" picks the FMOD Studio API
@@ -151,7 +172,7 @@ export function BackendsSurface() {
       );
     } catch {
       pendingFMODSelect.set(false);
-      fmodNote.set("Could not open the file picker (stub).");
+      fmodNote.set("Could not open the file picker.");
     }
   };
 

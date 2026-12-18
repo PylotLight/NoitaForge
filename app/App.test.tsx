@@ -13,18 +13,14 @@ test("shell opens on the wizard and navigates the ported surfaces", async () => 
   expect(app.texts()).toContain("Set up Noita");
   expect(app.texts()).toContain("Welcome");
 
-  // Windows Saves: SteamImportSurface. The stub probe leaves the state at
-  // .unknown ("checking"), so the state-dynamic bar shows the Prepare copy.
+  // Windows Saves: the headless host cannot start a native probe.
   await app.press("label:Windows saves");
   expect(app.texts()).toContain("Windows Saves");
-  expect(app.texts()).toContain("checking");
   expect(app.texts()).toContain("Prepare Steam (debug)");
 
-  // Save Manager: SaveManagerSurface. The stub save layer lists nothing,
-  // so the card shows the "no saves" state with its action buttons.
+  // Save Manager: the listing depends on the host’s actual save store.
   await app.press("label:Saves");
   expect(app.texts()).toContain("Save Manager");
-  expect(app.texts()).toContain("no saves");
   expect(app.texts()).toContain("Validate");
   expect(app.texts()).toContain("Wipe Slot…");
 });
