@@ -128,7 +128,6 @@ type LoginChild = {
 };
 
 export function SteamCloudSurface(props: {
-  initiallyExpanded?: boolean;
   /** False renders the account card inline (no collapse toggle) — used when
    *  it is already scoped by an enclosing tab, so the nesting is redundant. */
   collapsible?: boolean;
@@ -157,7 +156,7 @@ export function SteamCloudSurface(props: {
   const qrUrl = signal("");
   const qrStatus = signal("");
   const guardOffers = signal<GuardOffer[]>([]);
-  const expanded = signal(props.initiallyExpanded ?? true);
+  const expanded = signal(true);
 
   // This non-secret marker is written by cloudfetch on a successful Keychain
   // read or login; it avoids a Keychain prompt on every status refresh.

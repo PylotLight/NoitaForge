@@ -167,10 +167,6 @@ export function SteamImportSurface(props: {
   const importKeptExisting = signal(0);
   const importRateFilesPerSec = signal<number | null>(null);
   const importRateBytesPerSec = signal<number | null>(null);
-  // False until the first expanded toggle: the card starts expanded so the
-  // surface is useful standalone (Swift starts collapsed in its accordion;
-  // the shell composes surfaces, not accordion cards).
-  const expanded = signal(true);
 
   // Non-published model internals, as in Swift.
   let importBuf = "";
@@ -481,121 +477,119 @@ export function SteamImportSurface(props: {
           <StatusPill text={summary()} tone={statusTone()} />
         </View>
 
-        <If when={expanded()}>
-          <View class="gap-3">
-            <GlassDivider />
-            <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
-              Import your Windows saves from Steam Cloud. The import uses the Steam client in debug mode and snapshots your current saves first.
-            </Text>
-            <Text
-              class="text-[12px]"
-              style={{ color: debugIsOrange() ? WARNING : "#B8B0CE" }}
+        <View class="gap-3">
+          <GlassDivider />
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+            Import your Windows saves from Steam Cloud. The import uses the Steam client in debug mode and snapshots your current saves first.
+          </Text>
+          <Text
+            class="text-[12px]"
+            style={{ color: debugIsOrange() ? WARNING : "#B8B0CE" }}
+          >
+            {debugText()}
+          </Text>
+
+          <If when={detectedText() !== ""}>
+            <Text class="text-[12px] text-muted-foreground">{detectedText()}</Text>
+          </If>
+
+          <If when={confirmDebug() !== null}>
+            <View class="gap-2" accessibilityLabel="Steam preparation confirmation">
+              <Text class="text-[13px] font-semibold text-foreground">
+                {confirmDebug() === "restart" ? "Restart Steam?" : "Start Steam?"}
+              </Text>
+              <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+                {confirmDebug() === "restart"
+                  ? "Steam is running. To read your cloud saves, NoitaForge needs to ask Steam to quit and reopen it with a local debugging connection. Steam is never force-quit; save your work in Steam first."
+                  : "NoitaForge will start Steam with a local debugging connection so it can read your cloud saves. Starting Steam may take up to 90 seconds."}
+              </Text>
+              <View class="flex-row gap-2">
+                <GlassButton title="Not now" size="sm" onPress={() => confirmDebug.set(null)} />
+                <GlassButton title={confirmDebug() === "restart" ? "Restart Steam" : "Start Steam"} primary size="sm" onPress={confirmPreparation} />
+              </View>
+            </View>
+          </If>
+          <If when={debugBusy()}>
+            <View class="gap-1" accessibilityLabel="Steam preparation status">
+              <Text class="text-[12px] text-foreground">{debugProgress() || "Preparing Steam…"}</Text>
+              <Text class="text-[12px] text-muted-foreground">Once started, this cannot be cancelled. NoitaForge will check Steam when it finishes.</Text>
+            </View>
+          </If>
+
+          <If when={importBusy() && importTotal() > 0}>
+            <View class="gap-1.5">
+              <Progress
+                value={progressPct()}
+                accessibilityLabel="Import progress"
+                trackClass="h-2 rounded-full bg-border"
+                indicatorClass="h-full rounded-full bg-primary"
+              />
+              <Text class="text-[12px] text-muted-foreground">{progressSummary()}</Text>
+            </View>
+          </If>
+
+          <If when={importProgress() !== ""}>
+            <Text class="text-[12px] text-muted-foreground">{importProgress()}</Text>
+          </If>
+
+          <If when={importResult() !== "" && !importBusy()}>
+            <View
+              class="px-3 py-2"
+              style={{
+                borderRadius: 10,
+                backgroundColor: "rgba(255,255,255,0.05)",
+                borderWidth: 1,
+                borderColor: "rgba(255,255,255,0.09)",
+              }}
             >
-              {debugText()}
-            </Text>
-
-            <If when={detectedText() !== ""}>
-              <Text class="text-[12px] text-muted-foreground">{detectedText()}</Text>
-            </If>
-
-            <If when={confirmDebug() !== null}>
-              <View class="gap-2" accessibilityLabel="Steam preparation confirmation">
-                <Text class="text-[13px] font-semibold text-foreground">
-                  {confirmDebug() === "restart" ? "Restart Steam?" : "Start Steam?"}
-                </Text>
-                <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
-                  {confirmDebug() === "restart"
-                    ? "Steam is running. To read your cloud saves, NoitaForge needs to ask Steam to quit and reopen it with a local debugging connection. Steam is never force-quit; save your work in Steam first."
-                    : "NoitaForge will start Steam with a local debugging connection so it can read your cloud saves. Starting Steam may take up to 90 seconds."}
-                </Text>
-                <View class="flex-row gap-2">
-                  <GlassButton title="Not now" size="sm" onPress={() => confirmDebug.set(null)} />
-                  <GlassButton title={confirmDebug() === "restart" ? "Restart Steam" : "Start Steam"} primary size="sm" onPress={confirmPreparation} />
-                </View>
-              </View>
-            </If>
-            <If when={debugBusy()}>
-              <View class="gap-1" accessibilityLabel="Steam preparation status">
-                <Text class="text-[12px] text-foreground">{debugProgress() || "Preparing Steam…"}</Text>
-                <Text class="text-[12px] text-muted-foreground">Once started, this cannot be cancelled. NoitaForge will check Steam when it finishes.</Text>
-              </View>
-            </If>
-
-            <If when={importBusy() && importTotal() > 0}>
-              <View class="gap-1.5">
-                <Progress
-                  value={progressPct()}
-                  accessibilityLabel="Import progress"
-                  trackClass="h-2 rounded-full bg-border"
-                  indicatorClass="h-full rounded-full bg-primary"
-                />
-                <Text class="text-[12px] text-muted-foreground">{progressSummary()}</Text>
-              </View>
-            </If>
-
-            <If when={importProgress() !== ""}>
-              <Text class="text-[12px] text-muted-foreground">{importProgress()}</Text>
-            </If>
-
-            <If when={importResult() !== "" && !importBusy()}>
-              <View
-                class="px-3 py-2"
-                style={{
-                  borderRadius: 10,
-                  backgroundColor: "rgba(255,255,255,0.05)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.09)",
-                }}
+              <Text
+                class="text-[12px]"
+                style={{ color: lastImportFailed() ? WARNING : "#EFEDF5" }}
               >
-                <Text
-                  class="text-[12px]"
-                  style={{ color: lastImportFailed() ? WARNING : "#EFEDF5" }}
-                >
-                  {importResult()}
-                </Text>
-              </View>
-            </If>
+                {importResult()}
+              </Text>
+            </View>
+          </If>
 
-            <View class="flex-row items-center gap-2">
-              {/* State-dynamic bar (owner feedback): irrelevant buttons are
-                  hidden entirely, not shown disabled — space matters. */}
-              <If when={importBusy() || state() === "portReady"}>
-                <GlassButton
-                  title={importBusy() ? "Importing..." : "Import Windows saves"}
-                  primary
-                  size="sm"
-                  disabled={props.localBusy() || importBusy() || debugBusy()}
-                  onPress={startImport}
-                />
-                <If when={importBusy()}>
-                  <GlassButton title="Cancel" size="sm" onPress={cancelImport} />
-                </If>
-                <If when={!importBusy()}>
-                  <GlassButton
-                    title="Refresh"
-                    size="sm"
-                    disabled={debugBusy()}
-                    onPress={refresh}
-                  />
-                </If>
+          <View class="flex-row items-center gap-2">
+            {/* State-dynamic bar (owner feedback): irrelevant buttons are
+                hidden entirely, not shown disabled — space matters. */}
+            <If when={importBusy() || state() === "portReady"}>
+              <GlassButton
+                title={importBusy() ? "Importing..." : "Import Windows saves"}
+                primary
+                size="sm"
+                disabled={props.localBusy() || importBusy() || debugBusy()}
+                onPress={startImport}
+              />
+              <If when={importBusy()}>
+                <GlassButton title="Cancel" size="sm" onPress={cancelImport} />
               </If>
-              <If when={!importBusy() && state() !== "portReady" && confirmDebug() === null && !debugBusy()}>
+              <If when={!importBusy()}>
                 <GlassButton
-                  title={prepareTitle()}
-                  primary
+                  title="Refresh"
                   size="sm"
                   disabled={debugBusy()}
-                  onPress={prepare}
+                  onPress={refresh}
                 />
               </If>
-            </View>
-
-            <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
-              Sign in through the Steam client for imports. The separate Steam Cloud account below is optional and is used by the cloud tools.
-            </Text>
-            <SteamCloudSurface collapsible={false} />
+            </If>
+            <If when={!importBusy() && state() !== "portReady" && confirmDebug() === null && !debugBusy()}>
+              <GlassButton
+                title={prepareTitle()}
+                primary
+                size="sm"
+                disabled={debugBusy()}
+                onPress={prepare}
+              />
+            </If>
           </View>
-        </If>
+
+          <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+            Sign in through the Steam client for imports. The separate Steam Cloud account below is optional and is used by the cloud tools.
+          </Text>
+          <SteamCloudSurface collapsible={false} />
+        </View>
       </GlassPanel>
 
     </View>
