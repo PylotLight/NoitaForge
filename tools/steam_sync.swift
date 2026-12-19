@@ -617,12 +617,18 @@ func importCloud(_ rest: [String]) throws {
         }
         group.wait()
     }
-    paging: while true {
-        pageNo += 1
-        if pageIndex > 0 {
-            _ = try sweep.pageSock.rpc("Page.navigate", ["url": pageURL(pageIndex)], timeout: 15)
+    // Keep the real importer sequential until Steam CDN URL lifetime and
+    // cancellation across navigation are established. The same orchestration
+    // is tested offline with synthetic page and batch boundaries.
+    try steamPageBatches(prefetch: false, load: { index in
+        if index > 0 {
+            _ = try sweep.pageSock.rpc("Page.navigate", ["url": pageURL(index)], timeout: 15)
         }
-        let (rows, sig) = try pollRows(sock: sweep.pageSock, prevSig: prevSig)
+        return try pollRows(sock: sweep.pageSock, prevSig: prevSig)
+    }, prepare: { index, page in
+        pageIndex = index
+        pageNo += 1
+        let (rows, sig) = page
         if !sig.isEmpty { prevSig = sig }
         let keptRows = rows.filter { $0.folder == "WinAppDataLocalLow" && $0.name.hasPrefix("Nolla_Games_Noita/") && !$0.url.isEmpty }
         print("steam-sync: page \(pageNo) (index=\(pageIndex)): \(rows.count) row(s), \(keptRows.count) Windows save(s)")
@@ -645,12 +651,14 @@ func importCloud(_ rest: [String]) throws {
             pageIndexByName[row.name] = pageIndex
             jobs.append((row.name, row.url))
         }
-        runBatch(jobs)
-        marker("progress:files \(fetched)")
-        if let limit, fetched + keptExistingCount >= limit { break }
-        if rows.count < 50 { reachedEnd = true; break }
-        pageIndex += 50
-    }
+        return (rows.count >= 50, {
+            runBatch(jobs)
+            marker("progress:files \(fetched)")
+            if let limit, fetched + keptExistingCount >= limit { return false }
+            if rows.count < 50 { reachedEnd = true; return false }
+            return true
+        })
+    })
     // One retry pass for CDN-404 files that had no local copy: re-extract
     // their pages once (fresh CDN URLs), then download again. The sweep
     // target is still open (closed by the defer at scope exit). Only as
