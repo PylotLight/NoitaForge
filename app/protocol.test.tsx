@@ -40,14 +40,21 @@ test("@@explain ask renders title, body and Skip for now", async () => {
   expect(app.shows("label:Skip for now")).toBe(false);
 });
 
-test("@@pickdir and @@pickfile asks render prompts with pickers", async () => {
+test("@@pickdir keeps the folder picker and @@pickfile requires an absolute path", async () => {
   const app = await open("./wizard-smoke.tsx", { width: 560, height: 900, platform: "macos" });
   await app.press("label:Feed pickdir ask");
   expect(app.texts()).toContain("Choose the Noita folder containing noita.exe.");
   expect(app.shows("label:Choose folder…")).toBe(true);
   await app.press("label:Feed pickfile ask");
   expect(app.texts()).toContain("Choose Noita's GOG offline installer (.exe or .zip)");
-  expect(app.shows("label:Choose file…")).toBe(true);
+  expect(app.shows("label:Choose file…")).toBe(false);
+  await app.type("label:Wizard answer", "setup.exe");
+  await app.press("label:Send");
+  expect(app.texts()).toContain("Enter an absolute file path.");
+  await app.clear("label:Wizard answer");
+  await app.type("label:Wizard answer", "/Downloads/setup.exe");
+  await app.press("label:Send");
+  expect(app.shows("label:Wizard answer")).toBe(false);
 });
 
 test("@@build with a non-numeric percentage never renders NaN%", async () => {

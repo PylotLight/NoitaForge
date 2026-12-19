@@ -1,4 +1,4 @@
-import { Picker, effect, signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import { Window } from "nsh/desktop";
 import { Input } from "nsh/base";
@@ -93,10 +93,20 @@ export function createWizard(options?: {
   // stdin, then clear it. In dryRun/test mode there is no child: the ask is
   // recorded in `pendingAsk` and answering just clears it, never crashing.
   const answerAsk = (value: string) => {
+    const ask = pendingAsk();
+    if (!ask) return;
+    // The helper has no generic file picker. A basename can't resolve a file
+    // in the user's chosen directory; file prompts take an absolute path.
+    if ((ask.kind === "pickfile" || ask.kind === "explain") &&
+        !value.startsWith("/") && !(ask.kind === "explain" && ask.skip && value === "")) {
+      error.set("Enter an absolute file path.");
+      return;
+    }
+    try { child?.write(`${value}\n`); }
+    catch (e) { error.set(String(e)); return; }
     pendingAsk.set(null);
     askDraft.set("");
-    if (!child) return;
-    try { child.write(`${value}\n`); } catch (e) { error.set(String(e)); }
+    error.set("");
   };
 
   // @@pickdir: the wizard's own --pick folder returns a real path (the NSH
@@ -106,18 +116,6 @@ export function createWizard(options?: {
       const result = await process.run(helper("wizard"), ["--pick", "folder"], { timeoutMs: 600_000 });
       if (result.code !== 0) throw new Error(result.stderr || "Could not open the picker.");
       answerAsk(result.stdout.replace(/\r?\n$/, ""));
-    } catch (e) { error.set(String(e)); }
-  };
-
-  // @@pickfile / @@explain file choice: the NSH Picker yields only a file
-  // name (no absolute path), so this answers with the picked name; the
-  // manual path input beside it is the way to give a real path.
-  const answerPickFile = async (ext?: string) => {
-    try {
-      const picked = await Picker.pickFiles(
-        ext ? { filters: [{ name: ext, extensions: [ext] }] } : undefined,
-      );
-      if (picked[0]) answerAsk(picked[0].name);
     } catch (e) { error.set(String(e)); }
   };
 
@@ -280,11 +278,12 @@ export function createWizard(options?: {
 
     try {
       // `await` is a no-op on the real child (a plain value) and unwraps
-      // the promise a test's stand-in answers with.
+      // the promise a test's stand-in answers with. The helper derives its
+      // workspace from HOME and its executable and creates the support folder
+      // itself; use NSH's default cwd so it can start on a clean home.
       const spawned = process.spawn(helper("wizard"), args, {
         stdin: "pipe",
         lines: true,
-        cwd: `${process.env.HOME}/Library/Application Support/noitaforge`,
       });
       const proc = await spawned;
       child = proc;
@@ -317,7 +316,7 @@ export function createWizard(options?: {
     buildPhase, buildPct, buildStage,
     steamStatus, openingSteam, steamCommand, go, pick, open, start, launch,
     checkSteam, watchSteam, openSteamConsole, feedSetup,
-    pendingAsk, askDraft, answerAsk, answerPickDir, answerPickFile,
+    pendingAsk, askDraft, answerAsk, answerPickDir,
     selectSteam: () => {
       if (source()?.kind !== "steam") finished.set(false);
       source.set({ kind: "steam" });
@@ -475,7 +474,7 @@ export function WizardSurface(props: { setup: ReturnType<typeof createWizard> })
               <Input
                 accessibilityLabel="Wizard answer"
                 class="px-3 py-2 rounded-(--radius) bg-muted border border-border"
-                placeholder="Type your answer…"
+                placeholder={askKind() === "pickfile" ? "Enter the absolute file path…" : "Type your answer…"}
                 value={s.askDraft()}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -486,9 +485,6 @@ export function WizardSurface(props: { setup: ReturnType<typeof createWizard> })
                 <GlassButton title="Send" size="sm" onPress={() => s.answerAsk(s.askDraft())} />
                 <If when={askKind() === "pickdir"}>
                   <GlassButton title="Choose folder…" size="sm" onPress={() => void s.answerPickDir()} />
-                </If>
-                <If when={askKind() === "pickfile"}>
-                  <GlassButton title="Choose file…" size="sm" onPress={() => void s.answerPickFile()} />
                 </If>
               </View>
             </If>
@@ -510,12 +506,11 @@ export function WizardSurface(props: { setup: ReturnType<typeof createWizard> })
               <Text class="text-[12px] text-muted-foreground">{askExplain()?.body}</Text>
               <View class="flex-row gap-2">
                 <SubtleAction title="Open the download page" onPress={() => s.open(askExplain()?.url ?? "")} />
-                <GlassButton title="Choose the downloaded file…" size="sm" onPress={() => void s.answerPickFile(askExplain()?.ext)} />
               </View>
               <Input
                 accessibilityLabel="Wizard answer"
                 class="px-3 py-2 rounded-(--radius) bg-muted border border-border"
-                placeholder={`Path to the ${askExplain()?.ext ?? ""}…`}
+                placeholder={`Absolute path to the ${askExplain()?.ext ?? ""} file…`}
                 value={s.askDraft()}
                 autoCapitalize="none"
                 autoCorrect={false}

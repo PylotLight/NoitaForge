@@ -105,7 +105,7 @@ export function parseRemotecacheCount(text: string): number {
     }
     if (depth >= 2 && entryKey !== null) {
       const km = kvRe.exec(line);
-      if (km && km[1] === "root" && km[2] === "12") entryIsRoot12 = true;
+      if (depth === 2 && km && km[1] === "root" && km[2] === "12") entryIsRoot12 = true;
       depth += delta(line);
       if (depth === 1) {
         if (entryIsRoot12 && entryKey.startsWith("Nolla_Games_Noita/") && !seen.has(entryKey)) {

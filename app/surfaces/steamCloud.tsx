@@ -1,7 +1,7 @@
 import { Image, effect, signal, Text, View } from "nsh";
 import * as fs from "fs/promises";
 import process from "process";
-import type { ChildProcess } from "process";
+import type { ExitResult, OutputEvent } from "process";
 import { helper } from "../tools";
 import { Dialog, Input } from "nsh/base";
 import {
@@ -34,30 +34,35 @@ const GUARD_EMAIL_CONFIRMATION = 5;
 // `timestamp`. Pure, for unit testing; returns null when no block has an
 // AccountName.
 export function mostRecentLoginUser(text: string): string | null {
-  // Split the VDF into top-level blocks of quoted key/value pairs.
+  // Account blocks are direct children of "users". Consume quoted pairs
+  // together so braces inside a value never affect depth.
   const blocks: Record<string, string>[] = [];
   let current: Record<string, string> | null = null;
   let depth = 0;
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (line === "{") { depth += 1; if (depth === 1) current = {}; continue; }
-    if (line === "}") { depth -= 1; if (depth === 0 && current) { blocks.push(current); current = null; } continue; }
-    if (current && depth >= 1) {
-      const m = line.match(/^"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"$/);
-      if (m) current[m[1]!.toLowerCase()] = m[2]!;
+  for (const [token, key, value] of text.matchAll(/\/\/[^\r\n]*|"((?:[^"\\]|\\.)*)"(?:\s+"((?:[^"\\]|\\.)*)")?|[{}]/g)) {
+    if (token === "{") {
+      depth += 1;
+      if (depth === 2) current = {};
+    } else if (token === "}") {
+      if (depth === 2 && current) {
+        blocks.push(current);
+        current = null;
+      }
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 2 && current && key !== undefined && value !== undefined) {
+      current[key.toLowerCase()] = value.replace(/\\(["\\])/g, "$1");
     }
   }
+  if (current) blocks.push(current);
   const users = blocks.filter((b) => b["accountname"]);
-  if (users.length === 0) return null;
   const recent = users.find((b) => b["mostrecent"]?.trim() === "1");
   if (recent?.["accountname"]) return recent["accountname"];
   let best: string | null = null;
   let bestTs = Number.NEGATIVE_INFINITY;
   for (const b of users) {
-    const name = b["accountname"];
-    if (!name) continue;
-    const ts = Number(b["timestamp"]);
-    if (Number.isFinite(ts) && ts > bestTs) { bestTs = ts; best = name; }
+    const stamp = b["timestamp"]?.trim() ?? "";
+    const ts = /^-?\d+$/.test(stamp) ? Number(stamp) : Number.NEGATIVE_INFINITY;
+    if (best === null || ts > bestTs) { bestTs = ts; best = b["accountname"]!; }
   }
   return best;
 }
@@ -115,7 +120,17 @@ function ModePill(props: {
   );
 }
 
-export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
+type LoginChild = {
+  on(event: OutputEvent, handler: (text: string) => void): void;
+  on(event: "exit", handler: (result: ExitResult) => void): void;
+  write(text: string): void;
+  kill(): void;
+};
+
+export function SteamCloudSurface(props: {
+  initiallyExpanded?: boolean;
+  spawnLogin?: (...args: Parameters<typeof process.spawn>) => LoginChild;
+}) {
   // SteamCloudModel state.
   const statusText = signal("checking...");
   const hasSession = signal(false);
@@ -173,30 +188,20 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
     sheetMessage.update((m) => m + `[steam cloud] session status refreshed (${statusText()})\n`);
   };
 
-  const noteCloudAuthFailure = () => {
-    cloudAuthFailed.set(true);
+  const noteCloudAuthFailure = (diagnostics: string) => {
+    // A failed first login has no stored session to mark expired.
+    if (hasSession() && /\b(?:session (?:may have )?expired|HTTP (?:401|403)|unauthori[sz]ed|forbidden|(?:invalid|bad) credentials|rejected the credentials|authentication failed)\b/i.test(diagnostics)) {
+      cloudAuthFailed.set(true);
+    }
   };
 
-  let loginChild: ChildProcess | null = null;
-  let loginCancelled = false;
+  const spawnLogin = props.spawnLogin ?? process.spawn;
+  let loginChild: LoginChild | null = null;
   const cancelLogin = () => {
-    if (loginChild) { loginCancelled = true; loginChild.kill(); }
-    if (busy()) {
-      // The child is terminated above before clearing the sheet.
-      busy.set(false);
-      sheetMessage.set("");
-      sheetError.set("");
-      password.set("");
-      guardCode.set("");
-      guardNeeded.set(false);
-      qrText.set(null);
-      qrUrl.set("");
-      qrStatus.set("");
-      qrPng.set("");
-      guardOffers.set([]);
-      showLogin.set(false);
-      return;
-    }
+    const child = loginChild;
+    loginChild = null; // Invalidate this attempt before killing it.
+    child?.kill();
+    busy.set(false);
     showLogin.set(false);
     sheetError.set("");
     sheetMessage.set("");
@@ -230,14 +235,14 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
     if (!u || !password()) { sheetError.set("username and password are required"); return; }
     if (u.includes("\n") || password().includes("\n") || guardCode().includes("\n")) { sheetError.set("Credentials cannot contain newlines"); return; }
     busy.set(true); sheetError.set(""); sheetMessage.set("starting the Steam login...\n");
-    loginCancelled = false;
     try {
-      const child = process.spawn(helper("noitaforge-cloudfetch"), ["login", u], { stdin: "pipe" });
+      const child = spawnLogin(helper("noitaforge-cloudfetch"), ["login", u], { stdin: "pipe" });
       loginChild = child;
       child.write(`${password()}\n`); password.set("");
       let buffer = "";
       let sentCode = false, choiceShown = false;
       child.on("stderr", (text) => {
+        if (loginChild !== child) return;
         buffer += text;
         if (!sentCode && buffer.includes("Steam Guard code (5 characters from the Steam app)")) {
           sentCode = true;
@@ -254,10 +259,13 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
         sheetMessage.set(buffer.slice(-4000));
       });
       child.on("exit", (exit) => {
+        if (loginChild !== child) return;
         loginChild = null; busy.set(false); guardCode.set(""); guardNeeded.set(false); guardOffers.set([]);
-        if (loginCancelled) return;
         if (exit.code === 0) { showLogin.set(false); cloudAuthFailed.set(false); void refreshStatus(); }
-        else { noteCloudAuthFailure(); if (!sheetError()) sheetError.set(exit.error || `Login failed (${exit.code ?? exit.signal}); see details above.`); }
+        else {
+          noteCloudAuthFailure(`${buffer}\n${exit.error ?? ""}`);
+          if (!sheetError()) sheetError.set(exit.error || `Login failed (${exit.code ?? exit.signal}); see details above.`);
+        }
       });
     } catch (e) { loginChild = null; busy.set(false); password.set(""); sheetError.set(String(e)); }
   };
@@ -265,7 +273,6 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
   const startQRLogin = () => {
     if (busy()) return;
     busy.set(true);
-    loginCancelled = false;
     qrText.set(null);
     qrUrl.set("");
     qrPng.set("");
@@ -276,11 +283,13 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
     // header line, then the half-block rows, re-rendered when Steam rotates
     // the challenge) and says everything else on stderr.
     let collecting = false;
+    let diagnostics = "";
     const rows: string[] = [];
     try {
-      const child = process.spawn(helper("noitaforge-cloudfetch"), ["login", "--qr"], { lines: true });
+      const child = spawnLogin(helper("noitaforge-cloudfetch"), ["login", "--qr"], { lines: true });
       loginChild = child;
       child.on("stdout", (line) => {
+        if (loginChild !== child) return;
         if (line.startsWith("Steam sign-in QR")) {
           collecting = true;
           rows.length = 0;
@@ -305,6 +314,8 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
         qrText.set(rows.join("\n"));
       });
       child.on("stderr", (line) => {
+        if (loginChild !== child) return;
+        diagnostics = (diagnostics + line + "\n").slice(-4000);
         const challenge = line.match(/^cloudfetch: QR challenge: (.+)$/);
         if (challenge) {
           qrUrl.set(challenge[1]);
@@ -316,15 +327,15 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
         }
       });
       child.on("exit", (exit) => {
+        if (loginChild !== child) return;
         loginChild = null;
         busy.set(false);
-        if (loginCancelled) return;
         if (exit.code === 0) {
           showLogin.set(false);
           cloudAuthFailed.set(false);
           void refreshStatus();
         } else {
-          noteCloudAuthFailure();
+          noteCloudAuthFailure(`${diagnostics}\n${exit.error ?? ""}`);
           if (!sheetError()) sheetError.set(exit.error || `QR login failed (${exit.code ?? exit.signal}); see details above.`);
         }
       });
@@ -495,7 +506,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
                 autoCapitalize="none"
                 autoCorrect={false}
                 autoComplete="one-time-code"
-                readonly={busy()}
+                readonly={busy() && !guardNeeded()}
                 onChange={(e) => guardCode.set(e.value)}
               />
               <If when={guardNeeded()}>

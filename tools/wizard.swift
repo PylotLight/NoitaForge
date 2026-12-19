@@ -238,6 +238,8 @@ func availableSteamDepot() -> String? {
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
+let standaloneFMOD = args.first == "--install-fmod"
+if standaloneFMOD && args.count != 2 { die("--install-fmod needs a disk image path") }
 if args == ["--steam-status"] {
     if completedSteamDepot() != nil { print("downloaded") }
     else if steamInstalled() { print("installed") }
@@ -258,7 +260,7 @@ if args == ["--open-steam-console"] {
     exit(0)
 }
 
-var i = 0
+var i = standaloneFMOD ? args.count : 0
 while i < args.count {
     switch args[i] {
     case "--game-dir": i += 1; if i == args.count { die("--game-dir needs a path") }; GAME_ARG = args[i]
@@ -403,7 +405,7 @@ func recordGameDir() {
         say("could not record the game folder: \(error.localizedDescription)")
     }
 }
-func installFmod(_ dmg: String) -> Bool {
+func installFmod(_ dmg: String, root: String = ROOT) -> Bool {
     guard fileExists(dmg) else {
         say("no FMOD installer at \(dmg) (download the FMOD Engine for Mac from fmod.com)")
         return false
@@ -415,17 +417,15 @@ func installFmod(_ dmg: String) -> Bool {
         say("Files and Folders, or move the dmg somewhere else and pick it again.")
         return false
     }
-    let DST = ROOT + "/build/fmod_api"
+    let DST = root + "/build/fmod_api"
     let STAGE = DST + ".tmp." + UUID().uuidString
     defer { try? FileManager.default.removeItem(atPath: STAGE) }
-    if DST.hasPrefix(ROOT + "/") {
-        // The ignore check only means something in a dev checkout, where FMOD's proprietary
-        // dylibs must stay uncommittable; an installed app has no repo to ignore them in.
-        let inRepo = run(["/usr/bin/git", "rev-parse", "--is-inside-work-tree"], cwd: ROOT).code == 0
-        if inRepo && run(["/usr/bin/git", "check-ignore", "-q", DST], cwd: ROOT).code != 0 {
-            say("refusing: \(DST) is inside the repo but not gitignored")
-            return false
-        }
+    // The ignore check only means something in a dev checkout, where FMOD's proprietary
+    // dylibs must stay uncommittable; an installed app has no repo to ignore them in.
+    let inRepo = run(["/usr/bin/git", "rev-parse", "--is-inside-work-tree"], cwd: root).code == 0
+    if inRepo && run(["/usr/bin/git", "check-ignore", "-q", DST], cwd: root).code != 0 {
+        say("refusing: \(DST) is inside the repo but not gitignored")
+        return false
     }
     let mnt = NSTemporaryDirectory() + "fmod.XXXXXX" + String(UUID().uuidString.prefix(6))
     try? FileManager.default.createDirectory(atPath: mnt, withIntermediateDirectories: true)
@@ -480,11 +480,11 @@ func installFmod(_ dmg: String) -> Bool {
     // pass 32: validate the staged pair (dlopen smoke) before replacing a working pair
     let pv = FMODProbe.validate(dir: STAGE + "/lib", helperPath: exeDir + "/fmodprobe")
     guard pv.ok else { say("FMOD validation failed: \(pv.reason)"); return false }
-    try? FileManager.default.createDirectory(atPath: DST, withIntermediateDirectories: true)
-    for sub in ["lib", "inc"] {
-        try? FileManager.default.removeItem(atPath: DST + "/" + sub)
-        do { try FileManager.default.moveItem(atPath: STAGE + "/" + sub, toPath: DST + "/" + sub) }
-        catch { say("install swap failed for \(sub): \(error.localizedDescription)"); return false }
+    let moved = fileExists(DST) ? renameatx_np(AT_FDCWD, STAGE, AT_FDCWD, DST, UInt32(RENAME_SWAP))
+                                : rename(STAGE, DST)
+    guard moved == 0 else {
+        say("FMOD install swap failed: \(String(cString: strerror(errno)))")
+        return false
     }
     say("FMOD 0x\(version): \(dmg) -> \(DST) (validated)")
     return true
@@ -1001,13 +1001,26 @@ func stepInstall() {
     say("Noita.app installed at \(app)")
 }
 
-if GUIDED {
-    try FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true)
+let needsSetupLock = GUIDED || standaloneFMOD
+if needsSetupLock {
+    do { try FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true) }
+    catch { die("Could not create the setup folder: \(error.localizedDescription)") }
 }
 // Keep the lock open until the process exits, including when setup is cancelled.
-let setupLock = GUIDED ? open(support + "/nsh-setup.lock", O_CREAT | O_RDWR, 0o600) : -1
-if GUIDED && (setupLock < 0 || flock(setupLock, LOCK_EX | LOCK_NB) != 0) {
+let setupLock = needsSetupLock ? open(support + "/nsh-setup.lock", O_CREAT | O_RDWR, 0o600) : -1
+if needsSetupLock && (setupLock < 0 || flock(setupLock, LOCK_EX | LOCK_NB) != 0) {
     die("Another NoitaForge setup is already running or the setup folder isn't writable.")
+}
+if standaloneFMOD {
+    // Noita's launcher looks for build/fmod_api/lib in the installed game's
+    // pipeline. The companion's signed resources and guided workspace are not
+    // that pipeline, and adding FMOD needs neither the engine nor a rebuild.
+    let gamePipeline = HOME + "/Applications/Noita.app/Contents/Resources/pipeline"
+    guard FileManager.default.isExecutableFile(atPath: gamePipeline + "/build/noitaforge") else {
+        die("Install Noita.app with guided setup before adding FMOD.")
+    }
+    guard installFmod(args[1], root: gamePipeline) else { die("setup_fmod failed") }
+    exit(0)
 }
 if let contents = bundledContents {
     say("Preparing the local build workspace…")

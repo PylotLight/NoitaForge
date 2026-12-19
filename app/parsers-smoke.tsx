@@ -18,6 +18,10 @@ const REMOTECACHE = `"881100"
 \t"Nolla_Games_Noita/not-root"
 \t{
 \t\t"root"\t\t"3"
+\t\t"metadata"
+\t\t{
+\t\t\t"root"\t\t"12"
+\t\t}
 \t}
 \t"Other_Game/save"
 \t{
@@ -28,31 +32,29 @@ const REMOTECACHE = `"881100"
 
 const LOGINUSERS = `"users"
 {
-\t"111"
-\t{
-\t\t"AccountName"\t\t"older-user"
-\t\t"timestamp"\t\t"100"
-\t}
 \t"222"
 \t{
-\t\t"AccountName"\t\t"newer-user"
-\t\t"timestamp"\t\t"200"
+\t\t"AccountName"\t\t"marked-user"
+\t\t"timestamp"\t\t"100"
 \t\t"MostRecent"\t\t"1"
+\t}
+\t"111"
+\t{
+\t\t"AccountName"\t\t"other-user"
+\t\t"timestamp"\t\t"200"
 \t}
 }
 `;
 
-const LOGINUSERS_NO_RECENT = `"users"
-{
+const LOGINUSERS_NO_RECENT = `"users" {
+\t"222" {
+\t\t"AccountName"\t\t"newer-user"
+\t\t"timestamp"\t\t"200"
+\t}
 \t"111"
 \t{
 \t\t"AccountName"\t\t"older-user"
 \t\t"timestamp"\t\t"100"
-\t}
-\t"222"
-\t{
-\t\t"AccountName"\t\t"newer-user"
-\t\t"timestamp"\t\t"200"
 \t}
 }
 `;
@@ -63,6 +65,7 @@ function probe() {
       <Text>remotecache count: {parseRemotecacheCount(REMOTECACHE)}</Text>
       <Text>loginusers most recent: {mostRecentLoginUser(LOGINUSERS) ?? "none"}</Text>
       <Text>loginusers by timestamp: {mostRecentLoginUser(LOGINUSERS_NO_RECENT) ?? "none"}</Text>
+      <Text>loginusers single account without timestamp: {mostRecentLoginUser('"users" { "111" { "AccountName" "single-user" } }') ?? "none"}</Text>
       <Text>loginusers empty: {mostRecentLoginUser("") ?? "none"}</Text>
     </View>
   );

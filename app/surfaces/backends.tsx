@@ -177,35 +177,40 @@ export function BackendsSurface(props: {
     void refresh();
   });
 
-  // SwiftUI: tapping unavailable "FMOD Dylib" picks the FMOD Studio API
-  // 2.01.x macOS .dmg installer, runs `wizard --fmod <dmg>`, and selects
-  // FMOD once setup finishes with fmodOK (pendingFMODSelect).
   const pickFMODDmg = async () => {
+    if (pendingFMODSelect()) return;
     pendingFMODSelect.set(true);
     fmodNote.set("Choose the FMOD Studio API 2.01.x macOS .dmg installer…");
     try {
-      // The wizard's own picker returns a real path (the NSH Picker only
-      // yields a file name), which `--fmod` needs.
-      const picked = await process.run(helper("wizard"), ["--pick", "fmod"], { timeoutMs: 600_000 });
-      if (picked.code !== 0) throw new Error(picked.stderr || "Could not open the picker.");
-      const dmg = picked.stdout.replace(/\r?\n$/, "");
+      let dmg: string;
+      try {
+        const picked = await process.run(helper("wizard"), ["--pick", "fmod"], { timeoutMs: 600_000 });
+        if (picked.code !== 0) throw new Error(picked.stderr.trim() || `exit ${picked.code ?? picked.signal}`);
+        dmg = picked.stdout.replace(/\r?\n$/, "");
+      } catch (e) {
+        fmodNote.set(`Could not open the file picker: ${String(e)}`);
+        return;
+      }
       if (!dmg) {
-        pendingFMODSelect.set(false);
         fmodNote.set("");
         return;
       }
       fmodNote.set(`Installing FMOD from ${dmg}…`);
-      const result = await process.run(helper("wizard"), ["--fmod", dmg], { timeoutMs: 600_000 });
+      // --install-fmod writes to the installed game's pipeline without
+      // running guided setup or modifying the packaged companion.
+      const result = await process.run(helper("wizard"), ["--install-fmod", dmg], { timeoutMs: 600_000 });
       if (result.code !== 0) {
-        fmodNote.set(`FMOD install failed (${result.code}): ${result.stderr.trim() || "see setup output"}`);
+        const detail = result.stdout.trim().split("\n").at(-1) || result.stderr.trim();
+        fmodNote.set(`FMOD install failed (${result.code ?? result.signal}): ${detail || "no setup output"}`);
+        return;
       }
+      fmodNote.set("");
       await refresh();
-      // Honest pendingFMODSelect: handled now, whether or not FMOD is OK.
-      pendingFMODSelect.set(false);
       if (fmodOK()) await choose(audio, "NOITAFORGE_AUDIO", "fmod");
-    } catch {
+    } catch (e) {
+      fmodNote.set(`FMOD install failed: ${String(e)}`);
+    } finally {
       pendingFMODSelect.set(false);
-      fmodNote.set("Could not open the file picker.");
     }
   };
 
