@@ -240,7 +240,9 @@ func buildIfChanged(_ output: String, sources: [String], combined: Bool,
 func gui() throws {
     try mkdir("build/gui"); try mkdir("build/native")
     try stageSteamAPI()
-    try buildIfChanged("build/gui/Setup", sources: ["tools/setup_gui/SetupApp.swift", "tools/cloudfetch_core.swift", "tools/save_core.swift", "tools/bench_core.swift", "tools/settings_resolver.swift", "tools/steam_sync_core.swift"], combined: true, swiftFlags: ["-parse-as-library"])
+    // The SwiftUI Setup app (tools/setup_gui) was replaced by the NSH
+    // companion under app/ and removed; the `gui` verb now builds only the
+    // native helpers the NSH app and the CLI share.
     for (name, src) in [("wizard", "tools/wizard.swift"), ("Launcher", "tools/launcher.swift")] {
         try buildIfChanged("build/native/" + name, sources: [src, "tools/settings_resolver.swift"], combined: true, staged: true)
     }

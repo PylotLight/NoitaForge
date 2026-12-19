@@ -356,12 +356,10 @@ func package(_ args: [String], output: String? = nil) throws {
         }
     }
     if setup {
-        if (try? run("xcrun", ["--find", "swiftc"], capture: true)) != nil {
-            do {
-                try bootstrap("gui")
-                try copy(path("build/gui/Setup"), c + "/MacOS/Setup")
-            } catch { print("warning: GUI compile failed; bundle ships headless wizard: \(error)") }
-        }
+        // The SwiftUI Setup app was replaced by the NSH companion (app/) and
+        // removed; the setup-app bundle now ships the native helpers and the
+        // headless wizard only. The NSH face is packaged by `package nsh`.
+        do { try bootstrap("gui") } catch { print("warning: native build failed: \(error)") }
     }
     let tag0 = try run("git", ["describe", "--tags", "--abbrev=0"], capture: true, allowFailure: true)
     let tag = tag0.isEmpty ? "0" : (tag0.hasPrefix("v") ? String(tag0.dropFirst()) : tag0)

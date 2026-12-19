@@ -1,7 +1,7 @@
 {
   "name": "NoitaForge",
   "id": "local.noitaforge.NoitaForgeCompanion",
-  "version": "1.0.0",
+  "version": "0.3.0",
   "build": 1,
   "application": { "quitMode": "lastWindowClosed" },
   "capabilities": {

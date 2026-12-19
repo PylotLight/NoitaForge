@@ -48,12 +48,12 @@ from your files, which is why this project is free and open.
 
 <table>
   <tr>
-    <td><img src="assets/screenshot-setup.png?v=2" alt="Setup wizard's Backends step: the step rail glowing on the current step above the flat Backends card — Metal (Default) graphics, Lifted FMOD (Default) audio" width="340"></td>
-    <td><img src="assets/screenshot-start.png?v=2" alt="Steam saves card: import your Windows saves from Steam Cloud through the Steam client in debug mode, with the optional Steam Cloud account below" width="340"></td>
-    <td><img src="assets/screenshot-saves.png?v=2" alt="Save Manager: local slots with Snapshot, Validate, Backup, Restore, Delete Snapshot, Delete Backup and Wipe Slot" width="340"></td>
+    <td><img src="assets/screenshot-setup.png?v=3" alt="Backends: Metal (Default) graphics and Lifted FMOD (Default) audio pills over the glass, with Reset to defaults" width="340"></td>
+    <td><img src="assets/screenshot-start.png?v=3" alt="Steam saves card: import your Windows saves from Steam Cloud through the Steam client in debug mode, with the optional Steam Cloud account below" width="340"></td>
+    <td><img src="assets/screenshot-saves.png?v=3" alt="Save Manager: local slots with Snapshot, Validate, Backup, Restore, Delete Snapshot, Delete Backup and Wipe Slot" width="340"></td>
   </tr>
   <tr>
-    <td align="center"><i>the wizard's Backends step</i></td>
+    <td align="center"><i>Backends</i></td>
     <td align="center"><i>Windows AutoCloud import</i></td>
     <td align="center"><i>Save Manager</i></td>
   </tr>
@@ -84,9 +84,10 @@ the app (no SDK download step — `third_party/steam`).
 Still pending: Apple notarization (Developer ID). Steam achievements are confirmed end to end —
 `noitaforge cloud achievements` lists them, real names + states through the bundled dylib.
 
-The macOS companion is being re-platformed on NSH under `app/`: the setup
-wizard, Save Manager, Backends and Bench as one native app, headless-tested
-and packaged beside the Swift one (`swift tools/package.swift nsh`).
+The macOS companion is a native NSH app under `app/`: the setup wizard,
+Save Manager, Backends and Bench as one glassy native window, headless-tested
+and packaged with `swift tools/package.swift nsh` → `build/nsh/NoitaForge.app`.
+It replaced the earlier SwiftUI setup app, which has been removed.
 
 ## Development
 
@@ -94,7 +95,7 @@ The tooling is fully native Swift — there are no shell scripts left in `tools/
 
 ```sh
 swift tools/build.swift engine       # the lifting engine -> build/engine
-swift tools/build.swift gui          # Setup app + native tools -> build/gui, build/native
+swift tools/build.swift gui          # native helpers (wizard, save, cloud, sync) -> build/native
 ./build/engine build                 # lift + compile + link the runtime from your game
 swift tools/package.swift --setup-app  # package build/NoitaForge.app
 swift tools/noitaforge.swift run     # play (dispatcher: run · test · doctor · cloud …)
@@ -102,6 +103,7 @@ swift tools/noitaforge.swift test    # full verification gate (tools/check.swift
 
 swift tools/package.swift nsh        # the NSH companion -> build/nsh/NoitaForge.app
 nsh check app && nsh test app        # its type check and headless suite
+swift tools/dev.swift gui-smoke      # accessibility smoke of the NSH companion
 ```
 
 The companion's own docs — helpers on `PATH`, theming, its tests and README

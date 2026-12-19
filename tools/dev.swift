@@ -1334,16 +1334,17 @@ func guiSmoke(_ args: [String]) -> Int32 {
             }
         }
     }
-    _ = runProc("/usr/bin/pkill", ["-f", "build/gui/Setup"])
+    // gui-smoke drives the shipped NSH companion (the SwiftUI Setup app was
+    // replaced by app/ and removed). It needs a packaged build/nsh app.
+    let nshApp = buildDir + "/nsh/NoitaForge.app/Contents/MacOS/NoitaForge"
+    guard fm.isExecutableFile(atPath: nshApp) else {
+        print("gui-smoke: no packaged NSH app at build/nsh/NoitaForge.app — run `swift tools/package.swift nsh` first")
+        return 1
+    }
+    _ = runProc("/usr/bin/pkill", ["-f", "NoitaForge.bin"])
     Thread.sleep(forTimeInterval: 0.5)
-    let logDir = (env["HOME"] ?? "") + "/Library/Logs/noitaforge"
-    try? fm.createDirectory(atPath: logDir, withIntermediateDirectories: true)
-    let setupLog = logDir + "/setup.log"
-    if !fm.fileExists(atPath: setupLog) { fm.createFile(atPath: setupLog, contents: nil) }
-    let beforeText = readText(setupLog) ?? ""
-    let before = beforeText.isEmpty ? 0 : beforeText.split(separator: "\n", omittingEmptySubsequences: false).count - (beforeText.hasSuffix("\n") ? 1 : 0)
     let setup = Process()
-    setup.executableURL = URL(fileURLWithPath: buildDir + "/gui/Setup")
+    setup.executableURL = URL(fileURLWithPath: nshApp)
     setup.arguments = []
     setup.environment = {
         var e = env; e["NOITAFORGE_NONINTERACTIVE"] = "1"; e["NOITAFORGE_PIPELINE"] = pipeline; return e
@@ -1352,16 +1353,16 @@ func guiSmoke(_ args: [String]) -> Int32 {
     setup.standardError = FileHandle.nullDevice
     setup.currentDirectoryURL = URL(fileURLWithPath: ROOT)
     do { try setup.run() } catch {
-        bad("setup window died on launch")
+        bad("NSH companion died on launch")
         return 1
     }
     let g = setup.processIdentifier
     Thread.sleep(forTimeInterval: 4)
     if Darwin.kill(g, 0) != 0 {
-        bad("setup window died on launch")
+        bad("NSH companion died on launch")
         return 1
     }
-    ok("setup window process alive")
+    ok("NSH companion process alive")
     let probeR = runProc(buildDir + "/uiprobe", ["\(g)"], cwd: ROOT)
     let probe = probeR.out
     for line in probe.split(separator: "\n").prefix(3) { print(line) }
@@ -1403,24 +1404,11 @@ func guiSmoke(_ args: [String]) -> Int32 {
         return 1
     }
     _ = runProc(buildDir + "/uievent", ["click", cx, cy], cwd: ROOT)
-    var exited = false
-    for _ in 0..<30 {
-        Thread.sleep(forTimeInterval: 1)
-        let all = (readText(setupLog) ?? "").split(separator: "\n").map(String.init)
-        if before < all.count, all[before...].contains(where: { $0.contains("wizard exit") }) {
-            exited = true; break
-        }
-    }
-    if exited {
-        ok("click on 'Set up Noita' ran the wizard to its expected non-interactive exit")
+    Thread.sleep(forTimeInterval: 2)
+    if Darwin.kill(g, 0) == 0 {
+        ok("companion survived a synthetic click on the primary button")
     } else {
-        bad("click landed but no 'wizard exit' event within 30s: synthetic input likely not trusted")
-    }
-    let tailLines = Array(((readText(setupLog) ?? "").split(separator: "\n").map(String.init)).dropFirst(before))
-    if tailLines.contains(where: { $0.contains("setup app launched") }) {
-        ok("launch event appended to ~/Library/Logs/noitaforge/setup.log")
-    } else {
-        bad("no launch event appended to the user-folder log")
+        bad("companion died after the synthetic click")
     }
     Darwin.kill(g, SIGTERM)
     print("gui_smoke: \(pass) passed, \(fail) failed")

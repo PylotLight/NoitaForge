@@ -15,7 +15,7 @@ a readable native tool first; the glass window is a face over those tools, never
 
 ```mermaid
 flowchart TD
-    U[User] --> GUI["Glass setup window<br/>tools/setup_gui/SetupApp.swift"]
+    U[User] --> GUI["Glass companion window<br/>app/ (NSH, TSX)"]
     U --> CLI["noitaforge.swift dispatcher<br/>run / test / doctor / mod / save / bench / cloud …"]
     GUI -->|spawns it, tails progress| W["build/native/wizard<br/>the wizard (single source of truth)"]
     CLI -->|run| W
@@ -32,8 +32,8 @@ flowchart TD
 
 | layer | what | where |
 |---|---|---|
-| Glass face | setup window: step status, one-click setup, file pickers, steam login sheet, Backends / Windows Saves / Save Manager cards | `tools/setup_gui/SetupApp.swift`, built by the `gui` verb of `tools/build.swift` |
-| Backends card | graphics/audio backend pickers — Metal (Default) + Lifted FMOD (Default) with honest fallbacks; host GL, native and FMOD selectable | `tools/setup_gui/SetupApp.swift` (Backends) |
+| Glass face | companion window: setup wizard, Save Manager, Backends, Bench, Steam login; glassy NSH surface | `app/` (TSX over NSH), packaged by `swift tools/package.swift nsh` |
+| Backends surface | graphics/audio backend pickers — Metal (Default) + Lifted FMOD (Default) with honest fallbacks; host GL, native and FMOD selectable | `app/surfaces/backends.tsx` |
 | Launcher face | native trampoline: points the runtime at the install, keeps display awake, logs; runs the glass window when the build is missing | `tools/launcher.swift`, shipped as `Contents/MacOS/NoitaForge` (setup bundle) and `Contents/MacOS/Noita` (the installed game app) |
 | CLI face | `noitaforge.swift`: run · test · doctor · bench · ab · prof · play · mod · snapshot · cloud · save · cloudfetch · shot · determinism · app · fmod · steam · env (the usage text is the spec) | `tools/noitaforge.swift` |
 | Wizard | the wizard: deps → game → sound → steam → build → repoint SDL → sign → install Noita.app | `tools/wizard.swift` → `build/native/wizard` (the only thing both faces drive) |
@@ -55,8 +55,8 @@ automates both sides of them.
 ## Test it fresh, by hand
 
 1. **Glass window from the repo** (fastest look):
-   `swift tools/build.swift gui && NOITAFORGE_PIPELINE=$PWD build/gui/Setup`
-   Steps light up from the real `build/wizard_progress.tsv`; buttons run the real wizard.
+   `swift tools/build.swift gui && PATH="$PWD/build/native:$PATH" nsh run app`
+   Steps light up from the real wizard `@@` protocol; buttons run the real wizard.
 2. **Bundled first-run** (what a user gets): `swift tools/package.swift --setup-app` then
    `open build/NoitaForge.app`. A freshly packed bundle has no runtime build, so the wrapper execs the
    glass window; finish setup there, open the app again, and it launches the game.

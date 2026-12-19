@@ -65,17 +65,17 @@ python when present and guide when not).
    solved by shipping the interpreter, not by rewriting the analysis.
 5. **Long-term architecture note**: a runtime x86 emulator/JIT would let a shipped binary
    simply *load* user assets with no local build at all. Multi-year project; parked, not planned.
-6. **GUI layer: native SwiftUI glass app** (supersedes the GPUIX candidate, 2026-12-09). The
-   shipped face is `tools/setup_gui/SetupApp.swift`, compiled by the `gui` verb of `tools/build.swift`:
-   SwiftUI over the system glass material (macOS 26+ `.glassEffect`, transparent window with a
-   behind-window vibrancy view), no runtime dependency, ~280 KB. It shells out to the *same*
-   wizard the CLI runs and tails its machine-readable progress (`build/wizard_progress.tsv`),
-   so CLI-first culture survives the GUI. GPUIX (github.com/remorses/gpuix, Apache-2.0, React/Solid
-   over Zed's GPUI) remains the cross-platform candidate if a non-macOS face is ever wanted; it
-   was set aside because this app is macOS-only, the system glass is free, and a pre-1.0
-   dependency plus a Bun runtime is app weight for nothing. An earlier note in this project's
-   history called GPUIX fabricated; that note was wrong and is corrected here (repo:
-   remorses/gpuix, ~3.1k stars).
+6. **GUI layer: native NSH glass app** (supersedes the SwiftUI face, which superseded the
+   GPUIX candidate on 2026-12-09). The shipped face is `app/` — TSX over NSH, packaged to
+   `build/nsh/NoitaForge.app`. The earlier SwiftUI app (`tools/setup_gui/SetupApp.swift`) was
+   fully ported, validated and removed for v0.3.0; NSH reproduces the system glass
+   (`.glassEffect`, behind-window vibrancy, hidden unified title bar) and is headless-tested.
+   It shells out to the *same* wizard the CLI runs and speaks its machine-readable `@@`
+   protocol, so CLI-first culture survives the GUI. GPUIX (github.com/remorses/gpuix,
+   Apache-2.0, React/Solid over Zed's GPUI) remains the cross-platform candidate if a non-macOS
+   face is ever wanted; it was set aside because this app is macOS-only and NSH is already the
+   app's runtime host. An earlier note in this project's history called GPUIX fabricated; that
+   note was wrong and is corrected here (repo: remorses/gpuix, ~3.1k stars).
 
 ## Feature inventory (exists today)
 
@@ -114,3 +114,7 @@ python when present and guide when not).
 - 2026-12-09: GUI layer decided — native SwiftUI glass app (`tools/setup_gui`), GPUIX kept on
   record as the cross-platform candidate only. First build verified on screen: glass panels, live
   wizard status, bundled into Noita.app and launched via LaunchServices from a fresh bundle.
+- 2026-12-19: GUI layer replaced — the whole companion ported to NSH under `app/` (TSX, strict,
+  headless-tested) and packaged to `build/nsh/NoitaForge.app`; the SwiftUI app was validated on a
+  feature branch and removed. Glass/vibrancy, the unified title bar and the wizard's `@@` protocol
+  all carry over. See app/README.md.

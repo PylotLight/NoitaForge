@@ -8,7 +8,8 @@ Everything the README promises works without reading this; this is for changing 
 | --- | --- |
 | `engine/` | the native pipeline in Swift: PE parsing, discovery, memory-ordering audit, register-preservation summaries, lifter, SDL2/OpenGL bridge generators, build orchestration. Built by the `engine` verb of `tools/build.swift` against vendored capstone. |
 | `runtime/` | the C runtime the lifted code calls into: CPU state, filesystem HLE, SDL2 bridge, launcher |
-| `tools/` | the Swift CLI (`noitaforge.swift`), setup wizard (`wizard.swift`), glass setup app (`setup_gui/`), launcher (`launcher.swift`), packaging, DMG and tests — all native Swift; no shell scripts remain in `tools/` |
+| `tools/` | the Swift CLI (`noitaforge.swift`), setup wizard (`wizard.swift`), launcher (`launcher.swift`), packaging, DMG and tests — all native Swift; no shell scripts remain in `tools/` |
+| `app/` | the macOS companion: TSX over NSH (strict, headless-tested), packaged to `build/nsh/NoitaForge.app`. Replaced the SwiftUI setup app, which was removed. See `app/README.md` |
 | `third_party/` | luajit (built at build time), capstone (submodule), Khronos gl.xml |
 
 ## Build & verify
