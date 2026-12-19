@@ -5,8 +5,7 @@ import { palette } from "./Theme";
 
 /** A wizard progress rail: one segment per step; reached steps accented,
  *  and clickable if `onSelectStep` is provided. Reads `props.step` via
- *  accessor so NSH updates segments reactively. The current step's bar
- *  glows and shimmers with a light of its own, so progress reads as moving. */
+ *  accessor so NSH updates segments reactively. */
 export function WizardProgress(props: {
   step: () => number;
   total: number;
@@ -14,38 +13,6 @@ export function WizardProgress(props: {
   onSelectStep?: (index: number) => void;
 }) {
   const indices = Array.from({ length: props.total }, (_, i) => i);
-  // The shimmer's travel and the current step's glow: both loop for as
-  // long as the rail is on screen.
-  const sheen = createMotion({ initial: { opacity: 0 } });
-  const glow = createMotion();
-  effect(() => {
-    void sheen.play({
-      keyframes: [
-        { translateX: -44, opacity: 0 },
-        { offset: 0.18, opacity: 1 },
-        { offset: 0.72, opacity: 1 },
-        { translateX: 130, opacity: 0 },
-      ],
-      duration: 1500,
-      delay: 300,
-      iterations: "infinite",
-      easing: Easing.inOut(Easing.quad),
-    });
-    void glow.play({
-      keyframes: [
-        { opacity: 0.5 },
-        { opacity: 0.26 },
-        { opacity: 0.5 },
-      ],
-      duration: 2000,
-      iterations: "infinite",
-      easing: Easing.inOut(Easing.quad),
-    });
-    return () => {
-      sheen.stop();
-      glow.stop();
-    };
-  });
   return (
     <View class="flex-row gap-2" style={{ position: "relative", overflow: "hidden" }}>
       <Each of={indices}>
@@ -59,27 +26,12 @@ export function WizardProgress(props: {
             style={{ cursor: props.onSelectStep ? "pointer" : "default" }}
           >
             <View style={{ position: "relative" }}>
-              <If when={i() === props.step()}>
-                <View
-                  style={{
-                    position: "absolute",
-                    top: -2,
-                    bottom: -2,
-                    left: -1,
-                    right: -1,
-                    borderRadius: 999,
-                    backgroundColor: palette().accent,
-                    filter: "blur(5px)",
-                    ...glow.style,
-                  }}
-                />
-              </If>
               <View
                 testID="progress-seg"
                 class="h-1.5 rounded-full"
                 style={{
-                  backgroundColor: i() <= props.step() ? palette().accent : "rgba(255,255,255,0.12)",
-                  opacity: i() === props.step() ? 1 : i() < props.step() ? 0.65 : 1,
+                  backgroundColor: i() <= props.step() ? palette().accent : "rgba(255,255,255,0.40)",
+                  opacity: i() === props.step() ? 1 : i() < props.step() ? 0.8 : 1,
                   boxShadow:
                     i() === props.step()
                       ? [{ x: 0, y: 0, blur: 6, color: palette().glow }]
@@ -90,23 +42,6 @@ export function WizardProgress(props: {
                   transitionTimingFunction: "ease-out",
                 }}
               >
-                {/* The shimmer lives inside the active bar: clipped to it,
-                    crossing the segment and out of sight. */}
-                <If when={i() === props.step()}>
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      bottom: 0,
-                      width: 36,
-                      borderRadius: 999,
-                      backgroundImage:
-                        `linear-gradient(90deg, rgba(255,255,255,0) 0%, ${palette().sheen} 50%, rgba(255,255,255,0) 100%)`,
-                      filter: "blur(2px)",
-                      ...sheen.style,
-                    }}
-                  />
-                </If>
               </View>
             </View>
             {props.labels?.[i()] ? (
@@ -208,12 +143,12 @@ export function WizardStepCard(props: {
           class="px-2 py-0.5"
           style={{
             borderRadius: 999,
-            backgroundColor: palette().soft,
+            backgroundColor: palette().solid,
             borderWidth: 1,
             borderColor: palette().badgeBorder,
           }}
         >
-          <Text style={{ fontSize: 12, fontWeight: "600", color: palette().badgeText }}>
+          <Text style={{ fontSize: 12, fontWeight: "600", color: "#FFFFFF" }}>
             {`Step ${props.stepIndex + 1} of ${props.totalSteps}`}
           </Text>
         </View>

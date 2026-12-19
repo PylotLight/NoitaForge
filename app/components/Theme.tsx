@@ -10,6 +10,8 @@ export type AccentName = "violet" | "teal" | "amber" | "rose";
 export interface Palette {
   label: string;
   hex: string;
+  /** Opaque fill for white text; hex remains the decorative accent. */
+  solid: string;
   /** The hue as [r, g, b], for the alpha variants below. */
   rgb: [number, number, number];
   /** Light accent text, for the step badge on its soft fill. */
@@ -22,10 +24,10 @@ export interface Palette {
 }
 
 export const PALETTES: Record<AccentName, Palette> = {
-  violet: { label: "Violet", hex: "#8B5CF6", rgb: [139, 92, 246], badgeText: "#C4B5FD", light: [196, 181, 253], fillFrom: "#7C4DF0", fillTo: "#A78BFA" },
-  teal: { label: "Teal", hex: "#14B8A6", rgb: [20, 184, 166], badgeText: "#99F6E4", light: [153, 246, 228], fillFrom: "#0D9488", fillTo: "#2DD4BF" },
-  amber: { label: "Amber", hex: "#D97706", rgb: [217, 119, 6], badgeText: "#FDE68A", light: [253, 230, 138], fillFrom: "#B45309", fillTo: "#F59E0B" },
-  rose: { label: "Rose", hex: "#F43F5E", rgb: [244, 63, 94], badgeText: "#FDA4AF", light: [253, 164, 175], fillFrom: "#E11D48", fillTo: "#FB7185" },
+  violet: { label: "Violet", hex: "#8B5CF6", solid: "#7040DB", rgb: [139, 92, 246], badgeText: "#C4B5FD", light: [196, 181, 253], fillFrom: "#7C4DF0", fillTo: "#A78BFA" },
+  teal: { label: "Teal", hex: "#14B8A6", solid: "#08776C", rgb: [20, 184, 166], badgeText: "#99F6E4", light: [153, 246, 228], fillFrom: "#0D9488", fillTo: "#2DD4BF" },
+  amber: { label: "Amber", hex: "#D97706", solid: "#A25004", rgb: [217, 119, 6], badgeText: "#FDE68A", light: [253, 230, 138], fillFrom: "#B45309", fillTo: "#F59E0B" },
+  rose: { label: "Rose", hex: "#F43F5E", solid: "#C32346", rgb: [244, 63, 94], badgeText: "#FDA4AF", light: [253, 164, 175], fillFrom: "#E11D48", fillTo: "#FB7185" },
 };
 
 export const ACCENT_NAMES = Object.keys(PALETTES) as AccentName[];
@@ -52,6 +54,7 @@ export function palette() {
   const rgba = (a: number) => `rgba(${p.rgb[0]},${p.rgb[1]},${p.rgb[2]},${a})`;
   return {
     accent: p.hex,
+    solid: p.solid,
     /** The hue as `r,g,b`, for alpha variants callers build themselves. */
     hue: `${p.rgb[0]},${p.rgb[1]},${p.rgb[2]}`,
     /** The soft fill behind badges and selected surfaces. */

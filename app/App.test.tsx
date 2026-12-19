@@ -57,6 +57,24 @@ test("Quit exits the app, and closing its window quits under the manifest's quit
   expect(closer.windowIds()).toEqual([]);
 });
 
+test("Quit asks before interrupting a running setup", async () => {
+  const app = await open("./quit-smoke.tsx", { width: 560, height: 900, platform: "macos" });
+  await app.press("label:Next");
+  await app.press("label:Download with Steam");
+  await app.press("label:Next");
+  await app.press("label:Next");
+  await app.press("label:Build and install");
+  await app.press("label:Quit");
+  expect(app.shows("label:Quit during setup")).toBe(true);
+  expect(app.quit()).toBe(false);
+  await app.press("label:Keep working");
+  expect(app.shows("label:Quit during setup")).toBe(false);
+  expect(app.shows("label:Setup progress")).toBe(true);
+  await app.press("label:Quit");
+  await app.press("label:Quit anyway");
+  expect(app.quit()).toBe(true);
+});
+
 test("the window drags by its frame", async () => {
   const app = await open("./App.tsx", { width: 520, height: 900, platform: "macos" });
   const before = app.window("main").state()!.bounds;
@@ -72,8 +90,22 @@ test("the accent theme recolors the glass", async () => {
   await app.press("label:About");
   await app.press("label:Teal");
   await app.press("label:Close");
-  expect(before).not.toBe("#14b8a6ff");
-  expect(app.viewStyle("label:Setup")?.backgroundColor).toBe("#14b8a6ff");
+  expect(before).not.toBe("#08776cff");
+  expect(app.viewStyle("label:Setup")?.backgroundColor).toBe("#08776cff");
+});
+
+test("About stays below window controls and all accent choices update selected state", async () => {
+  const app = await open("./App.tsx", { width: 560, height: 380, platform: "macos" });
+  await app.press("label:About");
+  expect(app.layout("label:Close")!.y).toBeGreaterThan(46);
+  for (const [name, fill] of [["Violet", "#7040dbff"], ["Teal", "#08776cff"], ["Amber", "#a25004ff"], ["Rose", "#c32346ff"]]) {
+    await app.press(`label:${name}`);
+    expect(app.accessibility(`label:${name}`)?.selected).toBe(true);
+    expect(app.viewStyle(`label:${name}`)?.backgroundColor).toBe(fill);
+  }
+  await app.press("label:Violet");
+  await app.press("label:Close");
+  expect(app.shows("label:Close")).toBe(false);
 });
 
 test("the build step shows its own progress bar while setting up", async () => {

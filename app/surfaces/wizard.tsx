@@ -387,7 +387,7 @@ export function WizardSurface(props: { setup: ReturnType<typeof createWizard> })
         body={descriptions[step()][1]}
       >
         <If when={step() === welcome && s.installed()}>
-          <GlassButton title="Open installed Noita" primary disabled={s.launching()} onPress={s.launch} />
+          <GlassButton title="Open installed Noita" disabled={s.launching()} onPress={s.launch} />
         </If>
         <If when={step() === game}>
           <View class="flex-row gap-2">

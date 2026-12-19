@@ -31,7 +31,11 @@ scannable code, watches for the phone's approval, and refreshes the session
 when the sign-in lands.
 While setup runs, the build step shows its own progress bar — the engine's
 percentage while the runtime compiles, a sliding light between phases — and
-the wizard's step rail glows and sweeps as you progress.
+the wizard's step rail changes as you move between steps; it does not animate
+continuously while idle.
+The indeterminate build progress still animates while work is running. NSH's
+available APIs in this app do not expose the macOS Reduce Motion preference;
+the short layout transitions and build animation therefore cannot yet follow it.
 
 The glass themes in four accents: violet (the default), teal, amber and rose.
 About → Accent picks one and the app remembers it; every pill, glow, badge and
@@ -39,7 +43,8 @@ progress bar follows on the next frame.
 
 Quit (in the header) and the window's close button both exit the app: it is
 single-instance (`LSMultipleInstancesProhibited`) and quits with its last
-window.
+window. The header Quit action asks for confirmation while setup is running.
+The native close button and system Quit are not intercepted by this confirmation.
 
 ## Tests
 

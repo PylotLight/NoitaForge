@@ -27,12 +27,12 @@ export function animateCollapse() {
 // theme tokens in nsh.json. Every surface composes these rather than
 // restating glass, so the look stays coherent as surfaces are added.
 
-export const DESTRUCTIVE = "#E5484D";
+export const DESTRUCTIVE = "#C13339";
 export const WARNING = "#F59E0B";
 export const SUCCESS = "#22C55E";
 /** Body copy: between the muted label grey and full foreground, so
  *  paragraphs stay readable on the glass without shouting. */
-export const BODY_TEXT = "#CBC5D9";
+export const BODY_TEXT = "#E0DCE9";
 
 /** The soft glows behind the glass, so Liquid Glass has light to refract.
  *  Absolutely positioned; the parent clips it. */
@@ -106,7 +106,8 @@ export function GlassPanel(props: {
       class={props.class}
       style={{
         glassEffect: "regular",
-        glassTintColor: "rgba(255,255,255,0.05)",
+        glassTintColor: "rgba(15,13,24,0.85)",
+        backgroundColor: "rgba(15,13,24,0.88)",
         borderRadius: 16,
         borderCurve: "continuous",
         borderWidth: 1,
@@ -138,11 +139,11 @@ export function GlassButton(props: {
       role="button"
       accessibilityLabel={props.title}
       accessibilityState={{ disabled: props.disabled === true }}
-      class={`self-start ${props.size === "sm" ? "px-3 py-1.5" : "px-4 py-2"} ${props.disabled ? "opacity-40" : "active:opacity-80"}`}
+      class={`self-start ${props.size === "sm" ? "px-3 py-1.5" : "px-4 py-2"} ${props.disabled ? "opacity-70" : "active:opacity-80"}`}
       style={
         props.primary
           ? {
-              backgroundColor: palette().accent,
+              backgroundColor: palette().solid,
               borderRadius: 12,
               borderCurve: "continuous",
               borderWidth: 1,
@@ -166,7 +167,8 @@ export function GlassButton(props: {
               }
             : {
                 glassEffect: "regular interactive",
-                glassTintColor: "rgba(255,255,255,0.07)",
+                glassTintColor: "rgba(15,13,24,0.75)",
+                backgroundColor: "rgba(15,13,24,0.65)",
                 borderWidth: 1,
                 borderColor: "rgba(255,255,255,0.16)",
                 borderRadius: 12,
@@ -210,7 +212,7 @@ export function SubtleAction(props: { title: string; onPress: () => void }) {
         transitionTimingFunction: "ease-out",
       }}
     >
-      <Text class="text-[12px] font-medium" style={{ color: "#B9B0CE" }}>{props.title}</Text>
+      <Text class="text-[12px] font-medium" style={{ color: "#E0DCE9" }}>{props.title}</Text>
     </View>
   );
 }
@@ -265,7 +267,7 @@ export function Eyebrow(props: { text: string }) {
   return (
     <View class="flex-row items-center gap-2">
       <View class="h-3.5 w-1 rounded-full" style={{ backgroundColor: palette().accent }} />
-      <Text class="text-[12px] font-semibold" style={{ color: "#B9B0CE" }}>{props.text}</Text>
+      <Text class="text-[12px] font-semibold" style={{ color: "#E0DCE9" }}>{props.text}</Text>
     </View>
   );
 }

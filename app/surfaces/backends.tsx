@@ -43,12 +43,11 @@ function BackendChoice(props: ChoiceProps) {
       }}
       class="px-3 py-1.5 active:opacity-80"
       style={{
-        backgroundColor: props.selected ? palette().accent : "rgba(255,255,255,0.07)",
+        backgroundColor: props.selected ? "rgba(255,255,255,0.16)" : "rgba(15,13,24,0.65)",
         borderRadius: 10,
         borderCurve: "continuous",
         borderWidth: 1,
-        borderColor: props.selected ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.12)",
-        opacity: !props.enabled && !props.selected ? 0.65 : 1,
+        borderColor: props.selected ? palette().accent : "rgba(255,255,255,0.22)",
         cursor: "pointer",
         transitionProperty: "background-color, border-color, opacity",
         transitionDuration: "180ms",
@@ -59,7 +58,7 @@ function BackendChoice(props: ChoiceProps) {
         style={{
           fontSize: 12,
           fontWeight: props.selected ? "600" : "500",
-          color: props.selected ? "#FFFFFF" : "#B8B0CE",
+          color: props.selected ? "#FFFFFF" : "#E0DCE9",
         }}
       >
         {props.title}

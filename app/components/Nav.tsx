@@ -29,7 +29,8 @@ export function SurfaceNav(props: {
       class="flex-row items-center justify-between p-1"
       style={{
         glassEffect: "regular",
-        glassTintColor: "rgba(255,255,255,0.04)",
+        glassTintColor: "rgba(15,13,24,0.75)",
+        backgroundColor: "rgba(15,13,24,0.75)",
         borderRadius: 14,
         borderCurve: "continuous",
         borderWidth: 1,
@@ -45,7 +46,7 @@ export function SurfaceNav(props: {
             accessibilityState={{ selected: props.active() === s().id }}
             class="px-2.5 py-1.5 active:opacity-80"
             style={{
-              backgroundColor: props.active() === s().id ? palette().accent : "transparent",
+              backgroundColor: props.active() === s().id ? palette().solid : "transparent",
               borderRadius: 10,
               borderCurve: "continuous",
               cursor: "pointer",
@@ -58,7 +59,7 @@ export function SurfaceNav(props: {
               style={{
                 fontSize: 12,
                 fontWeight: props.active() === s().id ? "600" : "500",
-                color: props.active() === s().id ? "#FFFFFF" : "#B8B0CE",
+                color: props.active() === s().id ? "#FFFFFF" : "#E0DCE9",
               }}
             >
               {s().label}
