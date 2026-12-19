@@ -4,7 +4,14 @@ import process from "process";
 import { Select } from "nsh/base";
 import type { SelectItem } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
-import { GlassButton, GlassPanel } from "../components/Glass";
+import {
+  animateCollapse,
+  GlassButton,
+  GlassDivider,
+  GlassPanel,
+  StatusPill,
+  WARNING,
+} from "../components/Glass";
 
 // Bench Runs card, ported from BenchModel (~1411) and the "bench-runs"
 // CollapsibleCard (~2049) in tools/setup_gui/SetupApp.swift, with the store
@@ -229,7 +236,7 @@ function benchVerdictColor(verdict: string): string {
     ? "#E5484D"
     : verdict === "improvement"
       ? "#22C55E"
-      : "#9C94B4";
+      : "#C8C2D4";
 }
 
 // MARK: - the store (bench_core.swift ~110)
@@ -310,7 +317,7 @@ function RunPicker(props: {
 }): JSX.Element {
   return (
     <View class="flex-row items-center gap-2">
-      <Text class="text-[11px] text-muted-foreground" style={{ width: 64 }}>
+      <Text class="text-[12px] text-muted-foreground" style={{ width: 68 }}>
         {props.label}
       </Text>
       <View style={{ flex: 1 }}>
@@ -325,12 +332,15 @@ function RunPicker(props: {
           popupClass="bg-popover border border-border rounded-(--radius)"
           itemClass="px-3 py-2"
           trigger={
-            <View class="flex-row items-center gap-2 px-3 py-2 rounded-(--radius) bg-muted border border-border active:opacity-80">
+            <View
+              class="flex-row items-center gap-2 px-3 py-1.5 bg-muted border border-border active:opacity-80"
+              style={{ borderRadius: 10, borderCurve: "continuous", cursor: "pointer" }}
+            >
               <Text class="text-[12px] text-foreground">
                 {props.value === "" ? props.label : props.value}
               </Text>
               <View style={{ flex: 1 }} />
-              <Text class="text-[10px] text-muted-foreground">▾</Text>
+              <Text class="text-[11px] text-muted-foreground">▾</Text>
             </View>
           }
         />
@@ -404,6 +414,7 @@ export function BenchSurface() {
       diff.set(null);
       return;
     }
+    animateCollapse();
     const d = benchDiff(ra, rb);
     diff.set(d);
     diffLabels.set(
@@ -436,103 +447,141 @@ export function BenchSurface() {
     return (
       <View class="gap-2">
         <If when={diffLabels() !== ""}>
-          <Text class="text-[10px] text-muted-foreground">{diffLabels()}</Text>
+          <Text class="text-[12px] text-muted-foreground">{diffLabels()}</Text>
         </If>
         <If when={d.sceneMismatch}>
-          <Text class="text-[10px]" style={{ color: "#F59E0B" }}>
+          <Text class="text-[12px]" style={{ color: WARNING }}>
             Warning: runs cross scenes; deltas are not like-for-like
           </Text>
         </If>
         <If when={d.machineMismatch}>
-          <Text class="text-[10px]" style={{ color: "#F59E0B" }}>
+          <Text class="text-[12px]" style={{ color: WARNING }}>
             Warning: different machines; treat deltas with care
           </Text>
         </If>
-        <Each of={d.rows}>
-          {(row) => (
-            <View class="flex-row items-center gap-2">
-              <Text class="text-[10px] text-muted-foreground">{row().metric}</Text>
-              <Text class="text-[10px] text-muted-foreground" style={MONO}>
-                {`${benchFormatMetric(row().a)} -> ${benchFormatMetric(row().b)}`}
-              </Text>
-              <Text
-                class="text-[10px]"
-                style={{ ...MONO, color: benchVerdictColor(row().verdict) }}
-              >
-                {benchFormatPct(row().pct)}
-              </Text>
-              <Text class="text-[10px]" style={{ color: benchVerdictColor(row().verdict) }}>
-                {row().verdict}
-              </Text>
-            </View>
-          )}
-        </Each>
+        <View
+          class="p-2.5 gap-1"
+          style={{
+            borderRadius: 10,
+            backgroundColor: "rgba(255,255,255,0.04)",
+            borderWidth: 1,
+            borderColor: "rgba(255,255,255,0.08)",
+          }}
+        >
+          <Each of={d.rows}>
+            {(row) => (
+              <View class="flex-row items-center gap-2">
+                <Text class="text-[12px] text-muted-foreground" style={{ flex: 1 }}>
+                  {row().metric}
+                </Text>
+                <Text
+                  class="text-[12px] text-muted-foreground"
+                  style={{ ...MONO, width: 120, textAlign: "right" }}
+                >
+                  {`${benchFormatMetric(row().a)} -> ${benchFormatMetric(row().b)}`}
+                </Text>
+                <Text
+                  class="text-[12px]"
+                  style={{ ...MONO, width: 58, textAlign: "right", color: benchVerdictColor(row().verdict) }}
+                >
+                  {benchFormatPct(row().pct)}
+                </Text>
+                <Text
+                  class="text-[12px]"
+                  style={{ width: 80, textAlign: "right", color: benchVerdictColor(row().verdict) }}
+                >
+                  {row().verdict}
+                </Text>
+              </View>
+            )}
+          </Each>
+        </View>
         <If when={result() !== ""}>
-          <Text class="text-[10px] text-muted-foreground">{result()}</Text>
+          <Text class="text-[12px] text-muted-foreground">{result()}</Text>
         </If>
       </View>
     );
   };
 
   return (
-    <GlassPanel class="p-3 gap-2">
+    <GlassPanel class="p-4 gap-3">
       <View
         role="button"
         accessibilityLabel="Bench Runs"
-        onPress={() => expanded.update((v) => !v)}
-        class="flex-row items-center gap-2 active:opacity-80"
+        onPress={() => {
+          animateCollapse();
+          expanded.update((v) => !v);
+        }}
+        class="flex-row items-center gap-2.5 active:opacity-80"
+        style={{ cursor: "pointer" }}
       >
-        <View
-          class="h-2 w-2 rounded-full"
-          style={{ backgroundColor: runs().length > 0 ? "#22C55E" : "#9C94B4" }}
-        />
-        <Text class="text-[13px] font-semibold text-foreground">Bench Runs</Text>
-        <Text class="text-[11px] text-muted-foreground">{summary()}</Text>
+        <Text class="text-[14px] font-semibold text-foreground">Bench Runs</Text>
+        <StatusPill text={summary()} tone={runs().length > 0 ? "ok" : "muted"} />
         <View style={{ flex: 1 }} />
-        <Text class="text-[10px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
+        <Text class="text-[12px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
       </View>
 
       <If when={expanded()}>
-        <View class="gap-2">
-          <Text class="text-[11px] text-muted-foreground">{statusText()}</Text>
+        <View class="gap-3">
+          <GlassDivider />
+          <Text class="text-[12px] text-muted-foreground">{statusText()}</Text>
 
           {/* The stored runs, newest first, the first five (Swift ~2058). */}
-          <Each of={runs().slice(0, 5)}>
-            {(r) => (
-              <Text class="text-[10px] text-muted-foreground" style={MONO}>
-                {`${r().scene}  ${r().date}  ${r().version}  ${r().machineID}  ${r().status}${baselineID() === r().id ? "  [baseline]" : ""}`}
-              </Text>
-            )}
-          </Each>
-          <If when={runs().length > 5}>
-            <Text class="text-[10px] text-muted-foreground">
-              {`+${runs().length - 5} more`}
-            </Text>
+          <If when={runs().length > 0}>
+            <View class="gap-1.5">
+              <Each of={runs().slice(0, 5)}>
+                {(r) => (
+                  <View
+                    class="flex-row items-center justify-between px-2.5 py-1.5"
+                    style={{
+                      borderRadius: 8,
+                      backgroundColor: "rgba(255,255,255,0.04)",
+                      borderWidth: 1,
+                      borderColor: "rgba(255,255,255,0.07)",
+                    }}
+                  >
+                    <Text class="text-[12px] font-medium text-foreground" style={MONO}>
+                      {`${r().scene}${baselineID() === r().id ? " [baseline]" : ""}`}
+                    </Text>
+                    <Text class="text-[12px] text-muted-foreground" style={MONO}>
+                      {`${r().date} · ${r().version} · ${r().status}`}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+              <If when={runs().length > 5}>
+                <Text class="text-[12px] text-muted-foreground">
+                  {`+${runs().length - 5} more`}
+                </Text>
+              </If>
+            </View>
           </If>
 
           <If when={runs().length > 0}>
-            <RunPicker
-              label="Base"
-              items={baseItems()}
-              value={chosenA()}
-              onChange={(v) => chosenA.set(v)}
-            />
-            <RunPicker
-              label="Compare"
-              items={compareItems()}
-              value={chosenB()}
-              onChange={(v) => chosenB.set(v)}
-            />
+            <View class="gap-2">
+              <RunPicker
+                label="Base"
+                items={baseItems()}
+                value={chosenA()}
+                onChange={(v) => chosenA.set(v)}
+              />
+              <RunPicker
+                label="Compare"
+                items={compareItems()}
+                value={chosenB()}
+                onChange={(v) => chosenB.set(v)}
+              />
+            </View>
           </If>
 
           {diffSection()}
           <If when={diff() === null && result() !== ""}>
-            <Text class="text-[10px] text-muted-foreground">{result()}</Text>
+            <Text class="text-[12px] text-muted-foreground">{result()}</Text>
           </If>
 
           <View class="flex-row items-center gap-2">
-            <GlassButton title="Compare" onPress={compare} />
-            <GlassButton title="Refresh" onPress={refresh} />
+            <GlassButton title="Compare" primary size="sm" onPress={compare} />
+            <GlassButton title="Refresh" size="sm" onPress={refresh} />
           </View>
         </View>
       </If>

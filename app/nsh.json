@@ -3,15 +3,18 @@
   "id": "local.noitaforge.NoitaForgeCompanion",
   "version": "1.0.0",
   "build": 1,
+  "application": { "quitMode": "lastWindowClosed" },
   "capabilities": {
+    "application": true,
     "windows": true,
     "picker": true,
     "fs": {
-      "read": ["${homeDir}/Library/Application Support/noitaforge", "${homeDir}/Library/Application Support/Steam"]
+      "read": ["${homeDir}/Library/Application Support/noitaforge", "${homeDir}/Library/Application Support/Steam", "${homeDir}/Applications/Noita.app"],
+      "write": ["${homeDir}/Library/Application Support/noitaforge"]
     },
     "process": {
-      "env": ["HOME", "NOITAFORGE_BENCH_DIR", "NOITAFORGE_SAVE", "NOITAFORGE_AUDIO", "NOITAFORGE_GL", "NOITAFORGE_FMOD", "NOITAFORGE_PIPELINE", "NOITAFORGE_CLOUDFETCH_SERVICE", "NOITAFORGE_GUI_PROTOCOL"],
-      "execute": ["noitaforge-save", "noitaforge-cloudfetch", "engines_write", "fmodprobe", "steam-sync-wrapper", "/usr/bin/pgrep", "/usr/bin/lipo", "/usr/bin/curl", "/usr/bin/open", "/usr/bin/osascript"]
+      "env": ["HOME", "NOITAFORGE_BENCH_DIR", "NOITAFORGE_SAVE", "NOITAFORGE_AUDIO", "NOITAFORGE_GL", "NOITAFORGE_FMOD", "NOITAFORGE_PIPELINE", "NOITAFORGE_SETUP_CONTENTS", "NOITAFORGE_CLOUDFETCH_SERVICE", "NOITAFORGE_GUI_PROTOCOL"],
+      "execute": ["wizard", "noitaforge-save", "noitaforge-cloudfetch", "engines_write", "fmodprobe", "steam-sync-wrapper", "/usr/bin/pgrep", "/usr/bin/lipo", "/usr/bin/curl", "/usr/bin/open", "/usr/bin/osascript"]
     }
   },
   "theme": {
@@ -24,7 +27,7 @@
         "popover-foreground": "#EFEDF5",
         "foreground": "#EFEDF5",
         "muted": "#262231",
-        "muted-foreground": "#9C94B4",
+        "muted-foreground": "#C8C2D4",
         "border": "#312C40",
         "input": "#262231",
         "primary": "#8B5CF6",

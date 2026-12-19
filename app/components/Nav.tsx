@@ -1,63 +1,71 @@
 import { Text, View } from "nsh";
-import type { JSX } from "nsh/jsx-runtime";
-import { ACCENT } from "./Glass";
+import { palette } from "./Theme";
 
-// Surface navigation: a segmented rail of glass pills. The shell owns which
-// surface is active; this just renders the rail and reports the choice.
+// Surface navigation: a unified segmented glass rail over the surfaces.
+// The shell owns which surface is active; this renders the rail and reports
+// the choice. Reads `props.active()` inside JSX expressions so NSH
+// updates the active highlight reactively on tab switches.
 
 export type SurfaceId =
   | "wizard"
   | "saves"
-  | "steamImport"
-  | "steamCloud"
   | "backends"
   | "bench";
 
 export const SURFACES: { id: SurfaceId; label: string }[] = [
   { id: "wizard", label: "Setup" },
-  { id: "saves", label: "Saves" },
-  { id: "steamImport", label: "Windows saves" },
-  { id: "steamCloud", label: "Steam Cloud" },
+  { id: "saves", label: "Save Manager" },
   { id: "backends", label: "Backends" },
   { id: "bench", label: "Bench" },
 ];
 
 export function SurfaceNav(props: {
-  active: SurfaceId;
+  active: () => SurfaceId;
   onSelect: (id: SurfaceId) => void;
 }) {
-  const pills: JSX.Element[] = [];
-  for (const s of SURFACES) {
-    const on = props.active === s.id;
-    pills.push(
-      <View
-        onPress={() => props.onSelect(s.id)}
-        role="button"
-        accessibilityLabel={s.label}
-        class="px-3 py-1.5"
-        style={
-          on
-            ? { backgroundColor: ACCENT, borderRadius: 12 }
-            : {
-                glassEffect: "regular",
-                glassTintColor: "rgba(255,255,255,0.05)",
-                borderWidth: 1,
-                borderColor: "rgba(255,255,255,0.14)",
-                borderRadius: 12,
-              }
-        }
-      >
-        <Text
-          style={{
-            fontSize: 12,
-            fontWeight: "600",
-            color: on ? "#FFFFFF" : "#EFEDF5",
-          }}
-        >
-          {s.label}
-        </Text>
-      </View>,
-    );
-  }
-  return <View class="flex-row gap-2">{pills}</View>;
+  return (
+    <View
+      role="tablist"
+      class="flex-row items-center justify-between p-1"
+      style={{
+        glassEffect: "regular",
+        glassTintColor: "rgba(255,255,255,0.04)",
+        borderRadius: 14,
+        borderCurve: "continuous",
+        borderWidth: 1,
+        borderColor: "rgba(255,255,255,0.12)",
+      }}
+    >
+      <Each of={SURFACES}>
+        {(s) => (
+          <View
+            onPress={() => props.onSelect(s().id)}
+            role="tab"
+            accessibilityLabel={s().label}
+            accessibilityState={{ selected: props.active() === s().id }}
+            class="px-2.5 py-1.5 active:opacity-80"
+            style={{
+              backgroundColor: props.active() === s().id ? palette().accent : "transparent",
+              borderRadius: 10,
+              borderCurve: "continuous",
+              cursor: "pointer",
+              transitionProperty: "background-color, opacity",
+              transitionDuration: "180ms",
+              transitionTimingFunction: "ease-out",
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: props.active() === s().id ? "600" : "500",
+                color: props.active() === s().id ? "#FFFFFF" : "#B8B0CE",
+              }}
+            >
+              {s().label}
+            </Text>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
 }

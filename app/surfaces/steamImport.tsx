@@ -1,9 +1,18 @@
 import { signal, Text, View } from "nsh";
 import process from "process";
+import type { Signal } from "nsh";
 import type { ChildProcess } from "process";
 import { helper } from "../tools";
 import { Dialog, Progress } from "nsh/base";
-import { GlassButton, GlassPanel } from "../components/Glass";
+import { SteamCloudSurface } from "./steamCloud";
+import {
+  animateCollapse,
+  GlassButton,
+  GlassDivider,
+  GlassPanel,
+  StatusPill,
+  WARNING,
+} from "../components/Glass";
 
 // Windows Saves import, ported from SteamImportModel (~871) and
 // SteamDebugSheet (~1560) in tools/setup_gui/SetupApp.swift, with the card
@@ -53,7 +62,11 @@ function lastPathComponent(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
-export function SteamImportSurface() {
+export function SteamImportSurface(props: {
+  importBusy: Signal<boolean>;
+  localBusy: () => boolean;
+  onImportFinished: () => void;
+}) {
   // SteamImportModel state.
   const state = signal<SteamDebugState>("unknown");
   const failureText = signal(""); // the .failed(String) payload
@@ -62,7 +75,7 @@ export function SteamImportSurface() {
   const showDebugSheet = signal(false);
   const sheetModeRestart = signal(true); // true = restart copy, false = start copy
   const sheetProgress = signal("");
-  const importBusy = signal(false);
+  const importBusy = props.importBusy;
   const importProgress = signal("");
   const importResult = signal("");
   const lastImportFailed = signal(false);
@@ -239,7 +252,7 @@ export function SteamImportSurface() {
   let child: ChildProcess | null = null;
   let cancelled = false;
   const startImport = () => {
-    if (importBusy() || debugBusy() || !canImport()) return;
+    if (props.localBusy() || importBusy() || debugBusy() || !canImport()) return;
     importBusy.set(true); importResult.set(""); importProgress.set("importing…");
     importFilesSeen = 0; importBuf = ""; resetImportProgress(); importStart = Date.now();
     lastImportFailed.set(false); cancelled = false;
@@ -250,7 +263,8 @@ export function SteamImportSurface() {
         child = null; importBusy.set(false); importProgress.set(""); resetImportProgress();
         if (cancelled) { lastImportFailed.set(true); importResult.set("import cancelled — any snapshot taken is listed under Save Manager"); }
         else if (exit.code !== 0) { lastImportFailed.set(true); if (!importResult()) importResult.set(exit.error || `Import failed (${exit.code ?? exit.signal})`); }
-        else if (!importResult()) importResult.set("Import completed; refresh Save Manager to see the results.");
+        else if (!importResult()) importResult.set("Import completed. See Local saves for the results.");
+        props.onImportFinished();
         void refresh();
       });
     } catch (e) { child = null; importBusy.set(false); importProgress.set(""); lastImportFailed.set(true); importResult.set(String(e)); }
@@ -360,73 +374,88 @@ export function SteamImportSurface() {
           ? "Restart Steam (debug)"
           : "Prepare Steam (debug)";
 
+  const statusTone = (): "ok" | "warn" | "muted" =>
+    state() === "portReady"
+      ? "ok"
+      : state() === "portTaken" || state() === "failed"
+        ? "warn"
+        : "muted";
+
   return (
     <View class="gap-3">
-      <GlassPanel class="p-3 gap-2">
+      <GlassPanel class="p-4 gap-3">
         <View
           role="button"
-          accessibilityLabel="Windows Saves"
-          onPress={() => expanded.update((v) => !v)}
-          class="flex-row items-center gap-2 active:opacity-80"
+          accessibilityLabel="Steam saves"
+          accessibilityState={{ expanded: expanded() }}
+          onPress={() => {
+            animateCollapse();
+            expanded.update((v) => !v);
+          }}
+          class="flex-row items-center gap-2.5 active:opacity-80"
+          style={{ cursor: "pointer" }}
         >
-          <View
-            class="h-2 w-2 rounded-full"
-            style={{
-              backgroundColor:
-                state() === "portReady"
-                  ? "#22C55E"
-                  : state() === "portTaken" || state() === "failed"
-                    ? "#F59E0B"
-                    : "#9C94B4",
-            }}
-          />
-          <Text class="text-[13px] font-semibold text-foreground">Windows Saves</Text>
-          <Text class="text-[11px] text-muted-foreground">{summary()}</Text>
+          <Text class="text-[14px] font-semibold text-foreground">Steam saves</Text>
+          <StatusPill text={summary()} tone={statusTone()} />
           <View style={{ flex: 1 }} />
-          <Text class="text-[10px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
+          <Text class="text-[12px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
         </View>
 
         <If when={expanded()}>
-          <View class="gap-2">
+          <View class="gap-3">
+            <GlassDivider />
+            <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+              Import your Windows saves from Steam Cloud. The import uses the Steam client in debug mode and snapshots your current saves first.
+            </Text>
             <Text
-              class="text-[11px]"
-              style={{ color: debugIsOrange() ? "#F59E0B" : "#9C94B4" }}
+              class="text-[12px]"
+              style={{ color: debugIsOrange() ? WARNING : "#B8B0CE" }}
             >
               {debugText()}
             </Text>
 
             <If when={detectedText() !== ""}>
-              <Text class="text-[10px] text-muted-foreground">{detectedText()}</Text>
+              <Text class="text-[12px] text-muted-foreground">{detectedText()}</Text>
             </If>
 
             <If when={importBusy() && importTotal() > 0}>
-              <View class="gap-1">
+              <View class="gap-1.5">
                 <Progress
                   value={progressPct()}
                   accessibilityLabel="Import progress"
                   trackClass="h-2 rounded-full bg-border"
                   indicatorClass="h-full rounded-full bg-primary"
                 />
-                <Text class="text-[10px] text-muted-foreground">{progressSummary()}</Text>
+                <Text class="text-[12px] text-muted-foreground">{progressSummary()}</Text>
               </View>
             </If>
 
             <If when={importProgress() !== ""}>
-              <Text class="text-[11px] text-muted-foreground">{importProgress()}</Text>
+              <Text class="text-[12px] text-muted-foreground">{importProgress()}</Text>
             </If>
 
             <If when={importResult() !== "" && !importBusy()}>
-              <Text
-                class="text-[11px]"
-                style={{ color: lastImportFailed() ? "#F59E0B" : "#9C94B4" }}
+              <View
+                class="px-3 py-2"
+                style={{
+                  borderRadius: 10,
+                  backgroundColor: "rgba(255,255,255,0.05)",
+                  borderWidth: 1,
+                  borderColor: "rgba(255,255,255,0.09)",
+                }}
               >
-                {importResult()}
-              </Text>
+                <Text
+                  class="text-[12px]"
+                  style={{ color: lastImportFailed() ? WARNING : "#EFEDF5" }}
+                >
+                  {importResult()}
+                </Text>
+              </View>
             </If>
 
             <View class="flex-row items-center gap-2">
               <If when={debugBusy()}>
-                <Text class="text-[11px] text-muted-foreground">Working…</Text>
+                <Text class="text-[12px] text-muted-foreground">Working…</Text>
               </If>
               {/* State-dynamic bar (owner feedback): irrelevant buttons are
                   hidden entirely, not shown disabled — space matters. */}
@@ -434,15 +463,17 @@ export function SteamImportSurface() {
                 <GlassButton
                   title={importBusy() ? "Importing..." : "Import Windows saves"}
                   primary
-                  disabled={importBusy() || debugBusy()}
+                  size="sm"
+                  disabled={props.localBusy() || importBusy() || debugBusy()}
                   onPress={startImport}
                 />
                 <If when={importBusy()}>
-                  <GlassButton title="Cancel" onPress={cancelImport} />
+                  <GlassButton title="Cancel" size="sm" onPress={cancelImport} />
                 </If>
                 <If when={!importBusy()}>
                   <GlassButton
                     title="Refresh"
+                    size="sm"
                     disabled={debugBusy()}
                     onPress={refresh}
                   />
@@ -452,17 +483,17 @@ export function SteamImportSurface() {
                 <GlassButton
                   title={prepareTitle()}
                   primary
+                  size="sm"
                   disabled={debugBusy()}
                   onPress={prepare}
                 />
               </If>
             </View>
 
-            <Text class="text-[10px] text-muted-foreground">
-              {importBusy() || state() === "portReady"
-                ? "Snapshots the current save first, then imports the Windows AutoCloud saves. NoitaForge never force-quits Steam."
-                : "Prepare Steam to enable import. NoitaForge never force-quits it."}
+            <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+              Sign in through the Steam client for imports. The separate Steam Cloud account below is optional and is used by the cloud tools.
             </Text>
+            <SteamCloudSurface initiallyExpanded={false} />
           </View>
         </If>
       </GlassPanel>
@@ -477,14 +508,14 @@ export function SteamImportSurface() {
           if (!e.open) dismissSheet();
         }}
       >
-        <GlassPanel class="p-4 gap-3" accent>
-          <View style={{ width: 460 }} class="gap-3">
+        <GlassPanel class="p-5 gap-3" accent>
+          <View style={{ width: 420 }} class="gap-3">
             <If when={sheetModeRestart()}>
               <View class="gap-2">
                 <Text class="text-[15px] font-semibold text-foreground">
                   Restart Steam with debugging?
                 </Text>
-                <Text class="text-[11px] text-muted-foreground">
+                <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
                   NoitaForge reads Steam's cloud save pages through Steam's built-in browser
                   (the CEF debug port, 127.0.0.1:8080). Steam is running, but it wasn't
                   started with -cef-enable-debugging, and the port only opens at launch.
@@ -501,7 +532,7 @@ export function SteamImportSurface() {
                 <Text class="text-[15px] font-semibold text-foreground">
                   Start Steam with debugging?
                 </Text>
-                <Text class="text-[11px] text-muted-foreground">
+                <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
                   Steam isn't running. NoitaForge will start it with
                   -cef-enable-debugging and wait until the debug port answers (a first
                   launch or an update can take up to 90 s).
@@ -510,18 +541,21 @@ export function SteamImportSurface() {
             </If>
 
             <If when={debugBusy()}>
-              <View class="gap-2">
-                <Text class="text-[11px] text-muted-foreground">
+              <View class="gap-1.5">
+                <Text class="text-[12px] text-foreground">
                   {sheetProgress() === "" ? "working…" : sheetProgress()}
                 </Text>
-                <Text class="text-[10px] text-muted-foreground">
+                <Text class="text-[12px] text-muted-foreground">
                   Steam is already closing or starting — closing this sheet doesn't stop
                   it; the card re-checks when it finishes.
                 </Text>
               </View>
             </If>
 
-            <View class="flex-row items-center gap-2">
+            <GlassDivider />
+
+            <View class="flex-row items-center justify-end gap-2">
+              <GlassButton title="Not now" size="sm" onPress={dismissSheet} />
               <GlassButton
                 title={
                   debugBusy()
@@ -531,10 +565,10 @@ export function SteamImportSurface() {
                       : "Start Steam"
                 }
                 primary
+                size="sm"
                 disabled={debugBusy()}
                 onPress={confirmSheet}
               />
-              <GlassButton title="Not now" onPress={dismissSheet} />
             </View>
           </View>
         </GlassPanel>

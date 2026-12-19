@@ -1,6 +1,31 @@
 import Foundation
 import Darwin
 import AppKit
+import UniformTypeIdentifiers
+
+// The companion needs file paths, including for installers too large to read
+// into its UI process. Use a native panel and return only the chosen path.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--pick" {
+    let kind = CommandLine.arguments[2]
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = kind == "folder"
+    panel.canChooseFiles = !panel.canChooseDirectories
+    switch kind {
+    case "folder": panel.message = "Choose the Noita folder containing noita.exe."
+    case "gog":
+        panel.message = "Choose Noita’s GOG offline installer."
+        panel.allowedContentTypes = [UTType(filenameExtension: "exe"), .zip].compactMap { $0 }
+    case "fmod":
+        panel.message = "Choose the FMOD Studio API 2.01.x Mac installer."
+        if let dmg = UTType(filenameExtension: "dmg") { panel.allowedContentTypes = [dmg] }
+    default: exit(2)
+    }
+    app.activate()
+    if panel.runModal() == .OK, let url = panel.url { print(url.path) }
+    exit(0)
+}
 
 func absoluteExecutablePath() -> String {
     var size = UInt32(0)
@@ -13,10 +38,16 @@ func absoluteExecutablePath() -> String {
 let envAll = ProcessInfo.processInfo.environment
 let exeDir = (absoluteExecutablePath() as NSString).deletingLastPathComponent
 let rootGuess = ((exeDir + "/../..") as NSString).standardizingPath
-let PIPE = envAll["NOITAFORGE_PIPELINE"].map { ($0 as NSString).standardizingPath } ?? rootGuess
-let ROOT = FileManager.default.fileExists(atPath: PIPE + "/runtime") ? PIPE : rootGuess
+let HOME = envAll["HOME"] ?? NSHomeDirectory()
+let GUIDED = CommandLine.arguments.dropFirst().contains("--guided")
+let support = HOME + "/Library/Application Support/noitaforge"
+let bundledContents = GUIDED ? envAll["NOITAFORGE_SETUP_CONTENTS"] : nil
+let PIPE = bundledContents == nil
+    ? (envAll["NOITAFORGE_PIPELINE"].map { ($0 as NSString).standardizingPath } ?? rootGuess)
+    : support + "/nsh-setup/pipeline"
+let ROOT = bundledContents != nil || FileManager.default.fileExists(atPath: PIPE + "/runtime") ? PIPE : rootGuess
 let NI = (envAll["NOITAFORGE_NONINTERACTIVE"] ?? "0") == "1"
-let PROTOCOL = (envAll["NOITAFORGE_GUI_PROTOCOL"] ?? "0") == "1"
+let PROTOCOL = GUIDED || (envAll["NOITAFORGE_GUI_PROTOCOL"] ?? "0") == "1"
 
 func say(_ s: String) { print("first-run: \(s)"); fflush(stdout) }
 func die(_ s: String) -> Never { FileHandle.standardError.write(("first-run: \(s)\n").data(using: .utf8)!); exit(1) }
@@ -29,7 +60,6 @@ func progress(_ step: String, _ status: String) {
         try? line.data(using: .utf8)!.write(to: URL(fileURLWithPath: ROOT + "/build/wizard_progress.tsv"))
     }
 }
-try? "".write(toFile: ROOT + "/build/wizard_progress.tsv", atomically: true, encoding: .utf8)
 
 struct ProcResult { let code: Int32; let out: String; let err: String }
 func run(_ args: [String], cwd: String? = nil, extraEnv: [String: String]? = nil, capture: Bool = true, stdin: String? = nil) -> ProcResult {
@@ -143,24 +173,9 @@ var GAME_ARG = "", FMOD_ARG = "", GOG_ARG = "", STEAM_DYLIB = ""
 var STEAM_DEPOT = false, YES = false
 var PINNED_BUILD = ""  // gog|steam, from the engine's game-build check in stepGame
 var GAME_DIR = ""      // the resolved install, for the engine and the post-build signing block
-var args = Array(CommandLine.arguments.dropFirst())
-var i = 0
-while i < args.count {
-    switch args[i] {
-    case "--game-dir": i += 1; if i == args.count { die("--game-dir needs a path") }; GAME_ARG = args[i]
-    case "--fmod": i += 1; if i == args.count { die("--fmod needs a path") }; FMOD_ARG = args[i]
-    case "--gog": i += 1; if i == args.count { die("--gog needs a path") }; GOG_ARG = args[i]
-    case "--steam-dylib": i += 1; if i == args.count { die("--steam-dylib needs a path") }; STEAM_DYLIB = args[i]
-    case "--steam-depot": STEAM_DEPOT = true
-    case "-y", "--yes": YES = true
-    default: die("unknown argument: \(args[i])")
-    }
-    i += 1
-}
 
 // Honor an inherited $HOME (tests/sandboxed first-install runs); normal
 // launches inherit the login home, so this changes nothing for users.
-let HOME = envAll["HOME"] ?? NSHomeDirectory()
 let GAME_PERSIST = HOME + "/Library/Application Support/noitaforge/game"
 let recordedEnvironmentGame = (try? String(contentsOfFile: HOME + "/Library/Application Support/noitaforge/noita", encoding: .utf8))?
     .replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "") ?? ""
@@ -177,7 +192,85 @@ let STEAM_DEPOT_DIRS = [
     HOME + "/Library/Application Support/Steam/steamapps/content/app_881100/depot_881101"]
 
 func steamInstalled() -> Bool {
-    fileExists("/Applications/Steam.app") || fileExists(HOME + "/Library/Application Support/Steam")
+    NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.valvesoftware.steam") != nil
+        || fileExists("/Applications/Steam.app/Contents/MacOS/steam_osx")
+        || fileExists(HOME + "/Applications/Steam.app/Contents/MacOS/steam_osx")
+}
+
+let steamCommand = "download_depot 881100 881101"
+
+func openSteamConsole() -> Bool {
+    let clipboard = NSPasteboard.general
+    clipboard.clearContents()
+    clipboard.setString(steamCommand, forType: .string)
+    return NSWorkspace.shared.open(URL(string: "steam://open/console")!)
+}
+
+func completedSteamDepot() -> String? {
+    let log = HOME + "/Library/Application Support/Steam/logs/console_log.txt"
+    guard let handle = FileHandle(forReadingAtPath: log) else { return nil }
+    defer { try? handle.close() }
+    do {
+        let tailSize: UInt64 = 256 * 1024
+        let size = try handle.seekToEnd()
+        try handle.seek(toOffset: size > tailSize ? size - tailSize : 0)
+        let tail = try handle.read(upToCount: Int(tailSize)) ?? Data()
+        for line in String(decoding: tail, as: UTF8.self).split(whereSeparator: \.isNewline).reversed() {
+            // Steam can leave a previously downloaded directory in place during
+            // a new download. A newer start supersedes the older completion.
+            if line.contains("Downloading depot 881101 (") { return nil }
+            guard line.contains("Depot download complete :"),
+                  let path = line.split(separator: "\"").dropFirst().first else { continue }
+            let dir = String(path).replacingOccurrences(of: "\\", with: "/")
+            guard STEAM_DEPOT_DIRS.contains(dir) else { continue }
+            return ["noita.exe", "msvcp120.dll", "data/data.wak"].allSatisfy { fileExists(dir + "/" + $0) }
+                ? dir : nil
+        }
+    } catch {
+        return nil
+    }
+    return nil
+}
+
+func availableSteamDepot() -> String? {
+    if GUIDED { return completedSteamDepot() }
+    return STEAM_DEPOT_DIRS.first { fileExists($0 + "/noita.exe") }
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+if args == ["--steam-status"] {
+    if completedSteamDepot() != nil { print("downloaded") }
+    else if steamInstalled() { print("installed") }
+    else { print("missing") }
+    exit(0)
+}
+if args == ["--watch-steam-download"] {
+    let deadline = Date().addingTimeInterval(30 * 60)
+    while completedSteamDepot() == nil {
+        guard Date() < deadline else { die("Still waiting for Steam. Check the Steam console and try again.") }
+        Thread.sleep(forTimeInterval: 2)
+    }
+    exit(0)
+}
+if args == ["--open-steam-console"] {
+    guard steamInstalled() else { die("Steam is not installed.") }
+    guard openSteamConsole() else { die("Could not open the Steam console. Open Steam and try again.") }
+    exit(0)
+}
+
+var i = 0
+while i < args.count {
+    switch args[i] {
+    case "--game-dir": i += 1; if i == args.count { die("--game-dir needs a path") }; GAME_ARG = args[i]
+    case "--fmod": i += 1; if i == args.count { die("--fmod needs a path") }; FMOD_ARG = args[i]
+    case "--gog": i += 1; if i == args.count { die("--gog needs a path") }; GOG_ARG = args[i]
+    case "--steam-dylib": i += 1; if i == args.count { die("--steam-dylib needs a path") }; STEAM_DYLIB = args[i]
+    case "--steam-depot": STEAM_DEPOT = true
+    case "--guided": break
+    case "-y", "--yes": YES = true
+    default: die("unknown argument: \(args[i])")
+    }
+    i += 1
 }
 
 func steamDownload() -> String? {
@@ -187,15 +280,13 @@ func steamDownload() -> String? {
         _ = run(["/usr/bin/open", "-a", "Steam"])
         Thread.sleep(forTimeInterval: 12)
     }
-    let cmd = "download_depot 881100 881101"
-    _ = run(["/usr/bin/pbcopy"], stdin: cmd)
-    if NSWorkspace.shared.open(URL(string: "steam://open/console")!) == false {
+    if !openSteamConsole() {
         say("could not open steam://open/console")
     }
     var waited = 0
     var last = ""
     if PROTOCOL {
-        protocolOut("steam", cmd)
+        protocolOut("steam", steamCommand)
         protocolOut("steamstat", "waiting for the download to start...")
     } else {
         say("Steam's console is open (the CONSOLE tab of the Steam window). The command")
@@ -203,7 +294,7 @@ func steamDownload() -> String? {
         say("From now on this step only watches the download -- no further input from you needed.")
     }
     while waited < 1800 {
-        for d in STEAM_DEPOT_DIRS where fileExists(d + "/noita.exe") {
+        if let d = availableSteamDepot() {
             say("depot downloaded: \(d)")
             if PROTOCOL { protocolOut("steamclosed", "") }
             return d
@@ -237,15 +328,19 @@ func resolveGameDir() -> String {
 
 func stepGame() {
     var GAME = GAME_ARG.isEmpty ? resolveGameDir() : GAME_ARG
+    if GUIDED && STEAM_DEPOT { GAME = "" }
     var DEPOT = false
     progress("game", "running")
     if !GOG_ARG.isEmpty {
-        guard let inno = innoextract() else { die("innoextract missing: run tools/build_innoextract.sh") }
+        guard let inno = innoextract() else { die("innoextract missing: run swift tools/build.swift innoextract") }
         guard fileExists(GOG_ARG) else { die("no file at \(GOG_ARG)") }
-        let target = GAME_ARG.isEmpty ? GAME_PERSIST : GAME_ARG
+        let target = GUIDED ? support + "/game-gog" : (GAME_ARG.isEmpty ? GAME_PERSIST : GAME_ARG)
         say("unpacking \(GOG_ARG) into \(target)")
         if run([inno, "-e", "-d", target, "-g", GOG_ARG], capture: false).code != 0 { die("innoextract failed") }
         GAME = target
+    }
+    if GUIDED && !GAME_ARG.isEmpty && !fileExists(GAME + "/noita.exe") {
+        die("No noita.exe in \(GAME). Go back and choose the folder containing noita.exe.")
     }
     if (GAME.isEmpty || !fileExists(GAME + "/noita.exe")) && GOG_ARG.isEmpty {
         var route = ""
@@ -256,18 +351,20 @@ func stepGame() {
         }
         switch route {
         case "steam":
-            guard steamInstalled() else { die("Steam does not appear to be installed on this Mac: install it from steam.com, or re-run and pick another route") }
-            for d in STEAM_DEPOT_DIRS where fileExists(d + "/noita.exe") {
+            if let d = availableSteamDepot() {
                 say("Steam depot copy already on disk at \(d)")
-                if NI || YES || confirm("You chose Steam, and Steam has already finished a Noita download on this Mac. The finished files are here:\n\(d)\nUse them as your game folder?\n(Copies and verifies them first. No downloads a fresh copy.)") { GAME = d; DEPOT = true }
-                break
+                if GUIDED || NI || YES || confirm("You chose Steam, and Steam has already finished a Noita download on this Mac. The finished files are here:\n\(d)\nUse them as your game folder?\n(Copies and verifies them first. No downloads a fresh copy.)") {
+                    GAME = d
+                    DEPOT = true
+                }
             }
             if GAME.isEmpty || !fileExists(GAME + "/noita.exe") {
+                guard steamInstalled() else { die("Steam does not appear to be installed on this Mac: install it from steam.com, or re-run and pick another route") }
                 guard let d = steamDownload() else { die("Steam download did not complete; re-run with --steam-depot when ready") }
                 GAME = d; DEPOT = true
             }
         case "gog":
-            guard let inno = innoextract() else { die("innoextract missing: run tools/build_innoextract.sh") }
+            guard let inno = innoextract() else { die("innoextract missing: run swift tools/build.swift innoextract") }
             let pick = pickFile("Choose Noita's GOG offline installer (.exe or .zip)")
             guard fileExists(pick) else { die("no file at '\(pick)'") }
             if run([inno, "-e", "-d", GAME_PERSIST, "-g", pick], capture: false).code != 0 { die("innoextract failed") }
@@ -276,10 +373,11 @@ func stepGame() {
             die("setup stopped: no game source chosen (re-run this app when you are ready)")
         }
     }
-    if DEPOT && !fileExists(GAME_PERSIST + "/noita.exe") {
-        say("copying the depot to \(GAME_PERSIST) (Steam may clean its download caches)")
-        if run(["/usr/bin/ditto", GAME, GAME_PERSIST]).code != 0 { die("ditto failed") }
-        GAME = GAME_PERSIST
+    let depotTarget = GUIDED ? support + "/game-steam" : GAME_PERSIST
+    if DEPOT && (GUIDED || !fileExists(depotTarget + "/noita.exe")) {
+        say("copying the depot to \(depotTarget) (Steam may clean its download caches)")
+        if run(["/usr/bin/ditto", GAME, depotTarget]).code != 0 { die("ditto failed") }
+        GAME = depotTarget
     }
     progress("game", "done")
     let r = run([ENGINE, "game-build"], extraEnv: ["NOITAFORGE_GAME_DIR": GAME])
@@ -293,9 +391,17 @@ func stepGame() {
     PINNED_BUILD = build
     GAME_DIR = GAME
     say("game: \(GAME) (supported \(build) build, Jan 25 2025)")
-    try? FileManager.default.createDirectory(atPath: HOME + "/Library/Application Support/noitaforge", withIntermediateDirectories: true)
-    try? (GAME + "\n").write(toFile: HOME + "/Library/Application Support/noitaforge/noita", atomically: true, encoding: .utf8)
-    say("game dir recorded in ~/Library/Application Support/noitaforge/noita")
+    if !GUIDED { recordGameDir() }
+}
+
+func recordGameDir() {
+    do {
+        try FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true)
+        try (GAME_DIR + "\n").write(toFile: support + "/noita", atomically: true, encoding: .utf8)
+        say("game dir recorded in ~/Library/Application Support/noitaforge/noita")
+    } catch {
+        say("could not record the game folder: \(error.localizedDescription)")
+    }
 }
 func installFmod(_ dmg: String) -> Bool {
     guard fileExists(dmg) else {
@@ -404,7 +510,7 @@ func stepSound() {
     if fileExists(ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
         say("sound: existing FMOD pair invalid (\(probe.reason)); reinstalling if you provide the dmg")
     }
-    if YES || NI {
+    if YES || NI || GUIDED {
         say("sound: FMOD dylib not installed; falling back to native (pick the FMOD dmg under Advanced for FMOD)")
         progress("sound", "done"); return
     }
@@ -504,7 +610,7 @@ func stepSteam() {
         guard installSteam(STEAM_DYLIB) else { die("setup_steam failed") }
         progress("steam", "done"); return
     }
-    if YES || NI {
+    if YES || NI || GUIDED {
         say("steam: offline (silent stub); pass --steam-dylib or pick the dylib under Advanced later for Steam features")
         progress("steam", "skipped"); return
     }
@@ -521,6 +627,7 @@ func stepSteam() {
     }
 }
 func stepBuild() {
+    if PROTOCOL { protocolOut("phase", "build") }
     let bin = ROOT + "/build/noitaforge"
     let shaNow = run(["/usr/bin/shasum", "-a", "256", GAME_DIR + "/noita.exe"]).out
         .split(separator: " ").first.map(String.init) ?? ""
@@ -549,13 +656,13 @@ func stepBuild() {
             say("build: up to date")
         } else {
             say("build: stale (\(stale!)), rebuilding")
-            if NI { die("run: tools/noitaforge.sh build") }
+            if NI { die("run: swift tools/noitaforge.swift build") }
             progress("build", "running")
             let r = run([ENGINE, "build", "--no-harness"], extraEnv: ["NOITAFORGE_GAME_DIR": GAME_DIR], capture: false)
             if r.code != 0 { progress("build", "failed"); die("build failed") }
         }
     } else {
-        if NI { die("run: tools/noitaforge.sh build") }
+        if NI { die("run: swift tools/noitaforge.swift build") }
         say("building the runtime from your files (a few minutes; the window stays responsive).")
         let sha = shaNow
         let old = recSha
@@ -570,8 +677,9 @@ func stepBuild() {
     }
     progress("build", "done")
 
-    if fileExists(PIPE + "/../../Info.plist") {
-        let C = ((PIPE + "/../..") as NSString).standardizingPath
+    let setupContents = bundledContents ?? ((PIPE + "/../..") as NSString).standardizingPath
+    if fileExists(setupContents + "/Info.plist") {
+        let C = setupContents
         var sdlLines: [String] = []
         for raw in run(["/usr/bin/otool", "-L", bin]).out.split(separator: "\n") {
             let first = raw.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? ""
@@ -730,45 +838,77 @@ func installEnginesMod(gameDir: String) {
 }
 
 func stepInstall() {
+    if PROTOCOL { protocolOut("phase", "install") }
     say("installing Noita.app into ~/Applications")
     progress("install", "running")
     let app = envAll["GAME_APP"] ?? (HOME + "/Applications/Noita.app")
-    let C = app + "/Contents"
+    // A killed install can leave its staging bundle beside the destination;
+    // sweep those first, so nothing older than this run outlives the
+    // install (the failure path below removes this run's own).
+    let destDir = (app as NSString).deletingLastPathComponent
+    let stalePrefix = (app as NSString).lastPathComponent + ".tmp."
+    for entry in (try? FileManager.default.contentsOfDirectory(atPath: destDir)) ?? []
+    where entry.hasPrefix(stalePrefix) {
+        try? FileManager.default.removeItem(atPath: destDir + "/" + entry)
+    }
+    // Assemble beside the destination so a failed install leaves the previous app intact.
+    let stagedApp = app + ".tmp." + UUID().uuidString
+    let C = stagedApp + "/Contents"
     let BUILD = C + "/Resources/pipeline/build"
     let launcher = ROOT + "/build/native/Launcher"
+    func installFailed(_ message: String) -> Never {
+        try? FileManager.default.removeItem(atPath: stagedApp)
+        progress("install", "failed")
+        die(message)
+    }
     guard FileManager.default.isExecutableFile(atPath: launcher) else {
-        progress("install", "failed"); die("no native launcher at \(launcher): run tools/build_setup_gui.sh")
+        installFailed("no native launcher at \(launcher): run swift tools/build.swift gui")
     }
     let bin = PIPE + "/build/noitaforge"
     guard FileManager.default.isExecutableFile(atPath: bin) else {
-        progress("install", "failed"); die("no built runtime at \(bin) -- run the setup wizard first")
+        installFailed("no built runtime at \(bin) -- run the setup wizard first")
     }
-    try? FileManager.default.removeItem(atPath: app)
     try? FileManager.default.createDirectory(atPath: C + "/MacOS", withIntermediateDirectories: true)
     try? FileManager.default.createDirectory(atPath: BUILD, withIntermediateDirectories: true)
     try? FileManager.default.removeItem(atPath: BUILD + "/noitaforge")
     guard (try? FileManager.default.copyItem(atPath: bin, toPath: BUILD + "/noitaforge")) != nil else {
-        progress("install", "failed"); die("copy of the runtime failed")
+        installFailed("copy of the runtime failed")
+    }
+    // The built-in Lifted FMOD backend verifies these chunks and their
+    // provenance against the manifest embedded in the installed runtime.
+    for module in ["fmod", "fmodstudio"] {
+        let generated = "/\(module)/gen"
+        let source = PIPE + "/build" + generated
+        if !fileExists(source + "/provenance.txt") { continue }
+        do {
+            try FileManager.default.createDirectory(atPath: BUILD + "/" + module, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(atPath: source, toPath: BUILD + generated)
+        } catch { installFailed("could not copy the \(module) runtime artifacts: \(error.localizedDescription)") }
     }
     for f in (try? FileManager.default.contentsOfDirectory(atPath: PIPE + "/build")) ?? []
         where (f.hasPrefix("libSDL2-") && f.hasSuffix(".dylib")) || f == "libSDL3.dylib" {
-        try? FileManager.default.removeItem(atPath: BUILD + "/" + f)
-        try? FileManager.default.copyItem(atPath: PIPE + "/build/" + f, toPath: BUILD + "/" + f)
+        do { try FileManager.default.copyItem(atPath: PIPE + "/build/" + f, toPath: BUILD + "/" + f) }
+        catch { installFailed("could not copy \(f): \(error.localizedDescription)") }
     }
     if FileManager.default.fileExists(atPath: PIPE + "/build/fmod_api/lib") {
         try? FileManager.default.createDirectory(atPath: BUILD + "/fmod_api/lib", withIntermediateDirectories: true)
         for f in (try? FileManager.default.contentsOfDirectory(atPath: PIPE + "/build/fmod_api/lib")) ?? []
             where f.hasPrefix("libfmod") && f.hasSuffix(".dylib") {
-            try? FileManager.default.removeItem(atPath: BUILD + "/fmod_api/lib/" + f)
-            try? FileManager.default.copyItem(atPath: PIPE + "/build/fmod_api/lib/" + f, toPath: BUILD + "/fmod_api/lib/" + f)
+            do { try FileManager.default.copyItem(atPath: PIPE + "/build/fmod_api/lib/" + f, toPath: BUILD + "/fmod_api/lib/" + f) }
+            catch { installFailed("could not copy \(f): \(error.localizedDescription)") }
         }
+    }
+    let selectFMOD = GUIDED && !FMOD_ARG.isEmpty
+    if selectFMOD && !["libfmod.dylib", "libfmodstudio.dylib"].allSatisfy({ fileExists(BUILD + "/fmod_api/lib/" + $0) }) {
+        installFailed("the FMOD installer did not provide both required dylibs")
     }
     if FileManager.default.fileExists(atPath: PIPE + "/build/steam_api/libsteam_api.dylib") {
         try? FileManager.default.createDirectory(atPath: BUILD + "/steam_api", withIntermediateDirectories: true)
         try? FileManager.default.removeItem(atPath: BUILD + "/steam_api/libsteam_api.dylib")
         try? FileManager.default.copyItem(atPath: PIPE + "/build/steam_api/libsteam_api.dylib", toPath: BUILD + "/steam_api/libsteam_api.dylib")
     }
-    _ = run(["/usr/bin/codesign", "-s", "-", "-f", BUILD + "/noitaforge"])
+    let signing = run(["/usr/bin/codesign", "-s", "-", "-f", BUILD + "/noitaforge"])
+    if signing.code != 0 { installFailed("could not sign the runtime: \(signing.err)") }
 
     // PR review H3: the installed app must carry the engine-settings
     // helpers itself. The game binary (pipeline/build/noitaforge) finds
@@ -779,13 +919,13 @@ func stepInstall() {
     for h in ["fmodprobe", "engines_write"] {
         let srcs = [PIPE + "/build/native/" + h, ROOT + "/build/native/" + h]
         guard let src = srcs.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            progress("install", "failed"); die("no \(h) at \(srcs[0]): run tools/build_setup_gui.sh")
+            installFailed("no \(h) at \(srcs[0]): run swift tools/build.swift gui")
         }
         try? FileManager.default.createDirectory(atPath: BUILD + "/native", withIntermediateDirectories: true)
         for dstDir in [BUILD + "/native", C + "/MacOS"] {
             try? FileManager.default.removeItem(atPath: dstDir + "/" + h)
             guard (try? FileManager.default.copyItem(atPath: src, toPath: dstDir + "/" + h)) != nil else {
-                progress("install", "failed"); die("copy of \(h) failed")
+                installFailed("copy of \(h) failed")
             }
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dstDir + "/" + h)
             _ = run(["/usr/bin/codesign", "-s", "-", "-f", dstDir + "/" + h])
@@ -793,7 +933,6 @@ func stepInstall() {
     }
 
     let D = GAME_DIR.isEmpty ? resolveGameDir() : GAME_DIR
-    installEnginesMod(gameDir: D)
     var iconDone = false
     // the Steam client caches the store wordmark locally; sharper than the 65px icon.bmp in the depot
     let steamLogo = PINNED_BUILD == "steam"
@@ -806,7 +945,8 @@ func stepInstall() {
         break
     }
     if !iconDone {
-        for tryPath in [PIPE + "/../../Resources/NoitaForge.icns", ROOT + "/assets/NoitaForge.icns"] {
+        let setupResources = (bundledContents ?? PIPE + "/../..") + "/Resources"
+        for tryPath in [setupResources + "/NoitaForge.icns", setupResources + "/AppIcon.icns", ROOT + "/assets/NoitaForge.icns"] {
             if FileManager.default.fileExists(atPath: tryPath) {
                 try? FileManager.default.removeItem(atPath: C + "/Resources/Noita.icns")
                 try? FileManager.default.copyItem(atPath: tryPath, toPath: C + "/Resources/Noita.icns")
@@ -837,22 +977,51 @@ func stepInstall() {
     </plist>
 
     """
-    try? plist.write(toFile: C + "/Info.plist", atomically: true, encoding: .utf8)
+    do {
+        try plist.write(toFile: C + "/Info.plist", atomically: true, encoding: .utf8)
+        if GUIDED { try (D + "\n").write(toFile: C + "/Resources/baked-game-dir", atomically: true, encoding: .utf8) }
+    } catch { installFailed("could not write Noita.app metadata: \(error.localizedDescription)") }
     try? FileManager.default.removeItem(atPath: C + "/MacOS/Noita")
     guard (try? FileManager.default.copyItem(atPath: launcher, toPath: C + "/MacOS/Noita")) != nil else {
-        progress("install", "failed"); die("copy of the launcher failed")
+        installFailed("copy of the launcher failed")
     }
     try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: C + "/MacOS/Noita")
+    let replacing = fileExists(app)
+    let moved = replacing ? renameatx_np(AT_FDCWD, stagedApp, AT_FDCWD, app, UInt32(RENAME_SWAP)) : rename(stagedApp, app)
+    guard moved == 0 else { installFailed("could not place Noita.app in Applications") }
+    if replacing { try? FileManager.default.removeItem(atPath: stagedApp) }
+    if selectFMOD {
+        let settings = run([app + "/Contents/MacOS/engines_write", "audio", "fmod"])
+        if settings.code != 0 { say("FMOD was installed, but the audio setting could not be saved. Select FMOD Dylib in Backends.") }
+    }
+    if GUIDED { recordGameDir() }
+    installEnginesMod(gameDir: D)
     _ = run(["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "-f", app])
     progress("install", "done")
     say("Noita.app installed at \(app)")
 }
 
-guard which("clang") != nil else {
+if GUIDED {
+    try FileManager.default.createDirectory(atPath: support, withIntermediateDirectories: true)
+}
+// Keep the lock open until the process exits, including when setup is cancelled.
+let setupLock = GUIDED ? open(support + "/nsh-setup.lock", O_CREAT | O_RDWR, 0o600) : -1
+if GUIDED && (setupLock < 0 || flock(setupLock, LOCK_EX | LOCK_NB) != 0) {
+    die("Another NoitaForge setup is already running or the setup folder isn't writable.")
+}
+if let contents = bundledContents {
+    say("Preparing the local build workspace…")
+    guard run(["/usr/bin/ditto", contents + "/Resources/pipeline", PIPE], capture: false).code == 0 else {
+        die("Could not prepare the build workspace in Application Support.")
+    }
+}
+try? "".write(toFile: ROOT + "/build/wizard_progress.tsv", atomically: true, encoding: .utf8)
+guard which("clang") != nil, run(["/usr/bin/xcrun", "--find", "clang"]).code == 0 else {
     say("clang missing: Command Line Tools are the one thing this app cannot bundle.")
     if NI { die("run: xcode-select --install") }
     say("opening the Apple installer dialog; finish it, then re-run this app.")
     _ = run(["/usr/bin/xcode-select", "--install"], capture: true)
+    if GUIDED { die("Finish installing Apple's Command Line Tools, then click Build and install again.") }
     _ = run(["/usr/bin/osascript", "-e", "display dialog \"Finish the Command Line Tools installer Apple just opened, then open Noita again.\" buttons {\"OK\"}"])
     exit(1)
 }
@@ -868,6 +1037,7 @@ else if FileManager.default.isExecutableFile(atPath: ROOT + "/build/native/build
 guard !ENGINE.isEmpty else { die("no engine: run the native build driver, or re-package the app") }
 if fileExists(PIPE + "/sdl/include") { setenv("NOITAFORGE_SDL_PREFIX", PIPE + "/sdl", 1) }
 say("deps ok (clang; engine: \(ENGINE))")
+if PROTOCOL { protocolOut("phase", "prepare") }
 
 stepGame()
 stepSound()

@@ -14,11 +14,14 @@ let invoked = CommandLine.arguments[0]
 let executable = invoked.contains("/")
     ? (invoked.hasPrefix("/") ? invoked : fm.currentDirectoryPath + "/" + invoked)
     : String(cString: buffer)
-let root = (((executable as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+var env = ProcessInfo.processInfo.environment
+let executableRoot = (((executable as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
+// The NSH launcher puts the wrapper beside its runner on PATH. Its
+// snapshot helper and native pipeline still live under Resources/pipeline.
+let root = env["NOITAFORGE_SETUP_CONTENTS"].map { $0 + "/Resources/pipeline" } ?? executableRoot
 guard fm.changeCurrentDirectoryPath(root) else {
     fputs("steam-sync: cannot enter pipeline \(root)\n", stderr); exit(1)
 }
-var env = ProcessInfo.processInfo.environment
 let home = env["HOME"] ?? NSHomeDirectory()
 func nonempty(_ value: String?) -> String? { value.flatMap { $0.isEmpty ? nil : $0 } }
 func absolute(_ p: String) -> String { p.hasPrefix("/") ? p : root + "/" + p }

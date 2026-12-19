@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 // Release packager. Build prerequisites are supplied by the Swift build driver.
@@ -218,7 +219,7 @@ func installMod(_ name: String, _ src: String, _ save: String, preserveDisabled:
     }
     try xml.write(toFile: save, atomically: true, encoding: .utf8)
 }
-func package(_ args: [String]) throws {
+func package(_ args: [String], output: String? = nil) throws {
     var build = true, bundle = false, setup = false, fps = false, telemetry = false
     var positional: [String] = []
     for arg in args {
@@ -238,7 +239,7 @@ func package(_ args: [String]) throws {
     let support = home + "/Library/Application Support/noitaforge"
     let configured = env["NOITAFORGE_GAME_DIR"]!
     var src = path(positional.first ?? configured)
-    let app = path(env["NOITAFORGE_APP"].flatMap { $0.isEmpty ? nil : $0 } ?? "build/NoitaForge.app")
+    let app = path(output ?? env["NOITAFORGE_APP"].flatMap { $0.isEmpty ? nil : $0 } ?? "build/NoitaForge.app")
     var gameBuild = "", exeHash = ""
     if !setup {
         exeHash = try sha(src + "/noita.exe")
@@ -386,6 +387,69 @@ func package(_ args: [String]) throws {
         print("warning: \(m) mod is enabled")
     }
 }
+func packageNSH() throws {
+    let out = path("build/nsh")
+    let dest = out + "/NoitaForge.app"
+    let id = "local.noitaforge.NoitaForgeCompanion"
+    if exists(dest), NSDictionary(contentsOfFile: dest + "/Contents/Info.plist")?["CFBundleIdentifier"] as? String != id {
+        throw fail("refusing to overwrite \(dest): not an NSH NoitaForge bundle")
+    }
+
+    let stage = out + "/.package." + UUID().uuidString
+    try mkdir(stage)
+    defer { try? remove(stage) }
+    let native = stage + "/native.app"
+    try bootstrap("gui")
+    try package(["--setup-app"], output: native)
+    _ = try run("nsh", ["package", "app", "--target", "macos", "--icon", "assets/icon-source.png", "--out", stage])
+
+    let app = stage + "/NoitaForge.app"
+    let contents = app + "/Contents"
+    let infoURL = URL(fileURLWithPath: contents + "/Info.plist")
+    let infoData = try Data(contentsOf: infoURL)
+    guard var info = try PropertyListSerialization.propertyList(from: infoData, options: [], format: nil) as? [String: Any] else {
+        throw fail("the NSH bundle has invalid application metadata")
+    }
+    info["LSMultipleInstancesProhibited"] = true
+    try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: infoURL)
+
+    // `nsh package` writes app.json from the package header (name, id,
+    // version) and drops the manifest's other engine-read keys; the engine
+    // reads `application` (quitMode: closing the last window quits) and
+    // `window` from it, so carry them over before signing.
+    let manifest = try JSONSerialization.jsonObject(
+        with: Data(contentsOf: URL(fileURLWithPath: path("app/nsh.json")))
+    ) as? [String: Any]
+    let appJSON = app + "/Contents/Resources/nsh/app.json"
+    var packaged = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: appJSON))) as? [String: Any] ?? [:]
+    for key in ["window", "application", "schemes", "links", "fileTypes", "dataDir", "logDir", "appearance", "activationPolicy", "icon"] {
+        if let value = manifest?[key] { packaged[key] = value }
+    }
+    try JSONSerialization.data(withJSONObject: packaged, options: [.sortedKeys]).write(to: URL(fileURLWithPath: appJSON))
+
+    let launcher = contents + "/MacOS/NoitaForge"
+    let runner = launcher + ".bin"
+    try fm.moveItem(atPath: launcher, toPath: runner)
+    _ = try run("xcrun", ["swiftc", "tools/nsh_launcher.swift", "-o", launcher])
+    for helper in ["wizard", "noitaforge-save", "noitaforge-cloudfetch", "engines_write", "fmodprobe", "steam-sync-wrapper"] {
+        try copy(path("build/native/" + helper), contents + "/MacOS/" + helper)
+    }
+    try copy(native + "/Contents/Resources/pipeline", contents + "/Resources/pipeline")
+    try copy(native + "/Contents/Frameworks", contents + "/Frameworks")
+    try sign(runner)
+    try sign(app)
+    _ = try run("codesign", ["--verify", "--deep", "--strict", app])
+
+    if exists(dest) {
+        guard renameatx_np(AT_FDCWD, app, AT_FDCWD, dest, UInt32(RENAME_SWAP)) == 0 else {
+            throw fail("could not replace \(dest): \(String(cString: strerror(errno)))")
+        }
+    } else {
+        try fm.moveItem(atPath: app, toPath: dest)
+    }
+    print(dest)
+}
+
 func dmg(_ args: [String]) throws {
     guard (1...2).contains(args.count) else { throw fail("usage: package dmg <path-to-.app> [out.dmg]") }
     guard env["GITHUB_ACTIONS"] == "true" || env["NOITAFORGE_ALLOW_LOCAL_DMG"] == "1" else {
@@ -432,7 +496,13 @@ func dmg(_ args: [String]) throws {
 }
 do {
     let args = Array(CommandLine.arguments.dropFirst())
-    if args.first == "dmg" { try dmg(Array(args.dropFirst())) } else { try package(args) }
+    switch args.first {
+    case "dmg": try dmg(Array(args.dropFirst()))
+    case "nsh":
+        guard args.count == 1 else { throw fail("usage: swift tools/package.swift nsh") }
+        try packageNSH()
+    default: try package(args)
+    }
 } catch {
     fputs("package: \(error.localizedDescription)\n", stderr)
     exit(1)

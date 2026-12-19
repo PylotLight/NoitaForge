@@ -1,10 +1,18 @@
-import { Image, signal, Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import * as fs from "fs/promises";
 import process from "process";
 import type { ChildProcess } from "process";
 import { helper } from "../tools";
 import { Dialog, Input } from "nsh/base";
-import { ACCENT, GlassButton, GlassPanel } from "../components/Glass";
+import {
+  animateCollapse,
+  GlassButton,
+  GlassDivider,
+  GlassPanel,
+  StatusPill,
+  WARNING,
+} from "../components/Glass";
+import { palette } from "../components/Theme";
 
 // Steam Cloud card + login sheet, ported from SteamCloudModel (~582) and
 // SteamLoginSheet (~1485) in tools/setup_gui/SetupApp.swift, with the card
@@ -36,9 +44,6 @@ function guardOfferLabel(o: GuardOffer): string {
   }
 }
 
-const LOGIN_STUB =
-  "QR login is not wired in the NSH port yet — use noitaforge-cloudfetch login --qr for now.";
-
 // Segmented-picker pill (Password / Scan QR code), disabled while busy.
 function ModePill(props: {
   title: string;
@@ -53,15 +58,20 @@ function ModePill(props: {
       onPress={props.disabled ? undefined : props.onPress}
       class={props.disabled ? "flex-1 px-3 py-1.5 opacity-40" : "flex-1 px-3 py-1.5 active:opacity-80"}
       style={{
-        backgroundColor: props.selected ? ACCENT : "rgba(255,255,255,0.08)",
+        backgroundColor: props.selected ? palette().accent : "rgba(255,255,255,0.07)",
         borderRadius: 8,
+        borderCurve: "continuous",
+        cursor: props.disabled ? "default" : "pointer",
+        transitionProperty: "background-color, opacity",
+        transitionDuration: "180ms",
+        transitionTimingFunction: "ease-out",
       }}
     >
       <Text
         class="text-[12px]"
         style={{
           fontWeight: props.selected ? "600" : "400",
-          color: props.selected ? "#FFFFFF" : "#9C94B4",
+          color: props.selected ? "#FFFFFF" : "#C8C2D4",
           textAlign: "center",
         }}
       >
@@ -71,7 +81,7 @@ function ModePill(props: {
   );
 }
 
-export function SteamCloudSurface() {
+export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
   // SteamCloudModel state.
   const statusText = signal("checking...");
   const hasSession = signal(false);
@@ -86,14 +96,12 @@ export function SteamCloudSurface() {
   // A successful cloudfetch login also records the account in the marker.
   const detectedAccount = signal("");
   const cloudAuthFailed = signal(false);
-  const loginMode = signal<LoginMode>("password");
-  const qrImageUrl = signal<string | null>(null);
+  const loginMode = signal<LoginMode>("qr");
+  const qrText = signal<string | null>(null);
+  const qrUrl = signal("");
   const qrStatus = signal("");
   const guardOffers = signal<GuardOffer[]>([]);
-  // False until the first expanded toggle: the card starts expanded so
-  // the surface is useful standalone (Swift starts collapsed in its
-  // accordion; the shell composes surfaces, not accordion cards).
-  const expanded = signal(true);
+  const expanded = signal(props.initiallyExpanded ?? true);
 
   // This non-secret marker is written by cloudfetch on a successful Keychain
   // read or login; it avoids a Keychain prompt on every status refresh.
@@ -129,7 +137,8 @@ export function SteamCloudSurface() {
       sheetError.set("");
       password.set("");
       guardCode.set("");
-      qrImageUrl.set(null);
+      qrText.set(null);
+      qrUrl.set("");
       qrStatus.set("");
       guardOffers.set([]);
       showLogin.set(false);
@@ -140,7 +149,8 @@ export function SteamCloudSurface() {
     sheetMessage.set("");
     password.set("");
     guardCode.set("");
-    qrImageUrl.set(null);
+    qrText.set(null);
+    qrUrl.set("");
     qrStatus.set("");
     guardOffers.set([]);
   };
@@ -191,14 +201,65 @@ export function SteamCloudSurface() {
   const startQRLogin = () => {
     if (busy()) return;
     busy.set(true);
-    qrImageUrl.set(null);
+    loginCancelled = false;
+    qrText.set(null);
+    qrUrl.set("");
     qrStatus.set("starting the QR login...");
     sheetError.set("");
     sheetMessage.set("");
-    // TODO: runQRLoginFlow (BeginAuthSessionViaQR): showQR renders the
-    // code, the poll waits for scan + approval in the Steam app.
-    busy.set(false);
-    sheetError.set(LOGIN_STUB);
+    // The QR flow reads no stdin: cloudfetch shows the code on stdout (the
+    // header line, then the half-block rows, re-rendered when Steam rotates
+    // the challenge) and says everything else on stderr.
+    let collecting = false;
+    const rows: string[] = [];
+    try {
+      const child = process.spawn(helper("noitaforge-cloudfetch"), ["login", "--qr"], { lines: true });
+      loginChild = child;
+      child.on("stdout", (line) => {
+        if (line.startsWith("Steam sign-in QR")) {
+          collecting = true;
+          rows.length = 0;
+          return;
+        }
+        if (!collecting) return;
+        if (/^[█▀▄ ]*$/.test(line)) {
+          // Publish as it streams: the block is complete per line, and the
+          // poll that follows prints nothing until the phone approves.
+          rows.push(line);
+          qrText.set(rows.join("\n"));
+          return;
+        }
+        collecting = false;
+        qrText.set(rows.join("\n"));
+      });
+      child.on("stderr", (line) => {
+        const challenge = line.match(/^cloudfetch: QR challenge: (.+)$/);
+        if (challenge) {
+          qrUrl.set(challenge[1]);
+          return;
+        }
+        if (line.startsWith("cloudfetch: ")) qrStatus.set(line.slice("cloudfetch: ".length));
+        else if (line.trim() && !line.startsWith("cloudfetch-debug: ")) {
+          sheetMessage.set((sheetMessage() + line + "\n").slice(-4000));
+        }
+      });
+      child.on("exit", (exit) => {
+        loginChild = null;
+        busy.set(false);
+        if (loginCancelled) return;
+        if (exit.code === 0) {
+          showLogin.set(false);
+          cloudAuthFailed.set(false);
+          void refreshStatus();
+        } else if (!sheetError()) {
+          sheetError.set(exit.error || `QR login failed (${exit.code ?? exit.signal}); see details above.`);
+        }
+      });
+    } catch (e) {
+      loginChild = null;
+      busy.set(false);
+      sheetError.set(String(e));
+    }
   };
 
   const summary = () =>
@@ -212,29 +273,34 @@ export function SteamCloudSurface() {
 
   return (
     <View class="gap-3">
-      <GlassPanel class="p-3 gap-2">
+      <GlassPanel class="p-4 gap-3">
         <View
           role="button"
-          accessibilityLabel="Steam Cloud"
-          onPress={() => expanded.update((v) => !v)}
-          class="flex-row items-center gap-2 active:opacity-80"
+          accessibilityLabel="Steam Cloud account"
+          accessibilityState={{ expanded: expanded() }}
+          onPress={() => {
+            animateCollapse();
+            expanded.update((v) => !v);
+          }}
+          class="flex-row items-center gap-2.5 active:opacity-80"
+          style={{ cursor: "pointer" }}
         >
-          <View
-            class="h-2 w-2 rounded-full"
-            style={{ backgroundColor: hasSession() ? "#22C55E" : "#9C94B4" }}
+          <Text class="text-[14px] font-semibold text-foreground">Steam Cloud account</Text>
+          <StatusPill
+            text={summary()}
+            tone={cloudAuthFailed() ? "warn" : hasSession() ? "ok" : "muted"}
           />
-          <Text class="text-[13px] font-semibold text-foreground">Steam Cloud</Text>
-          <Text class="text-[11px] text-muted-foreground">{summary()}</Text>
           <View style={{ flex: 1 }} />
-          <Text class="text-[10px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
+          <Text class="text-[12px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
         </View>
 
         <If when={expanded()}>
-          <View class="gap-2">
-            <Text class="text-[11px] text-muted-foreground">{statusText()}</Text>
+          <View class="gap-3">
+            <GlassDivider />
+            <Text class="text-[12px] text-muted-foreground">{statusText()}</Text>
 
             <If when={detectedAccount() !== ""}>
-              <Text class="text-[10px] text-muted-foreground">
+              <Text class="text-[12px] text-muted-foreground">
                 {`Detected Steam account: ${detectedAccount()}`}
               </Text>
             </If>
@@ -242,31 +308,50 @@ export function SteamCloudSurface() {
             <If when={cloudAuthFailed()}>
               <View class="gap-2">
                 <View class="flex-row items-center gap-1.5">
-                  <Text class="text-[11px]" style={{ color: "#F59E0B" }}>
+                  <Text class="text-[12px]" style={{ color: WARNING }}>
                     ⚠
                   </Text>
-                  <Text class="text-[11px] text-muted-foreground">
+                  <Text class="text-[12px] text-muted-foreground">
                     Session expired — log in again
                   </Text>
                 </View>
-                <GlassButton title="Log in again" onPress={() => showLogin.set(true)} />
+                <GlassButton
+                  title="Log in again"
+                  primary
+                  size="sm"
+                  onPress={() => showLogin.set(true)}
+                />
               </View>
             </If>
 
             <If when={hasSession() && !cloudAuthFailed()}>
-              <GlassButton title="Refresh" onPress={refreshSession} />
+              <View class="flex-row gap-2">
+                <GlassButton title="Refresh Cloud session" size="sm" onPress={refreshSession} />
+                <GlassButton
+                  title="Switch account"
+                  size="sm"
+                  onPress={() => showLogin.set(true)}
+                />
+              </View>
             </If>
             <If when={!hasSession() && !cloudAuthFailed()}>
-              <GlassButton title="Log in to Steam" onPress={() => showLogin.set(true)} />
+              <GlassButton
+                title="Log in to Steam"
+                primary
+                size="sm"
+                onPress={() => showLogin.set(true)}
+              />
             </If>
 
-            <Text class="text-[10px] text-muted-foreground">
-              macOS may ask once to allow Keychain access for the cloud session — Always
-              Allow stops repeat prompts.
-            </Text>
-            <Text class="text-[10px] text-muted-foreground">
-              Stores only your Steam session cookie in the macOS Keychain for cloudfetch.
-            </Text>
+            <View class="gap-1">
+              <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+                macOS may ask once to allow Keychain access for the cloud session — Always
+                Allow stops repeat prompts.
+              </Text>
+              <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+                Stores only your Steam session cookie in the macOS Keychain for cloudfetch.
+              </Text>
+            </View>
           </View>
         </If>
       </GlassPanel>
@@ -279,143 +364,175 @@ export function SteamCloudSurface() {
           if (!e.open) cancelLogin();
         }}
       >
-        <GlassPanel class="p-4 gap-3" accent>
-          <View style={{ width: 460 }} class="gap-3">
-            <Text class="text-[15px] font-semibold text-foreground">Log in to Steam</Text>
+        <GlassPanel class="p-5 pt-11 gap-3" accent style={{ width: 420 }}>
+          <Text class="text-[15px] font-semibold text-foreground">Log in to Steam</Text>
 
-            <View class="flex-row gap-2">
-              <ModePill
-                title="Password"
-                selected={loginMode() === "password"}
-                disabled={busy()}
-                onPress={() => loginMode.set("password")}
-              />
-              <ModePill
-                title="Scan QR code"
-                selected={loginMode() === "qr"}
-                disabled={busy()}
-                onPress={() => loginMode.set("qr")}
-              />
-            </View>
+          <View class="flex-row gap-2">
+            <ModePill
+              title="Password"
+              selected={loginMode() === "password"}
+              disabled={busy()}
+              onPress={() => loginMode.set("password")}
+            />
+            <ModePill
+              title="Scan QR code"
+              selected={loginMode() === "qr"}
+              disabled={busy()}
+              onPress={() => loginMode.set("qr")}
+            />
+          </View>
 
-            <If when={loginMode() === "password"}>
-              <View class="gap-3">
-                <Text class="text-[11px] text-muted-foreground">
-                  The same login the CLI runs (noitaforge-cloudfetch login). The password
-                  is encrypted in memory for Steam's login endpoint and never stored; only
-                  the resulting session cookie goes into the Keychain. Steam Guard adapts
-                  to your account: if it offers a code, paste it below; if it wants an
-                  approval, just approve the sign-in in the Steam app.
-                </Text>
-                <Input
-                  class={inputClass}
-                  placeholder="Steam username"
-                  value={username()}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete="username"
-                  readonly={busy()}
-                  onChange={(e) => username.set(e.value)}
-                />
-                <Input
-                  class={inputClass}
-                  placeholder="Steam password"
-                  value={password()}
-                  masked
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete="current-password"
-                  readonly={busy()}
-                  onChange={(e) => password.set(e.value)}
-                />
-                <Input
-                  class={inputClass}
-                  placeholder="Steam Guard code (if asked)"
-                  value={guardCode()}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  autoComplete="one-time-code"
-                  readonly={busy()}
-                  onChange={(e) => guardCode.set(e.value)}
-                />
-              </View>
-            </If>
-
-            <If when={loginMode() === "qr"}>
-              <View class="gap-3">
-                <Text class="text-[11px] text-muted-foreground">
-                  QR login: no password, no code. Start the QR login, scan the code with
-                  the Steam mobile app (Steam Guard &gt; Scan QR Code) and approve the
-                  sign-in there. Needs the Steam Guard Mobile Authenticator active. Only
-                  approve a QR this window just showed you - it is your own login attempt
-                  from this Mac.
-                </Text>
-                <If when={qrImageUrl()}>
-                  {(url) => (
-                    <View
-                      class="p-2 self-start"
-                      style={{ backgroundColor: "#FFFFFF", borderRadius: 6 }}
-                    >
-                      <Image src={url()} style={{ width: 240, height: 240 }} />
-                    </View>
-                  )}
-                </If>
-                <If when={qrImageUrl() === null}>
-                  <Text class="text-[11px] text-muted-foreground">
-                    {busy() ? "waiting for the QR..." : 'press "Start QR login" to show the code'}
-                  </Text>
-                </If>
-                <If when={qrStatus() !== ""}>
-                  <Text class="text-[11px] text-muted-foreground">{qrStatus()}</Text>
-                </If>
-              </View>
-            </If>
-
-            <If when={guardOffers().length > 0}>
-              <View class="gap-2">
-                <Text class="text-[11px] text-muted-foreground">
-                  Steam offers several Steam Guard methods; pick one:
-                </Text>
-                <Each of={guardOffers()} key="index">
-                  {(offer, index) => (
-                    <GlassButton
-                      title={guardOfferLabel(offer())}
-                      onPress={() => chooseGuard(index())}
-                    />
-                  )}
-                </Each>
-              </View>
-            </If>
-
-            <If when={sheetMessage() !== ""}>
-              <Text class="text-[10px] text-muted-foreground">{sheetMessage()}</Text>
-            </If>
-            <If when={sheetError() !== ""}>
-              <Text class="text-[11px]" style={{ color: "#F59E0B" }}>
-                {sheetError()}
+          <If when={loginMode() === "password"}>
+            <View class="gap-2.5">
+              <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+                The same login the CLI runs (noitaforge-cloudfetch login). The password
+                is encrypted in memory for Steam's login endpoint and never stored; only
+                the resulting session cookie goes into the Keychain. Steam Guard adapts
+                to your account: if it offers a code, paste it below; if it wants an
+                approval, just approve the sign-in in the Steam app.
               </Text>
-            </If>
-
-            <View class="flex-row items-center gap-2">
-              <If when={busy()}>
-                <Text class="text-[11px] text-muted-foreground">Working…</Text>
-              </If>
-              <If when={loginMode() === "password"}>
-                <GlassButton
-                  title={busy() ? "Working..." : "Log in"}
-                  primary
-                  onPress={startLogin}
-                />
-              </If>
-              <If when={loginMode() === "qr"}>
-                <GlassButton
-                  title={busy() ? "Waiting..." : "Start QR login"}
-                  primary
-                  onPress={startQRLogin}
-                />
-              </If>
-              <GlassButton title="Cancel" onPress={cancelLogin} />
+              <Input
+                class={inputClass}
+                placeholder="Steam username"
+                value={username()}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="username"
+                readonly={busy()}
+                onChange={(e) => username.set(e.value)}
+              />
+              <Input
+                class={inputClass}
+                placeholder="Steam password"
+                value={password()}
+                masked
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="current-password"
+                readonly={busy()}
+                onChange={(e) => password.set(e.value)}
+              />
+              <Input
+                class={inputClass}
+                placeholder="Steam Guard code (if asked)"
+                value={guardCode()}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="one-time-code"
+                readonly={busy()}
+                onChange={(e) => guardCode.set(e.value)}
+              />
             </View>
+          </If>
+
+          <If when={loginMode() === "qr"}>
+            <View class="gap-2.5">
+              <Text
+                class="text-[12px] text-muted-foreground"
+                style={{ lineHeight: 17, textAlign: "center" }}
+              >
+                Scan the code with the Steam mobile app (Steam Guard &gt; Scan QR Code)
+                and approve the sign-in there. Needs the Steam Guard Mobile
+                Authenticator active.
+              </Text>
+              <If when={qrText()}>
+                {(text) => (
+                  <View
+                    class="p-2.5 self-center"
+                    style={{ backgroundColor: "#FFFFFF", borderRadius: 8 }}
+                  >
+                    {/* cloudfetch's half-block QR: dark modules on the white
+                        card, monospaced at one line per half-row so the
+                        blocks tile into scannable squares. */}
+                    <Text
+                      accessibilityLabel="Steam sign-in QR code"
+                      style={{
+                        fontFamily: "Menlo",
+                        fontSize: 7,
+                        lineHeight: 7,
+                        color: "#16141D",
+                      }}
+                    >
+                      {text()}
+                    </Text>
+                  </View>
+                )}
+              </If>
+              <If when={qrText() === null}>
+                <Text
+                  class="text-[12px] text-muted-foreground"
+                  style={{ textAlign: "center" }}
+                >
+                  {busy() ? "waiting for the QR..." : 'press "Start QR login" to show the code'}
+                </Text>
+              </If>
+              <If when={qrText() === null && qrUrl() !== ""}>
+                <Text
+                  class="font-mono text-[12px] text-muted-foreground"
+                  style={{ textAlign: "center" }}
+                >
+                  {qrUrl()}
+                </Text>
+              </If>
+              <If when={qrStatus() !== ""}>
+                <Text
+                  class="text-[12px] text-muted-foreground"
+                  style={{ textAlign: "center" }}
+                >
+                  {qrStatus()}
+                </Text>
+              </If>
+            </View>
+          </If>
+
+          <If when={guardOffers().length > 0}>
+            <View class="gap-2">
+              <Text class="text-[12px] text-muted-foreground">
+                Steam offers several Steam Guard methods; pick one:
+              </Text>
+              <Each of={guardOffers()} key="index">
+                {(offer, index) => (
+                  <GlassButton
+                    title={guardOfferLabel(offer())}
+                    size="sm"
+                    onPress={() => chooseGuard(index())}
+                  />
+                )}
+              </Each>
+            </View>
+          </If>
+
+          <If when={sheetMessage() !== ""}>
+            <Text class="text-[12px] text-muted-foreground">{sheetMessage()}</Text>
+          </If>
+          <If when={sheetError() !== ""}>
+            <Text class="text-[12px]" style={{ color: WARNING }}>
+              {sheetError()}
+            </Text>
+          </If>
+
+          <GlassDivider />
+
+          <View class="flex-row items-center justify-end gap-2">
+            <GlassButton title="Cancel" size="sm" onPress={cancelLogin} />
+            <If when={loginMode() === "password"}>
+              <GlassButton
+                title={busy() ? "Working..." : "Log in"}
+                primary
+                size="sm"
+                disabled={busy()}
+                onPress={startLogin}
+              />
+            </If>
+            <If when={loginMode() === "qr"}>
+              <GlassButton
+                title={busy() ? "Waiting..." : "Start QR login"}
+                primary
+                size="sm"
+                disabled={busy()}
+                onPress={startQRLogin}
+              />
+            </If>
           </View>
         </GlassPanel>
       </Dialog>

@@ -12,15 +12,121 @@ test("shell opens on the wizard and navigates the ported surfaces", async () => 
   // The first-run wizard is the default surface.
   expect(app.texts()).toContain("Set up Noita");
   expect(app.texts()).toContain("Welcome");
+  const selectedColor = app.viewStyle("label:Setup")?.backgroundColor;
+  expect(selectedColor).toBeTruthy();
+  expect(app.accessibility("label:Setup")?.selected).toBe(true);
+  expect(app.enabled("label:Quit")).toBe(true);
+  expect(app.shows("label:Saves in a window")).toBe(false);
 
-  // Windows Saves: the headless host cannot start a native probe.
-  await app.press("label:Windows saves");
-  expect(app.texts()).toContain("Windows Saves");
-  expect(app.texts()).toContain("Prepare Steam (debug)");
-
-  // Save Manager: the listing depends on the host’s actual save store.
-  await app.press("label:Saves");
-  expect(app.texts()).toContain("Save Manager");
+  expect(app.shows("label:Windows saves")).toBe(false);
+  expect(app.shows("label:Steam Cloud")).toBe(false);
+  await app.press("label:Save Manager");
+  expect(app.accessibility("label:Save Manager")?.selected).toBe(true);
+  expect(app.accessibility("label:Setup")?.selected).toBe(false);
+  expect(app.viewStyle("label:Save Manager")?.backgroundColor).toBe(selectedColor);
+  expect(app.viewStyle("label:Setup")?.backgroundColor).not.toBe(selectedColor);
+  expect(app.texts()).toContain("Local saves");
   expect(app.texts()).toContain("Validate");
   expect(app.texts()).toContain("Wipe Slot…");
+  const viewport = app.layout("id:save-manager")!;
+  const wipe = app.layout("label:Wipe Slot…")!;
+  expect(wipe.x + wipe.width).toBeLessThanOrEqual(viewport.x + viewport.width);
+  expect(app.texts()).toContain("Steam saves");
+  expect(app.texts()).toContain("Prepare Steam (debug)");
+  expect(app.shows("label:Log in to Steam")).toBe(false);
+  await app.press("label:Steam Cloud account");
+  await app.scroll("id:save-manager", 300);
+  expect(app.shows("label:Log in to Steam") || app.shows("label:Refresh Cloud session")).toBe(true);
+
+  await app.press("label:Backends");
+  expect(app.texts()).toContain("Backends");
+  expect(app.texts()).toContain("Metal (Default)");
+
+  await app.press("label:Bench");
+  expect(app.texts()).toContain("Bench Runs");
+});
+
+test("Quit exits the app, and closing its window quits under the manifest's quitMode", async () => {
+  const app = await open("./App.tsx", { width: 520, height: 900, platform: "macos" });
+  await app.press("label:Quit");
+  expect(app.quit()).toBe(true);
+
+  const closer = await open("./App.tsx", { width: 520, height: 900, platform: "macos" });
+  await closer.window("main").pressClose();
+  expect(closer.quit()).toBe(true);
+  expect(closer.windowIds()).toEqual([]);
+});
+
+test("the window drags by its frame", async () => {
+  const app = await open("./App.tsx", { width: 520, height: 900, platform: "macos" });
+  const before = app.window("main").state()!.bounds;
+  await app.drag("id:drag-grip", { x: 60, y: 30 });
+  await app.wait(150);
+  const after = app.window("main").state()!.bounds;
+  expect(after.origin.x !== before.origin.x || after.origin.y !== before.origin.y).toBe(true);
+});
+
+test("the accent theme recolors the glass", async () => {
+  const app = await open("./App.tsx", { width: 560, height: 900 });
+  const before = app.viewStyle("label:Setup")?.backgroundColor;
+  await app.press("label:About");
+  await app.press("label:Teal");
+  await app.press("label:Close");
+  expect(before).not.toBe("#14b8a6ff");
+  expect(app.viewStyle("label:Setup")?.backgroundColor).toBe("#14b8a6ff");
+});
+
+test("the build step shows its own progress bar while setting up", async () => {
+  const app = await open("./wizard-smoke.tsx", { width: 560, height: 900, platform: "macos" });
+  await app.press("label:Next");
+  await app.press("label:Download with Steam");
+  await app.press("label:Next");
+  await app.press("label:Next");
+  expect(app.shows("label:Build and install")).toBe(true);
+  expect(app.shows("label:Setup progress")).toBe(false);
+  await app.press("label:Build and install");
+  // While the setup tool reports no percentage yet: the sliding light.
+  expect(app.shows("label:Setup progress")).toBe(true);
+  await app.press("label:Feed build line");
+  expect(app.texts()).toContain("50% · compiling the runtime");
+});
+
+test("setup goes back and keeps inline choices across tab switches", async () => {
+  const app = await open("./App.tsx", { width: 560, height: 900 });
+  expect(app.enabled("label:Back")).toBe(false);
+  await app.press("label:Next");
+  expect(app.texts()).toContain("Step 2 of 6");
+  expect(app.enabled("label:Back")).toBe(true);
+  expect(app.enabled("label:Next")).toBe(false);
+  await app.press("label:Back");
+  expect(app.texts()).toContain("Welcome");
+  expect(app.enabled("label:Back")).toBe(false);
+
+  await app.press("label:Next");
+  await app.press("label:Download with Steam");
+  expect(app.texts()).toContain("Selected: Steam Windows download");
+  // The headless host can't run the native Steam probe. Don't imply that
+  // Steam is missing when the probe itself is unavailable.
+  expect(app.shows("label:Check again")).toBe(true);
+  expect(app.shows("label:Get Steam for Mac")).toBe(false);
+  await app.press("label:Next");
+  expect(app.texts()).toContain("Backends and FMOD");
+  expect(app.shows("label:Choose FMOD installer")).toBe(false);
+  await app.press("label:FMOD Dylib");
+  expect(app.accessibility("label:FMOD Dylib")?.selected).toBe(true);
+  expect(app.shows("label:Choose FMOD installer")).toBe(true);
+  expect(app.enabled("label:Next")).toBe(false);
+  await app.press("label:Native");
+  expect(app.shows("label:Choose FMOD installer")).toBe(false);
+  expect(app.enabled("label:Next")).toBe(true);
+  expect(app.accessibility("label:Setup")?.selected).toBe(true);
+  await app.press("label:Save Manager");
+  await app.press("label:Setup");
+  expect(app.texts()).toContain("Step 3 of 6");
+  await app.press("label:Back");
+  expect(app.texts()).toContain("Selected: Steam Windows download");
+  await app.press("label:Next");
+  await app.press("label:Next");
+  expect(app.enabled("label:Build and install")).toBe(true);
+  expect(app.shows("label:Play Noita")).toBe(false);
 });

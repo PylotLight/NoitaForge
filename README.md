@@ -37,6 +37,7 @@ from your files, which is why this project is free and open.
 | 🖥 **Graphics** | Metal by default, with an honest logged fallback to host OpenGL if init fails. Every launch records what it actually used. |
 | ♨️ **Steam** | Workshop, the overlay and cloud saves through your own client — the Steamworks runtime ships inside the app, no SDK download. Your Windows AutoCloud saves import once; NoitaForge's own sync fills the macOS gap. |
 | 💾 **Saves and mods** | Per-save mod flags, named presets, snapshots with one-click rollback, and a Save Manager (validate findings, backup/delete, snapshot-first slot wipe). |
+| 🎨 **Themed glass** | Liquid Glass in four accents — violet, teal, amber, rose — picked in About and remembered; every pill, glow and progress bar follows. |
 | 🧭 **Limits** | Every function the game calls is translated; the 51 stubs left in the bundled FMOD DLLs are counted and named, never guessed. |
 
 ## How it works
@@ -47,13 +48,13 @@ from your files, which is why this project is free and open.
 
 <table>
   <tr>
-    <td><img src="assets/screenshot-setup.png" alt="NoitaForge Setup: setup steps and Backends defaults — Metal (Default) graphics, Lifted FMOD (Default) audio" width="340"></td>
-    <td><img src="assets/screenshot-start.png" alt="Windows Saves card expanded: Steam debug ready, 798 Windows save files detected, Import Windows saves and Refresh" width="340"></td>
-    <td><img src="assets/screenshot-saves.png" alt="Save Manager expanded: slots and snapshots with Validate, Snapshot, Backup, Restore, Delete Snapshot, Delete Backup and Wipe Slot" width="340"></td>
+    <td><img src="assets/screenshot-setup.png?v=2" alt="Setup wizard's Backends step: the step rail glowing on the current step above the flat Backends card — Metal (Default) graphics, Lifted FMOD (Default) audio" width="340"></td>
+    <td><img src="assets/screenshot-start.png?v=2" alt="Steam saves card: import your Windows saves from Steam Cloud through the Steam client in debug mode, with the optional Steam Cloud account below" width="340"></td>
+    <td><img src="assets/screenshot-saves.png?v=2" alt="Save Manager: local slots with Snapshot, Validate, Backup, Restore, Delete Snapshot, Delete Backup and Wipe Slot" width="340"></td>
   </tr>
   <tr>
-    <td align="center"><i>setup steps + Metal / lifted-FMOD defaults</i></td>
-    <td align="center"><i>Windows AutoCloud import, ready</i></td>
+    <td align="center"><i>the wizard's Backends step</i></td>
+    <td align="center"><i>Windows AutoCloud import</i></td>
     <td align="center"><i>Save Manager</i></td>
   </tr>
 </table>
@@ -83,6 +84,10 @@ the app (no SDK download step — `third_party/steam`).
 Still pending: Apple notarization (Developer ID). Steam achievements are confirmed end to end —
 `noitaforge cloud achievements` lists them, real names + states through the bundled dylib.
 
+The macOS companion is being re-platformed on NSH under `app/`: the setup
+wizard, Save Manager, Backends and Bench as one native app, headless-tested
+and packaged beside the Swift one (`swift tools/package.swift nsh`).
+
 ## Development
 
 The tooling is fully native Swift — there are no shell scripts left in `tools/`. From source:
@@ -94,9 +99,13 @@ swift tools/build.swift gui          # Setup app + native tools -> build/gui, bu
 swift tools/package.swift --setup-app  # package build/NoitaForge.app
 swift tools/noitaforge.swift run     # play (dispatcher: run · test · doctor · cloud …)
 swift tools/noitaforge.swift test    # full verification gate (tools/check.swift)
+
+swift tools/package.swift nsh        # the NSH companion -> build/nsh/NoitaForge.app
+nsh check app && nsh test app        # its type check and headless suite
 ```
 
-Graphics/audio defaults and their fallbacks, the full command list, and release mechanics live in
+The companion's own docs — helpers on `PATH`, theming, its tests and README
+screenshots — live in [app/README.md](app/README.md). Graphics/audio defaults and their fallbacks, the full command list, and release mechanics live in
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); known visual defects in
 [docs/METAL-POC.md](docs/METAL-POC.md); testing in [docs/TESTING.md](docs/TESTING.md).
 

@@ -14,8 +14,8 @@ mount(() => (
     transparent
     sizeToContent
     titleBar={{ style: "hidden", controlsOffset: { x: 18, y: 18 } }}
-    defaultSize={{ width: 520, height: 520 }}
-    minSize={{ width: 420, height: 340 }}
+    defaultSize={{ width: 560, height: 540 }}
+    minSize={{ width: 520, height: 380 }}
   >
     {AppShell}
   </Window>

@@ -1,8 +1,15 @@
 import { Picker, signal, Text, View } from "nsh";
+import type { JSX } from "nsh/jsx-runtime";
 import * as fs from "fs/promises";
 import process from "process";
 import { helper } from "../tools";
-import { ACCENT, GlassPanel } from "../components/Glass";
+import {
+  GlassDivider,
+  GlassPanel,
+  SubtleAction,
+  WARNING,
+} from "../components/Glass";
+import { palette } from "../components/Theme";
 
 // Backends card, ported from BackendsModel + BackendChoice in
 // tools/setup_gui/SetupApp.swift (BackendsModel ~529, BackendChoice ~344,
@@ -24,27 +31,35 @@ type ChoiceProps = {
 // dimmed when unavailable; tapping an unavailable choice runs its
 // unavailable-tap handler instead of selecting it.
 function BackendChoice(props: ChoiceProps) {
-  const selected = props.selected;
   return (
     <View
       role="button"
       accessibilityLabel={props.title}
       accessibilityHint={props.hint}
+      accessibilityState={{ selected: props.selected }}
       onPress={() => {
         if (!props.enabled) props.onUnavailable?.();
         else props.onSelect();
       }}
-      class="px-2.5 py-1 rounded-md active:opacity-80"
+      class="px-3 py-1.5 active:opacity-80"
       style={{
-        backgroundColor: selected ? ACCENT : "rgba(255,255,255,0.08)",
-        opacity: !props.enabled && !selected ? 0.75 : 1,
+        backgroundColor: props.selected ? palette().accent : "rgba(255,255,255,0.07)",
+        borderRadius: 10,
+        borderCurve: "continuous",
+        borderWidth: 1,
+        borderColor: props.selected ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.12)",
+        opacity: !props.enabled && !props.selected ? 0.65 : 1,
+        cursor: "pointer",
+        transitionProperty: "background-color, border-color, opacity",
+        transitionDuration: "180ms",
+        transitionTimingFunction: "ease-out",
       }}
     >
       <Text
         style={{
-          fontSize: 11,
-          fontWeight: selected ? "600" : "400",
-          color: selected ? "#FFFFFF" : "#9C94B4",
+          fontSize: 12,
+          fontWeight: props.selected ? "600" : "500",
+          color: props.selected ? "#FFFFFF" : "#B8B0CE",
         }}
       >
         {props.title}
@@ -53,22 +68,14 @@ function BackendChoice(props: ChoiceProps) {
   );
 }
 
-// Tiny header action (SwiftUI plain secondary buttons: "Re-check FMOD",
-// "Reset to defaults").
-function HeaderLink(props: { title: string; onPress: () => void }) {
-  return (
-    <View
-      role="button"
-      accessibilityLabel={props.title}
-      onPress={props.onPress}
-      class="active:opacity-80"
-    >
-      <Text class="text-[10px] text-muted-foreground">{props.title}</Text>
-    </View>
-  );
-}
-
-export function BackendsSurface() {
+export function BackendsSurface(props: {
+  fmodSetup?: { requested: () => boolean; request: () => void; clear: () => void };
+  children?: JSX.Element;
+  /** Inside a wizard step: the step card's panel already frames the
+   *  content, so this renders bare — no panel, title or dividers of its
+   *  own (the standalone Backends tab keeps them). */
+  embedded?: boolean;
+}) {
   // BackendsModel state.
   const gl = signal("metal");
   const audio = signal("lifted-fmod");
@@ -84,7 +91,9 @@ export function BackendsSurface() {
   const fmodNote = signal("");
 
   const audioLabel = () =>
-    audio() === "lifted-fmod"
+    props.fmodSetup?.requested()
+      ? "FMOD Dylib (pending installation)"
+      : audio() === "lifted-fmod"
       ? "Lifted FMOD"
       : audio() === "fmod"
         ? "FMOD Dylib"
@@ -117,7 +126,10 @@ export function BackendsSurface() {
     fmodOK.set(false); fmodDir.set(null);
     const explicit = process.env.NOITAFORGE_FMOD;
     const pipeline = process.env.NOITAFORGE_PIPELINE;
-    const candidates = explicit ? [explicit] : pipeline ? [`${pipeline}/build/fmod_api/lib`] : [];
+    const candidates = explicit ? [explicit] : [
+      `${process.env.HOME}/Applications/Noita.app/Contents/Resources/pipeline/build/fmod_api/lib`,
+      ...(pipeline ? [`${pipeline}/build/fmod_api/lib`] : []),
+    ];
     fmodReason.set("no candidate dirs (set NOITAFORGE_FMOD or NOITAFORGE_PIPELINE)");
     for (const dir of candidates) {
       try {
@@ -127,13 +139,14 @@ export function BackendsSurface() {
         }
         const probe = await process.run(helper("fmodprobe"), [dir], { timeoutMs: 5000 });
         if (probe.code !== 0) throw new Error(`FMOD probe failed (${probe.code}): ${probe.stderr || probe.stdout}`);
-        fmodOK.set(true); fmodDir.set(dir); fmodReason.set("ok"); break;
+        fmodOK.set(true); fmodDir.set(dir); fmodReason.set("ok");
+        if (props.fmodSetup?.requested()) await choose(audio, "NOITAFORGE_AUDIO", "fmod");
+        break;
       } catch (e) { fmodReason.set(String(e)); }
     }
   };
-  void refresh();
-
   const choose = async (sel: ReturnType<typeof signal<string>>, key: string, value: string) => {
+    if (key === "NOITAFORGE_AUDIO") props.fmodSetup?.clear();
     const prev = sel();
     sel.set(value);
     writeFailed.set(!await writeBackend(key, value));
@@ -142,11 +155,13 @@ export function BackendsSurface() {
   };
 
   const resetToDefaults = async () => {
+    props.fmodSetup?.clear();
     const okG = await writeBackend("graphics", "default");
     const okA = await writeBackend("audio", "default");
     writeFailed.set(!okG || !okA);
     await refresh();
   };
+  void refresh();
 
   // SwiftUI: tapping unavailable "FMOD Dylib" picks the FMOD Studio API
   // 2.01.x macOS .dmg installer, runs `--fmod <dmg>`, and selects FMOD once
@@ -179,19 +194,25 @@ export function BackendsSurface() {
   const fmodRelevant = () =>
     fmodOK() || savedAudio() === "fmod" || audio() === "fmod";
 
-  return (
-    <GlassPanel class="p-3 gap-2">
+  const content = (
+    <View class="gap-3">
       <View class="flex-row items-center gap-2">
-        <Text class="text-[13px] font-semibold text-foreground">Backends</Text>
+        <If when={!props.embedded}>
+          <Text class="text-[14px] font-semibold text-foreground">Backends</Text>
+        </If>
         <View style={{ flex: 1 }} />
         <If when={fmodRelevant()}>
-          <HeaderLink title="Re-check FMOD" onPress={refresh} />
+          <SubtleAction title="Re-check FMOD" onPress={refresh} />
         </If>
-        <HeaderLink title="Reset to defaults" onPress={resetToDefaults} />
+        <SubtleAction title="Reset to defaults" onPress={resetToDefaults} />
       </View>
 
+      <If when={!props.embedded}>
+        <GlassDivider />
+      </If>
+
       <View class="flex-row items-center gap-2">
-        <Text class="text-[11px] text-muted-foreground" style={{ width: 56 }}>
+        <Text class="text-[12px] text-muted-foreground" style={{ width: 64 }}>
           Graphics
         </Text>
         <BackendChoice
@@ -211,26 +232,26 @@ export function BackendsSurface() {
       </View>
 
       <View class="flex-row items-center gap-2">
-        <Text class="text-[11px] text-muted-foreground" style={{ width: 56 }}>
+        <Text class="text-[12px] text-muted-foreground" style={{ width: 64 }}>
           Audio
         </Text>
         <BackendChoice
           title="Lifted FMOD (Default)"
-          selected={audio() === "lifted-fmod"}
+          selected={audio() === "lifted-fmod" && !props.fmodSetup?.requested()}
           enabled
           hint={writeFailed() ? "Could not save the choice - reverted" : undefined}
           onSelect={() => choose(audio, "NOITAFORGE_AUDIO", "lifted-fmod")}
         />
         <BackendChoice
           title="Native"
-          selected={audio() === "native"}
+          selected={audio() === "native" && !props.fmodSetup?.requested()}
           enabled
           hint={writeFailed() ? "Could not save the choice - reverted" : undefined}
           onSelect={() => choose(audio, "NOITAFORGE_AUDIO", "native")}
         />
         <BackendChoice
           title="FMOD Dylib"
-          selected={audio() === "fmod"}
+          selected={audio() === "fmod" || props.fmodSetup?.requested() === true}
           enabled={fmodOK()}
           hint={
             writeFailed()
@@ -240,48 +261,62 @@ export function BackendsSurface() {
                 : "Click to install macOS FMOD 2.01.x dylibs from a .dmg"
           }
           onSelect={() => choose(audio, "NOITAFORGE_AUDIO", "fmod")}
-          onUnavailable={pickFMODDmg}
+          onUnavailable={props.fmodSetup?.request ?? pickFMODDmg}
         />
       </View>
 
+      <If when={props.fmodSetup !== undefined && !fmodOK() && (audio() === "fmod" || props.fmodSetup.requested())}>
+        {props.children}
+      </If>
+
       <If when={writeFailed()}>
-        <Text class="text-[10px]" style={{ color: "#F59E0B" }}>
+        <Text class="text-[12px]" style={{ color: WARNING }}>
           Could not save the choice - reverted
         </Text>
       </If>
 
       <If when={fmodNote() !== ""}>
-        <Text class="text-[10px] text-muted-foreground">{fmodNote()}</Text>
+        <Text class="text-[12px] text-muted-foreground">{fmodNote()}</Text>
       </If>
 
       <If when={envAudio() !== null}>
-        <Text class="text-[10px]" style={{ color: "#F59E0B" }}>
+        <Text class="text-[12px]" style={{ color: WARNING }}>
           {`Audio effective: ${envAudio()} (environment override)`}
         </Text>
       </If>
       <If when={envAudio() === null && savedAudio() === "fmod" && !fmodOK()}>
         <View class="gap-1">
-          <Text class="text-[10px]" style={{ color: "#F59E0B" }}>
+          <Text class="text-[12px]" style={{ color: WARNING }}>
             {`FMOD dylib unavailable (${fmodReason()}). Falling back to Native.`}
           </Text>
-          <Text class="text-[10px] text-muted-foreground">
-            Install a macOS 2.01.x FMOD pair via Advanced &gt; FMOD macOS dmg…
-          </Text>
+          <If when={props.fmodSetup === undefined}>
+            <Text class="text-[12px] text-muted-foreground">
+              Install a macOS 2.01.x FMOD pair via Advanced &gt; FMOD macOS dmg…
+            </Text>
+          </If>
         </View>
       </If>
       <If when={envAudio() === null && !(savedAudio() === "fmod" && !fmodOK()) && fmodOK() && fmodDir() !== null}>
-        <Text class="text-[10px] text-muted-foreground">{`Optional FMOD dylib ready: ${fmodDir()}`}</Text>
+        <Text class="text-[12px] text-muted-foreground">{`Optional FMOD dylib ready: ${fmodDir()}`}</Text>
       </If>
 
       <If when={envGL() !== null}>
-        <Text class="text-[10px]" style={{ color: "#F59E0B" }}>
+        <Text class="text-[12px]" style={{ color: WARNING }}>
           {`Graphics effective: ${envGL()} (environment override)`}
         </Text>
       </If>
 
-      <Text class="text-[10px] text-muted-foreground">
+      <If when={!props.embedded}>
+        <GlassDivider />
+      </If>
+
+      <Text class="text-[12px] text-muted-foreground">
         {`Applies on next launch (quit Noita first) · ${glLabel()} / ${audioLabel()}${savedGL() === null && savedAudio() === null ? " (defaults)" : ""}`}
       </Text>
-    </GlassPanel>
+    </View>
   );
+
+  // The wizard embeds it in its step card; the standalone tab keeps its
+  // own glass panel.
+  return props.embedded ? content : <GlassPanel class="p-4 gap-3">{content}</GlassPanel>;
 }

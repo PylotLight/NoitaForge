@@ -1522,6 +1522,10 @@ func runCLI(_ argv: [String]) -> Int32 {
 @main
 struct CloudFetchMain {
     static func main() {
+        // A pipe (the companion app, CI) fully buffers stdout; the login
+        // flows stream prompts, QR codes and status through it as they
+        // happen. Line buffering keeps a pipe as live as a terminal.
+        setvbuf(stdout, nil, _IOLBF, 0)
 #if CLOUDFETCH_TEST
         runCloudFetchTestHarness(CommandLine.arguments)
 #else
