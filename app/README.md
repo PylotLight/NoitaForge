@@ -43,8 +43,10 @@ progress bar follows on the next frame.
 
 Quit (in the header) and the window's close button both exit the app: it is
 single-instance (`LSMultipleInstancesProhibited`) and quits with its last
-window. The header Quit action asks for confirmation while setup is running.
-The native close button and system Quit are not intercepted by this confirmation.
+window. During setup, the header Quit action, window close button, and macOS
+Quit command ask for confirmation. Logout and shutdown requests are also
+intercepted where the platform permits; forced termination can still interrupt
+setup.
 
 ## Tests
 

@@ -100,12 +100,17 @@ function AboutDialog(props: { open: boolean; onClose: () => void }) {
   );
 }
 
-export function AppShell(props?: { setup?: ReturnType<typeof createWizard> }) {
+export function AppShell(props: {
+  setup: ReturnType<typeof createWizard>;
+  confirmQuit: () => boolean;
+  requestQuit: () => void;
+  keepWorking: () => void;
+}) {
   const active = signal<SurfaceId>("wizard");
   const openedSaves = signal(false);
   const showAbout = signal(false);
-  const confirmQuit = signal(false);
-  const wizard = props?.setup ?? createWizard();
+  const confirmQuit = props.confirmQuit;
+  const wizard = props.setup;
 
   const selectSurface = (id: SurfaceId) => {
     if (id === active()) return;
@@ -166,10 +171,7 @@ export function AppShell(props?: { setup?: ReturnType<typeof createWizard> }) {
                 showAbout.set(true);
               }}
             />
-            <SubtleAction title="Quit" onPress={() => {
-              if (wizard.running()) confirmQuit.set(true);
-              else Application.quit();
-            }} />
+            <SubtleAction title="Quit" onPress={props.requestQuit} />
           </View>
         </View>
 
@@ -194,14 +196,14 @@ export function AppShell(props?: { setup?: ReturnType<typeof createWizard> }) {
         open={confirmQuit()}
         role="dialog"
         accessibilityLabel="Quit during setup"
-        onOpenChange={(e) => { if (!e.open) confirmQuit.set(false); }}
+        onOpenChange={(e) => { if (!e.open) props.keepWorking(); }}
       >
         <View style={{ width: shellWidth, paddingTop: 46, paddingHorizontal: 44 }}>
         <GlassPanel class="p-4 gap-3">
           <Text class="text-[17px] font-semibold text-foreground">Quit during setup?</Text>
           <Text class="text-[13px] text-muted-foreground">Setup is still running. Quitting may interrupt installation.</Text>
           <View class="flex-row gap-2">
-            <GlassButton title="Keep working" primary onPress={() => confirmQuit.set(false)} />
+            <GlassButton title="Keep working" primary onPress={props.keepWorking} />
             <GlassButton title="Quit anyway" destructive onPress={() => Application.quit()} />
           </View>
         </GlassPanel>

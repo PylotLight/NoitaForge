@@ -75,6 +75,37 @@ test("Quit asks before interrupting a running setup", async () => {
   expect(app.quit()).toBe(true);
 });
 
+test("native close and platform quit requests protect a running setup", async () => {
+  const app = await open("./quit-smoke.tsx", { width: 560, height: 900, platform: "macos" });
+  await app.press("label:Next");
+  await app.press("label:Download with Steam");
+  await app.press("label:Next");
+  await app.press("label:Next");
+  await app.press("label:Build and install");
+
+  await app.window("main").pressClose();
+  expect(app.shows("label:Quit during setup")).toBe(true);
+  expect(app.windowIds()).toContain("main");
+  expect(app.quit()).toBe(false);
+  await app.press("label:Keep working");
+  expect(app.shows("label:Setup progress")).toBe(true);
+
+  await app.quitRequest();
+  expect(app.shows("label:Quit during setup")).toBe(true);
+  expect(app.quit()).toBe(false);
+  await app.press("label:Keep working");
+  expect(app.shows("label:Quit during setup")).toBe(false);
+  await app.quitRequest();
+  await app.press("label:Quit anyway");
+  expect(app.quit()).toBe(true);
+});
+
+test("platform quit requests exit normally when idle", async () => {
+  const app = await open("./quit-smoke.tsx", { width: 560, height: 900, platform: "macos" });
+  await app.quitRequest();
+  expect(app.quit()).toBe(true);
+});
+
 test("the window drags by its frame", async () => {
   const app = await open("./App.tsx", { width: 520, height: 900, platform: "macos" });
   const before = app.window("main").state()!.bounds;
