@@ -129,8 +129,12 @@ type LoginChild = {
 
 export function SteamCloudSurface(props: {
   initiallyExpanded?: boolean;
+  /** False renders the account card inline (no collapse toggle) — used when
+   *  it is already scoped by an enclosing tab, so the nesting is redundant. */
+  collapsible?: boolean;
   spawnLogin?: (...args: Parameters<typeof process.spawn>) => LoginChild;
 }) {
+  const collapsible = props.collapsible ?? true;
   // SteamCloudModel state.
   const statusText = signal("checking...");
   const hasSession = signal(false);
@@ -359,15 +363,19 @@ export function SteamCloudSurface(props: {
     <View class="gap-3">
       <GlassPanel class="p-4 gap-3">
         <View
-          role="button"
+          role={collapsible ? "button" : undefined}
           accessibilityLabel="Steam Cloud account"
-          accessibilityState={{ expanded: expanded() }}
-          onPress={() => {
-            animateCollapse();
-            expanded.update((v) => !v);
-          }}
-          class="flex-row items-center gap-2.5 active:opacity-80"
-          style={{ cursor: "pointer" }}
+          accessibilityState={collapsible ? { expanded: expanded() } : undefined}
+          onPress={
+            collapsible
+              ? () => {
+                  animateCollapse();
+                  expanded.update((v) => !v);
+                }
+              : undefined
+          }
+          class={collapsible ? "flex-row items-center gap-2.5 active:opacity-80" : "flex-row items-center gap-2.5"}
+          style={collapsible ? { cursor: "pointer" } : undefined}
         >
           <Text class="text-[14px] font-semibold text-foreground">Steam Cloud account</Text>
           <StatusPill
@@ -375,10 +383,12 @@ export function SteamCloudSurface(props: {
             tone={cloudAuthFailed() ? "warn" : hasSession() ? "ok" : "muted"}
           />
           <View style={{ flex: 1 }} />
-          <Text class="text-[12px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
+          {collapsible && (
+            <Text class="text-[12px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
+          )}
         </View>
 
-        <If when={expanded()}>
+        <If when={!collapsible || expanded()}>
           <View class="gap-3">
             <GlassDivider />
             <Text class="text-[12px] text-muted-foreground">{statusText()}</Text>

@@ -593,7 +593,7 @@ export function SteamImportSurface(props: {
             <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
               Sign in through the Steam client for imports. The separate Steam Cloud account below is optional and is used by the cloud tools.
             </Text>
-            <SteamCloudSurface initiallyExpanded={false} />
+            <SteamCloudSurface collapsible={false} />
           </View>
         </If>
       </GlassPanel>

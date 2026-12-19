@@ -36,7 +36,8 @@ test("shell opens on the wizard and navigates the ported surfaces", async () => 
   expect(app.texts()).toContain("Steam saves");
   expect(app.texts()).toContain("Prepare Steam (debug)");
   expect(app.shows("label:Log in to Steam")).toBe(false);
-  await app.press("label:Steam Cloud account");
+  // The cloud account card is inline (not collapsible) inside the Steam tab,
+  // so its session controls are already on screen.
   expect(app.shows("label:Log in to Steam") || app.shows("label:Refresh Cloud session")).toBe(true);
 
   await app.press("label:Backends");
