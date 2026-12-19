@@ -12,7 +12,7 @@ import { BackendsSurface } from "./backends";
 import { SteamCloudSurface } from "./steamCloud";
 
 const descriptions = [
-  ["Welcome", "NoitaForge builds a Mac app from your own licensed copy of Noita. Have your Steam or GOG copy ready."],
+  ["Welcome", "NoitaForge builds a Mac app from your own licensed copy of Noita.\nHave your Steam or GOG copy ready."],
   ["Game files", "Use an existing Noita folder, a GOG offline installer, or download the Windows files through Steam."],
   ["Backends and FMOD", "The default graphics and audio backends work without any extra downloads. You can change them here or add the optional FMOD fallback."],
   ["Build and install", "NoitaForge verifies your files, builds the runtime, then installs Noita.app in your Applications folder. The first build can take several minutes."],
