@@ -380,16 +380,16 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
 
           <View class="flex-row gap-2">
             <ModePill
-              title="Password"
-              selected={loginMode() === "password"}
-              disabled={busy()}
-              onPress={() => loginMode.set("password")}
-            />
-            <ModePill
               title="Scan QR code"
               selected={loginMode() === "qr"}
               disabled={busy()}
               onPress={() => loginMode.set("qr")}
+            />
+            <ModePill
+              title="Password"
+              selected={loginMode() === "password"}
+              disabled={busy()}
+              onPress={() => loginMode.set("password")}
             />
           </View>
 
