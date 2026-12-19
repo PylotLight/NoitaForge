@@ -968,6 +968,23 @@ static void set_viewport(void) {
         sr = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};
     }
     [ST.enc setScissorRect:sr];
+    // Settings-screen return can change FBO and scissor state without a
+    // window resize. Sample both offscreen and drawable draws independently
+    // so the existing mouse trace can distinguish that from a viewport or
+    // drawable mismatch without emitting a line per draw.
+    if (mt_trace_on()) {
+        static double last[2];
+        int kind = ft ? 1 : 0;
+        double now = CACurrentMediaTime();
+        if (now - last[kind] >= 1.0) {
+            last[kind] = now;
+            fprintf(stderr, "[mouse-trace] metal-state frame=%ld fbo=%u target=%s %dx%d texture=%lux%lu scale=%.2f vp=(%d,%d,%d,%d) scissor=%d (%d,%d,%d,%d)\n",
+                    ST.present_n, ST.cur_fbo, ft ? "fbo" : "drawable", w, h,
+                    (unsigned long)ST.enc_tgt.width, (unsigned long)ST.enc_tgt.height, s,
+                    ST.vp[0], ST.vp[1], ST.vp[2], ST.vp[3], ST.sc_on,
+                    ST.sc[0], ST.sc[1], ST.sc[2], ST.sc[3]);
+        }
+    }
 }
 
 static int tcprobe_on(void);  // EMBER-TCSTATE probe (defined near glBindTexture)
