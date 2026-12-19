@@ -55,9 +55,15 @@ jobs:
       - run: build/native/build engine
       - run: build/native/build gui
       - run: build/native/build innoextract
+      # The shipped face is the NSH companion (app/); `package nsh` stages the
+      # native helpers inside it. The runner has no nsh until this step.
+      - name: Install nsh
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
       - run: mkdir -p build/native && xcrun swiftc -O tools/package.swift -o build/native/package
-      - run: build/native/package --setup-app
-      - run: build/native/package dmg build/NoitaForge.app build/NoitaForge-setup.dmg
+      - run: build/native/package nsh
+      - run: build/native/package dmg build/nsh/NoitaForge.app build/NoitaForge-setup.dmg
       - name: upload DMG
         uses: actions/upload-artifact@v7
         with:
