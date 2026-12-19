@@ -359,96 +359,104 @@ export function SteamCloudSurface(props: {
 
   const inputClass = "px-3 py-2 rounded-(--radius) bg-muted border border-border";
 
-  return (
+  // The account card's header + body. It gets a glass sheet of its own when
+  // collapsible (a standalone card, as in the wizard); when an enclosing tab
+  // already supplies the sheet — the Save Manager's Steam tab — it renders
+  // bare instead, because a second sheet inside the first is a box-in-a-box.
+  const content = (
     <View class="gap-3">
-      <GlassPanel class="p-4 gap-3">
-        <View
-          role={collapsible ? "button" : undefined}
-          accessibilityLabel="Steam Cloud account"
-          accessibilityState={collapsible ? { expanded: expanded() } : undefined}
-          onPress={
-            collapsible
-              ? () => {
-                  animateCollapse();
-                  expanded.update((v) => !v);
-                }
-              : undefined
-          }
-          class={collapsible ? "flex-row items-center gap-2.5 active:opacity-80" : "flex-row items-center gap-2.5"}
-          style={collapsible ? { cursor: "pointer" } : undefined}
-        >
-          <Text class="text-[14px] font-semibold text-foreground">Steam Cloud account</Text>
-          <StatusPill
-            text={summary()}
-            tone={cloudAuthFailed() ? "warn" : hasSession() ? "ok" : "muted"}
-          />
-          <View style={{ flex: 1 }} />
-          {collapsible && (
-            <Text class="text-[12px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
-          )}
-        </View>
+      <View
+        role={collapsible ? "button" : undefined}
+        accessibilityLabel="Steam Cloud account"
+        accessibilityState={collapsible ? { expanded: expanded() } : undefined}
+        onPress={
+          collapsible
+            ? () => {
+                animateCollapse();
+                expanded.update((v) => !v);
+              }
+            : undefined
+        }
+        class={collapsible ? "flex-row items-center gap-2.5 active:opacity-80" : "flex-row items-center gap-2.5"}
+        style={collapsible ? { cursor: "pointer" } : undefined}
+      >
+        <Text class="text-[14px] font-semibold text-foreground">Steam Cloud account</Text>
+        <StatusPill
+          text={summary()}
+          tone={cloudAuthFailed() ? "warn" : hasSession() ? "ok" : "muted"}
+        />
+        <View style={{ flex: 1 }} />
+        {collapsible && (
+          <Text class="text-[12px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
+        )}
+      </View>
 
-        <If when={!collapsible || expanded()}>
-          <View class="gap-3">
-            <GlassDivider />
-            <Text class="text-[12px] text-muted-foreground">{statusText()}</Text>
+      <If when={!collapsible || expanded()}>
+        <View class="gap-3">
+          <GlassDivider />
+          <Text class="text-[12px] text-muted-foreground">{statusText()}</Text>
 
-            <If when={detectedAccount() !== ""}>
-              <Text class="text-[12px] text-muted-foreground">
-                {`Detected Steam account: ${detectedAccount()}`}
-              </Text>
-            </If>
+          <If when={detectedAccount() !== ""}>
+            <Text class="text-[12px] text-muted-foreground">
+              {`Detected Steam account: ${detectedAccount()}`}
+            </Text>
+          </If>
 
-            <If when={cloudAuthFailed()}>
-              <View class="gap-2">
-                <View class="flex-row items-center gap-1.5">
-                  <Text class="text-[12px]" style={{ color: WARNING }}>
-                    ⚠
-                  </Text>
-                  <Text class="text-[12px] text-muted-foreground">
-                    Session expired — log in again
-                  </Text>
-                </View>
-                <GlassButton
-                  title="Log in again"
-                  primary
-                  size="sm"
-                  onPress={() => showLogin.set(true)}
-                />
+          <If when={cloudAuthFailed()}>
+            <View class="gap-2">
+              <View class="flex-row items-center gap-1.5">
+                <Text class="text-[12px]" style={{ color: WARNING }}>
+                  ⚠
+                </Text>
+                <Text class="text-[12px] text-muted-foreground">
+                  Session expired — log in again
+                </Text>
               </View>
-            </If>
-
-            <If when={hasSession() && !cloudAuthFailed()}>
-              <View class="flex-row gap-2">
-                <GlassButton title="Refresh Cloud session" size="sm" onPress={refreshSession} />
-                <GlassButton
-                  title="Switch account"
-                  size="sm"
-                  onPress={() => showLogin.set(true)}
-                />
-              </View>
-            </If>
-            <If when={!hasSession() && !cloudAuthFailed()}>
               <GlassButton
-                title="Log in to Steam"
+                title="Log in again"
                 primary
                 size="sm"
                 onPress={() => showLogin.set(true)}
               />
-            </If>
-
-            <View class="gap-1">
-              <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
-                macOS may ask once to allow Keychain access for the cloud session — Always
-                Allow stops repeat prompts.
-              </Text>
-              <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
-                Stores only your Steam session cookie in the macOS Keychain for cloudfetch.
-              </Text>
             </View>
+          </If>
+
+          <If when={hasSession() && !cloudAuthFailed()}>
+            <View class="flex-row gap-2">
+              <GlassButton title="Refresh Cloud session" size="sm" onPress={refreshSession} />
+              <GlassButton
+                title="Switch account"
+                size="sm"
+                onPress={() => showLogin.set(true)}
+              />
+            </View>
+          </If>
+          <If when={!hasSession() && !cloudAuthFailed()}>
+            <GlassButton
+              title="Log in to Steam"
+              primary
+              size="sm"
+              onPress={() => showLogin.set(true)}
+            />
+          </If>
+
+          <View class="gap-1">
+            <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+              macOS may ask once to allow Keychain access for the cloud session — Always
+              Allow stops repeat prompts.
+            </Text>
+            <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+              Stores only your Steam session cookie in the macOS Keychain for cloudfetch.
+            </Text>
           </View>
-        </If>
-      </GlassPanel>
+        </View>
+      </If>
+    </View>
+  );
+
+  return (
+    <View class="gap-3">
+      {collapsible ? <GlassPanel class="p-4 gap-3">{content}</GlassPanel> : content}
 
       <Dialog
         open={showLogin()}
