@@ -4,7 +4,7 @@ import process from "process";
 import type { Signal } from "nsh";
 import type { ChildProcess } from "process";
 import { helper } from "../tools";
-import { Dialog, Progress } from "nsh/base";
+import { Progress } from "nsh/base";
 import { SteamCloudSurface } from "./steamCloud";
 import {
   animateCollapse,
@@ -30,6 +30,15 @@ type SteamDebugState =
   | "runningNoPort"
   | "portTaken"
   | "failed";
+
+export type SteamDebugTools = {
+  probe: () => Promise<"ready" | "foreign" | "none">;
+  steamRunning: () => Promise<boolean>;
+  detectedCount: () => Promise<number | null>;
+  quitSteam: () => Promise<void>;
+  launchSteam: () => Promise<void>;
+  wait: (ms: number) => Promise<void>;
+};
 
 // SteamDebugState.label (SetupApp.swift ~857).
 function stateLabel(state: SteamDebugState): string {
@@ -139,15 +148,14 @@ export function SteamImportSurface(props: {
   importBusy: Signal<boolean>;
   localBusy: () => boolean;
   onImportFinished: () => void;
+  debugTools?: SteamDebugTools;
 }) {
   // SteamImportModel state.
   const state = signal<SteamDebugState>("unknown");
-  const failureText = signal(""); // the .failed(String) payload
   const debugText = signal("checking Steam's debug port…");
   const debugBusy = signal(false); // ensure/launch/restart in flight
-  const showDebugSheet = signal(false);
-  const sheetModeRestart = signal(true); // true = restart copy, false = start copy
-  const sheetProgress = signal("");
+  const confirmDebug = signal<"start" | "restart" | null>(null);
+  const debugProgress = signal("");
   const importBusy = props.importBusy;
   const importProgress = signal("");
   const importResult = signal("");
@@ -166,7 +174,6 @@ export function SteamImportSurface(props: {
   const expanded = signal(true);
 
   // Non-published model internals, as in Swift.
-  let restartConsented = false; // memoized until the state leaves runningNoPort
   let importBuf = "";
   let importFilesSeen = 0;
   let importStart: number | null = null;
@@ -210,7 +217,7 @@ export function SteamImportSurface(props: {
   const progressPct = () =>
     importTotal() > 0 ? Math.min(100, Math.max(0, (importFetched() * 100) / importTotal())) : 0;
 
-  const probe = async (): Promise<"ready" | "foreign" | "none"> => {
+  const probe = props.debugTools?.probe ?? (async (): Promise<"ready" | "foreign" | "none"> => {
     const r = await process.run("/usr/bin/curl", ["--noproxy", "*", "--max-time", "2", "-sS", "-w", "\n%{http_code}", "http://127.0.0.1:8080/json/version"], { timeoutMs: 4000 });
     if (r.code !== 0) return "none";
     const i = r.stdout.lastIndexOf("\n");
@@ -218,25 +225,34 @@ export function SteamImportSurface(props: {
       const body = JSON.parse(r.stdout.slice(0, i)) as { webSocketDebuggerUrl?: unknown };
       return r.stdout.slice(i + 1).trim() === "200" && typeof body.webSocketDebuggerUrl === "string" ? "ready" : "foreign";
     } catch { return "foreign"; }
-  };
-  const steamRunning = async () => {
+  });
+  const steamRunning = props.debugTools?.steamRunning ?? (async () => {
     for (const args of [["-x", "steam_osx"], ["-f", "/Applications/Steam.app"]]) {
       const r = await process.run("/usr/bin/pgrep", args);
       if (r.code === 0) return true;
       if (r.code !== 1) throw new Error("Steam process check failed");
     }
     return false;
-  };
+  });
+  const detectedCount = props.debugTools?.detectedCount ?? detectedWindowsSaveCount;
+  const quitSteam = props.debugTools?.quitSteam ?? (async () => {
+    const result = await process.run("/usr/bin/osascript", ["-e", 'tell application "Steam" to quit']);
+    if (result.code !== 0) throw new Error(result.stderr || "Could not ask Steam to quit");
+  });
+  const launchSteam = props.debugTools?.launchSteam ?? (async () => {
+    const result = await process.run("/usr/bin/open", ["-a", "Steam", "--args", "-cef-enable-debugging"]);
+    if (result.code !== 0) throw new Error(result.stderr || "Could not start Steam");
+  });
+  const wait = props.debugTools?.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const refresh = async () => {
     if (debugBusy() || importBusy()) return;
     try {
-      const [p, running, detected] = await Promise.all([probe(), steamRunning(), detectedWindowsSaveCount()]);
+      const [p, running, detected] = await Promise.all([probe(), steamRunning(), detectedCount()]);
       detectedText.set(detected !== null
         ? `${detected} Windows save files detected`
         : "Steam cloud cache not found — detected count unavailable");
       const next = p === "ready" ? "portReady" : p === "foreign" ? "portTaken" : running ? "runningNoPort" : "steamClosed";
       state.set(next);
-      if (next !== "runningNoPort") restartConsented = false;
       debugText.set(next === "portReady" ? "Steam debug port ready" : next === "portTaken" ? "Port 8080 is in use by another application" : next === "runningNoPort" ? "Steam is running without debugging" : "Steam is not running");
     } catch (e) { state.set("failed"); debugText.set(`Steam probe failed: ${String(e)}`); }
   };
@@ -258,62 +274,55 @@ export function SteamImportSurface(props: {
         refresh(); // idempotent re-check / retry
         break;
       case "steamClosed":
-        sheetModeRestart.set(false);
-        sheetProgress.set("");
-        showDebugSheet.set(true);
+        confirmDebug.set("start");
         break;
       case "runningNoPort":
-        if (restartConsented) {
-          runEnsure(true);
-        } else {
-          sheetModeRestart.set(true);
-          sheetProgress.set("");
-          showDebugSheet.set(true);
-        }
+        confirmDebug.set("restart");
         break;
     }
   };
 
-  const confirmSheet = () => {
-    if (debugBusy()) return;
-    if (sheetModeRestart()) restartConsented = true;
-    runEnsure(sheetModeRestart());
-  };
-
-  const dismissSheet = () => {
-    // Closing the sheet never cancels Steam itself once the quit/launch
-    // has begun; the background ensure keeps running and the card
-    // re-probes when it lands.
-    showDebugSheet.set(false);
+  const confirmPreparation = () => {
+    const choice = confirmDebug();
+    if (debugBusy() || !choice) return;
+    confirmDebug.set(null);
+    void runEnsure(choice === "restart");
   };
 
   const runEnsure = async (restart: boolean) => {
     if (debugBusy()) return;
     debugBusy.set(true);
     try {
-      if (await probe() === "foreign") throw new Error("port 8080 is owned by another application");
-      if (restart && await steamRunning()) {
-        sheetProgress.set("asking Steam to quit… (up to 30 s)");
-        await process.run("/usr/bin/osascript", ["-e", 'tell application "Steam" to quit']);
+      const port = await probe();
+      if (port === "foreign") throw new Error("port 8080 is owned by another application");
+      if (port === "ready") {
+        debugBusy.set(false);
+        await refresh();
+        return;
+      }
+      const running = await steamRunning();
+      if (!restart && running) throw new Error("Steam started since the check. Refresh and confirm a restart if needed.");
+      if (restart && running) {
+        debugProgress.set("Asking Steam to quit… (up to 30 seconds)");
+        await quitSteam();
         const deadline = Date.now() + 30000;
         while (await steamRunning()) {
           if (Date.now() >= deadline) throw new Error("Steam did not quit within 30s — quit it manually");
-          await new Promise<void>((resolve) => setTimeout(resolve, 500));
+          await wait(500);
         }
       }
-      sheetProgress.set("starting Steam with debugging… (up to 90 s)");
-      const launched = await process.run("/usr/bin/open", ["-a", "Steam", "--args", "-cef-enable-debugging"]);
-      if (launched.code !== 0) throw new Error(launched.stderr || "Could not start Steam");
+      debugProgress.set("Starting Steam with debugging… (up to 90 seconds)");
+      await launchSteam();
       const deadline = Date.now() + 90000;
       while (await probe() !== "ready") {
         if (Date.now() >= deadline) throw new Error("Steam debug port did not come up within 90s");
-        await new Promise<void>((resolve) => setTimeout(resolve, 1000));
+        await wait(1000);
       }
-      debugBusy.set(false); showDebugSheet.set(false); sheetProgress.set("");
+      debugBusy.set(false); debugProgress.set("");
       await refresh();
     } catch (e) {
-      debugBusy.set(false); showDebugSheet.set(false); sheetProgress.set("");
-      state.set("failed"); failureText.set(String(e)); debugText.set(String(e)); restartConsented = false;
+      debugBusy.set(false); debugProgress.set("");
+      state.set("failed"); debugText.set(String(e));
     }
   };
 
@@ -446,7 +455,7 @@ export function SteamImportSurface(props: {
   void importStart;
   void importBuf;
 
-  const debugIsOrange = () => state() === "portTaken" || lastImportFailed();
+  const debugIsOrange = () => state() === "portTaken" || state() === "failed" || lastImportFailed();
   const prepareTitle = () =>
     debugBusy()
       ? "Working..."
@@ -500,6 +509,29 @@ export function SteamImportSurface(props: {
               <Text class="text-[12px] text-muted-foreground">{detectedText()}</Text>
             </If>
 
+            <If when={confirmDebug() !== null}>
+              <View class="gap-2" accessibilityLabel="Steam preparation confirmation">
+                <Text class="text-[13px] font-semibold text-foreground">
+                  {confirmDebug() === "restart" ? "Restart Steam?" : "Start Steam?"}
+                </Text>
+                <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+                  {confirmDebug() === "restart"
+                    ? "Steam is running. To read your cloud saves, NoitaForge needs to ask Steam to quit and reopen it with a local debugging connection. Steam is never force-quit; save your work in Steam first."
+                    : "NoitaForge will start Steam with a local debugging connection so it can read your cloud saves. Starting Steam may take up to 90 seconds."}
+                </Text>
+                <View class="flex-row gap-2">
+                  <GlassButton title="Not now" size="sm" onPress={() => confirmDebug.set(null)} />
+                  <GlassButton title={confirmDebug() === "restart" ? "Restart Steam" : "Start Steam"} primary size="sm" onPress={confirmPreparation} />
+                </View>
+              </View>
+            </If>
+            <If when={debugBusy()}>
+              <View class="gap-1" accessibilityLabel="Steam preparation status">
+                <Text class="text-[12px] text-foreground">{debugProgress() || "Preparing Steam…"}</Text>
+                <Text class="text-[12px] text-muted-foreground">Once started, this cannot be cancelled. NoitaForge will check Steam when it finishes.</Text>
+              </View>
+            </If>
+
             <If when={importBusy() && importTotal() > 0}>
               <View class="gap-1.5">
                 <Progress
@@ -536,9 +568,6 @@ export function SteamImportSurface(props: {
             </If>
 
             <View class="flex-row items-center gap-2">
-              <If when={debugBusy()}>
-                <Text class="text-[12px] text-muted-foreground">Working…</Text>
-              </If>
               {/* State-dynamic bar (owner feedback): irrelevant buttons are
                   hidden entirely, not shown disabled — space matters. */}
               <If when={importBusy() || state() === "portReady"}>
@@ -561,7 +590,7 @@ export function SteamImportSurface(props: {
                   />
                 </If>
               </If>
-              <If when={!importBusy() && state() !== "portReady"}>
+              <If when={!importBusy() && state() !== "portReady" && confirmDebug() === null && !debugBusy()}>
                 <GlassButton
                   title={prepareTitle()}
                   primary
@@ -580,81 +609,6 @@ export function SteamImportSurface(props: {
         </If>
       </GlassPanel>
 
-      <Dialog
-        open={showDebugSheet()}
-        role="dialog"
-        accessibilityLabel={
-          sheetModeRestart() ? "Restart Steam with debugging?" : "Start Steam with debugging?"
-        }
-        onOpenChange={(e) => {
-          if (!e.open) dismissSheet();
-        }}
-      >
-        <GlassPanel class="p-5 gap-3" accent>
-          <View style={{ width: 420 }} class="gap-3">
-            <If when={sheetModeRestart()}>
-              <View class="gap-2">
-                <Text class="text-[15px] font-semibold text-foreground">
-                  Restart Steam with debugging?
-                </Text>
-                <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
-                  NoitaForge reads Steam's cloud save pages through Steam's built-in browser
-                  (the CEF debug port, 127.0.0.1:8080). Steam is running, but it wasn't
-                  started with -cef-enable-debugging, and the port only opens at launch.
-                  Pressing Restart asks Steam to quit gracefully, relaunches it with
-                  debugging, and waits until it answers (up to ~2 minutes). Nothing is
-                  deleted; anything Steam is downloading continues after the relaunch.
-                  NoitaForge never force-quits Steam — if it doesn't close by itself within
-                  30 s, quit it manually and press Prepare again.
-                </Text>
-              </View>
-            </If>
-            <If when={!sheetModeRestart()}>
-              <View class="gap-2">
-                <Text class="text-[15px] font-semibold text-foreground">
-                  Start Steam with debugging?
-                </Text>
-                <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
-                  Steam isn't running. NoitaForge will start it with
-                  -cef-enable-debugging and wait until the debug port answers (a first
-                  launch or an update can take up to 90 s).
-                </Text>
-              </View>
-            </If>
-
-            <If when={debugBusy()}>
-              <View class="gap-1.5">
-                <Text class="text-[12px] text-foreground">
-                  {sheetProgress() === "" ? "working…" : sheetProgress()}
-                </Text>
-                <Text class="text-[12px] text-muted-foreground">
-                  Steam is already closing or starting — closing this sheet doesn't stop
-                  it; the card re-checks when it finishes.
-                </Text>
-              </View>
-            </If>
-
-            <GlassDivider />
-
-            <View class="flex-row items-center justify-end gap-2">
-              <GlassButton title="Not now" size="sm" onPress={dismissSheet} />
-              <GlassButton
-                title={
-                  debugBusy()
-                    ? "Working..."
-                    : sheetModeRestart()
-                      ? "Restart Steam"
-                      : "Start Steam"
-                }
-                primary
-                size="sm"
-                disabled={debugBusy()}
-                onPress={confirmSheet}
-              />
-            </View>
-          </View>
-        </GlassPanel>
-      </Dialog>
     </View>
   );
 }
