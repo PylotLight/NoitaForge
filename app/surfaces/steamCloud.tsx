@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { Image, signal, Text, View } from "nsh";
 import * as fs from "fs/promises";
 import process from "process";
 import type { ChildProcess } from "process";
@@ -98,6 +98,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
   const cloudAuthFailed = signal(false);
   const loginMode = signal<LoginMode>("qr");
   const qrText = signal<string | null>(null);
+  const qrPng = signal("");
   const qrUrl = signal("");
   const qrStatus = signal("");
   const guardOffers = signal<GuardOffer[]>([]);
@@ -140,6 +141,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
       qrText.set(null);
       qrUrl.set("");
       qrStatus.set("");
+      qrPng.set("");
       guardOffers.set([]);
       showLogin.set(false);
       return;
@@ -152,6 +154,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
     qrText.set(null);
     qrUrl.set("");
     qrStatus.set("");
+    qrPng.set("");
     guardOffers.set([]);
   };
 
@@ -204,6 +207,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
     loginCancelled = false;
     qrText.set(null);
     qrUrl.set("");
+    qrPng.set("");
     qrStatus.set("starting the QR login...");
     sheetError.set("");
     sheetMessage.set("");
@@ -222,6 +226,13 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
           return;
         }
         if (!collecting) return;
+        const pngPrefix = "cloudfetch: QR PNG ";
+        if (line.startsWith(pngPrefix)) {
+          // The card's crisp render, one base64 PNG line after the ASCII
+          // block; the ASCII stays as the fallback when it is missing.
+          qrPng.set(line.slice(pngPrefix.length));
+          return;
+        }
         if (/^[█▀▄ ]*$/.test(line)) {
           // Publish as it streams: the block is complete per line, and the
           // poll that follows prints nothing until the phone approves.
@@ -435,30 +446,43 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
                 and approve the sign-in there. Needs the Steam Guard Mobile
                 Authenticator active.
               </Text>
-              <If when={qrText()}>
-                {(text) => (
-                  <View
-                    class="p-2.5 self-center"
-                    style={{ backgroundColor: "#FFFFFF", borderRadius: 8 }}
-                  >
-                    {/* cloudfetch's half-block QR: dark modules on the white
-                        card, monospaced at one line per half-row so the
-                        blocks tile into scannable squares. */}
-                    <Text
-                      accessibilityLabel="Steam sign-in QR code"
-                      style={{
-                        fontFamily: "Menlo",
-                        fontSize: 7,
-                        lineHeight: 7,
-                        color: "#16141D",
-                      }}
-                    >
-                      {text()}
-                    </Text>
-                  </View>
-                )}
+              <If when={qrPng() !== "" || qrText() !== null}>
+                <View
+                  class="p-3 self-center"
+                  style={{ backgroundColor: "#FFFFFF", borderRadius: 8 }}
+                >
+                  <If when={qrPng()}>
+                    {(png) => (
+                      // The card's crisp render: a nearest-neighbour PNG from
+                      // the same matrix as the ASCII fallback below.
+                      <Image
+                        accessibilityLabel="Steam sign-in QR code"
+                        src={`data:image/png;base64,${png()}`}
+                        style={{ width: 168, height: 168 }}
+                      />
+                    )}
+                  </If>
+                  <If when={qrPng() === "" && qrText() !== null}>
+                    {(text) => (
+                      // Fallback: cloudfetch's half-block QR — dark modules on
+                      // the white card, monospaced at one line per half-row so
+                      // the blocks tile into scannable squares.
+                      <Text
+                        accessibilityLabel="Steam sign-in QR code"
+                        style={{
+                          fontFamily: "Menlo",
+                          fontSize: 7,
+                          lineHeight: 7,
+                          color: "#16141D",
+                        }}
+                      >
+                        {text()}
+                      </Text>
+                    )}
+                  </If>
+                </View>
               </If>
-              <If when={qrText() === null}>
+              <If when={qrText() === null && qrPng() === ""}>
                 <Text
                   class="text-[12px] text-muted-foreground"
                   style={{ textAlign: "center" }}

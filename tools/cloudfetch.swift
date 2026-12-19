@@ -353,6 +353,13 @@ func realLoginDeps() -> LoginDeps {
             } else {
                 eprint("cloudfetch: could not render the QR; the challenge URL follows")
             }
+            // The app card's crisp render: a base64 PNG on one line, from the
+            // same matrix as the ASCII block above (the terminal keeps that).
+            if let img = qrCGImage(url, scale: 6, quietZone: 2),
+               let png = qrPNGData(img)
+            {
+                print("cloudfetch: QR PNG \(png.base64EncodedString())")
+            }
             eprint("cloudfetch: QR challenge: \(url)")
         },
         debug: { msg in

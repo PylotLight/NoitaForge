@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import CoreImage
+import ImageIO
 
 // cloudfetch_core.swift — the shared core of the Steam Cloud tools, compiled
 // into both the CLI (tools/cloudfetch.swift -> build/native/noitaforge-cloudfetch)
@@ -1229,6 +1230,17 @@ func qrCGImage(_ text: String, scale: Int = 8, quietZone: Int = 4, correctionLev
         }
     }
     return ctx.makeImage()
+}
+
+/// The PNG bytes of a QR image — the app card's `data:` URL payload, so the
+/// sheet shows the crisp nearest-neighbour render instead of the terminal's
+/// half-block ASCII.
+func qrPNGData(_ image: CGImage) -> Data? {
+    let data = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil) else { return nil }
+    CGImageDestinationAddImage(dest, image, nil)
+    guard CGImageDestinationFinalize(dest) else { return nil }
+    return data as Data
 }
 
 // MARK: username prefill (the Steam client's local loginusers.vdf)
