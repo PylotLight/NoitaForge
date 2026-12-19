@@ -10,11 +10,10 @@ test("readme screenshots", async () => {
   // and the navigation below still runs everywhere.
   const shot = (path: string) => app.window("main").screenshot(path).catch(() => undefined);
 
-  // Setup: the wizard's Backends step, flat on its step card.
-  await app.press("label:Next");
-  await app.press("label:Download with Steam");
-  await app.press("label:Next");
-  expect(app.texts()).toContain("Backends and FMOD");
+  // Setup: the Backends surface (nav rail, so the shot does not depend on
+  // the live Steam probe resolving mid-wizard).
+  await app.press("label:Backends");
+  expect(app.texts()).toContain("Backends");
   await shot("assets/screenshot-setup.png");
 
   // Save Manager: local slots at the top.
@@ -22,8 +21,9 @@ test("readme screenshots", async () => {
   expect(app.texts()).toContain("Local saves");
   await shot("assets/screenshot-saves.png");
 
-  // …and the Steam saves card with its import tools.
-  await app.scroll("id:save-manager", 560);
-  expect(app.texts().some((t) => t.includes("Steam (debug)"))).toBe(true);
+  // …and the Steam side, behind the Save Manager's "Steam" tab (the inline
+  // debug-consent flow replaced the old "Steam (debug)" collapsible header).
+  await app.press("label:Steam");
+  expect(app.texts().some((t) => t.includes("Steam saves"))).toBe(true);
   await shot("assets/screenshot-start.png");
 });

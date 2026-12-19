@@ -8,12 +8,12 @@ import type { SelectItem } from "nsh/base";
 import type { JSX } from "nsh/jsx-runtime";
 import { SteamImportSurface } from "./steamImport";
 import {
-  animateCollapse,
   GlassButton,
   GlassDivider,
   GlassPanel,
   StatusPill,
 } from "../components/Glass";
+import { palette } from "../components/Theme";
 
 // Save Manager card, ported from SaveManagerModel (~1237) and WipeSlotSheet
 // (~1595) in tools/setup_gui/SetupApp.swift, with the card UI from
@@ -134,25 +134,77 @@ function SavePicker(props: {
   );
 }
 
+// The Save Manager holds two distinct jobs — local slot management and the
+// Steam Cloud import — so it is tabbed rather than one long scroll. Both
+// sections stay mounted (the inactive one hidden) so an in-flight import and
+// the shared busy/importRevision signals survive a tab switch.
 export function SaveManagerSurface(props: { width: number }) {
   const localBusy = signal(false);
   const importBusy = signal(false);
   const importRevision = signal(0);
+  const tab = signal<"local" | "steam">("local");
 
-  return (
-    <Scroll
-      testID="save-manager"
-      style={{ width: props.width, height: 500 }}
-      contentStyle={{ width: props.width }}
-      contentClass="gap-3 pb-2"
+  const tabButton = (id: "local" | "steam", label: string) => (
+    <View
+      role="tab"
+      onPress={() => tab.set(id)}
+      accessibilityLabel={label}
+      accessibilityState={{ selected: tab() === id }}
+      class="px-3 py-1.5 active:opacity-80"
+      style={{
+        backgroundColor: tab() === id ? palette().solid : "rgba(255,255,255,0.06)",
+        borderRadius: 10,
+        borderCurve: "continuous",
+        cursor: "pointer",
+      }}
     >
-      <LocalSaves busy={localBusy} importing={importBusy} importRevision={importRevision} />
-      <SteamImportSurface
-        importBusy={importBusy}
-        localBusy={localBusy}
-        onImportFinished={() => importRevision.update((revision) => revision + 1)}
-      />
-    </Scroll>
+      <Text
+        style={{
+          fontSize: 12,
+          fontWeight: tab() === id ? "600" : "500",
+          color: tab() === id ? "#FFFFFF" : "#E0DCE9",
+        }}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+
+  // Each tab gets its own Scroll so the inactive one is hidden OUTSIDE the
+  // scroll (a display:none child inside a single Scroll mis-measures its
+  // content). Both stay mounted, so an in-flight import and the shared
+  // busy/importRevision signals survive a tab switch.
+  return (
+    <View class="gap-2.5" style={{ width: props.width }}>
+      <View role="tablist" class="flex-row items-center gap-2">
+        {tabButton("local", "Local saves")}
+        {tabButton("steam", "Steam")}
+      </View>
+      <View style={{ display: tab() === "local" ? "flex" : "none" }}>
+        <Scroll
+          testID="save-manager"
+          style={{ width: props.width, height: 500 }}
+          contentStyle={{ width: props.width }}
+          contentClass="gap-3 pb-2"
+        >
+          <LocalSaves busy={localBusy} importing={importBusy} importRevision={importRevision} />
+        </Scroll>
+      </View>
+      <View style={{ display: tab() === "steam" ? "flex" : "none" }}>
+        <Scroll
+          testID="save-manager-steam"
+          style={{ width: props.width, height: 500 }}
+          contentStyle={{ width: props.width }}
+          contentClass="gap-3 pb-2"
+        >
+          <SteamImportSurface
+            importBusy={importBusy}
+            localBusy={localBusy}
+            onImportFinished={() => importRevision.update((revision) => revision + 1)}
+          />
+        </Scroll>
+      </View>
+    </View>
   );
 }
 
@@ -312,21 +364,11 @@ function LocalSaves(props: {
   return (
     <View class="gap-3">
       <GlassPanel class="p-4 gap-3">
-        <View
-          role="button"
-          accessibilityLabel="Local saves"
-          accessibilityState={{ expanded: expanded() }}
-          onPress={() => {
-            animateCollapse();
-            expanded.update((v) => !v);
-          }}
-          class="flex-row items-center gap-2.5 active:opacity-80"
-          style={{ cursor: "pointer" }}
-        >
+        {/* The tab owns the "Local saves" framing now, so this is a static
+            title row (no collapse toggle); the body always renders. */}
+        <View class="flex-row items-center gap-2.5">
           <Text class="text-[14px] font-semibold text-foreground">Local saves</Text>
           <StatusPill text={summary()} tone={slots().length > 0 ? "ok" : "muted"} />
-          <View style={{ flex: 1 }} />
-          <Text class="text-[12px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
         </View>
 
         <If when={expanded()}>

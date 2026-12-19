@@ -31,11 +31,12 @@ test("shell opens on the wizard and navigates the ported surfaces", async () => 
   const viewport = app.layout("id:save-manager")!;
   const wipe = app.layout("label:Wipe Slot…")!;
   expect(wipe.x + wipe.width).toBeLessThanOrEqual(viewport.x + viewport.width);
+  // The Steam side lives behind the Save Manager's "Steam" tab now.
+  await app.press("label:Steam");
   expect(app.texts()).toContain("Steam saves");
   expect(app.texts()).toContain("Prepare Steam (debug)");
   expect(app.shows("label:Log in to Steam")).toBe(false);
   await app.press("label:Steam Cloud account");
-  await app.scroll("id:save-manager", 300);
   expect(app.shows("label:Log in to Steam") || app.shows("label:Refresh Cloud session")).toBe(true);
 
   await app.press("label:Backends");

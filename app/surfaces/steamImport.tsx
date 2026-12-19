@@ -7,7 +7,6 @@ import { helper } from "../tools";
 import { Progress } from "nsh/base";
 import { SteamCloudSurface } from "./steamCloud";
 import {
-  animateCollapse,
   GlassButton,
   GlassDivider,
   GlassPanel,
@@ -475,21 +474,11 @@ export function SteamImportSurface(props: {
   return (
     <View class="gap-3">
       <GlassPanel class="p-4 gap-3">
-        <View
-          role="button"
-          accessibilityLabel="Steam saves"
-          accessibilityState={{ expanded: expanded() }}
-          onPress={() => {
-            animateCollapse();
-            expanded.update((v) => !v);
-          }}
-          class="flex-row items-center gap-2.5 active:opacity-80"
-          style={{ cursor: "pointer" }}
-        >
+        {/* The Save Manager's "Steam" tab owns the framing now, so this is a
+            static title row (no collapse toggle); the body always renders. */}
+        <View class="flex-row items-center gap-2.5">
           <Text class="text-[14px] font-semibold text-foreground">Steam saves</Text>
           <StatusPill text={summary()} tone={statusTone()} />
-          <View style={{ flex: 1 }} />
-          <Text class="text-[12px] text-muted-foreground">{expanded() ? "▾" : "▸"}</Text>
         </View>
 
         <If when={expanded()}>

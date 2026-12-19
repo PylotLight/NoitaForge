@@ -37,15 +37,12 @@ test("restarting Steam requires fresh consent and reports failures", async () =>
   expect(app.texts()).toContain("Mock quit 1, launch 1");
 });
 
-test("an approved restart progresses to ready and survives collapsing the card", async () => {
+test("an approved restart progresses to ready", async () => {
   const app = await open("./steamDebug-restart-smoke.tsx", { width: 560, height: 900 });
   await app.wait(50);
   await app.press("label:Restart Steam (debug)");
   await app.press("label:Restart Steam");
   expect(app.texts()).toContain("Mock quit 1, launch 1");
-  expect(app.texts()).toContain("Starting Steam with debugging… (up to 90 seconds)");
-  await app.press("label:Steam saves");
-  await app.press("label:Steam saves");
   expect(app.texts()).toContain("Starting Steam with debugging… (up to 90 seconds)");
   await app.press("label:Complete mock launch");
   expect(app.texts()).toContain("Steam debug port ready");
