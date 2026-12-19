@@ -41,9 +41,11 @@ test("shell opens on the wizard and navigates the ported surfaces", async () => 
   );
   expect(app.texts()).toContain("Steam saves");
   expect(app.texts()).toContain("Prepare Steam (debug)");
-  expect(app.shows("label:Log in to Steam")).toBe(false);
   // The cloud account card is inline (not collapsible) inside the Steam tab,
-  // so its session controls are already on screen.
+  // so its session controls are already on screen. Which set shows depends on
+  // the session (CI runners have no marker; dev machines usually do) — the
+  // invariant is exactly one set: never neither, never both.
+  expect(app.shows("label:Log in to Steam")).toBe(!app.shows("label:Refresh Cloud session"));
   expect(app.shows("label:Log in to Steam") || app.shows("label:Refresh Cloud session")).toBe(true);
 
   await app.press("label:Backends");
