@@ -336,9 +336,8 @@ func downloadCloudFile(urlStr: String, destPath: String) throws {
         var isDir: ObjCBool = false
         if fm.fileExists(atPath: destPath, isDirectory: &isDir) {
             guard !isDir.boolValue else { throw failure("destination is a directory: \(destPath)") }
-            try fm.removeItem(atPath: destPath)
         }
-        try fm.moveItem(atPath: tmpPath, toPath: destPath)
+        try installSteamDownload(tmpPath, at: destPath)
     }
     var lastErr = "no attempt"
     // URLSession then curl, twice (CDN tokens occasionally 404 transiently

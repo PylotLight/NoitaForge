@@ -252,7 +252,7 @@ func gui() throws {
     try buildIfChanged("build/native/noitaforge-save", sources: ["tools/save_core.swift", "tools/save.swift"], combined: true, swiftFlags: ["-parse-as-library"])
     // Top-level script: staged renames steam_sync.swift to main.swift so the
     // shared core can link beside it. -O matches the former manual command.
-    try buildIfChanged("build/native/steam-sync-wrapper", sources: ["tools/steam_sync.swift", "tools/steam_sync_core.swift", "tools/steam_page_scheduler.swift"], combined: true, staged: true, swiftFlags: ["-O"])
+    try buildIfChanged("build/native/steam-sync-wrapper", sources: ["tools/steam_sync.swift", "tools/steam_sync_core.swift", "tools/steam_page_scheduler.swift", "tools/steam_download_install.swift"], combined: true, staged: true, swiftFlags: ["-O"])
 }
 func innoextract() throws {
     let boost = try run("brew", ["--prefix", "boost"], capture: true).trimmingCharacters(in: .whitespacesAndNewlines)
