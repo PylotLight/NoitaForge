@@ -1,4 +1,4 @@
-import { Picker, signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import type { JSX } from "nsh/jsx-runtime";
 import * as fs from "fs/promises";
 import process from "process";
@@ -110,7 +110,9 @@ export function BackendsSurface(props: {
     } catch { return false; }
   };
 
+  let refreshRequest = 0;
   const refresh = async () => {
+    const request = ++refreshRequest;
     envAudio.set(process.env.NOITAFORGE_AUDIO || null);
     envGL.set(process.env.NOITAFORGE_GL || null);
     let a: string | null = null, g: string | null = null;
@@ -122,6 +124,7 @@ export function BackendsSurface(props: {
         if (m?.[1] === "NOITAFORGE_GL" && ["gl", "metal"].includes(m[2])) g = m[2];
       }
     } catch (e) { if ((e as { code?: string }).code !== "ENOENT") fmodNote.set(`Cannot read settings: ${String(e)}`); }
+    if (request !== refreshRequest) return;
     savedAudio.set(a); savedGL.set(g); audio.set(a ?? "lifted-fmod"); gl.set(g ?? "metal");
     fmodOK.set(false); fmodDir.set(null);
     const explicit = process.env.NOITAFORGE_FMOD;
@@ -144,47 +147,62 @@ export function BackendsSurface(props: {
         break;
       } catch (e) { fmodReason.set(String(e)); }
     }
+    if (request !== refreshRequest) return;
   };
   const choose = async (sel: ReturnType<typeof signal<string>>, key: string, value: string) => {
-    if (key === "NOITAFORGE_AUDIO") props.fmodSetup?.clear();
     const prev = sel();
     sel.set(value);
-    writeFailed.set(!await writeBackend(key, value));
-    if (writeFailed()) sel.set(prev);
-    else { if (key === "NOITAFORGE_AUDIO") savedAudio.set(value); else savedGL.set(value); }
+    const ok = await writeBackend(key, value);
+    writeFailed.set(!ok);
+    if (!ok) { sel.set(prev); return; }
+    if (key === "NOITAFORGE_AUDIO") { savedAudio.set(value); props.fmodSetup?.clear(); }
+    else savedGL.set(value);
   };
 
   const resetToDefaults = async () => {
-    props.fmodSetup?.clear();
     const okG = await writeBackend("graphics", "default");
     const okA = await writeBackend("audio", "default");
     writeFailed.set(!okG || !okA);
-    await refresh();
+    // Refresh only when at least one write landed: a failed reset changed
+    // nothing on disk, so re-reading would just clobber the visible state.
+    if (okG || okA) {
+      props.fmodSetup?.clear();
+      await refresh();
+    }
   };
-  void refresh();
+  let initialRefresh = false;
+  effect(() => {
+    if (initialRefresh) return;
+    initialRefresh = true;
+    void refresh();
+  });
 
   // SwiftUI: tapping unavailable "FMOD Dylib" picks the FMOD Studio API
-  // 2.01.x macOS .dmg installer, runs `--fmod <dmg>`, and selects FMOD once
-  // setup finishes with fmodOK (pendingFMODSelect). The picker is real;
-  // the install/run step is a stub note for now.
+  // 2.01.x macOS .dmg installer, runs `wizard --fmod <dmg>`, and selects
+  // FMOD once setup finishes with fmodOK (pendingFMODSelect).
   const pickFMODDmg = async () => {
     pendingFMODSelect.set(true);
     fmodNote.set("Choose the FMOD Studio API 2.01.x macOS .dmg installer…");
     try {
-      const picked = await Picker.pickFiles({
-        filters: [{ name: "FMOD Studio API installer", extensions: ["dmg"] }],
-      });
-      const dmg = picked[0];
+      // The wizard's own picker returns a real path (the NSH Picker only
+      // yields a file name), which `--fmod` needs.
+      const picked = await process.run(helper("wizard"), ["--pick", "fmod"], { timeoutMs: 600_000 });
+      if (picked.code !== 0) throw new Error(picked.stderr || "Could not open the picker.");
+      const dmg = picked.stdout.replace(/\r?\n$/, "");
       if (!dmg) {
         pendingFMODSelect.set(false);
         fmodNote.set("");
         return;
       }
-      // TODO: run the setup flow with `--fmod <dmg>`, then if fmodOK
-      // select "fmod" (with revert on write failure), as ContentView does.
-      fmodNote.set(
-        `FMOD installer chosen: ${dmg.name} — install is not wired in the NSH port yet (stub).`,
-      );
+      fmodNote.set(`Installing FMOD from ${dmg}…`);
+      const result = await process.run(helper("wizard"), ["--fmod", dmg], { timeoutMs: 600_000 });
+      if (result.code !== 0) {
+        fmodNote.set(`FMOD install failed (${result.code}): ${result.stderr.trim() || "see setup output"}`);
+      }
+      await refresh();
+      // Honest pendingFMODSelect: handled now, whether or not FMOD is OK.
+      pendingFMODSelect.set(false);
+      if (fmodOK()) await choose(audio, "NOITAFORGE_AUDIO", "fmod");
     } catch {
       pendingFMODSelect.set(false);
       fmodNote.set("Could not open the file picker.");
@@ -291,7 +309,7 @@ export function BackendsSurface(props: {
           </Text>
           <If when={props.fmodSetup === undefined}>
             <Text class="text-[12px] text-muted-foreground">
-              Install a macOS 2.01.x FMOD pair via Advanced &gt; FMOD macOS dmg…
+              Install a macOS 2.01.x FMOD pair by choosing FMOD Dylib above.
             </Text>
           </If>
         </View>

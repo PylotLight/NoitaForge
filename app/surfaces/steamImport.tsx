@@ -1,4 +1,5 @@
-import { signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
+import * as fs from "fs/promises";
 import process from "process";
 import type { Signal } from "nsh";
 import type { ChildProcess } from "process";
@@ -62,6 +63,78 @@ function lastPathComponent(path: string): string {
   return parts[parts.length - 1] ?? path;
 }
 
+// steamParseDetectedCount (steam_sync_core.swift ~166): depth-tracked scan
+// of a remotecache.vdf — count entries whose key starts with
+// "Nolla_Games_Noita/" and whose block declares `"root" "12"`. Pure, for
+// unit testing.
+export function parseRemotecacheCount(text: string): number {
+  const keyRe = /^\s*"((?:[^"\\]|\\.)*)"\s*(\{?)\s*$/;
+  const kvRe = /^\s*"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"\s*$/;
+  const delta = (line: string): number => {
+    let d = 0, inQuotes = false, escaped = false;
+    for (const ch of line) {
+      if (escaped) { escaped = false; continue; }
+      if (inQuotes) {
+        if (ch === "\\") escaped = true;
+        else if (ch === '"') inQuotes = false;
+      } else if (ch === '"') inQuotes = true;
+      else if (ch === "{") d += 1;
+      else if (ch === "}") d -= 1;
+    }
+    return d;
+  };
+  const seen = new Set<string>();
+  let count = 0;
+  let depth = 0;
+  let pendingKey: string | null = null;
+  let entryKey: string | null = null;
+  let entryIsRoot12 = false;
+  for (const line of text.split("\n")) {
+    if (depth === 1 && entryKey === null) {
+      const m = keyRe.exec(line);
+      if (m) {
+        pendingKey = m[1]!;
+        if (m[2] === "{") { entryKey = pendingKey; entryIsRoot12 = false; pendingKey = null; depth += delta(line); }
+        continue;
+      }
+    }
+    if (depth === 1 && entryKey === null && pendingKey !== null && line.trim() === "{") {
+      entryKey = pendingKey; entryIsRoot12 = false; pendingKey = null;
+      depth += delta(line);
+      continue;
+    }
+    if (depth >= 2 && entryKey !== null) {
+      const km = kvRe.exec(line);
+      if (km && km[1] === "root" && km[2] === "12") entryIsRoot12 = true;
+      depth += delta(line);
+      if (depth === 1) {
+        if (entryIsRoot12 && entryKey.startsWith("Nolla_Games_Noita/") && !seen.has(entryKey)) {
+          seen.add(entryKey); count += 1;
+        }
+        entryKey = null; entryIsRoot12 = false;
+      }
+      continue;
+    }
+    depth += delta(line);
+    if (depth === 0) pendingKey = null;
+  }
+  return count;
+}
+
+// steamDetectedWindowsSaveCount (steam_sync_core.swift ~154): first readable
+// userdata/<user>/881100/remotecache.vdf, sorted by user; null when none.
+async function detectedWindowsSaveCount(): Promise<number | null> {
+  const base = `${process.env.HOME}/Library/Application Support/Steam/userdata`;
+  let users: string[];
+  try { users = (await fs.readdir(base)).sort(); } catch { return null; }
+  for (const user of users) {
+    try {
+      return parseRemotecacheCount(await fs.readFile(`${base}/${user}/881100/remotecache.vdf`, "utf8"));
+    } catch { /* try the next user */ }
+  }
+  return null;
+}
+
 export function SteamImportSurface(props: {
   importBusy: Signal<boolean>;
   localBusy: () => boolean;
@@ -79,7 +152,6 @@ export function SteamImportSurface(props: {
   const importProgress = signal("");
   const importResult = signal("");
   const lastImportFailed = signal(false);
-  // TODO: enumerate Steam userdata's remotecache.vdf to show the detected count.
   const detectedText = signal("");
   const importFetched = signal(0);
   const importTotal = signal(0);
@@ -125,11 +197,13 @@ export function SteamImportSurface(props: {
     return s;
   };
 
-  // CollapsibleCard summary for the windows-saves card (~1905).
+  // CollapsibleCard summary for the windows-saves card (~1905). Numerator
+  // is fetched only, matching progressPct() (Swift's card summary adds
+  // keptExisting; aligned here so the pill and the bar never disagree).
   const summary = () =>
     importBusy()
       ? importTotal() > 0
-        ? `${Math.floor(((importFetched() + importKeptExisting()) * 100) / importTotal())}% · importing`
+        ? `${Math.floor((importFetched() * 100) / importTotal())}% · importing`
         : "importing…"
       : stateLabel(state());
 
@@ -156,14 +230,22 @@ export function SteamImportSurface(props: {
   const refresh = async () => {
     if (debugBusy() || importBusy()) return;
     try {
-      const [p, running] = await Promise.all([probe(), steamRunning()]);
+      const [p, running, detected] = await Promise.all([probe(), steamRunning(), detectedWindowsSaveCount()]);
+      detectedText.set(detected !== null
+        ? `${detected} Windows save files detected`
+        : "Steam cloud cache not found — detected count unavailable");
       const next = p === "ready" ? "portReady" : p === "foreign" ? "portTaken" : running ? "runningNoPort" : "steamClosed";
       state.set(next);
       if (next !== "runningNoPort") restartConsented = false;
       debugText.set(next === "portReady" ? "Steam debug port ready" : next === "portTaken" ? "Port 8080 is in use by another application" : next === "runningNoPort" ? "Steam is running without debugging" : "Steam is not running");
     } catch (e) { state.set("failed"); debugText.set(`Steam probe failed: ${String(e)}`); }
   };
-  void refresh();
+  let initialRefresh = false;
+  effect(() => {
+    if (initialRefresh) return;
+    initialRefresh = true;
+    void refresh();
+  });
 
   const prepare = () => {
     if (debugBusy() || importBusy()) return;

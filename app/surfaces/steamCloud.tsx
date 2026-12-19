@@ -1,4 +1,4 @@
-import { Image, signal, Text, View } from "nsh";
+import { Image, effect, signal, Text, View } from "nsh";
 import * as fs from "fs/promises";
 import process from "process";
 import type { ChildProcess } from "process";
@@ -29,6 +29,39 @@ const GUARD_DEVICE_CODE = 3;
 const GUARD_DEVICE_CONFIRMATION = 4;
 const GUARD_EMAIL_CONFIRMATION = 5;
 
+// steamAccountFromLoginUsers (cloudfetch_core.swift ~1363): the most recent
+// local Steam account — the MostRecent "1" block wins, else the highest
+// `timestamp`. Pure, for unit testing; returns null when no block has an
+// AccountName.
+export function mostRecentLoginUser(text: string): string | null {
+  // Split the VDF into top-level blocks of quoted key/value pairs.
+  const blocks: Record<string, string>[] = [];
+  let current: Record<string, string> | null = null;
+  let depth = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line === "{") { depth += 1; if (depth === 1) current = {}; continue; }
+    if (line === "}") { depth -= 1; if (depth === 0 && current) { blocks.push(current); current = null; } continue; }
+    if (current && depth >= 1) {
+      const m = line.match(/^"((?:[^"\\]|\\.)*)"\s+"((?:[^"\\]|\\.)*)"$/);
+      if (m) current[m[1]!.toLowerCase()] = m[2]!;
+    }
+  }
+  const users = blocks.filter((b) => b["accountname"]);
+  if (users.length === 0) return null;
+  const recent = users.find((b) => b["mostrecent"]?.trim() === "1");
+  if (recent?.["accountname"]) return recent["accountname"];
+  let best: string | null = null;
+  let bestTs = Number.NEGATIVE_INFINITY;
+  for (const b of users) {
+    const name = b["accountname"];
+    if (!name) continue;
+    const ts = Number(b["timestamp"]);
+    if (Number.isFinite(ts) && ts > bestTs) { bestTs = ts; best = name; }
+  }
+  return best;
+}
+
 function guardOfferLabel(o: GuardOffer): string {
   switch (o.type) {
     case GUARD_DEVICE_CODE:
@@ -55,6 +88,7 @@ function ModePill(props: {
     <View
       role="button"
       accessibilityLabel={props.title}
+      accessibilityState={{ selected: props.selected }}
       onPress={props.disabled ? undefined : props.onPress}
       class={props.disabled ? "flex-1 px-3 py-1.5 opacity-40" : "flex-1 px-3 py-1.5 active:opacity-80"}
       style={{
@@ -92,8 +126,10 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
   const username = signal("");
   const password = signal("");
   const guardCode = signal("");
-  // TODO: parse loginusers.vdf for the most recent local Steam account.
-  // A successful cloudfetch login also records the account in the marker.
+  const guardNeeded = signal(false);
+  // Prefilled from loginusers.vdf (most recent local Steam account) on
+  // mount; a successful cloudfetch login also records the account in the
+  // marker, which refreshStatus then picks up.
   const detectedAccount = signal("");
   const cloudAuthFailed = signal(false);
   const loginMode = signal<LoginMode>("qr");
@@ -116,10 +152,24 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
       if (typeof marker.account === "string" && marker.account) detectedAccount.set(marker.account);
     } catch { hasSession.set(false); statusText.set("no session stored (or not checked yet)"); }
   };
-  void refreshStatus();
+  // Prefill username/detectedAccount from loginusers.vdf, then read the
+  // session marker. Any failure leaves both empty (Swift: try? -> nil).
+  const prefillFromLoginUsers = async () => {
+    try {
+      const text = await fs.readFile(`${process.env.HOME}/Library/Application Support/Steam/config/loginusers.vdf`, "utf8");
+      const account = mostRecentLoginUser(text);
+      if (account) { detectedAccount.set(account); username.set(account); }
+    } catch { /* no Steam install / unreadable file: leave empty */ }
+  };
+  let initialLoad = false;
+  effect(() => {
+    if (initialLoad) return;
+    initialLoad = true;
+    void (async () => { await prefillFromLoginUsers(); await refreshStatus(); })();
+  });
 
-  const refreshSession = () => {
-    void refreshStatus();
+  const refreshSession = async () => {
+    await refreshStatus();
     sheetMessage.update((m) => m + `[steam cloud] session status refreshed (${statusText()})\n`);
   };
 
@@ -138,6 +188,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
       sheetError.set("");
       password.set("");
       guardCode.set("");
+      guardNeeded.set(false);
       qrText.set(null);
       qrUrl.set("");
       qrStatus.set("");
@@ -151,6 +202,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
     sheetMessage.set("");
     password.set("");
     guardCode.set("");
+    guardNeeded.set(false);
     qrText.set(null);
     qrUrl.set("");
     qrStatus.set("");
@@ -160,6 +212,15 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
 
   const chooseGuard = (index: number) => {
     try { loginChild?.write(`${index + 1}\n`); guardOffers.set([]); }
+    catch (e) { sheetError.set(String(e)); }
+  };
+
+  // Send the Steam Guard code the user typed after the prompt appeared.
+  // One-shot: `sentCode` in startLogin already guards the auto-send path.
+  const sendGuardCode = () => {
+    const code = guardCode().trim();
+    if (!code || !loginChild) return;
+    try { loginChild.write(`${code}\n`); guardCode.set(""); guardNeeded.set(false); }
     catch (e) { sheetError.set(String(e)); }
   };
 
@@ -181,7 +242,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
         if (!sentCode && buffer.includes("Steam Guard code (5 characters from the Steam app)")) {
           sentCode = true;
           if (guardCode().trim()) { child.write(`${guardCode().trim()}\n`); guardCode.set(""); }
-          else { sheetError.set("A Steam Guard code is required; cancel and retry with your code."); child.kill(); }
+          else guardNeeded.set(true); // prompt + Send below; never kill the child here
         }
         if (!choiceShown && /guard method \[1-\d+\]/.test(buffer)) {
           choiceShown = true;
@@ -193,10 +254,10 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
         sheetMessage.set(buffer.slice(-4000));
       });
       child.on("exit", (exit) => {
-        loginChild = null; busy.set(false); guardCode.set(""); guardOffers.set([]);
+        loginChild = null; busy.set(false); guardCode.set(""); guardNeeded.set(false); guardOffers.set([]);
         if (loginCancelled) return;
         if (exit.code === 0) { showLogin.set(false); cloudAuthFailed.set(false); void refreshStatus(); }
-        else if (!sheetError()) sheetError.set(exit.error || `Login failed (${exit.code ?? exit.signal}); see details above.`);
+        else { noteCloudAuthFailure(); if (!sheetError()) sheetError.set(exit.error || `Login failed (${exit.code ?? exit.signal}); see details above.`); }
       });
     } catch (e) { loginChild = null; busy.set(false); password.set(""); sheetError.set(String(e)); }
   };
@@ -262,8 +323,9 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
           showLogin.set(false);
           cloudAuthFailed.set(false);
           void refreshStatus();
-        } else if (!sheetError()) {
-          sheetError.set(exit.error || `QR login failed (${exit.code ?? exit.signal}); see details above.`);
+        } else {
+          noteCloudAuthFailure();
+          if (!sheetError()) sheetError.set(exit.error || `QR login failed (${exit.code ?? exit.signal}); see details above.`);
         }
       });
     } catch (e) {
@@ -403,6 +465,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
                 approval, just approve the sign-in in the Steam app.
               </Text>
               <Input
+                accessibilityLabel="Steam username"
                 class={inputClass}
                 placeholder="Steam username"
                 value={username()}
@@ -413,6 +476,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
                 onChange={(e) => username.set(e.value)}
               />
               <Input
+                accessibilityLabel="Steam password"
                 class={inputClass}
                 placeholder="Steam password"
                 value={password()}
@@ -424,6 +488,7 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
                 onChange={(e) => password.set(e.value)}
               />
               <Input
+                accessibilityLabel="Steam Guard code"
                 class={inputClass}
                 placeholder="Steam Guard code (if asked)"
                 value={guardCode()}
@@ -433,6 +498,19 @@ export function SteamCloudSurface(props: { initiallyExpanded?: boolean }) {
                 readonly={busy()}
                 onChange={(e) => guardCode.set(e.value)}
               />
+              <If when={guardNeeded()}>
+                <View class="gap-2">
+                  <Text class="text-[12px] text-muted-foreground" style={{ lineHeight: 17 }}>
+                    Steam is asking for a Steam Guard code. Type it above, then send it.
+                  </Text>
+                  <GlassButton
+                    title="Send Steam Guard code"
+                    size="sm"
+                    disabled={guardCode().trim() === ""}
+                    onPress={sendGuardCode}
+                  />
+                </View>
+              </If>
             </View>
           </If>
 

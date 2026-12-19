@@ -1,4 +1,4 @@
-import { signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import * as fs from "fs/promises";
 import process from "process";
 import { Select } from "nsh/base";
@@ -423,7 +423,12 @@ export function BenchSurface() {
     result.set(benchFormatDiffSummary(d));
   };
 
-  void refresh();
+  let initialRefresh = false;
+  effect(() => {
+    if (initialRefresh) return;
+    initialRefresh = true;
+    void refresh();
+  });
 
   // CollapsibleCard summary for the bench card (~2052).
   const summary = () =>
@@ -508,6 +513,7 @@ export function BenchSurface() {
       <View
         role="button"
         accessibilityLabel="Bench Runs"
+        accessibilityState={{ expanded: expanded() }}
         onPress={() => {
           animateCollapse();
           expanded.update((v) => !v);
