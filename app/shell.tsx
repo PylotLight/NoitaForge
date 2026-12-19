@@ -1,4 +1,4 @@
-import { Image, PanResponder, signal, Text, View } from "nsh";
+import { effect, Image, PanResponder, signal, Text, View } from "nsh";
 import { Dialog } from "nsh/base";
 import { Application, Window } from "nsh/desktop";
 import iconSource from "./assets/icon-source.png";
@@ -15,7 +15,7 @@ import { SurfaceId, SurfaceNav } from "./components/Nav";
 import { ACCENT_NAMES, PALETTES, accentName, setAccent } from "./components/Theme";
 import { createWizard, WizardSurface } from "./surfaces/wizard";
 import { BackendsSurface } from "./surfaces/backends";
-import { SaveManagerSurface } from "./surfaces/saveManager";
+import { preloadSaves, SaveManagerSurface } from "./surfaces/saveManager";
 import { BenchSurface } from "./surfaces/bench";
 
 // The app shell: one main window, a branded header with utility actions,
@@ -111,6 +111,17 @@ export function AppShell(props: {
   const showAbout = signal(false);
   const confirmQuit = props.confirmQuit;
   const wizard = props.setup;
+
+  // Warm the local saves listing at startup: the Save Manager mounts lazily
+  // on first visit, and without this the walk started only after the click.
+  // Guarded because a read-free effect re-runs on every render (SteamCloud-
+  // Surface's initial load guards the same way) — the walk must start once.
+  let preloaded = false;
+  effect(() => {
+    if (preloaded) return;
+    preloaded = true;
+    preloadSaves();
+  });
 
   const selectSurface = (id: SurfaceId) => {
     if (id === active()) return;

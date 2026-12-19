@@ -33,6 +33,12 @@ test("shell opens on the wizard and navigates the ported surfaces", async () => 
   expect(wipe.x + wipe.width).toBeLessThanOrEqual(viewport.x + viewport.width);
   // The Steam side lives behind the Save Manager's "Steam" tab now.
   await app.press("label:Steam");
+  // The cloud session probe is async IO with variable latency (it reads the
+  // session marker off disk); wait for its status line to settle instead of
+  // guessing a delay, so the session-state assertions below see the result.
+  await app.waitUntil(() =>
+    app.texts().some((t) => t.startsWith("session stored") || t.startsWith("no session stored")),
+  );
   expect(app.texts()).toContain("Steam saves");
   expect(app.texts()).toContain("Prepare Steam (debug)");
   expect(app.shows("label:Log in to Steam")).toBe(false);

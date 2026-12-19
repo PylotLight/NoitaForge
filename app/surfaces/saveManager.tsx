@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, signal, Text, View } from "nsh";
 import type { Signal } from "nsh";
 import * as fs from "fs/promises";
 import process from "process";
@@ -44,31 +44,42 @@ const home = process.env.HOME ?? "";
 const base = `${home}/Library/Application Support/noitaforge`;
 const saveRoot = process.env.NOITAFORGE_SAVE || `${base}/AppData/LocalLow/Nolla_Games_Noita`;
 
+// Total bytes/file count under `dir`, walking subdirectories in parallel.
+async function walkDir(dir: string): Promise<[number, number]> {
+  const children = await fs.readdir(dir);
+  const stats = await Promise.all(
+    children.map(async (child) => ({ child, st: await fs.lstat(`${dir}/${child}`) })),
+  );
+  let bytes = 0, files = 0;
+  const subdirs: string[] = [];
+  for (const { child, st } of stats) {
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) subdirs.push(child);
+    else { bytes += st.size; files++; }
+  }
+  const nested = await Promise.all(subdirs.map((d) => walkDir(`${dir}/${d}`)));
+  for (const [b, f] of nested) { bytes += b; files += f; }
+  return [bytes, files];
+}
+
 async function listEntries(root: string): Promise<SaveEntryInfo[]> {
   let entries: Awaited<ReturnType<typeof fs.readdir>>;
   try { entries = await fs.readdir(root); } catch (e) {
     if ((e as { code?: string }).code === "ENOENT") return [];
     throw e;
   }
-  const result: SaveEntryInfo[] = [];
-  for (const name of entries.sort()) {
-    const path = `${root}/${name}`;
-    const stat = await fs.stat(path);
-    if (!stat.isDirectory()) continue;
-    let bytes = 0, files = 0;
-    const walk = async (dir: string) => {
-      for (const child of await fs.readdir(dir)) {
-        const p = `${dir}/${child}`;
-        const st = await fs.lstat(p);
-        if (st.isSymbolicLink()) continue;
-        if (st.isDirectory()) await walk(p);
-        else { bytes += st.size; files++; }
-      }
-    };
-    await walk(path);
-    result.push({ name, path, bytes, files, modified: stat.mtimeMs });
-  }
-  return result;
+  // Walk every entry in parallel: awaiting each slot's files one by one made
+  // the listing take a second or two on a real save tree.
+  const listed = await Promise.all(
+    entries.sort().map(async (name): Promise<SaveEntryInfo | null> => {
+      const path = `${root}/${name}`;
+      const stat = await fs.stat(path);
+      if (!stat.isDirectory()) return null;
+      const [bytes, files] = await walkDir(path);
+      return { name, path, bytes, files, modified: stat.mtimeMs };
+    }),
+  );
+  return listed.filter((entry): entry is SaveEntryInfo => entry !== null);
 }
 
 // saveFormatBytes (save_core.swift ~284).
@@ -91,6 +102,45 @@ function formatSaveDate(ts: number | null): string {
 function isSlotName(name: string): boolean {
   if (name === "save_shared") return true;
   return /^save\d\d$/.test(name);
+}
+
+// The save-tree listing is app-wide state — the Save Manager mounts once —
+// so it lives at module scope and the shell warms it at startup
+// (preloadSaves): the first visit to the tab finds the data in place instead
+// of walking the save tree after a click. `loaded` tells "no saves yet" apart
+// from "still walking" so the card can show a skeleton, not an empty gap.
+const slots = signal<SaveSlotInfo[]>([]);
+const snapshots = signal<SaveEntryInfo[]>([]);
+const backups = signal<SaveEntryInfo[]>([]);
+const statusText = signal("checking...");
+const loaded = signal(false);
+const chosenSlot = signal("");
+const chosenSnapshot = signal("");
+const chosenBackup = signal("");
+
+let refreshRequest = 0;
+async function refreshSaves(): Promise<void> {
+  const request = ++refreshRequest;
+  try {
+    const [ss, snaps, backs] = await Promise.all([
+      listEntries(saveRoot), listEntries(`${base}/snapshots`), listEntries(`${base}/backups`),
+    ]);
+    if (request !== refreshRequest) return;
+    const sl = ss.map((s) => ({ ...s, isSlotName: isSlotName(s.name) }));
+    slots.set(sl); snapshots.set(snaps); backups.set(backs);
+    statusText.set(sl.length ? `${sl.filter((s) => s.isSlotName).length} slot(s), ${snaps.length} snapshot(s), ${backs.length} backup(s)` : `no save root yet (${saveRoot})`);
+    if (!sl.some((s) => s.name === chosenSlot())) chosenSlot.set(sl.find((s) => s.isSlotName)?.name ?? sl[0]?.name ?? "");
+    if (!snaps.some((s) => s.name === chosenSnapshot())) chosenSnapshot.set(snaps[snaps.length - 1]?.name ?? "");
+    if (!backs.some((s) => s.name === chosenBackup())) chosenBackup.set(backs[backs.length - 1]?.name ?? "");
+    loaded.set(true);
+  } catch (e) {
+    if (request === refreshRequest) statusText.set(`Cannot read saves: ${String(e)}`);
+  }
+}
+
+// Warm the listing with no card mounted yet (called once from the shell).
+export function preloadSaves(): void {
+  void refreshSaves();
 }
 
 // One labelled picker row (SwiftUI Picker("Slot"/"Snapshot"/"Backup")).
@@ -170,10 +220,10 @@ export function SaveManagerSurface(props: { width: number }) {
     </View>
   );
 
-  // Each tab gets its own Scroll so the inactive one is hidden OUTSIDE the
-  // scroll (a display:none child inside a single Scroll mis-measures its
-  // content). Both stay mounted, so an in-flight import and the shared
-  // busy/importRevision signals survive a tab switch.
+  // Both sections stay mounted (the inactive one hidden) so an in-flight
+  // import and the shared busy/importRevision signals survive a tab switch.
+  // No inner Scroll: like every other surface, the window sizeToContent and
+  // hugs the visible tab's card, so nothing clips inside a fixed viewport.
   return (
     <View class="gap-2.5" style={{ width: props.width }}>
       <View role="tablist" class="flex-row items-center gap-2">
@@ -181,28 +231,21 @@ export function SaveManagerSurface(props: { width: number }) {
         {tabButton("steam", "Steam")}
       </View>
       <View style={{ display: tab() === "local" ? "flex" : "none" }}>
-        <Scroll
-          testID="save-manager"
-          style={{ width: props.width, height: 500 }}
-          contentStyle={{ width: props.width }}
-          contentClass="gap-3 pb-2"
-        >
+        {/* The width keeps the surface's text wrapping at the shell's column:
+            without a Scroll's contentStyle the paragraphs would otherwise
+            size the window wider than the shell. */}
+        <View testID="save-manager" class="gap-3 pb-2" style={{ width: props.width }}>
           <LocalSaves busy={localBusy} importing={importBusy} importRevision={importRevision} />
-        </Scroll>
+        </View>
       </View>
       <View style={{ display: tab() === "steam" ? "flex" : "none" }}>
-        <Scroll
-          testID="save-manager-steam"
-          style={{ width: props.width, height: 500 }}
-          contentStyle={{ width: props.width }}
-          contentClass="gap-3 pb-2"
-        >
+        <View testID="save-manager-steam" class="gap-3 pb-2" style={{ width: props.width }}>
           <SteamImportSurface
             importBusy={importBusy}
             localBusy={localBusy}
             onImportFinished={() => importRevision.update((revision) => revision + 1)}
           />
-        </Scroll>
+        </View>
       </View>
     </View>
   );
@@ -213,46 +256,21 @@ function LocalSaves(props: {
   importing: () => boolean;
   importRevision: () => number;
 }) {
-  // SaveManagerModel state.
-  const statusText = signal("checking...");
-  const slots = signal<SaveSlotInfo[]>([]);
-  const snapshots = signal<SaveEntryInfo[]>([]);
-  const backups = signal<SaveEntryInfo[]>([]);
+  // SaveManagerModel state. The listing and the pickers' choices are module
+  // state (refreshSaves); only this card's own transient state lives here.
   const result = signal("");
   const busy = props.busy;
   const blocked = () => busy() || props.importing();
-  const chosenSlot = signal("");
-  const chosenSnapshot = signal("");
-  const chosenBackup = signal("");
   const showDeleteSnapshotConfirm = signal(false);
   const showDeleteBackupConfirm = signal(false);
   const showWipeSheet = signal(false);
-  // False until the first expanded toggle: the card starts expanded so the
-  // surface is useful standalone (Swift starts collapsed in its accordion;
-  // the shell composes surfaces, not accordion cards).
-  const expanded = signal(true);
 
-  let refreshRequest = 0;
-  const refresh = async () => {
-    const request = ++refreshRequest;
-    try {
-      const [ss, snaps, backs] = await Promise.all([
-        listEntries(saveRoot), listEntries(`${base}/snapshots`), listEntries(`${base}/backups`),
-      ]);
-      if (request !== refreshRequest) return;
-      const sl = ss.map((s) => ({ ...s, isSlotName: isSlotName(s.name) }));
-      slots.set(sl); snapshots.set(snaps); backups.set(backs);
-      statusText.set(sl.length ? `${sl.filter((s) => s.isSlotName).length} slot(s), ${snaps.length} snapshot(s), ${backs.length} backup(s)` : `no save root yet (${saveRoot})`);
-      if (!sl.some((s) => s.name === chosenSlot())) chosenSlot.set(sl.find((s) => s.isSlotName)?.name ?? sl[0]?.name ?? "");
-      if (!snaps.some((s) => s.name === chosenSnapshot())) chosenSnapshot.set(snaps[snaps.length - 1]?.name ?? "");
-      if (!backs.some((s) => s.name === chosenBackup())) chosenBackup.set(backs[backs.length - 1]?.name ?? "");
-    } catch (e) {
-      if (request === refreshRequest) statusText.set(`Cannot read saves: ${String(e)}`);
-    }
-  };
+  // Refresh on mount (the tree may have changed while the tab was closed) and
+  // after every import. The startup preload means the first paint already has
+  // the listing, so this re-walk never gates what the user sees.
   effect(() => {
     props.importRevision();
-    void refresh();
+    void refreshSaves();
   });
 
   const run = async (_label: string, args: string[]) => {
@@ -263,7 +281,7 @@ function LocalSaves(props: {
       result.set([output.stdout.trim(), output.stderr.trim()].filter(Boolean).join("\n") || (output.code === 0 ? "Done" : `Command failed (${output.code})`));
     } catch (e) { result.set(String(e)); }
     busy.set(false);
-    await refresh();
+    await refreshSaves();
   };
 
   const validate = () => {
@@ -371,138 +389,150 @@ function LocalSaves(props: {
           <StatusPill text={summary()} tone={slots().length > 0 ? "ok" : "muted"} />
         </View>
 
-        <If when={expanded()}>
-          <View class="gap-3">
-            <GlassDivider />
-            <Text class="text-[12px] text-muted-foreground">{statusText()}</Text>
+        <View class="gap-3">
+          <GlassDivider />
+          <Text class="text-[12px] text-muted-foreground">{statusText()}</Text>
 
-            <If when={slots().length > 0}>
-              <View class="gap-1.5">
-                <Each of={slots().slice(0, 5)}>
-                  {(slot) => (
-                    <View
-                      class="flex-row items-center justify-between px-2.5 py-1.5"
-                      style={{
-                        borderRadius: 8,
-                        backgroundColor: "rgba(255,255,255,0.04)",
-                        borderWidth: 1,
-                        borderColor: "rgba(255,255,255,0.07)",
-                      }}
+          {/* Skeleton while the save tree is still being walked: the shape of
+              the slot rows, so a cold open reads as loading, not empty. */}
+          <If when={!loaded()}>
+            <View class="gap-1.5">
+              <View style={{ height: 30, borderRadius: 8, backgroundColor: "rgba(255,255,255,0.05)" }} />
+              <View style={{ height: 30, borderRadius: 8, backgroundColor: "rgba(255,255,255,0.04)" }} />
+              <View style={{ height: 30, borderRadius: 8, backgroundColor: "rgba(255,255,255,0.03)" }} />
+            </View>
+          </If>
+
+          <If when={slots().length > 0}>
+            <View class="gap-1.5">
+              <Each of={slots().slice(0, 5)}>
+                {(slot) => (
+                  <View
+                    class="flex-row items-center justify-between px-2.5 py-1.5"
+                    style={{
+                      borderRadius: 8,
+                      backgroundColor: "rgba(255,255,255,0.04)",
+                      borderWidth: 1,
+                      borderColor: "rgba(255,255,255,0.07)",
+                    }}
+                  >
+                    <Text
+                      class="text-[12px] font-medium text-foreground"
+                      style={{ fontFamily: "ui-monospace, Menlo, monospace" }}
                     >
-                      <Text
-                        class="text-[12px] font-medium text-foreground"
-                        style={{ fontFamily: "ui-monospace, Menlo, monospace" }}
-                      >
-                        {slot().name}
-                      </Text>
-                      <Text
-                        class="text-[12px] text-muted-foreground"
-                        style={{ fontFamily: "ui-monospace, Menlo, monospace" }}
-                      >
-                        {`${formatSaveBytes(slot().bytes)} · ${formatSaveDate(slot().modified)}`}
-                      </Text>
-                    </View>
-                  )}
-                </Each>
-                <If when={slots().length > 5}>
-                  <Text class="text-[12px] text-muted-foreground">
-                    {`+${slots().length - 5} more`}
-                  </Text>
-                </If>
-              </View>
-            </If>
-
-            <If when={snapshots().length > 0}>
-              <Text class="text-[12px] text-muted-foreground">
-                {`Snapshots: ${snapshots().map((s) => s.name).join(", ")}`}
-              </Text>
-            </If>
-
-            <If when={slots().length > 0 || snapshots().length > 0 || backups().length > 0}>
-              <View class="gap-2">
-                <If when={slots().length > 0}>
-                  <SavePicker
-                    label="Slot"
-                    items={slotItems()}
-                    value={chosenSlot()}
-                    onChange={(v) => chosenSlot.set(v)}
-                  />
-                </If>
-                <If when={snapshots().length > 0}>
-                  <SavePicker
-                    label="Snapshot"
-                    items={snapshotItems()}
-                    value={chosenSnapshot()}
-                    onChange={(v) => chosenSnapshot.set(v)}
-                  />
-                </If>
-                <If when={backups().length > 0}>
-                  <SavePicker
-                    label="Backup"
-                    items={backupItems()}
-                    value={chosenBackup()}
-                    onChange={(v) => chosenBackup.set(v)}
-                  />
-                </If>
-              </View>
-            </If>
-
-            <If when={result() !== ""}>
-              <View
-                class="px-3 py-2"
-                style={{
-                  borderRadius: 10,
-                  backgroundColor: "rgba(255,255,255,0.05)",
-                  borderWidth: 1,
-                  borderColor: "rgba(255,255,255,0.09)",
-                }}
-              >
-                <Text class="text-[12px] text-foreground">{result()}</Text>
-              </View>
-            </If>
-
-            <View class="flex-row items-center gap-2">
-              <If when={busy()}>
-                <Text class="text-[12px] text-muted-foreground">Working…</Text>
+                      {slot().name}
+                    </Text>
+                    <Text
+                      class="text-[12px] text-muted-foreground"
+                      style={{ fontFamily: "ui-monospace, Menlo, monospace" }}
+                    >
+                      {`${formatSaveBytes(slot().bytes)} · ${formatSaveDate(slot().modified)}`}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+              <If when={slots().length > 5}>
+                <Text class="text-[12px] text-muted-foreground">
+                  {`+${slots().length - 5} more`}
+                </Text>
               </If>
-              <GlassButton title="Snapshot" primary size="sm" disabled={blocked()} onPress={snapshotNow} />
-              <GlassButton title="Validate" size="sm" disabled={blocked()} onPress={validate} />
-              <GlassButton title="Backup" size="sm" disabled={blocked()} onPress={backupChosen} />
-              <GlassButton title="Restore" size="sm" disabled={blocked()} onPress={restoreChosen} />
             </View>
+          </If>
 
-            <GlassDivider />
-
-            <View class="flex-row items-center gap-2">
-              <GlassButton
-                title="Delete Snapshot"
-                destructive
-                size="sm"
-                disabled={blocked() || chosenSnapshot() === ""}
-                onPress={() => showDeleteSnapshotConfirm.set(true)}
-              />
-              <GlassButton
-                title="Delete Backup"
-                destructive
-                size="sm"
-                disabled={blocked() || chosenBackup() === ""}
-                onPress={() => showDeleteBackupConfirm.set(true)}
-              />
-              <View style={{ flex: 1 }} />
-              <GlassButton
-                title="Wipe Slot…"
-                destructive
-                size="sm"
-                disabled={blocked() || chosenSlot() === ""}
-                onPress={wipeChosenSlot}
-              />
-            </View>
-
+          <If when={snapshots().length > 0}>
+            {/* Capped like the slot list: snapshot names are long, and an
+                unbounded join would grow the window without limit. */}
             <Text class="text-[12px] text-muted-foreground">
-              Restore and Wipe automatically snapshot your current save first.
+              {snapshots().length > 3
+                ? `Snapshots: ${snapshots().slice(0, 3).map((s) => s.name).join(", ")} +${snapshots().length - 3} more`
+                : `Snapshots: ${snapshots().map((s) => s.name).join(", ")}`}
             </Text>
+          </If>
+
+          <If when={slots().length > 0 || snapshots().length > 0 || backups().length > 0}>
+            <View class="gap-2">
+              <If when={slots().length > 0}>
+                <SavePicker
+                  label="Slot"
+                  items={slotItems()}
+                  value={chosenSlot()}
+                  onChange={(v) => chosenSlot.set(v)}
+                />
+              </If>
+              <If when={snapshots().length > 0}>
+                <SavePicker
+                  label="Snapshot"
+                  items={snapshotItems()}
+                  value={chosenSnapshot()}
+                  onChange={(v) => chosenSnapshot.set(v)}
+                />
+              </If>
+              <If when={backups().length > 0}>
+                <SavePicker
+                  label="Backup"
+                  items={backupItems()}
+                  value={chosenBackup()}
+                  onChange={(v) => chosenBackup.set(v)}
+                />
+              </If>
+            </View>
+          </If>
+
+          <If when={result() !== ""}>
+            <View
+              class="px-3 py-2"
+              style={{
+                borderRadius: 10,
+                backgroundColor: "rgba(255,255,255,0.05)",
+                borderWidth: 1,
+                borderColor: "rgba(255,255,255,0.09)",
+              }}
+            >
+              <Text class="text-[12px] text-foreground">{result()}</Text>
+            </View>
+          </If>
+
+          <View class="flex-row items-center gap-2">
+            <If when={busy()}>
+              <Text class="text-[12px] text-muted-foreground">Working…</Text>
+            </If>
+            <GlassButton title="Snapshot" primary size="sm" disabled={blocked()} onPress={snapshotNow} />
+            <GlassButton title="Validate" size="sm" disabled={blocked()} onPress={validate} />
+            <GlassButton title="Backup" size="sm" disabled={blocked()} onPress={backupChosen} />
+            <GlassButton title="Restore" size="sm" disabled={blocked()} onPress={restoreChosen} />
           </View>
-        </If>
+
+          <GlassDivider />
+
+          <View class="flex-row items-center gap-2">
+            <GlassButton
+              title="Delete Snapshot"
+              destructive
+              size="sm"
+              disabled={blocked() || chosenSnapshot() === ""}
+              onPress={() => showDeleteSnapshotConfirm.set(true)}
+            />
+            <GlassButton
+              title="Delete Backup"
+              destructive
+              size="sm"
+              disabled={blocked() || chosenBackup() === ""}
+              onPress={() => showDeleteBackupConfirm.set(true)}
+            />
+            <View style={{ flex: 1 }} />
+            <GlassButton
+              title="Wipe Slot…"
+              destructive
+              size="sm"
+              disabled={blocked() || chosenSlot() === ""}
+              onPress={wipeChosenSlot}
+            />
+          </View>
+
+          <Text class="text-[12px] text-muted-foreground">
+            Restore and Wipe automatically snapshot your current save first.
+          </Text>
+        </View>
       </GlassPanel>
 
       <Dialog
