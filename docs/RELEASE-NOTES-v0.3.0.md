@@ -22,10 +22,11 @@ scripts in the shipped product. The engine line keeps improving underneath it.
   progress bar: the engine's percentage while the runtime compiles, a sliding
   light between the verify, build and install phases. The wizard's step rail
   glows and sweeps as you progress, so setup reads as moving.
-- **One Save Manager.** Local slots (snapshot, validate, backup, restore,
-  snapshot-first wipe) beside the one-time Windows AutoCloud import, with the
-  optional Steam Cloud account collapsed underneath — one scrollable tab
-  instead of three cards and a window.
+- **One Save Manager, two tabs.** Local slots (snapshot, validate, backup,
+  restore, snapshot-first wipe) under "Local saves", and the one-time Windows
+  AutoCloud import under "Steam" — both sections stay mounted across tab
+  switches, so in-flight imports and shared signals survive. The Steam Cloud
+  account sits flat in the Steam tab, not nested inside its own panel.
 - **Backends, de-nested.** The wizard's Backends step sits flat on its step
   card; the standalone tab keeps its own panel. Metal and lifted-FMOD remain
   the defaults, with honest fallbacks.
@@ -56,8 +57,9 @@ dylib), and the DMG + cask mechanics with CI as the canonical image builder.
 
 ## Tests and docs
 
-Ten headless tests cover navigation, tab state, quit and last-window-close,
-theming, the wizard's flow and its progress bar, and the bench surface;
+Thirty-one headless tests cover navigation, tab state, quit and
+last-window-close, theming, the wizard's flow and its progress bar, and the
+bench surface;
 `nsh test --target macos` re-takes the README's screenshots from the real
 window. The README's shots are refreshed, and `app/README.md` documents helper
 resolution on `PATH`, theming, the tests and the standalone build.
