@@ -1024,9 +1024,15 @@ if standaloneFMOD {
 }
 if let contents = bundledContents {
     say("Preparing the local build workspace…")
-    guard run(["/usr/bin/ditto", contents + "/Resources/pipeline", PIPE], capture: false).code == 0 else {
+    // ditto carries com.apple.quarantine onto the staged copy of a
+    // quarantined bundle (Homebrew install) — --noextattr does not stop it —
+    // and Gatekeeper then blocks the bare engine binary on first run. The
+    // staged workspace is a build area, not a bundle, so clear every
+    // attribute from it once the copy lands.
+    guard run(["/usr/bin/ditto", "--noextattr", contents + "/Resources/pipeline", PIPE], capture: false).code == 0 else {
         die("Could not prepare the build workspace in Application Support.")
     }
+    _ = run(["/usr/bin/xattr", "-cr", PIPE], capture: false)
 }
 try? "".write(toFile: ROOT + "/build/wizard_progress.tsv", atomically: true, encoding: .utf8)
 guard which("clang") != nil, run(["/usr/bin/xcrun", "--find", "clang"]).code == 0 else {
