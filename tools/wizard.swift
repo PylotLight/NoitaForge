@@ -1032,6 +1032,10 @@ if let contents = bundledContents {
     guard run(["/usr/bin/ditto", "--noextattr", contents + "/Resources/pipeline", PIPE], capture: false).code == 0 else {
         die("Could not prepare the build workspace in Application Support.")
     }
+    // ditto preserves read-only permissions (e.g. vendored dylibs), and
+    // xattr refuses to clear attributes on a file you can't write. Make the
+    // workspace owner-writable first so the clear is complete.
+    _ = run(["/bin/chmod", "-R", "u+w", PIPE], capture: false)
     _ = run(["/usr/bin/xattr", "-cr", PIPE], capture: false)
 }
 try? "".write(toFile: ROOT + "/build/wizard_progress.tsv", atomically: true, encoding: .utf8)
