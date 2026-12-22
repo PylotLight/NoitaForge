@@ -28,6 +28,9 @@
 #include <unistd.h>
 
 #include "heap.h"
+
+// rt.c: the most recently entered import thunk, "dll!name", for the report.
+extern const char *rt_last_import(char *buf, size_t n);
 #include "proc.h"
 #include "rt.h"
 
@@ -316,6 +319,8 @@ static void emit(const char *what, CPU *c, uint32_t caller, int sig, int si_code
     }
     if (caller) {
         put("called from guest "); putx(caller, 8); put("\n");
+        char imp[128];
+        if (rt_last_import(imp, sizeof imp)) { put("last import: "); put(imp); put("\n"); }
     }
     if (rip) {
         put("host rip "); putx(rip, 16);

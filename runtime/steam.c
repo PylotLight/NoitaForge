@@ -1,4 +1,5 @@
 #include <dlfcn.h>
+#include <dirent.h>
 #include <limits.h>
 #include <os/lock.h>
 #include <pthread.h>
@@ -7,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "heap.h"
 #include "hle.h"
@@ -14,6 +16,9 @@
 #include "steam_gen.h"
 
 enum { NOITA_APP_ID = 881100, CALLBACK_FLAGS_REGISTERED = 1, STEAM_API_CALL_COMPLETED = 703, MAX_CALLBACKS = 256 };
+
+static void workshop_scan(void);  // disk-backed workshop fallback; see the block before FindOrCreateUserInterface
+static int NWITEMS;               // tentative here; the fallback block below owns the definition
 
 typedef struct { int32_t user, id; uint8_t *param; int32_t size; } CallbackMsg;
 static struct {
@@ -119,8 +124,12 @@ HOST_CDECL(steam_api, SteamAPI_Init) {
                 fprintf(stderr, "[steam] online (app %d)\n", NOITA_APP_ID);
             }
         }
+        // The client is down but subscribed workshop content is on disk: report
+        // success so the game still creates the UGC interface and loads its mods
+        // from disk. Other interfaces stay null and degrade as they do offline.
+        if (!ONLINE) workshop_scan();
     }
-    ret_i32(c, ONLINE);
+    ret_i32(c, ONLINE || NWITEMS);
 }
 
 HOST_CDECL(steam_api, SteamAPI_Shutdown) {
@@ -151,17 +160,89 @@ HOST_CDECL(steam_api, SteamInternal_ContextInit) {
     ret_i32(c, ctx + 8);
 }
 
+// ---- Steam-off workshop fallback ---------------------------------------------
+// The client owns discovery while it runs, but the content on disk is what the game
+// actually loads. When the client is offline we answer the UGC queries from
+// ~/Library/Application Support/Steam/steamapps/workshop so subscribed mods keep
+// working with Steam closed: Steam is opened once to download, then the files on
+// disk speak for themselves. State 0x5 = installed | subscribed, the value the live
+// client reports for a fully-downloaded item (observed under NOITAFORGE_UGCLOG).
+#define WS_MAX 64
+typedef struct { uint64_t id; long long bytes; } WorkshopItem;
+static WorkshopItem WITEMS[WS_MAX];
+static int NWITEMS;
+static bool WS_TRIED;
+static char WS_CONTENT[PATH_MAX];
+
+static long long ws_dir_bytes(const char *dir, int depth) {
+    long long total = 0;
+    DIR *d = opendir(dir);
+    if (!d || depth > 8) return 0;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char p[PATH_MAX];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (lstat(p, &st)) continue;
+        total += S_ISDIR(st.st_mode) ? ws_dir_bytes(p, depth + 1) : (long long)st.st_size;
+    }
+    closedir(d);
+    return total;
+}
+
+static int ws_find(uint64_t id) {
+    for (int i = 0; i < NWITEMS; i++)
+        if (WITEMS[i].id == id) return i;
+    return -1;
+}
+
+static void workshop_scan(void) {
+    if (WS_TRIED) return;
+    WS_TRIED = true;
+    const char *home = getenv("HOME");
+    if (!home || !*home) return;
+    snprintf(WS_CONTENT, sizeof WS_CONTENT,
+             "%s/Library/Application Support/Steam/steamapps/workshop/content/%d", home, NOITA_APP_ID);
+    DIR *d = opendir(WS_CONTENT);
+    if (!d) return;
+    struct dirent *e;
+    while (NWITEMS < WS_MAX && (e = readdir(d))) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        bool digits = true;
+        for (const char *p = e->d_name; *p; p++)
+            if (*p < '0' || *p > '9') { digits = false; break; }
+        if (!digits) continue;
+        char p[PATH_MAX];
+        snprintf(p, sizeof p, "%s/%s", WS_CONTENT, e->d_name);
+        struct stat st;
+        if (lstat(p, &st) || !S_ISDIR(st.st_mode)) continue;
+        WITEMS[NWITEMS].id = strtoull(e->d_name, NULL, 10);
+        WITEMS[NWITEMS].bytes = ws_dir_bytes(p, 0);
+        NWITEMS++;
+    }
+    closedir(d);
+    for (int i = 1; i < NWITEMS; i++)  // stable ids for GetSubscribedItems
+        for (int j = i; j > 0 && WITEMS[j - 1].id > WITEMS[j].id; j--) {
+            WorkshopItem t = WITEMS[j]; WITEMS[j] = WITEMS[j - 1]; WITEMS[j - 1] = t;
+        }
+    if (NWITEMS) fprintf(stderr, "[steam] workshop fallback: %d item(s) on disk while the client is offline\n", NWITEMS);
+}
 HOST_CDECL(steam_api, SteamInternal_FindOrCreateUserInterface) {
     int32_t user = (int32_t)ARG(0);
     const char *ver = ARG_STR(1);
     int i = 0;
     while (i < STEAM_NIFACES && strcmp(STEAM_IFACES[i].version, ver)) i++;
-    if (!ONLINE || i == STEAM_NIFACES) {
-        if (ONLINE) fprintf(stderr, "[steam] no bridge for interface %s\n", ver);
-        ret_i32(c, 0);
-        return;
-    }
-    if (!HOST_OBJ[i] && !(HOST_OBJ[i] = S.FindOrCreateUserInterface(user, ver))) {
+    if (i == STEAM_NIFACES) { ret_i32(c, 0); return; }
+    if (!ONLINE) {
+        // Offline: with workshop content on disk, hand out proxies for every
+        // interface so the game's unguarded calls land on the LIVE-gated methods
+        // (which answer 0/false) instead of dereferencing a null interface. With
+        // nothing on disk there is nothing to say, and the game degrades as it
+        // does without Steam.
+        workshop_scan();
+        if (!NWITEMS) { ret_i32(c, 0); return; }
+    } else if (!HOST_OBJ[i] && !(HOST_OBJ[i] = S.FindOrCreateUserInterface(user, ver))) {
         fprintf(stderr, "[steam] Steam has no interface %s\n", ver);
         ret_i32(c, 0);
         return;
@@ -438,13 +519,24 @@ static bool ugclog_on(void) {  // NOITAFORGE_UGCLOG=1 traces the workshop discov
     if (t < 0) t = getenv("NOITAFORGE_UGCLOG") != NULL;
     return t;
 }
+
 M(ISteamUGC, GetNumSubscribedItems, 0) {
+    if (!HOST_OBJ[UGC]) { workshop_scan(); ret_i32(c, NWITEMS); return; }
     LIVE(UGC);
     int32_t v = NATIVE(UGC, ISteamUGC, GetNumSubscribedItems, uint32_t)(HOST_OBJ[UGC]);
     if (ugclog_on()) fprintf(stderr, "[ugc] GetNumSubscribedItems -> %d\n", v);
     ret_i32(c, v);
 }
 M(ISteamUGC, GetSubscribedItems, 8) {
+    if (!HOST_OBJ[UGC]) {
+        workshop_scan();
+        uint32_t cap = ARG(1);
+        uint64_t *b = (uint64_t *)ARG_PTR(0);
+        int n = cap < (uint32_t)NWITEMS ? (int)cap : NWITEMS;
+        for (int i = 0; i < n; i++) b[i] = WITEMS[i].id;
+        ret_i32(c, n);
+        return;
+    }
     LIVE(UGC);
     int32_t v = NATIVE(UGC, ISteamUGC, GetSubscribedItems, uint32_t, uint64_t *, uint32_t)(HOST_OBJ[UGC], ARG_PTR(0),
                                                                                            ARG(1));
@@ -457,12 +549,35 @@ M(ISteamUGC, GetSubscribedItems, 8) {
     ret_i32(c, v);
 }
 M(ISteamUGC, GetItemState, 8) {
+    if (!HOST_OBJ[UGC]) {
+        workshop_scan();
+        ret_i32(c, ws_find(ARG_I64(0)) >= 0 ? 0x5 : 0);  // installed | subscribed
+        return;
+    }
     LIVE(UGC);
     int32_t v = NATIVE(UGC, ISteamUGC, GetItemState, uint32_t, uint64_t)(HOST_OBJ[UGC], ARG_I64(0));
     if (ugclog_on()) fprintf(stderr, "[ugc] GetItemState(%llu) -> %#x\n", (unsigned long long)ARG_I64(0), (unsigned)v);
     ret_i32(c, v);
 }
 M(ISteamUGC, GetItemInstallInfo, 24) {  // (id, uint64 *size, char *folder, uint32 folder size, uint32 *time)
+    if (!HOST_OBJ[UGC]) {
+        workshop_scan();
+        uint32_t folder = ARG(3), cap = ARG(4);
+        int ix = ws_find(ARG_I64(0));
+        bool ok = ix >= 0;
+        if (ok) {
+            char host[PATH_MAX];
+            snprintf(host, sizeof host, "%s/%llu", WS_CONTENT, (unsigned long long)WITEMS[ix].id);
+            if (folder && cap && !win_path(host, (char *)P(folder), cap)) {
+                fprintf(stderr, "[steam] Workshop folder too long for the game's %u-byte buffer: %s\n", cap, host);
+                ok = false;
+            }
+        }
+        if (ok && ARG_PTR(2)) wr64(ARG(2), (uint64_t)WITEMS[ix].bytes);
+        if (ARG_PTR(5)) wr32(ARG(5), 0);
+        ret_i32(c, ok);
+        return;
+    }
     LIVE(UGC);
     char host[PATH_MAX];
     uint32_t folder = ARG(3), cap = ARG(4);
@@ -477,11 +592,24 @@ M(ISteamUGC, GetItemInstallInfo, 24) {  // (id, uint64 *size, char *folder, uint
     ret_i32(c, ok);
 }
 M(ISteamUGC, GetItemDownloadInfo, 16) {
+    if (!HOST_OBJ[UGC]) {
+        workshop_scan();
+        int ix = ws_find(ARG_I64(0));
+        if (ix >= 0) {
+            if (ARG_PTR(2)) wr64(ARG(2), (uint64_t)WITEMS[ix].bytes);
+            if (ARG_PTR(3)) wr64(ARG(3), (uint64_t)WITEMS[ix].bytes);
+            ret_i32(c, 1);
+            return;
+        }
+        ret_i32(c, 0);
+        return;
+    }
     LIVE(UGC);
     ret_i32(c, NATIVE(UGC, ISteamUGC, GetItemDownloadInfo, bool, uint64_t, uint64_t *, uint64_t *)(
                    HOST_OBJ[UGC], ARG_I64(0), ARG_PTR(2), ARG_PTR(3)));
 }
 M(ISteamUGC, DownloadItem, 12) {
+    if (!HOST_OBJ[UGC]) { workshop_scan(); ret_i32(c, ws_find(ARG_I64(0)) >= 0); return; }
     LIVE(UGC);
     ret_i32(c, NATIVE(UGC, ISteamUGC, DownloadItem, bool, uint64_t, bool)(HOST_OBJ[UGC], ARG_I64(0), B(2)));
 }

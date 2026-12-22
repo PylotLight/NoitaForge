@@ -156,6 +156,19 @@ static int NHOST_FNS;
 // the slow path so diagnostics stay exact.
 static GuestFn THUNK_FNS[MAX_THUNKS];
 
+// The most recently entered import thunk, for the crash reporter: when the guest
+// throws or faults inside an import, the report names it instead of leaving only a
+// guest return address. Write-once per call, read by the (single) reporting thread.
+static uint32_t LAST_IMPORT_THUNK = 0xffffffffu;
+const char *rt_last_import(char *buf, size_t n) {
+    uint32_t i = LAST_IMPORT_THUNK;
+    if (i >= MAX_THUNKS || i >= (uint32_t)__atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE)) return NULL;
+    const HostFn *t = &THUNKS[i];
+    if (!t->dll || !t->dll[0] || !t->name) return NULL;
+    snprintf(buf, n, "%s!%s", t->dll, t->name);
+    return buf;
+}
+
 static GuestFn find_host_fn(const char *dll, const char *name) {
     for (int i = 0; i < NHOST_FNS; i++)
         if (!strcasecmp(HOST_FNS[i].dll, dll) && !strcmp(HOST_FNS[i].name, name)) return HOST_FNS[i].fn;
@@ -361,12 +374,14 @@ static void trace_call(CPU *c, HostFn *t, GuestFn f) {
 static __attribute__((noinline)) void call_thunk(CPU *c, uint32_t target) {
     uint32_t i = (target - THUNK_BASE) / THUNK_STRIDE;
     if (target < THUNK_BASE || (target - THUNK_BASE) % THUNK_STRIDE || i >= (uint32_t)__atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE)) {
-        fprintf(stderr, "no function at %#x (thunk range %#x..%#x, %d thunks)\n", target, THUNK_BASE,
+        fprintf(stderr, "no function at %#x from %#x (thunk range %#x..%#x, %d thunks)\n", target, rd32(c->esp),
+                THUNK_BASE,
                 THUNK_BASE + THUNK_STRIDE * __atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE),
                 __atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE));
         exit(5);
     }
     HostFn *t = &THUNKS[i];
+    LAST_IMPORT_THUNK = i;
     if (COUNT_PATH) __atomic_fetch_add(&CALLS[i], 1, __ATOMIC_RELAXED);
     if (SURVEY && t->dll[0] == 'o' && !strcmp(t->dll, "opengl32.dll")) survey_add(t->name, c);
     GuestFn f = __atomic_load_n(&t->fn, __ATOMIC_ACQUIRE);
@@ -391,12 +406,16 @@ static __attribute__((noinline)) void call_thunk(CPU *c, uint32_t target) {
 }
 
 void guest_call(CPU *c, uint32_t target) {
+    // A null function pointer call: the game dereferences optional Steam objects
+    // without null-checking (they are never null with the client running). Offline
+    // the disk fallback leaves some of them null; answering 0 keeps it alive.
+    if (__builtin_expect(!target, 0)) { c->eax = 0; return; }
     if (__builtin_expect(target >= THUNK_BASE && (target - THUNK_BASE) % THUNK_STRIDE == 0, 0)) {
         uint32_t i = (target - THUNK_BASE) / THUNK_STRIDE;
         if (i < (uint32_t)__atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE)) {
             GuestFn f = __atomic_load_n(&THUNK_FNS[i], __ATOMIC_RELAXED);
             // !SURVEY: the GL state survey needs the slow path so its counts stay exact.
-            if (f && !COUNT_PATH && !SURVEY && !THUNKS[i].traced) { f(c); return; }
+            if (f && !COUNT_PATH && !SURVEY && !THUNKS[i].traced) { LAST_IMPORT_THUNK = i; f(c); return; }
         }
     }
     GuestFn f = rt_lookup(target);
