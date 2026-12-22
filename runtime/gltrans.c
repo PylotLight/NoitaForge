@@ -238,7 +238,7 @@ static int tk_id(Tok *t, const char *s) { return t->kind == TK_ID && !strcmp(t->
 
 // ---- AST --------------------------------------------------------------------
 enum {
-    E_NUM, E_ID, E_CALL, E_BIN, E_UN, E_TERN, E_SWIZ, E_ASSIGN,
+    E_NUM, E_ID, E_CALL, E_BIN, E_UN, E_POST, E_TERN, E_SWIZ, E_ASSIGN,
     S_BLOCK, S_IF, S_FOR, S_RETURN, S_DECL, S_EXPR, S_BREAK, S_CONTINUE, S_EMPTY
 };
 
@@ -435,15 +435,32 @@ static Expr *parse_primary_base(Parse *p, Toks *tk) {
     return expr_new(E_NUM);
 }
 
-static Expr *parse_postfix(Parse *p, Toks *tk) { return parse_primary(p, tk); }
+static Expr *parse_postfix(Parse *p, Toks *tk) {
+    Expr *e = parse_primary(p, tk);
+    while (tk_is(tk_peek(tk), "++") || tk_is(tk_peek(tk), "--")) {
+        if (e->kind != E_ID && e->kind != E_SWIZ) {
+            p_fail(p, "bad increment target");
+            break;
+        }
+        Expr *s = expr_new(E_POST);
+        s->text = xstrdup(tk_next(tk)->text);
+        s->a = e;
+        e = s;
+    }
+    return e;
+}
 
 static Expr *parse_unary(Parse *p, Toks *tk) {
     Tok *t = tk_peek(tk);
-    if (tk_is(t, "!") || tk_is(t, "-") || tk_is(t, "+") || tk_is(t, "~")) {
+    if (tk_is(t, "!") || tk_is(t, "-") || tk_is(t, "+") || tk_is(t, "~") ||
+        tk_is(t, "++") || tk_is(t, "--")) {
         tk_next(tk);
         Expr *e = expr_new(E_UN);
         e->text = xstrdup(t->text);
         e->a = parse_unary(p, tk);
+        if (tk_is(t, "++") || tk_is(t, "--")) {
+            if (e->a->kind != E_ID && e->a->kind != E_SWIZ) p_fail(p, "bad increment target");
+        }
         return e;
     }
     return parse_postfix(p, tk);
@@ -954,6 +971,11 @@ static void emit_expr(Emit *e, Expr *x, Str *o) {
         str_fmt(o, "(%s", x->text);
         emit_expr(e, x->a, o);
         str_ch(o, ')');
+        return;
+    case E_POST:
+        str_ch(o, '(');
+        emit_target(e, x->a, o);
+        str_fmt(o, "%s)", x->text);
         return;
     case E_BIN:
         str_ch(o, '(');
