@@ -933,6 +933,14 @@ static void *np_worker_main(void *unused) {
                         (long long)(clock1 >= clock0 ? clock1 - clock0 : 0),
                         published_this,
                         touched, (unsigned long long)written_bytes, peak, guard_ok, advanced);
+                // Sample device-side starvation alongside the producer clock, even
+                // when the game exits before the final backend summary.
+                if (read_seq_local % 1024 == 0)
+                    fprintf(stderr, "[lift-auhal] sample ns=%llu clock=%llu drained=%llu underrun=%llu overflow=%llu\n",
+                            (unsigned long long)dsp_mono_ns, (unsigned long long)clock1,
+                            (unsigned long long)atomic_load(&NP_AUHAL_STAGE.drained_frames),
+                            (unsigned long long)atomic_load(&NP_AUHAL_STAGE.underrun_frames),
+                            (unsigned long long)atomic_load(&NP_AUHAL_STAGE.overflow_attempts));
             }
         }
         pthread_mutex_lock(&NP.mu);

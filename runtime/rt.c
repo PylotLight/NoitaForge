@@ -156,10 +156,11 @@ static int NHOST_FNS;
 // the slow path so diagnostics stay exact.
 static GuestFn THUNK_FNS[MAX_THUNKS];
 
-// The most recently entered import thunk, for the crash reporter: when the guest
-// throws or faults inside an import, the report names it instead of leaving only a
-// guest return address. Write-once per call, read by the (single) reporting thread.
-static uint32_t LAST_IMPORT_THUNK = 0xffffffffu;
+// The most recently entered import thunk ON THIS THREAD, for the crash reporter:
+// when the guest throws or faults inside an import, the report names it instead of
+// leaving only a guest return address. The audio worker enters mixers constantly,
+// so a process-wide slot would always report the worker's last call.
+static _Thread_local uint32_t LAST_IMPORT_THUNK = 0xffffffffu;
 const char *rt_last_import(char *buf, size_t n) {
     uint32_t i = LAST_IMPORT_THUNK;
     if (i >= MAX_THUNKS || i >= (uint32_t)__atomic_load_n(&NTHUNKS, __ATOMIC_ACQUIRE)) return NULL;

@@ -321,6 +321,21 @@ static void emit(const char *what, CPU *c, uint32_t caller, int sig, int si_code
         put("called from guest "); putx(caller, 8); put("\n");
         char imp[128];
         if (rt_last_import(imp, sizeof imp)) { put("last import: "); put(imp); put("\n"); }
+        // EBP may be a general register. Only follow frames within this stack.
+        if (c && c->esp >= STACKS_LO && c->esp < STACKS_LO + STACK_SLOT * MAX_THREADS) {
+            put("guest stack:");
+            uint32_t top = STACKS_LO + ((c->esp - STACKS_LO) / STACK_SLOT + 1) * STACK_SLOT;
+            uint32_t ebp = c->ebp;
+            for (int k = 0; k < 10 && ebp >= c->esp && ebp >= top - STACK_SIZE &&
+                            ebp <= top - 8 && !(ebp & 3); k++) {
+                uint32_t ra = rd32(ebp + 4);
+                uint32_t next = rd32(ebp);
+                put(" "); putx(ra, 8);
+                if (next <= ebp) break;
+                ebp = next;
+            }
+            put("\n");
+        }
     }
     if (rip) {
         put("host rip "); putx(rip, 16);
