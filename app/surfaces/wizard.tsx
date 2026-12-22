@@ -10,6 +10,7 @@ import { BuildProgress, WizardProgress, WizardStepCard } from "../components/Wiz
 import { helper } from "../tools";
 import { BackendsSurface } from "./backends";
 import { SteamCloudSurface } from "./steamCloud";
+import { WorkshopCheckCard } from "./workshopCheck";
 
 const descriptions = [
   ["Welcome", "NoitaForge builds a Mac app from your own licensed copy of Noita.\nHave your Steam or GOG copy ready."],
@@ -380,6 +381,7 @@ export function WizardSurface(props: { setup: ReturnType<typeof createWizard> })
         <Text class="text-[22px] font-bold text-foreground">Set up Noita</Text>
       </View>
       <WizardProgress step={step} total={descriptions.length} />
+      <WorkshopCheckCard />
       <WizardStepCard
         stepIndex={step()}
         totalSteps={descriptions.length}

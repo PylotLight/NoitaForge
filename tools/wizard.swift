@@ -259,6 +259,55 @@ if args == ["--open-steam-console"] {
     guard openSteamConsole() else { die("Could not open the Steam console. Open Steam and try again.") }
     exit(0)
 }
+if args == ["--reset-workshop"] {
+    let fm = FileManager.default
+    let acf = HOME + "/Library/Application Support/Steam/steamapps/workshop/appworkshop_881100.acf"
+    guard fm.fileExists(atPath: acf) else {
+        print("No workshop manifest to reset.")
+        exit(0)
+    }
+    func steamRunning() -> Bool {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        p.arguments = ["-f", "MacOS/steam_osx"]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
+    }
+    if steamRunning() {
+        let q = run(["/usr/bin/osascript", "-e", "tell application \"Steam\" to quit"])
+        guard q.code == 0 else {
+            die("could not ask Steam to quit: \(q.err.trimmingCharacters(in: .whitespacesAndNewlines))")
+        }
+        var waited = 0
+        while steamRunning() && waited < 60 {
+            Thread.sleep(forTimeInterval: 0.5)
+            waited += 1
+        }
+        guard !steamRunning() else {
+            die("Steam did not quit within 30 seconds. Quit Steam, then try again.")
+        }
+    }
+    let backups = support + "/backups"
+    do {
+        try fm.createDirectory(atPath: backups, withIntermediateDirectories: true)
+        let stamp = Int(Date().timeIntervalSince1970)
+        var backup = backups + "/appworkshop_881100-\(stamp).acf"
+        var suffix = 1
+        while fm.fileExists(atPath: backup) {
+            backup = backups + "/appworkshop_881100-\(stamp)-\(suffix).acf"
+            suffix += 1
+        }
+        try fm.moveItem(atPath: acf, toPath: backup)
+        _ = run(["/usr/bin/open", "-a", "Steam"])
+        print("backup: \(backup)")
+        exit(0)
+    } catch {
+        die("could not reset the workshop manifest: \(error.localizedDescription)")
+    }
+}
 
 var i = standaloneFMOD ? args.count : 0
 while i < args.count {
