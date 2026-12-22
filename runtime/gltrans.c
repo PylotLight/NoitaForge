@@ -1173,14 +1173,18 @@ static void collect_decls(const char *src, int stage, GlUniform **un, int *nun, 
         }
         if (tk_peek(&tk)->kind != TK_ID || type_from_name(tk_peek(&tk)->text) < 0) break;
         int ty = type_from_name(tk_next(&tk)->text);
-        if (tk_is(tk_peek(&tk), "(")) {
-            // function: skip its body
+        if (tk_peek(&tk)->kind == TK_ID && tk_is(tk_peek(&tk) + 1, "(")) {
+            // function definition/prototype: skip name, parameters and body
+            tk_next(&tk);
             int depth = 0;
             while (tk_peek(&tk)->kind != TK_END) {
                 if (tk_is(tk_peek(&tk), "{")) depth++, tk_next(&tk);
                 else if (tk_is(tk_peek(&tk), "}")) {
-                    depth--, tk_next(&tk);
-                    if (!depth) break;
+                    tk_next(&tk);
+                    if (--depth <= 0) break;
+                } else if (depth == 0 && tk_is(tk_peek(&tk), ";")) {
+                    tk_next(&tk);
+                    break;
                 } else tk_next(&tk);
             }
             continue;
@@ -1301,7 +1305,7 @@ int gltrans_translate(const char *vert_src, const char *frag_src, char **msl_ver
     Funcs *fss[2] = {&vf, &ff};
     char *out[2] = {NULL, NULL};
     for (int stage = 0; stage < 2 && !p.fail; stage++) {
-        Emit e = {stage + 1, &p, un, nun, vy, nv, *fss[stage]};
+        Emit e = {stage + 1, &p, un, nun, vy, nv, *fss[stage], NULL};
         Str o = {0};
         str_str(&o, "#include <metal_stdlib>\nusing namespace metal;\n");
         // Stage I/O goes through structs: MSL stage attributes belong to struct members. Vertex

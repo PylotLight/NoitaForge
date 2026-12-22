@@ -300,6 +300,8 @@ clangStep(ClangStep(name: "gltest",
                         + ["runtime/gl_test.c", "runtime/opengl32.c", "build/gen_all/gl_gen.c", "runtime/rt.c", "runtime/heap.c", "runtime/hle.c", "tools/gl_metal_stubs.c"]
                         + configWords("sdl2-config", "--libs"),
                     frameworks: ["OpenGL"]))
+clangStep(ClangStep(name: "gltranstest",
+                    sources: ["-I", "runtime", "runtime/gltrans_test.c", "runtime/gltrans.c"]))
 
 // fmodtest needs the macOS FMOD Engine in build/fmod_api (the wizard's sound step; skipped without it).
 if !fm.fileExists(atPath: ROOT + "/build/fmod_api/lib/libfmodstudio.dylib") {
