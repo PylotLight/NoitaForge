@@ -243,7 +243,22 @@ HOST_CDECL(msvcr120, _purecall) { terminal("_purecall (pure virtual call)", c); 
 HOST_CDECL(msvcr120, _CxxThrowException) { terminal("_CxxThrowException (a C++ throw)", c); }
 HOST_CDECL(msvcr120, __CxxFrameHandler3) { terminal("__CxxFrameHandler3 (C++ exception dispatch)", c); }
 HOST_CDECL(msvcr120, _except_handler4_common) { terminal("_except_handler4_common (SEH dispatch)", c); }
-HOST_CDECL(msvcr120, _except1) { terminal("_except1 (SEH filter helper)", c); }
+// MSVC numeric conversions call _except1(flags, op, operand, result, saved_cw).
+// The caller temporarily changes the x87 control word and pops our double return.
+HOST_CDECL(msvcr120, _except1) {
+    uint32_t flags = ARG(0);
+    uint16_t cw = ARG(6);
+    // CRT overflow, underflow, divide-by-zero, invalid and inexact -> x87 bits.
+    uint16_t status = ((flags & 3) << 3) | (flags & 4) | ((flags & 8) >> 3) | ((flags & 16) << 1);
+    if (!flags || (flags & ~31u) || (status & ~cw)) {
+        char reason[96];
+        snprintf(reason, sizeof reason, "_except1 flags=%#x op=%u cw=%#x", flags, ARG(1), cw);
+        terminal(reason, c);
+    }
+    c->fpu_cw = cw;
+    c->fpu_sw |= status;
+    ret_f64(c, ARG_F64(4));
+}
 HOST_CDECL(msvcr120, _XcptFilter) { terminal("_XcptFilter (SEH filter)", c); }
 HOST_CDECL(msvcr120, __CppXcptFilter) { terminal("__CppXcptFilter (C++ SEH filter)", c); }
 HOST_CDECL(msvcr120, _crt_debugger_hook) { terminal("_crt_debugger_hook (CRT debugger hook)", c); }

@@ -329,6 +329,15 @@ static void initializer_imports(CPU *cp, CPU *c2) {
     wrf64(d, 1.0 / 0.0);
     CHECK("_dtest inf", CRT("_dtest", d), 1);
 
+    // Out-of-range double conversion with masked invalid operation (guest 00dfdf9b).
+    c.fpu_cw = 0x133f;
+    c.fpu_sw = 0x100;
+    CRT("_except1", 8, 0, 0xa923570e, 0x49dc1c35, 0, 0x40040000, 0x27f);
+    CHECK("_except1 restores control", c.fpu_cw, 0x27f);
+    CHECK("_except1 sticky invalid", c.fpu_sw, 0x101);
+    CHECK("_except1 returns result", c.st_top == ((depth - 1) & 7) && ST_OF(c, 0) == 2.5, 1);
+    st_pop(&c);
+
     uint32_t tt = heap_alloc(8);
     uint64_t now = (CRT("_time64", tt), (uint64_t)c.edx << 32 | c.eax);
     CHECK("_time64 after 2020, stored", now > 1577836800 && rd64(tt) == now, 1);
@@ -1095,6 +1104,15 @@ int main(int argc, char **argv) {
         closedir(cd);
     }
     CHECK("crash report: written for the terminal exit", found && ok_body, 1);
+    fflush(stdout);
+    cpid = fork();
+    if (!cpid) {
+        rt_crash_hook = NULL;
+        CRT("_except1", 8, 0, 0, 0, 0, 0, 0x27e);
+        _exit(0);
+    }
+    CHECK("_except1 unmasked exits 14", cpid > 0 && waitpid(cpid, &cst, 0) == cpid &&
+          WIFEXITED(cst) && WEXITSTATUS(cst) == 14, 1);
     CHECK("GetActiveWindow: none", (call(&c, "USER32.dll", "GetActiveWindow", 0, NULL), c.eax), 0);
     CHECK("GetOpenFileNameA: cancelled", (call(&c, "COMDLG32.dll", "GetOpenFileNameA", 1, (uint32_t[]){heap_calloc(1, 88)}), c.eax), 0);
     CHECK("ShellExecuteA missing file", (call(&c, "SHELL32.dll", "ShellExecuteA", 6,
