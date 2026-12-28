@@ -299,8 +299,11 @@ func engineBuild(_ args: [String]) {
     if !FileManager.default.fileExists(atPath: genDir + "/decls.h") {
         writeTextFile(genDir + "/decls.h", starts.map { "void F_\(hx8($0))(CPU *restrict c);" }.joined(separator: "\n"))
     }
-    let luaSrc = engRoot + "/third_party/luajit"
-    let luaCFlags = ["-I", luaSrc + "/src", "-fexceptions"]
+    // Before the object keys and the compile pool: LuaJIT's make generates luajit.h, which devkit.c includes.
+    bprog(60, "luajit", "building")
+    let luaLib = buildLuajit()
+    let luaInclude = (luaLib as NSString).deletingLastPathComponent
+    let luaCFlags = ["-I", luaInclude, "-fexceptions"]
     var srcs = chunkSrcs
     srcs += [genDir + "/table.c", genDir + "/sdl2_gen.c", genDir + "/gl_gen.c"]
     srcs += (["rt.c"] + (noHarness ? [] : ["harness.c", "bench.c", "bench_store.c", "benchrun.c", "tsangate.c"])).map { root + "/runtime/" + $0 }
@@ -312,7 +315,7 @@ func engineBuild(_ args: [String]) {
     // Flint S2: content-only object keys go stale on header-only edits (the rm build/gen_all/*.o
     // workaround class). The key now carries a dep key too: sha8 over sorted (path, content) pairs
     // of the transitive #include "..." closure, restricted to headers resolving inside the repo
-    // (the including file's own dir, runtime/, build/gen_all/, and third_party/luajit/src for the
+    // (the including file's own dir, runtime/, build/gen_all/, and build/luajit/src for the
     // Lua bridge, mirroring the compile's -I set). A header edit re-keys exactly its includers.
     // One-time cost after this change: every object name changes, so the next build recompiles
     // everything once; the cache works again from there.
@@ -335,7 +338,7 @@ func engineBuild(_ args: [String]) {
     }
     func resolveHeader(_ name: String, from src: String) -> String? {
         var dirs = [(src as NSString).deletingLastPathComponent, root + "/runtime", genDir]
-        if LUA_FILES.contains((src as NSString).lastPathComponent) { dirs.append(root + "/third_party/luajit/src") }
+        if LUA_FILES.contains((src as NSString).lastPathComponent) { dirs.append(luaInclude) }
         for d in dirs {
             let p = d + "/" + name
             if FileManager.default.fileExists(atPath: p) { return p }
@@ -460,8 +463,6 @@ func engineBuild(_ args: [String]) {
         }
     }
 
-    bprog(90, "luajit", "building")
-    let luaLib = buildLuajit()
     let launcherNames = LAUNCHER + SDL_FILES + LUA_FILES + ["sdl2_gen.c", "gl_gen.c"]
     let onlyStems = Set(["harness", "bench", "benchrun", "bench_store", "tsangate"] + launcherNames.map { stemOf($0) })
     let common = srcs.filter { !onlyStems.contains(stemOf($0)) }.map { objOf($0, flagsKey: flagsKeyFor($0)) }

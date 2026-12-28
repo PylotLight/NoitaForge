@@ -294,7 +294,7 @@ clangStep(ClangStep(name: "sdltest",
                         + configWords("sdl2-config", "--libs"),
                     frameworks: ["OpenGL", "CoreVideo"]))
 clangStep(ClangStep(name: "luatest",
-                    sources: ["-fexceptions", "-I", "runtime", "-I", "third_party/luajit/src", "runtime/lua_test.c", "runtime/lua51.c", "runtime/devkit.c", "runtime/rt.c", "runtime/proc.c", "runtime/heap.c", "runtime/hle.c", "runtime/engine_settings.c", "build/luajit/src/libluajit.a"]))
+                    sources: ["-fexceptions", "-I", "runtime", "-I", "build/luajit/src", "runtime/lua_test.c", "runtime/lua51.c", "runtime/devkit.c", "runtime/rt.c", "runtime/proc.c", "runtime/heap.c", "runtime/hle.c", "runtime/engine_settings.c", "build/luajit/src/libluajit.a"]))
 clangStep(ClangStep(name: "gltest",
                     sources: ["-I", "runtime"] + configWords("sdl2-config", "--cflags")
                         + ["runtime/gl_test.c", "runtime/opengl32.c", "build/gen_all/gl_gen.c", "runtime/rt.c", "runtime/heap.c", "runtime/hle.c", "tools/gl_metal_stubs.c"]
